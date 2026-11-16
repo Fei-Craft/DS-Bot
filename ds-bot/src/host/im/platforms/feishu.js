@@ -6,7 +6,8 @@
 // access token: interactive cards with a markdown element and buttons, edited
 // by PATCH. The tiny protobuf codec below implements only this frame shape.
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
-import { chunkMarkdown } from '../format.js'
+import { chunkMarkdown, toPlain } from '../format.js'
+import { splitMarkdownCode } from '../../markdown-code.js'
 import { createChatQueue, discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes, readJson } from './media.js'
 import { retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
@@ -560,11 +561,35 @@ export default {
       if (!stopped) await open()
     })()
 
+    // Card 2.0 rejects remote and data image syntax outside its image_key form.
+    // Keep code blocks verbatim and turn unsupported inline images into links.
+    const MARKDOWN_IMAGE = /!\[([^\]\n]*)\]\((<[^<>\n]*>|[^\s()<>]+)(\s+"[^"\n]*")?\)/g
+    const unsupportedImageTarget = (destination) => {
+      const target = destination.startsWith('<') && destination.endsWith('>')
+        ? destination.slice(1, -1)
+        : destination
+      return /^data:/i.test(target) || /^[a-z][a-z\d+.-]*:\/\//i.test(target)
+    }
+    const cardMarkdown = (text) => {
+      let safe = ''
+      for (const [index, part] of splitMarkdownCode(String(text ?? '')).entries()) {
+        if (index % 2 === 1 || !part.includes('](')) { safe += part; continue }
+        safe += part.replace(MARKDOWN_IMAGE, (whole, alt, destination, title) => (
+          unsupportedImageTarget(destination) ? `[${alt}](${destination}${title ?? ''})` : whole
+        ))
+      }
+      return splitMarkdownCode(safe).map((part, index) => index % 2 === 1
+        ? part
+        : part.replace(/<(\s*)at\b/gi, (whole, gap) => `&lt;${gap}at`)
+          .replace(/<(\s*)person\b/gi, (whole, gap) => `&lt;${gap}person`))
+        .join('')
+    }
+
     const card = (text, buttons) => JSON.stringify({
       schema: '2.0',
       body: {
         elements: [
-          { tag: 'markdown', content: text },
+          { tag: 'markdown', content: cardMarkdown(text) },
           ...(buttons?.length > 0 ? [{
             // Schema 2.0 removed the `action` container; buttons live in column_set with callback behaviors.
             tag: 'column_set',
@@ -585,6 +610,24 @@ export default {
       },
     })
 
+    // A buttonless card preserves Markdown; if Feishu still rejects its syntax,
+    // resend that chunk as plain text so the reply is delivered instead of dropped.
+    const postCard = async (chat, content, text, buttons) => {
+      try {
+        return await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
+          body: { receive_id: chat.key, msg_type: 'interactive', content },
+          delivery: true,
+        })
+      } catch (error) {
+        if (buttons !== undefined || !isCardSyntaxError(error)) throw error
+        const plain = toPlain(text)
+        return await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
+          body: { receive_id: chat.key, msg_type: 'text', content: JSON.stringify({ text: plain }) },
+          delivery: true,
+        })
+      }
+    }
+
     return {
       send: async (chat, { text, buttons }) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
@@ -593,15 +636,10 @@ export default {
         try {
           for (const [index, chunk] of chunks.entries()) {
             if (stopped || stopping.signal.aborted) throw interruptedByStopError()
-            const interactive = buttons !== undefined && index === chunks.length - 1
-            const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
-              body: {
-                receive_id: chat.key,
-                msg_type: interactive ? 'interactive' : 'text',
-                content: interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk }),
-              },
-              delivery: true,
-            })
+            const last = index === chunks.length - 1
+            // A text message shows Markdown as literal symbols; every chunk is a card.
+            // The last one alone carries the buttons.
+            const sent = await postCard(chat, card(chunk, last ? buttons : undefined), chunk, last ? buttons : undefined)
             messageId = String(sent?.data?.message_id ?? messageId ?? '')
           }
           return { messageId }
@@ -708,6 +746,17 @@ export default {
 const safeJson = (text) => { try { return JSON.parse(text ?? '{}') } catch { return {} } }
 const toMarkdown = text => String(text ?? '')
 
+const CARD_SYNTAX_ERRORS = new Set([230099, 200570, 100290])
+const isCardSyntaxError = (error) => error?.permanent === true && CARD_SYNTAX_ERRORS.has(Number(error?.code))
+const cardSyntaxError = (response, json) => {
+  if (!response.ok) return undefined
+  const error = new Error(String(json?.msg ?? 'Feishu rejected the card syntax'))
+  error.status = response.status
+  error.code = json?.code
+  error.permanent = true
+  return error
+}
+
 const TYPE_NOTES = {
   sticker: '[Feishu sticker]',
   merge_forward: '[Feishu merged-and-forwarded chat history: cannot be expanded, ask the user to paste the key content]',
@@ -780,6 +829,7 @@ function apiError(response, json, fallback) {
   const body = json && typeof json === 'object' ? json : {}
   const error = new Error(String(body.msg ?? fallback ?? `Feishu answered ${response.status}`))
   error.status = response.status
+  error.code = body.code
   error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
   if (!error.permanent) {
     const retryAfter = parseRetryAfter(response.headers)
@@ -896,7 +946,11 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
           throw new Error(`Feishu returned an invalid JSON response (HTTP ${response.status})`)
         }
         const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-        if (json.code !== undefined && json.code !== 0) throw apiError(response, json)
+        if (json.code !== undefined && json.code !== 0) {
+          const syntaxError = cardSyntaxError(response, json)
+          if (syntaxError !== undefined) throw syntaxError
+          throw apiError(response, json)
+        }
         return json
       },
       fetchTimeoutOf(env),
