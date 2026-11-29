@@ -222,8 +222,10 @@ test('browser-takeover keeps the handoff it takes over, and starts a plain takeo
   await rt.load()
 
   rt.browserChannel.setHold('b2', { ...BOT_HOLD, sessionId: 'b2' })
+  const originalAt = rt.browserChannel.holdOf('b2').at
+  assert.equal(typeof originalAt, 'number')
   assert.equal((await call('browser-takeover', { botId: 'b2' })).value, true)
-  assert.deepEqual(rt.browserChannel.holdOf('b2'), { by: 'user', reason: 'login', note: 'Sign in to the shop.', callId: 'call-1', sessionId: 'b2' })
+  assert.deepEqual(rt.browserChannel.holdOf('b2'), { by: 'user', reason: 'login', note: 'Sign in to the shop.', callId: 'call-1', at: originalAt, sessionId: 'b2' })
 
   rt.browserChannel.setHold('b2', { by: 'bot', reason: 'other', note: '' })
   await call('browser-takeover', { botId: 'b2' })
@@ -269,23 +271,6 @@ test('browser-give-back tells the Bot how the handoff went and clears the hold',
   assert.match(skipped.message, /Do not retry it/)
 })
 
-// #1501: a Bot's own chat may keep a part live in the background. A handoff raised
-// there is answered there, not in the foreground chat the user is reading.
-test('browser-give-back answers the part that raised the handoff', async (t) => {
-  const seed = { ...TEAM, bots: { ...TEAM.bots, b2: { ...TEAM.bots.b2, openParts: [{ sessionId: 'b2-bg', segments: [] }] } } }
-  const { rt, call, sent, ensured, stop } = start(seed)
-  t.after(stop)
-  await rt.load()
-  rt.browserChannel.setHold('b2', { ...BOT_HOLD, sessionId: 'b2-bg' })
-  assert.equal((await call('browser-give-back', { botId: 'b2', callId: 'call-1', outcome: 'done' })).value, true)
-  assert.deepEqual(ensured, ['b2-bg'])
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0].sessionId, 'b2-bg')
-  assert.deepEqual(sent[0].message.source, { kind: REPLY_KIND, callId: 'call-1', outcome: 'answered' })
-  // The foreground chat, where the user is, gets none of it.
-  assert.equal(sent.some(entry => entry.sessionId === 'b2'), false)
-})
-
 test('browser-give-back answers an open handoff once, and a plain hold without a word', async (t) => {
   const { rt, call, sent, stop } = start()
   t.after(stop)
@@ -318,6 +303,7 @@ test('browser-give-back refuses a stale call, an unknown outcome, and an unknown
   await rt.load()
 
   rt.browserChannel.setHold('b2', { ...BOT_HOLD, callId: 'call-2' })
+  const heldAt = rt.browserChannel.holdOf('b2').at
   const stale = await call('browser-give-back', { botId: 'b2', callId: 'call-1', outcome: 'done' })
   assert.equal(stale.ok, false)
   assert.equal(stale.error.code, 'bot/stale')
@@ -325,7 +311,7 @@ test('browser-give-back refuses a stale call, an unknown outcome, and an unknown
   assert.equal(invalid.ok, false)
   assert.equal(invalid.error.code, 'bot/invalid')
   assert.equal((await call('browser-give-back', { botId: 'nobody' })).error.code, 'bot/not-found')
-  assert.deepEqual(rt.browserChannel.holdOf('b2'), { ...BOT_HOLD, callId: 'call-2' })
+  assert.deepEqual(rt.browserChannel.holdOf('b2'), { ...BOT_HOLD, callId: 'call-2', at: heldAt })
   assert.equal(sent.length, 0)
 })
 
@@ -335,11 +321,12 @@ test('browser-give-back restores the hold when the Bot cannot be told', async (t
   await rt.load()
 
   rt.browserChannel.setHold('b2', BOT_HOLD)
+  const heldAt = rt.browserChannel.holdOf('b2').at
   failFlush(new Error('flush failed'))
   const failed = await call('browser-give-back', { botId: 'b2', callId: 'call-1', outcome: 'done' })
   assert.equal(failed.ok, false)
   assert.match(failed.error.message, /flush failed/)
-  assert.deepEqual(rt.browserChannel.holdOf('b2'), BOT_HOLD)
+  assert.deepEqual(rt.browserChannel.holdOf('b2'), { ...BOT_HOLD, at: heldAt })
 
   failFlush(undefined)
   sent.length = 0

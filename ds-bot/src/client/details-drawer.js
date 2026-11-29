@@ -1,10 +1,10 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
-import { HEADER, currentPart, runStatsOf, stripHeader, usageOf } from './text.js'
-import { AlertIcon, PlusIcon, ShareIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
-import { botState, BotMark, BotAvatar } from './mark.js'
-import { call } from './api.js'
+import { currentPart, runStatsOf, usageOf } from './text.js'
+import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
+import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotMark, BotAvatar } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor } from './browser-pane.js'
+import { browserPaneMode } from './browser-plugin-mode.js'
 import { drawerMenuKeys } from './side-model.js'
 import { BotSettingsForm, InlineText } from './bot-settings.js'
 import { GroupSettingsForm, GroupTodos, ROOM_MODES, roomSubtitle, shownMode } from './group-settings.js'
@@ -13,27 +13,15 @@ import { FolderMenu } from './folder-menu.js'
 import { MemoryRow } from './memory-panel.js'
 import { ScheduleSummary } from './schedules.js'
 import { useGlide, useMorph } from './motion.js'
-import { FreshMemberPart, MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWork, workState } from './member-status.js'
+import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWork, workState } from './member-status.js'
 import { canSetGoal, goalView, hasGoalAdmin } from './goal.js'
 import { PermissionPicker, presetDanger, presetName } from './permission-picker.js'
 import { TaskBoard } from './task-board.js'
-import { DetailsTaskList, isActiveTask, tasksForChat } from './bot-tasks.js'
+import { DetailsTaskList, isActiveTask, taskCountsOf, tasksForChat } from './bot-tasks.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
 import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
-
-function transcriptOf(list, id, name, hiddenTurns = []) {
-  const outline = list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline
-  if (!Array.isArray(outline)) return ''
-  const lines = []
-  for (const entry of outline) {
-    if (hiddenTurns.includes(entry.turn)) continue
-    if (entry.prompt && !HEADER.test(entry.prompt)) lines.push(`**${t('You')}:** ${entry.prompt.trim()}`)
-    if (entry.response) lines.push(`**${name}:** ${stripHeader(entry.response).trim()}`)
-  }
-  return lines.join('\n\n')
-}
 
 const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
 
@@ -48,7 +36,7 @@ function PermissionRow({ bot, roster, actions, run }) {
   return h('div', { className: 'bt-drawer-permission' },
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
+    h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
 }
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
@@ -83,11 +71,18 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
     return h('div', { className: 'bt-muted' }, t('The browser is in DSH Desktop and the DS Bot app.'))
   }
   if (state.ids.length === 0) {
+    const paneMode = browserPaneMode(roster.plugins?.slots?.browser)
     return h('div', { className: 'bt-browser-empty-mark' },
       h(BotMark, { bot, size: 40, state: 'idle', live: true }),
       h('div', { className: 'bt-browser-empty-title' }, t("{name}'s browser", { name: bot.name })),
-      h('div', { className: 'bt-muted' }, t('Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.', { name: bot.name })),
-      h('button', { type: 'button', className: 'bt-browser-retry', onClick: () => actions.openBrowser(sessionId) }, t('Open browser')))
+      h('div', { className: 'bt-muted' }, paneMode.isExternal
+        ? t('{plugin} runs in an external window, so {name} does not use pages opened here. Switch to a built-in browser plugin to browse in this sidebar.', { plugin: paneMode.activeLabel, name: bot.name })
+        : t('Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.', { name: bot.name })),
+      paneMode.isExternal
+        ? (actions.openSettings
+            ? h('button', { type: 'button', className: 'bt-browser-retry', onClick: () => actions.openSettings('plugins', 'browser') }, t('Switch browser plugin'))
+            : null)
+        : h('button', { type: 'button', className: 'bt-browser-retry', onClick: () => actions.openBrowser(sessionId) }, t('Open browser')))
   }
   return h('div', { className: 'bt-bcards' },
     state.ids.map((tabId, index) => {
@@ -172,8 +167,7 @@ function MemberPile({ room, roster }) {
 const markOf = entry => (entry?.state === 'ask' ? 'alert' : entry?.state === 'work' ? workState(entry.doing) : 'idle')
 
 // One member: its mark, name and what it is doing on one surface that opens its chat;
-// Stop beside it while it works here, New session when idle with a group session, and
-// the approvals it waits on below.
+// Stop beside it while it works here, and the approvals it waits on below.
 function MemberRow({ member, entry, room, roster, actions }) {
   return h('div', { role: 'listitem', className: 'bt-member' },
     h('div', { className: 'bt-member-row' },
@@ -184,9 +178,8 @@ function MemberRow({ member, entry, room, roster, actions }) {
             h('span', { className: 'bt-member-name' }, member.name),
             room.admin === member.id ? h('span', { className: 'bt-tag' }, t('Admin')) : null),
           h(MemberState, { entry, bot: member, room, roster }))),
-      h(StopMemberWork, { entry, bot: member, room, actions }),
-      h(FreshMemberPart, { entry, bot: member, room, actions })),
-    h(MemberApprovals, { entry, bot: member, actions }))
+      h(StopMemberWork, { entry, bot: member, room, actions })),
+    h(MemberApprovals, { entry, bot: member, actions, readOnly: Boolean(roster?.readOnly) }))
 }
 
 // A group's overview: what members read, who is in it, who answers, and what it
@@ -234,60 +227,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
   ]
 }
 
-// A Bot's chat sessions: the current one first, then the parts opened while the Bot
-// was busy (each still live, marked when its turn runs), then the earlier ones, newest
-// first. Every Bot's chat has parts, whether it answers with a DS Bot model or a local
-// CLI. A running part opened from here is read-only until its turn ends: two sessions
-// running at once means two model calls.
-function BotSessions({ bot, part, run, useSessions, actions, running }) {
-  const runningOf = id => running?.[id] === true
-  const open = (bot.openParts ?? []).map(entry => ({ id: entry.sessionId, open: true, running: runningOf(entry.sessionId) }))
-  // Two sessions running at once means two model calls: shown only while a background
-  // part really runs, above the list rather than as a quiet footnote.
-  const backgroundRunning = open.some(entry => entry.running)
-  const earlier = (bot.parts ?? []).filter(id => id !== part).slice().reverse().map(id => ({ id, earlier: true }))
-  const entries = [
-    { id: part, current: true, running: runningOf(part) },
-    ...open,
-    ...earlier,
-  ]
-  const rows = useSessions(list => entries.map(entry => list.byId?.[entry.id]), rowsEqual)
-  const total = entries.length
-  const openPart = (entry) => {
-    if (entry.current) return undefined
-    if (entry.open && actions.openPart !== undefined) return () => run(actions.openPart(bot.id, entry.id, entry.running))
-    return () => run(call('bot-open-part', { botId: bot.id, sessionId: entry.id }))
-  }
-  return h('div', { className: 'bt-drawer-model' },
-    h('div', { className: 'bt-agent-sessions-head' },
-      h('div', { className: 'bt-section-title' }, t('Sessions')),
-      h('button', { type: 'button', className: 'bt-agent-sessions-new', onClick: () => run(actions.newPart !== undefined ? actions.newPart(bot.id) : call('bot-new-part', { botId: bot.id })) }, h(PlusIcon), t('New session'))),
-    backgroundRunning
-      ? h('div', { className: 'bt-agent-sessions-warn', role: 'status' },
-          h(AlertIcon),
-          h('span', null, t('A running session keeps using model calls in the background.')))
-      : null,
-    h('div', { className: 'bt-agent-sessions' },
-      entries.map((entry, index) => {
-        const row = rows[index]
-        const when = row?.updatedAt ?? row?.createdAt
-        const label = row?.title && row.title.trim() !== '' ? row.title : t('Session {number}', { number: total - index })
-        const title = entry.current ? t('Current session') : entry.open && entry.running ? t('Open this running session') : entry.open ? t('Open this session') : t('Open this earlier session')
-        return h('button', {
-          key: entry.id, type: 'button', disabled: entry.current,
-          className: `bt-agent-session${entry.current ? ' is-current' : ''}${entry.running ? ' is-running' : ''}`,
-          title, onClick: openPart(entry),
-        },
-          h('span', { className: 'bt-agent-session-name' }, label),
-          h('span', { className: 'bt-agent-session-meta' },
-            entry.running ? h('span', { className: 'bt-agent-session-run', role: 'status' }, t('Running'))
-              : entry.current ? t('Current')
-                : when ? new Date(when).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''))
-      })))
-}
-const rowsEqual = (a, b) => a.length === b.length && a.every((row, index) => row?.title === b[index]?.title && row?.updatedAt === b[index]?.updatedAt)
-
-export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useComputer }) {
+export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
   const owner = roster.byId[sessionId]
   const part = owner ? currentPart(owner) : sessionId
   const isMainBot = isMainOf(roster, owner?.id)
@@ -305,7 +245,6 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   const cancellingRename = useRef(false)
   const cancelRename = () => { cancellingRename.current = true; setEditing(false) }
   useEscape(cancelRename, editing)
-  const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const bot = owner
   const chatTasks = bot || room ? tasksForChat({ bot, room, roster }) : []
@@ -318,7 +257,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     ...(bot && roster.computer?.enabled === true ? ['computer'] : []),
   ]
   const activeTab = tabs.includes(tab) ? tab : 'details'
-  const glide = useGlide(`${activeTab}:${tabs.join(',')}`)
+  const glide = useGlide(`${activeTab}:${tabs.join(',')}`, { axis: 'both', syncKey: `${tabs.map(key => t(TAB_LABELS[key])).join(',')}:${activeTaskCount}` })
   // The settings view comes in from the right and the overview back from the left; a
   // new tab clears from a blur. The first view arrives with the panel.
   const last = useRef({ view, tab: activeTab, move: undefined })
@@ -328,18 +267,26 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   const side = move === 'tab' ? undefined : move
   const close = () => actions.closeOverlay()
   const running = useSessionStatus(map => map.get(part)?.running === true)
+  const failed = lastTurnFailed(bot, useSessions(list => latestTurnOf(list, part)))
   const doing = useActivity(map => map[bot?.id ?? sessionId])
-  const transcript = useSessions(list => transcriptOf(list, part, bot?.name ?? room?.name ?? t('Bot'), roster.exchangeTurns[part]))
+  const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer)
+  const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer)
+  const botTaskCounts = bot ? taskCountsOf({ bot }) : { active: 0, waitingApproval: 0 }
+  const botMarkState = bot ? dmMarkState({
+    running,
+    doing,
+    failed,
+    background: botTaskCounts.active > 0,
+    waitingApproval: botTaskCounts.waitingApproval > 0,
+    fgApproval,
+    bgApproval,
+    handoff,
+    pending: botPendingOf(roster, bot),
+  }) : 'idle'
   const usage = useSessions(list => usageOf(list, [part, ...(bot?.parts ?? room?.parts ?? [])]))
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
-  const share = () => {
-    void navigator.clipboard?.writeText(transcript).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
-    })
-  }
   const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
   if ((bot || room) && view === 'settings') {
     return [
@@ -351,8 +298,8 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
         bot ? h(BotSettingsForm, { bot, roster, actions, run }) : h(GroupSettingsForm, { room, roster, actions, run, onDeleted: close })),
     ]
   }
-  // The `···` button holds Browser, a new side chat, and DSH's right-column
-  // tabs; it hides when none of them applies.
+  // The `+` button opens Browser, a new side chat, and workspace tabs; it hides
+  // when none of them applies.
   const more = drawerMenuKeys({
     bot: bot !== undefined,
     room: room !== undefined,
@@ -362,8 +309,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   }).map(key => menuItemFor(key, actions, sessionId))
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
-    more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('More') })) : null,
-    bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': copied ? t('Copied conversation') : t('Share conversation'), title: copied ? t('Copied') : t('Copy conversation as Markdown'), onClick: share }, copied ? h('span', { key: 'copied', className: 'bt-pop-in' }, '✓') : h(ShareIcon)) : null,
+    more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('New tab') })) : null,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),
@@ -382,7 +328,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
   const subtitle = bot ? undefined : roomSubtitle(room, roster)
   return [h(Fragment, { key: 'top' }, top),
     h('div', { key: 'id', className: 'bt-drawer-id', 'data-move': side },
-      bot ? h(BotAvatar, { bot, size: 64, state: botState(running, doing, roster.questions?.[part] !== undefined), main: isMainBot, badge: false, gaze: true, pokeable: true })
+      bot ? h(BotAvatar, { bot, size: 64, state: botMarkState, main: isMainBot, badge: false, gaze: true, pokeable: true })
         : h(MemberPile, { room, roster }),
       editing
         ? h('input', {
@@ -422,7 +368,6 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
           h(ModelMenu, { bot, roster, actions, run, wide: true, inline: true }),
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
-        h(BotSessions, { key: 'sessions', bot, part, run, useSessions, actions, running: roster.partsRunning }),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),
         h(BotConnectors, { key: 'connectors', bot, roster, actions, run }),
         h('div', { key: 'folder', className: 'bt-drawer-model' },
