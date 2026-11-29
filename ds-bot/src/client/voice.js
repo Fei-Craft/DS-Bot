@@ -288,6 +288,9 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
         barge.current.pos = 0
         barge.current.base = 0
         barge.current.start = performance.now()
+        // The cloud player knows exactly where the reading is, so the echo
+        // window takes the position from it instead of guessing by elapsed time.
+        barge.current.readPos = () => player.current?.position?.() ?? null
         setPhase('speaking')
         void settleSpeech(player.current.say(spoken, cloud), () => speechSeq.current === own, {
           failed: () => setNote(t("Couldn't read the reply")),
@@ -319,6 +322,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
       barge.current.pos = 0
       barge.current.base = 0
       barge.current.start = performance.now()
+      barge.current.readPos = null
       setPhase('speaking')
       window.speechSynthesis.cancel()
       window.speechSynthesis.speak(utterance)

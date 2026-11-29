@@ -100,11 +100,15 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1000
     // Both engines index the reply differently: the system engine reports a
     // character position in the raw text (punctuation included), the cloud
-    // player has no position at all. The window is cut in plain() coordinates,
-    // so the raw position is converted before use.
-    const readAt = () => barge.current.boundary
-      ? plain(String(saidRef.current ?? '').slice(0, barge.current.pos)).length
-      : Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1000 * READ_CHARS_PER_SECOND))
+    // player reports an exact position in the chunks it was handed. Only when
+    // neither is available does the elapsed-time estimate take over. The window
+    // is cut in plain() coordinates, so the raw position is converted first.
+    const readAt = () => {
+      if (barge.current.boundary) return plain(String(saidRef.current ?? '').slice(0, barge.current.pos)).length
+      const exact = barge.current.readPos?.()
+      if (typeof exact === 'number' && Number.isFinite(exact)) return Math.min(reading.length, Math.max(0, Math.round(exact)))
+      return Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1000 * READ_CHARS_PER_SECOND))
+    }
     // The reading's own words coming back: the transcript overlaps the stretch
     // of the reply that was being read when the hit landed. A single shared
     // trigram is not enough — the preroll keeps a little of the reading in every

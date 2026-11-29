@@ -104,7 +104,7 @@ export const bytesOf = (base64) => {
 
 // One clip: an object URL on an audio element, 'done' | 'failed' | 'aborted'.
 // The URL is revoked at every outcome — none survives its clip.
-export const playClip = (clip, signal) => new Promise((resolve) => {
+export const playClip = (clip, signal, onAudio) => new Promise((resolve) => {
   if (signal?.aborted || typeof Audio !== 'function') { resolve(signal?.aborted ? 'aborted' : 'failed'); return }
   if (typeof clip?.audioBase64 !== 'string' || clip.audioBase64 === '') { resolve('failed'); return }
   let url
@@ -130,6 +130,7 @@ export const playClip = (clip, signal) => new Promise((resolve) => {
   audio.onended = () => finish('done')
   audio.onerror = () => finish('failed')
   signal?.addEventListener('abort', onAbort, { once: true })
+  onAudio?.(audio)
   audio.src = url
   Promise.resolve().then(() => audio.play()).catch(() => finish('failed'))
 })
@@ -164,6 +165,10 @@ export const createSpeechPlayer = (synthesize) => {
   let generation = 0
   let active = null
   let playing = Promise.resolve('done')
+  // How far the reading has got, in characters of the text handed to say():
+  // the chunks that already finished plus the progress inside the live clip.
+  let done = 0
+  let live = null
   const run = async (text, voice, own) => {
     for (const chunk of splitSpeech(text)) {
       if (own !== generation) return 'aborted'
@@ -183,7 +188,10 @@ export const createSpeechPlayer = (synthesize) => {
         if (active === abort) active = null
         return 'aborted'
       }
-      const outcome = await playClip(clip, abort.signal)
+      const start = done
+      const outcome = await playClip(clip, abort.signal, (audio) => { live = { audio, start, length: chunk.length } })
+      live = null
+      done = start + chunk.length
       if (active === abort) active = null
       if (own !== generation || outcome === 'aborted') return 'aborted'
       if (outcome === 'failed') return 'failed'
@@ -195,6 +203,8 @@ export const createSpeechPlayer = (synthesize) => {
       generation += 1
       active?.abort()
       active = null
+      done = 0
+      live = null
       const own = generation
       playing = run(text, voice, own)
       return playing
@@ -203,7 +213,15 @@ export const createSpeechPlayer = (synthesize) => {
       generation += 1
       active?.abort()
       active = null
+      live = null
     },
     wait() { return playing },
+    // Where the reading is, in characters of the spoken text: exact, because the
+    // player knows each clip's boundaries and the element's own clock.
+    position() {
+      if (!live || !live.audio.duration) return done
+      const ratio = Math.min(1, Math.max(0, live.audio.currentTime / live.audio.duration))
+      return live.start + ratio * live.length
+    },
   }
 }

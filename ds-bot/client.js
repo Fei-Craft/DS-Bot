@@ -44818,7 +44818,7 @@ var bytesOf = (base64) => {
   for (let index = 0; index < text.length; index += 1) bytes[index] = text.charCodeAt(index);
   return bytes;
 };
-var playClip = (clip2, signal) => new Promise((resolve2) => {
+var playClip = (clip2, signal, onAudio) => new Promise((resolve2) => {
   if (signal?.aborted || typeof Audio !== "function") {
     resolve2(signal?.aborted ? "aborted" : "failed");
     return;
@@ -44850,6 +44850,7 @@ var playClip = (clip2, signal) => new Promise((resolve2) => {
   audio.onended = () => finish("done");
   audio.onerror = () => finish("failed");
   signal?.addEventListener("abort", onAbort, { once: true });
+  onAudio?.(audio);
   audio.src = url;
   Promise.resolve().then(() => audio.play()).catch(() => finish("failed"));
 });
@@ -44866,6 +44867,8 @@ var createSpeechPlayer = (synthesize) => {
   let generation = 0;
   let active = null;
   let playing = Promise.resolve("done");
+  let done = 0;
+  let live = null;
   const run2 = async (text, voice, own) => {
     for (const chunk of splitSpeech(text)) {
       if (own !== generation) return "aborted";
@@ -44882,7 +44885,12 @@ var createSpeechPlayer = (synthesize) => {
         if (active === abort) active = null;
         return "aborted";
       }
-      const outcome = await playClip(clip2, abort.signal);
+      const start = done;
+      const outcome = await playClip(clip2, abort.signal, (audio) => {
+        live = { audio, start, length: chunk.length };
+      });
+      live = null;
+      done = start + chunk.length;
       if (active === abort) active = null;
       if (own !== generation || outcome === "aborted") return "aborted";
       if (outcome === "failed") return "failed";
@@ -44894,6 +44902,8 @@ var createSpeechPlayer = (synthesize) => {
       generation += 1;
       active?.abort();
       active = null;
+      done = 0;
+      live = null;
       const own = generation;
       playing = run2(text, voice, own);
       return playing;
@@ -44902,9 +44912,17 @@ var createSpeechPlayer = (synthesize) => {
       generation += 1;
       active?.abort();
       active = null;
+      live = null;
     },
     wait() {
       return playing;
+    },
+    // Where the reading is, in characters of the spoken text: exact, because the
+    // player knows each clip's boundaries and the element's own clock.
+    position() {
+      if (!live || !live.audio.duration) return done;
+      const ratio = Math.min(1, Math.max(0, live.audio.currentTime / live.audio.duration));
+      return live.start + ratio * live.length;
     }
   };
 };
@@ -44960,7 +44978,12 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
     let quietSince = 0;
     let hitFrom = -1;
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1e3;
-    const readAt = () => barge.current.boundary ? plain(String(saidRef.current ?? "").slice(0, barge.current.pos)).length : Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1e3 * READ_CHARS_PER_SECOND));
+    const readAt = () => {
+      if (barge.current.boundary) return plain(String(saidRef.current ?? "").slice(0, barge.current.pos)).length;
+      const exact = barge.current.readPos?.();
+      if (typeof exact === "number" && Number.isFinite(exact)) return Math.min(reading.length, Math.max(0, Math.round(exact)));
+      return Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1e3 * READ_CHARS_PER_SECOND));
+    };
     const isEcho = (raw) => echoMatch(reading, plain(raw), readAt());
     const miss = () => {
       if (++barge.current.fails < 2) return;
@@ -45318,6 +45341,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         barge.current.pos = 0;
         barge.current.base = 0;
         barge.current.start = performance.now();
+        barge.current.readPos = () => player.current?.position?.() ?? null;
         setPhase("speaking");
         void settleSpeech(player.current.say(spoken, cloud), () => speechSeq.current === own, {
           failed: () => setNote(t("Couldn't read the reply")),
@@ -45347,6 +45371,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       barge.current.pos = 0;
       barge.current.base = 0;
       barge.current.start = performance.now();
+      barge.current.readPos = null;
       setPhase("speaking");
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
