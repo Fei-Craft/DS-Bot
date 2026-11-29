@@ -1,8 +1,8 @@
 // The Claude Code engine: one process per session, stream-json both ways.
 // stdin takes user/control JSON messages; stdout streams the assistant's
 // events until a `result` ends the turn.
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { cleanEnv, findEngineExecutable, spawnAgent, terminateChild } from './discover.js'
 import { isMetaToolCall } from './engines.js'
@@ -23,6 +23,71 @@ const DEFAULT_RESULT_FALLBACK_MS = 60_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
+// Claude Code keeps a user's custom model list in settings.json under
+// `modelPicker.options` (an official setting — claude.exe validates it with
+// "Invalid modelPicker row" / "map it with behavesAs"). Each row is
+// `{ model, label?, description? }`, and `model` is the string `--model` takes.
+// Reading it lets the Bot model picker offer the same entries the CLI shows
+// instead of a hardcoded four, while a missing or broken file falls back to it.
+const CLAUDE_CONFIG_ENV = 'CLAUDE_CONFIG_DIR'
+
+function claudeConfigDir(engine) {
+  const env = engine?.env !== null && typeof engine?.env === 'object' ? engine.env : {}
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === CLAUDE_CONFIG_ENV.toLowerCase()) {
+      const value = env[key]
+      if (typeof value === 'string' && value.trim() !== '') return value
+    }
+  }
+  if (typeof engine?.profileDir === 'string' && engine.profileDir.trim() !== '') return engine.profileDir
+  const fromProcess = process.env[CLAUDE_CONFIG_ENV]
+  if (typeof fromProcess === 'string' && fromProcess.trim() !== '') return fromProcess
+  const dirs = Array.isArray(engine?.defaultConfigDir) && engine.defaultConfigDir.length > 0
+    ? engine.defaultConfigDir
+    : ['.claude']
+  return join(homedir(), ...dirs)
+}
+
+// Reads `modelPicker.options` from the engine's settings.json into the
+// `{ id, name }` rows the adapter's catalog expects. Any failure (no directory,
+// no file, bad JSON, wrong shape) yields `[]` so callers fall back to defaults.
+export function readClaudeModelPicker(engine) {
+  let dir
+  try {
+    dir = claudeConfigDir(engine)
+  } catch {
+    return []
+  }
+  if (!dir) return []
+  let raw
+  try {
+    raw = readFileSync(join(dir, 'settings.json'), 'utf8')
+  } catch {
+    return []
+  }
+  let settings
+  try {
+    settings = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  const options = settings?.modelPicker?.options
+  if (!Array.isArray(options)) return []
+  const rows = []
+  const seen = new Set()
+  for (const option of options) {
+    if (option === null || typeof option !== 'object' || Array.isArray(option)) continue
+    const model = typeof option.model === 'string' ? option.model.trim() : ''
+    if (model === '' || seen.has(model)) continue
+    const label = typeof option.label === 'string' ? option.label.trim() : ''
+    const name = label !== ''
+      ? label
+      : (typeof option.name === 'string' && option.name.trim() !== '' ? option.name.trim() : model)
+    seen.add(model)
+    rows.push({ id: model, name })
+  }
+  return rows
+}
 
 export class ClaudeEngine {
   constructor(route, engine, {
@@ -83,6 +148,8 @@ export class ClaudeEngine {
   }
 
   async listModels() {
+    const rows = readClaudeModelPicker(this.engine)
+    if (rows.length > 0) return [{ id: 'default', name: 'CLI default' }, ...rows.filter(model => model.id !== 'default')]
     return ['default', 'opus', 'sonnet', 'haiku'].map(id => ({ id, name: id === 'default' ? 'CLI default' : id }))
   }
 
