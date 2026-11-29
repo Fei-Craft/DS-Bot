@@ -50,6 +50,7 @@ function mount(Component, firstProps) {
         self.cursor = 0
         self.effects = []
         try { self.tree = Component(self.props) } finally { instance = null }
+        assert.equal(self.cursor, self.hookCount ??= self.cursor, 'hook count changed between renders')
         for (const effect of self.effects) effect()
       } while (self.again)
       self.busy = false
@@ -59,12 +60,25 @@ function mount(Component, firstProps) {
   return {
     get tree() { return self.tree },
     rerender(props) { self.props = props; self.update() },
+    unmount() { for (const entry of self.slots) entry?.cleanup?.() },
   }
 }
 
 const listeners = []
+const resizeObservers = []
+class Element {
+  constructor(parent) { this.parent = parent }
+  contains(node) { return node === this || Boolean(node?.parent && this.contains(node.parent)) }
+}
 const sandbox = {
+  Element,
+  ResizeObserver: class {
+    constructor(update) { this.update = update; resizeObservers.push(this) }
+    observe(element) { this.element = element }
+    disconnect() { this.disconnected = true }
+  },
   window: {
+    innerWidth: 1024, innerHeight: 768,
     addEventListener: (name, fn, capture) => listeners.push({ name, fn, capture }),
     removeEventListener: (name, fn) => { const at = listeners.findIndex(entry => entry.name === name && entry.fn === fn); if (at >= 0) listeners.splice(at, 1) },
     matchMedia: () => ({ matches: false }),
@@ -84,9 +98,9 @@ const module = { exports: {} }
 runInNewContext(bundle.outputFiles[0].text, {
   ...sandbox,
   module, exports: module.exports,
-  require: name => (name === 'react' ? react : {}),
+  require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
 })
-const { ModelMenu, EffortBar } = module.exports
+const { ModelMenu, EffortBar, MODEL_CSS, effortCache } = module.exports
 
 const nodes = (tree, match) => (!tree || typeof tree !== 'object' ? [] : [...(match(tree) ? [tree] : []), ...(tree.children ?? []).flatMap(child => nodes(child, match))])
 const settle = () => new Promise(done => setImmediate(done))
@@ -95,6 +109,74 @@ const listener = name => listeners.findLast(entry => entry.name === name)?.fn
 
 const efforts = [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]
 const thinking = { efforts, defaultEffort: 'high' }
+
+test('the Settings default picker labels the inherited usable model without changing other empty pickers', () => {
+  const model = { ref: 'official/flash', provider: 'official', providerName: 'DeepSeek', name: 'Flash' }
+  const render = (models, extra = {}) => {
+    const element = ModelMenu({ bot: { id: 'new-bots', name: 'New Bots' }, roster: { models, defaultModel: model.ref }, actions: {}, run: () => {}, wide: true, withEfforts: false, fallbackModel: model.ref, ...extra })
+    return mount(element.type, element.props).tree
+  }
+  const text = (tree, className) => nodes(tree, node => node.props.className === className).map(node => node.children.join(''))
+  const tree = render([model])
+  assert.deepEqual(text(tree, 'bt-model-name'), ['Flash'])
+  assert.deepEqual(text(tree, 'bt-model-provider'), ['DeepSeek'])
+  assert.deepEqual(text(tree, 'bt-model-default'), ['Default'])
+  for (const entries of [[], [{ ...model, needsKey: true }]]) {
+    const empty = render(entries)
+    assert.deepEqual(text(empty, 'bt-model-name'), ['Choose a model'])
+    assert.deepEqual(text(empty, 'bt-model-default'), [])
+  }
+  assert.deepEqual(text(render([model], { fallbackModel: undefined }), 'bt-model-name'), ['Choose a model'])
+  const explicit = render([model], { bot: { id: 'new-bots', model: 'gone/model' } })
+  assert.deepEqual(text(explicit, 'bt-model-name'), ['model'])
+  assert.deepEqual(text(explicit, 'bt-model-default'), [])
+})
+
+test('a wide picker hides a squeezed provider rather than showing a stub', () => {
+  const model = { ref: 'official/flash', name: 'Flash', provider: 'official', reasoning: thinking }
+  const props = { bot: { id: 'new-bots', model: 'official/flash', effort: 'low' }, roster: { models: [model] }, actions: {}, run: () => {}, wide: true, withEfforts: true }
+  const element = ModelMenu(props)
+  const view = mount(element.type, element.props)
+  const provider = { clientWidth: 60, scrollWidth: 70, toggleAttribute(name, hidden) { this.hidden = hidden } }
+  nodes(view.tree, node => node.props.className === 'bt-model-trigger')[0].props.ref.current = { querySelector: () => provider }
+  view.rerender({ ...props, wide: false })
+  view.rerender(props)
+  const observer = resizeObservers.at(-1)
+  assert.equal(observer.element, provider)
+  assert.equal(provider.hidden, false)
+  provider.clientWidth = 30
+  observer.update()
+  assert.equal(provider.hidden, true)
+  provider.clientWidth = 20
+  provider.scrollWidth = 20
+  observer.update()
+  assert.equal(provider.hidden, false)
+  // Changing effortLabel or served state re-runs squeeze detection even when provider stays identical.
+  provider.clientWidth = 30
+  provider.scrollWidth = 90
+  view.rerender({ ...props, bot: { ...props.bot, effort: 'high' } })
+  assert.equal(provider.hidden, true)
+  view.rerender({ ...props, roster: { models: [{ ref: 'other/chat', name: 'Other', provider: 'other' }] } })
+  assert.equal(provider.hidden, true)
+  view.rerender({ ...props, wide: false })
+  assert.equal(resizeObservers.at(-1).disconnected, true)
+
+  // Missing ResizeObserver must not throw.
+  const prevRO = sandbox.ResizeObserver
+  try {
+    const noRoMod = { exports: {} }
+    runInNewContext(bundle.outputFiles[0].text, {
+      ...sandbox,
+      ResizeObserver: undefined,
+      module: noRoMod, exports: noRoMod.exports,
+      require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
+    })
+    const noRoEl = noRoMod.exports.ModelMenu(props)
+    assert.doesNotThrow(() => mount(noRoEl.type, noRoEl.props))
+  } finally {
+    sandbox.ResizeObserver = prevRO
+  }
+})
 
 test('a save still under way keeps the slider on the newest pick', async () => {
   const saves = []
@@ -234,27 +316,31 @@ function inline({ model = 'official/flash', effort, actions = {}, withEfforts } 
 }
 
 test('the slider sits under the model trigger and under the list once it opens', () => {
-  const { view, calls, attach } = inline()
-  let { root, trigger, list, slider } = view()
-  assert.equal(root.props.className, 'bt-model-inline')
-  assert.equal(trigger.props.className, 'bt-model-trigger')
-  assert.equal(trigger.props['aria-expanded'], false)
-  assert.equal(list.props.open, false)
-  assert.equal(slider.props.open, true)
-  assert.equal(nodes(slider, node => node.type === EffortBar).length, 1)
-  // Trigger first, list next, slider last: the order they stack in.
-  assert.deepEqual(root.children.map(child => child.type === 'button' ? 'trigger' : child === list ? 'list' : 'slider'), ['trigger', 'list', 'slider'])
+  const { menu, view, calls, attach } = inline()
+  try {
+    let { root, trigger, list, slider } = view()
+    assert.equal(root.props.className, 'bt-model-inline')
+    assert.equal(trigger.props.className, 'bt-model-trigger')
+    assert.equal(trigger.props['aria-expanded'], false)
+    assert.equal(list.props.open, false)
+    assert.equal(slider.props.open, true)
+    assert.equal(nodes(slider, node => node.type === EffortBar).length, 1)
+    // Trigger first, list next, slider last: the order they stack in.
+    assert.deepEqual(root.children.map(child => child.type === 'button' ? 'trigger' : child === list ? 'list' : 'slider'), ['trigger', 'list', 'slider'])
 
-  trigger.props.onClick()
-  attach()
-  ;({ root, trigger, list, slider } = view())
-  assert.equal(trigger.props['aria-expanded'], true)
-  assert.equal(list.props.open, true)
-  assert.equal(nodes(list, node => node.props.role === 'menu').length, 1)
-  assert.equal(slider.props.open, true)
-  assert.equal(nodes(slider, node => node.type === EffortBar).length, 1)
-  assert.deepEqual(root.children.map(child => child.type === 'button' ? 'trigger' : child === list ? 'list' : 'slider'), ['trigger', 'list', 'slider'])
-  assert.equal(calls.refreshed, 1)
+    trigger.props.onClick()
+    attach()
+    ;({ root, trigger, list, slider } = view())
+    assert.equal(trigger.props['aria-expanded'], true)
+    assert.equal(list.props.open, true)
+    assert.equal(nodes(list, node => node.props.role === 'menu').length, 1)
+    assert.equal(slider.props.open, true)
+    assert.equal(nodes(slider, node => node.type === EffortBar).length, 1)
+    assert.deepEqual(root.children.map(child => child.type === 'button' ? 'trigger' : child === list ? 'list' : 'slider'), ['trigger', 'list', 'slider'])
+    assert.equal(calls.refreshed, 1)
+  } finally {
+    menu.unmount()
+  }
 })
 
 test('a model without thinking levels shows no slider, and neither does a pick that takes none', () => {
@@ -322,4 +408,124 @@ test('a menu that is not inline stays a popup with no slider under its trigger',
   assert.equal(nodes(popup.tree, node => node.props.className === 'bt-model-inline').length, 0)
   assert.equal(nodes(popup.tree, node => node.type === EffortBar).length, 0)
   assert.equal(nodes(popup.tree, node => node.props.className === 'bt-model-trigger').length, 1)
+})
+
+test('background and menu scrolls preserve the popup search; trigger ancestor and page scrolls close it', (t) => {
+  const model = { ref: 'official/flash', provider: 'official', name: 'DeepSeek Flash' }
+  const { type, props } = ModelMenu({ bot: { id: 'new-bot', name: 'New Bot' }, roster: { models: [model] }, actions: {} })
+  const popup = mount(type, props)
+  const form = new Element()
+  const trigger = () => popup.tree.children[0]
+  const menu = () => nodes(popup.tree, node => node.props.role === 'menu')[0]
+  const search = () => nodes(menu(), node => node.props.type === 'search')[0]
+  const open = () => {
+    trigger().props.onClick()
+    assert.equal(trigger().props['aria-expanded'], true)
+  }
+  const scroll = target => listeners.findLast(entry => entry.name === 'scroll' && entry.capture === true).fn({ target })
+  sandbox.document.scrollingElement = new Element()
+  t.after(() => {
+    popup.unmount()
+    sandbox.document.activeElement = null
+    delete sandbox.document.scrollingElement
+  })
+
+  trigger().props.ref.current = Object.assign(new Element(form), {
+    getBoundingClientRect: () => ({ top: 60, bottom: 92, right: 300, width: 160 }),
+  })
+  open()
+  const portal = new Element()
+  menu().props.ref.current = portal
+  const field = new Element(portal)
+  sandbox.document.activeElement = field
+  search().props.onChange({ target: { value: 'flash' } })
+  for (const target of [new Element(), new Element(portal), sandbox.window]) {
+    scroll(target)
+    assert.equal(trigger().props['aria-expanded'], true)
+    assert.equal(search().props.value, 'flash')
+    assert.equal(sandbox.document.activeElement, field)
+  }
+
+  for (const target of [form, sandbox.document, sandbox.document.scrollingElement]) {
+    scroll(target)
+    assert.equal(trigger().props['aria-expanded'], false)
+    if (target !== sandbox.document.scrollingElement) open()
+  }
+})
+
+test('the popup can open before models load, then focus a model row from search', () => {
+  listeners.length = 0
+  let refreshed = 0
+  const { type, props } = ModelMenu({
+    bot: { id: 'new-bots', name: 'New Bots' }, roster: { models: [] }, withEfforts: false,
+    actions: { refreshModels: () => { refreshed += 1 } },
+  })
+  const popup = mount(type, props)
+  const trigger = popup.tree.children[0]
+  trigger.props.ref.current = { getBoundingClientRect: () => ({ top: 60, bottom: 92, right: 300, width: 160 }) }
+  trigger.props.onClick()
+  assert.equal(refreshed, 1)
+  const menu = () => nodes(popup.tree, node => node.props.role === 'menu')[0]
+  const search = () => nodes(menu(), node => node.props.type === 'search')[0]
+  assert.ok(menu())
+  assert.equal(search(), undefined)
+
+  popup.rerender({ ...props, roster: { models: [{ ref: 'official/flash', provider: 'official', name: 'DeepSeek Flash' }] } })
+  assert.equal(search().props.autoFocus, true)
+  const field = {}
+  const row = { focus: () => { sandbox.document.activeElement = row } }
+  menu().props.ref.current = { querySelectorAll: () => [row] }
+  sandbox.document.activeElement = field
+  search().props.onKeyDown({ ...keydown('ArrowDown'), currentTarget: field })
+  assert.equal(sandbox.document.activeElement, row)
+  sandbox.document.activeElement = null
+})
+
+test('wide select triggers fill stacked drawer and form fields while keeping settings controls capped', () => {
+  assert.match(MODEL_CSS, /\.bt-model-trigger\[data-wide\]\{[^}]*max-width:min\(340px,100%\)/)
+  assert.match(MODEL_CSS, /:is\(\.bt-drawer-model,\.bt-field\)\s+\.bt-model-trigger\[data-wide\]\{width:100%;max-width:100%\}/)
+  assert.match(MODEL_CSS, /\.bt-model-effort\{padding:10px 0 6px\}/)
+  assert.match(MODEL_CSS, /\.bt-model-effort \.bt-effort-bar\{padding:0\}/)
+  assert.match(MODEL_CSS, /\.bt-effort-track:focus-visible\{outline:2px solid var\(--bt-accent\);outline-offset:-2px\}/)
+})
+
+test('reopening the model picker clears stale effortCache entries (empty and non-empty) and requeries efforts', async () => {
+  effortCache.clear()
+  let served = { efforts: [] }
+  let queries = 0
+  const model = { ref: 'openai-chatgpt/gpt-5.5', provider: 'openai-chatgpt', providerName: 'ChatGPT (plan)', name: 'GPT-5.5' }
+  const { type, props } = ModelMenu({
+    bot: { id: 'b1', name: 'B1', model: model.ref },
+    roster: { models: [model] },
+    actions: {
+      efforts: async () => { queries += 1; return served },
+      refreshModels: () => {},
+    },
+    run: () => {},
+  })
+  const popup = mount(type, props)
+  await settle()
+  assert.equal(queries, 1)
+  assert.equal(nodes(popup.tree, node => node.type === EffortBar).length, 0)
+
+  // Server refreshes to expose efforts; reopening the picker clears cache and re-fetches.
+  served = { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] }
+  const clickTrigger = () => {
+    const trigger = popup.tree.children[0]
+    trigger.props.ref.current = { getBoundingClientRect: () => ({ top: 60, bottom: 92, right: 300, width: 160 }) }
+    trigger.props.onClick()
+  }
+  clickTrigger()
+  await settle()
+  assert.equal(queries, 2)
+  assert.deepEqual(Array.from(nodes(popup.tree, node => node.type === EffortBar)[0].props.reasoning.efforts, e => e.id), ['low', 'high'])
+
+  // Close and update server again (non-empty -> empty); reopening must also evict stale positive cache.
+  clickTrigger()
+  served = { efforts: [] }
+  clickTrigger()
+  await settle()
+  assert.equal(queries, 3)
+  assert.equal(nodes(popup.tree, node => node.type === EffortBar).length, 0)
+  popup.unmount()
 })

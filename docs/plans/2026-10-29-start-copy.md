@@ -14,7 +14,7 @@
 
 ### 1. 一张表
 
-- 壳里用户看得到的字都在 `app/src/start/text.mjs` 的 `TEXT` 里：启动页的，和挂在启动窗口或主窗口上的系统对话框的（选文件夹、搬数据、导入、更新）。`first-run.mjs` 和 `updates.mjs` 不再有自己的表。
+- 启动、选择框、搬数据、导入和更新的共用文案在 `app/src/start/text.mjs` 的 `TEXT` 里。选择框和提示现在由应用自己的页面绘制，不是系统对话框；`first-run.mjs` 和 `updates.mjs` 不再有自己的表。主菜单等其他壳文案仍有主进程内的语言表，不属于这张表。
 - 中文是源，英文逐键对照；两边键集相同、占位符相同（已有的测试）。
 - 占位符 `{name}`；路径、大小、名字、版本都从快照或参数填，表里不写。英文的单复数写在占位符里：`{bots|Bot|Bots}` 填成「1 Bot」「6 Bots」（`t()` 按值是不是 1 选）。中文不用。
 - 查字只有一个函数 `t(lang, key, vars)`。语言由 `langOf(locale)` 定（`zh*` → `zh`，其余 `en`），页面从快照拿，主进程用 `app.getLocale()`。
@@ -155,7 +155,7 @@
   - `start.html` 里 `data-act="pick"` 的按钮，键的中文以 … 结尾。
   - 主进程三个文件里 `tx('…')` 用到的键都在表里；`first-run.mjs` 和 `updates.mjs` 里没有自己的字符串表。
   - `t()` 的单复数：`{bots|Bot|Bots}` 在 1 和 6 上各填对。
-  - `voice` 层只有三个键（`voice.failed / viewFailed / watchdog`），`hint` 层只有 `hint.space`，没有 `status.elapsed`。
+  - `voice` 层只有四个键（`voice.failed / stopped / viewFailed / watchdog`），`hint` 层只有 `hint.space`，没有 `status.elapsed`。
 
 ## 改动的已定设计
 
@@ -191,6 +191,8 @@
 
 ## 变更
 
+- 2026-11-22：明确共用文案表的实际范围，区分自建页面选择框与系统对话框，对照 dev 代码校正。
+
 - 2026-10-29 首稿：十层、一张表、键的对照、测试；对应 `text.mjs` 重排、`first-run.mjs` 和 `updates.mjs` 的表并入、`start.html` 和 `start.js` 改键。依据：2026-10-29 对三张表的审读（30 个对话框键和 11 个更新键都在用，没有死键；页面表和两份设计稿逐句对照只有 `failed.reason.*` 的句号一处不同；风格问题 30 条，全部复核过）。
 - 2026-10-30：启动窗口的样子换成圆环（[启动窗口](2026-10-26-start-window.md) 同一天的变更）：鲸鱼的话只剩用户要知道或回答时的几句，表里去掉 14 个键（`voice.hello / helloName / helloBack / data / found / engine / slow10 / team / ready / opening`、`hint.model / preview / reinstall`、`status.elapsed`），`hint.slowLater` 改名 `voice.slowLater`（同一句，以后的启动和搬数据时 45 秒起由鲸鱼说）；第 2 节 `voice`、`hint`、`status` 三层的说明、第 3 节的对照和第 4 节单复数的例子跟着改，第 5 节加一条测试。依据：维护者 2026-10-30 转来的讨论（「现在这版有点噪了」）和维护者选定的圆环原型。
 - 2026-10-31：启动页的底注去掉（[启动窗口](2026-10-26-start-window.md) 同一天的变更），表里去掉 `foot.community`；`foot` 层只剩位置行，第 2、3 节跟着改，「改动的已定设计」加一行。以后的启动搬数据改在卡片上问，加 `say.move`「搬到这个文件夹？」、`card.move.lead`、`reason.place.drive / workspace`（第 3 节对照表加一行，第 2 节 `reason.*` 改成九个原因）；按钮用已有的 `btn.move / repick / cancel`。依据：维护者「移除左下角的社区非官方声明」「让我们尽可能避免系统中出现任何这样的默认弹窗」。
@@ -201,3 +203,4 @@
 - 2026-11-02：团队界面没加载出来的卡（[启动窗口](2026-10-26-start-window.md) 同一天的变更）：加 `card.viewFailed.lead / do`。
 - 2026-11-02：复制失败的卡（[启动窗口](2026-10-26-start-window.md) 同一天的变更）：加 `card.importFailed.do`。
 - 2026-11-02：找不到放数据的文件夹（[启动窗口](2026-10-26-start-window.md) 同一天的变更）：加 `reason.start.missing` 和 `card.failed.do.missing`。
+- 2026-11-28：运行中本机引擎意外停止与启动失败区分文案：加 `voice.stopped`（「本机引擎停下了」）和 `reason.start.stopped`（「本机引擎在运行中意外停下了。」），避免已进入团队界面后引擎停止被误报成「DS Bot 没能启动 / 启动到一半停下了」。
