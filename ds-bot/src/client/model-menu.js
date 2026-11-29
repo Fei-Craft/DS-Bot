@@ -284,7 +284,7 @@ export function groupOpen({ id, index, currentId, filtering, manual, size = 0 })
   if (filtering) return true
   const chosen = manual[id]
   if (chosen !== undefined) return chosen
-  if (currentId === undefined) return index === 0
+  if (currentId === undefined) return index === 0 && size <= 50
   // A huge provider (e.g. hundreds of Claude Code modelPicker rows) would render
   // its whole list on the first frame; keep it collapsed until searched or opened,
   // while a normal-sized group still opens on the current model.
@@ -301,6 +301,7 @@ export function ModelGroupList({ groups, current, currentId, defaultModel, onPic
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list)
     const open = groupOpen({ id, index, currentId, filtering, manual, size: list.length })
+    const active = !open && currentId === id ? list.find(model => model.ref === current) : undefined
     return h(Fragment, { key: `group:${id || provider}` },
       filtering
         ? h('div', { className: 'bt-model-group', role: 'presentation' }, provider)
@@ -309,7 +310,8 @@ export function ModelGroupList({ groups, current, currentId, defaultModel, onPic
             'aria-expanded': open, 'data-open': open ? '' : undefined,
             onClick: () => onToggle(id, open),
           },
-          h(Caret), h('span', { className: 'bt-menu-label' }, provider)),
+          h(Caret), h('span', { className: 'bt-menu-label' }, provider),
+          active ? h('span', { className: 'bt-menu-hint' }, nameOf(active)) : null),
       open ? list.map(model => h('button', {
         key: model.ref, type: 'button', role: 'menuitemradio', 'aria-checked': model.ref === current, 'aria-description': model.ref,
         onClick: () => onPick(model.ref),

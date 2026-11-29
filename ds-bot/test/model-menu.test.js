@@ -329,6 +329,31 @@ test('a very large current-model group starts collapsed so the menu does not ren
   assert.equal(open(740, { filtering: true }), true)
   // The user opening the heading overrides the size cap.
   assert.equal(open(740, { manual: { local: true } }), true)
+  // The first group is the one that opens without a current model — unless it is huge.
+  const first = (size) => groupOpen({ id: 'local', index: 0, currentId: undefined, filtering: false, manual: {}, size })
+  assert.equal(first(50), true)
+  assert.equal(first(740), false)
+})
+
+test('a collapsed current group names the current model on its heading', () => {
+  const big = Array.from({ length: 60 }, (_, i) => ({ ref: `local/m${i}`, name: `Model ${i}` }))
+  const groups = [['Local', big]]
+  const list = (current) => ModelGroupList({
+    groups, current, currentId: 'local', defaultModel: undefined, onPick: () => {}, manual: {}, filtering: false, onToggle: () => {},
+  })
+  const collapsed = headingOf(list('local/m7'), 'Local')
+  assert.equal(collapsed.props['aria-expanded'], false)
+  // The heading carries the current model's name, so collapsing never looks like a loss.
+  const hintOf = heading => heading.children.find(child => child?.props?.className === 'bt-menu-hint')
+  assert.equal(hintOf(collapsed)?.children?.[0], 'Model 7')
+  // Expanded, the name lives on the row instead of the heading.
+  const small = ModelGroupList({
+    groups: [['Local', big.slice(0, 3)]], current: 'local/m1', currentId: 'local', defaultModel: undefined,
+    onPick: () => {}, manual: {}, filtering: false, onToggle: () => {},
+  })
+  const openHeading = headingOf(small, 'Local')
+  assert.equal(openHeading.props['aria-expanded'], true)
+  assert.equal(hintOf(openHeading), undefined)
 })
 
 test('a heading opens and closes its group, the current one included', () => {
