@@ -43952,17 +43952,18 @@ function currentGroupId(groups, current2) {
   const found = groups.find(([, list]) => list.some((model) => model.ref === current2));
   return found === void 0 ? void 0 : groupIdOf(found[1]);
 }
-function groupOpen({ id, index, currentId, filtering, manual }) {
+function groupOpen({ id, index, currentId, filtering, manual, size = 0 }) {
   if (filtering) return true;
   const chosen = manual[id];
   if (chosen !== void 0) return chosen;
-  return currentId === void 0 ? index === 0 : id === currentId;
+  if (currentId === void 0) return index === 0;
+  return id === currentId && size <= 50;
 }
 var toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open });
 function ModelGroupList({ groups, current: current2, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list);
-    const open = groupOpen({ id, index, currentId, filtering, manual });
+    const open = groupOpen({ id, index, currentId, filtering, manual, size: list.length });
     return (0, import_react22.createElement)(
       import_react22.Fragment,
       { key: `group:${id || provider}` },

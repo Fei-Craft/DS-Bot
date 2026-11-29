@@ -319,6 +319,18 @@ test('a group opens by the search, then the manual pick, then the current model,
   assert.equal(open({ currentId: undefined, index: 1 }), false)
 })
 
+test('a very large current-model group starts collapsed so the menu does not render hundreds of rows', () => {
+  const open = (size, extra = {}) => groupOpen({ id: 'local', index: 1, currentId: 'local', filtering: false, manual: {}, size, ...extra })
+  assert.equal(open(0), true)
+  assert.equal(open(50), true)
+  assert.equal(open(51), false)
+  assert.equal(open(740), false)
+  // A search still opens it, so a matching row is never hidden behind the heading.
+  assert.equal(open(740, { filtering: true }), true)
+  // The user opening the heading overrides the size cap.
+  assert.equal(open(740, { manual: { local: true } }), true)
+})
+
 test('a heading opens and closes its group, the current one included', () => {
   const groups = groupModels(menuModels)
   const toggles = []

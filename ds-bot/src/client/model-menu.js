@@ -280,11 +280,15 @@ function currentGroupId(groups, current) {
 // Otherwise the current model's provider is open, or the first provider when the model
 // is not in the catalog. A search opens every group it matched, so a result is never
 // hidden behind a heading, and the manual state applies again once the search clears.
-export function groupOpen({ id, index, currentId, filtering, manual }) {
+export function groupOpen({ id, index, currentId, filtering, manual, size = 0 }) {
   if (filtering) return true
   const chosen = manual[id]
   if (chosen !== undefined) return chosen
-  return currentId === undefined ? index === 0 : id === currentId
+  if (currentId === undefined) return index === 0
+  // A huge provider (e.g. hundreds of Claude Code modelPicker rows) would render
+  // its whole list on the first frame; keep it collapsed until searched or opened,
+  // while a normal-sized group still opens on the current model.
+  return id === currentId && size <= 50
 }
 
 // The manual state after a heading is clicked, `open` being what the heading showed.
@@ -296,7 +300,7 @@ export const toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open })
 export function ModelGroupList({ groups, current, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list)
-    const open = groupOpen({ id, index, currentId, filtering, manual })
+    const open = groupOpen({ id, index, currentId, filtering, manual, size: list.length })
     return h(Fragment, { key: `group:${id || provider}` },
       filtering
         ? h('div', { className: 'bt-model-group', role: 'presentation' }, provider)
