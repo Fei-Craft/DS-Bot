@@ -48,7 +48,26 @@ const END_SILENCE_MS = 1100
 // punctuation are artifacts of the recognizer, not words. Normalizing them the
 // same way on both sides is what keeps a punctuated reply from matching badly
 // and then being submitted as the user's.
-const plain = text => String(text ?? '').replace(/[\s，。、！？,.!?；;：:“”"'’‘（）()\[\]【】…—–-]+/g, '')
+export const plainText = text => String(text ?? '').replace(/[\s，。、！？,.!?；;：:“”"'’‘（）()\[\]【】…—–-]+/g, '')
+const plain = plainText
+
+// The reading's own words coming back: the transcript overlaps the stretch of
+// the reply that was being read when the hit landed. A single shared trigram is
+// not enough — the preroll keeps a little of the reading in every real
+// interruption — so coverage has to be the majority of the transcript.
+export const echoMatch = (reading, heard, at) => {
+  if (!reading || !heard) return false
+  const around = reading.slice(Math.max(0, at - 6), at + heard.length + 16)
+  if (around.includes(heard)) return true
+  if (heard.length < 4) return false
+  let hits = 0
+  let total = 0
+  for (let index = 0; index + 3 <= heard.length; index += 1) {
+    total += 1
+    if (around.includes(heard.slice(index, index + 3))) hits += 1
+  }
+  return total > 0 && hits / total >= 0.6
+}
 
 /**
  * Listen while a reply is read aloud and turn that reading into an interruption.
@@ -90,21 +109,7 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
     // of the reply that was being read when the hit landed. A single shared
     // trigram is not enough — the preroll keeps a little of the reading in every
     // real interruption — so coverage has to be the majority of the transcript.
-    const isEcho = (raw) => {
-      const heard = plain(raw)
-      if (!heard || !reading) return false
-      const at = readAt()
-      const around = reading.slice(Math.max(0, at - 6), at + heard.length + 16)
-      if (around.includes(heard)) return true
-      if (heard.length < 4) return false
-      let hits = 0
-      let total = 0
-      for (let index = 0; index + 3 <= heard.length; index += 1) {
-        total += 1
-        if (around.includes(heard.slice(index, index + 3))) hits += 1
-      }
-      return total > 0 && hits / total >= 0.6
-    }
+    const isEcho = (raw) => echoMatch(reading, plain(raw), readAt())
     const miss = () => {
       if (++barge.current.fails < 2) return
       barge.current.armed = false

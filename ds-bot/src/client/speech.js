@@ -77,6 +77,15 @@ export function base64Of(bytes) {
 
 const captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cause })
 
+// The slice of a recording the recognizer receives: `from` is where the preroll
+// starts and `length` the sample count rendered. Kept outside openCapture so
+// the clamping can be tested without a microphone.
+export const captureWindow = (duration, maxSeconds, fromSeconds) => {
+  const from = Math.max(0, Math.min(fromSeconds, Math.max(0, duration - 0.05)))
+  const length = Math.max(1, Math.floor(Math.min(duration - from, maxSeconds) * 16000))
+  return { from, length }
+}
+
 // One microphone recording. level() reads the live loudness (0–1); finish() returns
 // the WAV, or null when nothing was recorded; cancel() drops it. finish() also
 // takes a start offset in seconds: a barge-in hit keeps the moment the user began
@@ -124,8 +133,7 @@ export async function openCapture() {
         const blob = new Blob(chunks, { type: recorder.mimeType })
         if (blob.size === 0) return null
         const decoded = await audio.decodeAudioData(await blob.arrayBuffer())
-        const from = Math.max(0, Math.min(fromSeconds, Math.max(0, decoded.duration - 0.05)))
-        const length = Math.max(1, Math.floor(Math.min(decoded.duration - from, maxSeconds) * 16000))
+        const { from, length } = captureWindow(decoded.duration, maxSeconds, fromSeconds)
         const offline = new OfflineAudioContext(1, length, 16000)
         const source = offline.createBufferSource()
         source.buffer = decoded

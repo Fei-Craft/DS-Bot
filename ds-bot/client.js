@@ -43209,6 +43209,11 @@ function base64Of(bytes) {
   return btoa(text);
 }
 var captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cause });
+var captureWindow = (duration, maxSeconds, fromSeconds) => {
+  const from = Math.max(0, Math.min(fromSeconds, Math.max(0, duration - 0.05)));
+  const length = Math.max(1, Math.floor(Math.min(duration - from, maxSeconds) * 16e3));
+  return { from, length };
+};
 async function openCapture() {
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia || typeof MediaRecorder === "undefined") throw captureError("unavailable");
@@ -43261,8 +43266,7 @@ async function openCapture() {
         const blob = new Blob(chunks, { type: recorder.mimeType });
         if (blob.size === 0) return null;
         const decoded = await audio.decodeAudioData(await blob.arrayBuffer());
-        const from = Math.max(0, Math.min(fromSeconds, Math.max(0, decoded.duration - 0.05)));
-        const length = Math.max(1, Math.floor(Math.min(decoded.duration - from, maxSeconds) * 16e3));
+        const { from, length } = captureWindow(decoded.duration, maxSeconds, fromSeconds);
         const offline = new OfflineAudioContext(1, length, 16e3);
         const source = offline.createBufferSource();
         source.buffer = decoded;
@@ -44924,7 +44928,21 @@ var HOT_MS = 160;
 var WARM_MS = 250;
 var PREROLL_SECONDS = 0.3;
 var END_SILENCE_MS = 1100;
-var plain = (text) => String(text ?? "").replace(/[\s，。、！？,.!?；;：:“”"'’‘（）()\[\]【】…—–-]+/g, "");
+var plainText = (text) => String(text ?? "").replace(/[\s，。、！？,.!?；;：:“”"'’‘（）()\[\]【】…—–-]+/g, "");
+var plain = plainText;
+var echoMatch = (reading, heard, at) => {
+  if (!reading || !heard) return false;
+  const around = reading.slice(Math.max(0, at - 6), at + heard.length + 16);
+  if (around.includes(heard)) return true;
+  if (heard.length < 4) return false;
+  let hits = 0;
+  let total = 0;
+  for (let index = 0; index + 3 <= heard.length; index += 1) {
+    total += 1;
+    if (around.includes(heard.slice(index, index + 3))) hits += 1;
+  }
+  return total > 0 && hits / total >= 0.6;
+};
 function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl }) {
   const saidRef = (0, import_react69.useRef)(said);
   saidRef.current = said;
@@ -44943,21 +44961,7 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
     let hitFrom = -1;
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1e3;
     const readAt = () => barge.current.boundary ? plain(String(saidRef.current ?? "").slice(0, barge.current.pos)).length : Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1e3 * READ_CHARS_PER_SECOND));
-    const isEcho = (raw) => {
-      const heard = plain(raw);
-      if (!heard || !reading) return false;
-      const at = readAt();
-      const around = reading.slice(Math.max(0, at - 6), at + heard.length + 16);
-      if (around.includes(heard)) return true;
-      if (heard.length < 4) return false;
-      let hits = 0;
-      let total = 0;
-      for (let index = 0; index + 3 <= heard.length; index += 1) {
-        total += 1;
-        if (around.includes(heard.slice(index, index + 3))) hits += 1;
-      }
-      return total > 0 && hits / total >= 0.6;
-    };
+    const isEcho = (raw) => echoMatch(reading, plain(raw), readAt());
     const miss = () => {
       if (++barge.current.fails < 2) return;
       barge.current.armed = false;
