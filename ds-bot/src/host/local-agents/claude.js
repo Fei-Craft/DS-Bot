@@ -48,29 +48,35 @@ function claudeConfigDir(engine) {
   return join(homedir(), ...dirs)
 }
 
-// Reads `modelPicker.options` from the engine's settings.json into the
-// `{ id, name }` rows the adapter's catalog expects. Any failure (no directory,
-// no file, bad JSON, wrong shape) yields `[]` so callers fall back to defaults.
-export function readClaudeModelPicker(engine) {
+// Everything the picker and the thinking-level bridge read comes from one file;
+// parse it once and let both readers share the result. A missing directory, a
+// missing file or bad JSON all yield `undefined`, never an exception.
+function readClaudeSettings(engine) {
   let dir
   try {
     dir = claudeConfigDir(engine)
   } catch {
-    return []
+    return undefined
   }
-  if (!dir) return []
+  if (!dir) return undefined
   let raw
   try {
     raw = readFileSync(join(dir, 'settings.json'), 'utf8')
   } catch {
-    return []
+    return undefined
   }
-  let settings
   try {
-    settings = JSON.parse(raw)
+    return JSON.parse(raw)
   } catch {
-    return []
+    return undefined
   }
+}
+
+// Reads `modelPicker.options` from the engine's settings.json into the
+// `{ id, name }` rows the adapter's catalog expects. Any failure (no directory,
+// no file, bad JSON, wrong shape) yields `[]` so callers fall back to defaults.
+export function readClaudeModelPicker(engine) {
+  const settings = readClaudeSettings(engine)
   const options = settings?.modelPicker?.options
   if (!Array.isArray(options)) return []
   const rows = []
@@ -87,6 +93,55 @@ export function readClaudeModelPicker(engine) {
     rows.push({ id: model, name })
   }
   return rows
+}
+
+// The thinking levels a model takes. `CLAUDE_CODE_MODEL_CAPABILITIES` is an
+// official Claude Code setting: a `model=flag[,flag...]` list joined by `;`.
+// `effort` means the model has thinking levels at all (low/medium/high), and
+// `xhigh_effort` / `max_effort` add those two higher stops. A model absent from
+// the list takes no effort, so it gets no thinking-level bar.
+const BASE_EFFORT_LEVELS = ['low', 'medium', 'high']
+const CLI_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+
+function effortLevelsForFlags(flags) {
+  const set = new Set(flags)
+  if (!set.has('effort') && !set.has('xhigh_effort') && !set.has('max_effort')) return []
+  const levels = [...BASE_EFFORT_LEVELS]
+  if (set.has('xhigh_effort')) levels.push('xhigh')
+  if (set.has('max_effort')) levels.push('max')
+  return levels
+}
+
+// Reads `env.CLAUDE_CODE_MODEL_CAPABILITIES` into a Map from model id to the
+// ordered effort levels it accepts. Both the exact model string and its
+// bracket-free form (`group/smart-split[1m]` -> `group/smart-split`) are keys,
+// because the picker and the capability list spell context variants differently.
+export function readClaudeModelCapabilities(engine) {
+  const settings = readClaudeSettings(engine)
+  const spec = settings?.env?.CLAUDE_CODE_MODEL_CAPABILITIES
+  const map = new Map()
+  if (typeof spec !== 'string') return map
+  for (const entry of spec.split(';')) {
+    const row = entry.trim()
+    const eq = row.lastIndexOf('=')
+    if (eq <= 0) continue
+    const model = row.slice(0, eq).trim()
+    if (model === '') continue
+    const levels = effortLevelsForFlags(row.slice(eq + 1).split(',').map(flag => flag.trim()).filter(flag => flag !== ''))
+    if (levels.length === 0) continue
+    map.set(model, levels)
+    const bare = model.replace(/(\[[^\]]*\])+\s*$/, '').trim()
+    if (bare !== model && !map.has(bare)) map.set(bare, levels)
+  }
+  return map
+}
+
+function reasoningFor(model, capabilities) {
+  if (model === undefined || model === null) return undefined
+  const key = String(model)
+  const levels = capabilities.get(key) ?? capabilities.get(key.replace(/(\[[^\]]*\])+\s*$/, '').trim())
+  if (!Array.isArray(levels) || levels.length === 0) return undefined
+  return { efforts: levels.map(level => ({ id: level, name: level })) }
 }
 
 export class ClaudeEngine {
@@ -110,14 +165,14 @@ export class ClaudeEngine {
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, effort }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
-    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model })
+    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, effort })
   }
 
   prompt(session, blocks) {
@@ -148,9 +203,19 @@ export class ClaudeEngine {
   }
 
   async listModels() {
+    const capabilities = readClaudeModelCapabilities(this.engine)
+    const withEfforts = model => {
+      const reasoning = reasoningFor(model.id, capabilities)
+      return reasoning === undefined ? model : { ...model, reasoning }
+    }
     const rows = readClaudeModelPicker(this.engine)
-    if (rows.length > 0) return [{ id: 'default', name: 'CLI default' }, ...rows.filter(model => model.id !== 'default')]
-    return ['default', 'opus', 'sonnet', 'haiku'].map(id => ({ id, name: id === 'default' ? 'CLI default' : id }))
+    if (rows.length > 0) {
+      return [
+        { id: 'default', name: 'CLI default' },
+        ...rows.filter(model => model.id !== 'default').map(withEfforts),
+      ]
+    }
+    return ['default', 'opus', 'sonnet', 'haiku'].map(id => withEfforts({ id, name: id === 'default' ? 'CLI default' : id }))
   }
 
   async close() {
@@ -201,7 +266,7 @@ class ClaudeSession {
     try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch { this.dead = true }
   }
 
-  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model }) {
+  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, effort }) {
     if (this.child !== undefined) return this
     const bin = findEngineExecutable(this.engine.engine, name => this.engine.findExecutable(name))
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.engine.name} is not installed`), { code: 'NO_ADAPTER' })
@@ -253,6 +318,14 @@ class ClaudeSession {
     }
     if (mode !== undefined) args.push('--permission-mode', mode)
     if (model !== undefined && model !== 'default') args.push('--model', model)
+    // A thinking level the user picked for this Bot rides on the process too:
+    // Claude Code fixes `--effort` for the whole session, like `--model`.
+    const effortLevel = typeof effort === 'string' && CLI_EFFORT_LEVELS.has(effort.trim().toLowerCase()) ? effort.trim().toLowerCase() : undefined
+    if (effortLevel !== undefined && this.engine.noEffort !== true) {
+      args.push('--effort', effortLevel)
+      this.usedEffort = true
+      this.effort = effortLevel
+    }
     // Print mode has no one to ask: without a prompt tool a call that needs
     // permission is refused outright. `stdio` sends it here as a
     // control_request, which becomes the Bot's approval card.
@@ -303,6 +376,10 @@ class ClaudeSession {
       if (this.usedForkSession === true && /unknown option.*fork-session|unrecognized option.*fork-session/i.test(stderr)) {
         this.engine.forkSupported = false
         this.forkUnsupported = true
+      }
+      if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort/i.test(stderr)) {
+        this.engine.noEffort = true
+        this.effortUnsupported = true
       }
       // Claude Code deletes old conversations; resuming one that is gone exits
       // before init with this line on stderr.
