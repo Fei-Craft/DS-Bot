@@ -2475,6 +2475,8 @@ export const JA = {
   "Your own themes stay.": "自分のテーマは残ります。",
   // Own frontend conversation (app/ui)
   "Tool call": "ツール呼び出し",
+  "The outcome is unknown. Check the external service before retrying any write.": "結果は不明です。書き込みを再試行する前に、外部サービスで結果を確認してください。",
+  "Still waiting for a result. Check the external service before retrying any write.": "結果を待っています。書き込みを再試行する前に、外部サービスで結果を確認してください。",
   "Result": "結果",
   "Show all ({count} lines)": "すべて表示（{count} 行）",
   "Conversation compacted": "会話を圧縮しました",

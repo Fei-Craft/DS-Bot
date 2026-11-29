@@ -2083,13 +2083,13 @@ test('createTeam followWork marks activeRooms running before member turns start 
   }
 })
 
-test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mode while keeping them in Classic Agent mode', () => {
+test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces interrupted MCP calls', () => {
   const T0 = 1_700_000_000_000
   const T_LATER = T0 + 45 * 60 * 1000
   const snapshot = {
     type: 'snapshot',
     header: { id: 'b1', cwd: '/repo' },
-    cursor: 16,
+    cursor: 18,
     hasMore: false,
     records: [
       { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'check github issues' }] } } },
@@ -2111,6 +2111,8 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
       { type: 'event', event: { type: 'tool/ptc-dispatch', seq: 14, time: T_LATER + 640, data: { turn: 1, parentCallId: 'ptc-mix', rootCallId: 'ptc-mix', subCallId: 'sub-ask', name: 'ask_user', isError: false, content: [] } } },
       { type: 'event', event: { type: 'tool/result', seq: 15, time: T_LATER + 650, data: { turn: 1, step: 2, message: { toolCallId: 'ptc-mix', isError: false, content: [{ type: 'text', text: 'ok' }] } } } },
       { type: 'event', event: { type: 'assistant/message', seq: 16, time: T_LATER + 700, data: { turn: 1, step: 3, message: { content: [{ type: 'text', text: 'Draft ready.' }] } } } },
+      { type: 'event', event: { type: 'tool/call', seq: 17, time: T_LATER + 800, data: { turn: 1, step: 3, callId: 'mcp-write', name: 'mcp__github__issue_write', arguments: '{}' } } },
+      { type: 'event', event: { type: 'turn/end', seq: 18, time: T_LATER + 900, data: { turn: 1, reason: { kind: 'interrupted' } } } },
     ],
   }
   const { log } = applyFrame(emptyLog(), snapshot)
@@ -2143,6 +2145,8 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
     assert.equal(all(tree, n => n.type === 'bot-tool-cell' && n.props?.toolName === 'ask_user').length, 1, 'PTC nested Bot tool still renders via ToolCell')
     assert.equal(all(tree, n => n.props?.className === 'bt-group-name').length, 1, 'flat-layout SpeakerHead renders once on the assistant reply')
     assert.match(rendered, /Draft ready\./)
+    assert.match(rendered, /mcp__github__issue_write/)
+    assert.match(rendered, /The outcome is unknown/)
     // Time separators: 1 before user message (T0) + 1 before the first visible row after 45m gap (ptc-mix with ask_user).
     assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 2, 'hidden compaction and non-Bot tools do not add extra time separators')
   } finally {

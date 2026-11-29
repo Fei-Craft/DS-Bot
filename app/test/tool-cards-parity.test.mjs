@@ -226,6 +226,39 @@ function createHarness() {
   return { exports: sandbox.module.exports, sandbox, mount, all, textOf, makeBlock, winListeners }
 }
 
+test('a pending MCP call warns after two minutes and an interruption leaves its outcome unknown (#2407)', () => {
+  const h = createHarness()
+  const { createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  const time = 1000
+  let now = time
+  h.sandbox.Date = { now: () => now }
+  const timers = new Set()
+  h.sandbox.setInterval = (fn) => { timers.add(fn); return fn }
+  h.sandbox.clearInterval = fn => timers.delete(fn)
+  const pending = { ...h.makeBlock('mcp__github__issue_write', {}, { phase: 'start' }), time }
+  const props = block => ({ registry, entry: { block } })
+  const card = h.mount(ToolCallCard, props(pending))
+  const draw = block => h.textOf(card.render(props(block)))
+  try {
+    assert.doesNotMatch(draw(pending), /Check the external service/)
+    now += 120_000
+    for (const timer of timers) timer()
+    const stalled = draw(pending)
+    assert.match(stalled, /mcp__github__issue_write/)
+    assert.match(stalled, /2m 0s/)
+    assert.match(stalled, /Check the external service/)
+
+    const interrupted = { ...pending, kind: 'tool-result', phase: 'result', error: { code: 'interrupted' } }
+    assert.match(draw(interrupted), /outcome is unknown/)
+    assert.equal(timers.size, 0)
+    assert.match(draw({ ...interrupted, error: { code: 'ABORTED' } }), /outcome is unknown/)
+    assert.doesNotMatch(draw({ ...interrupted, error: { code: 'ABORTED_BEFORE_DISPATCH' } }), /outcome is unknown/)
+    assert.doesNotMatch(draw({ ...interrupted, error: undefined }), /Check the external service/)
+    assert.doesNotMatch(draw({ ...pending, name: 'bash' }), /Check the external service/)
+  } finally { card.unmount() }
+})
+
 test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
   const h = createHarness()
   const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard, parseOfficeCliCommand, officePreviewTarget } = h.exports

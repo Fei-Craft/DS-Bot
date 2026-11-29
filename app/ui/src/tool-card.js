@@ -2,11 +2,11 @@
 // dispatches every atomic call (and nested PTC sub-call) through the DSH-compatible
 // `tool.call.toolview` slot keyed by wire tool name, falling back to `GenericToolCard`
 // (name, summary, status, arguments, and foldable result).
-import { createElement as h, useCallback, useMemo, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useMemo, useState } from 'react'
 import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { CheckIcon, ChevronRightIcon, CopyIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { elapsedLabel } from '../../../ds-bot/src/client/text.js'
+import { elapsedLabel, toolName as nameOfTool } from '../../../ds-bot/src/client/text.js'
 import { clipAnsiSpans, hasAnsiSequence, parseAnsiSpans, renderAnsiSpans } from './ansi.js'
 import { SlotOutlet, TOOL_VIEW_SLOT, slots as defaultSlots } from './slots.js'
 
@@ -14,6 +14,7 @@ const SUMMARY_KEYS = ['description', 'file_path', 'path', 'command', 'cmd', 'que
 const SUMMARY_MAX = 96
 const FOLD_LINES = 12
 const FOLD_CHARS = 1200
+const MCP_WAIT_MS = 120_000
 
 const NOOP_OPEN_FILE = Object.assign(() => {}, { noop: true })
 const NOOP_LOAD_IMAGE = () => Promise.resolve(undefined)
@@ -181,6 +182,31 @@ function phaseOf(block, fallback) {
   return fallback ?? 'start'
 }
 
+export const isMcpToolCall = block => nameOfTool(block)?.startsWith('mcp__') === true
+
+export const isInterruptedMcpCall = block => isMcpToolCall(block) && phaseOf(block) === 'result'
+  && ['interrupted', 'ABORTED'].includes(block.error?.code)
+
+export function McpToolWait({ block }) {
+  const name = nameOfTool(block)
+  const interrupted = isInterruptedMcpCall(block)
+  const start = block.phase === 'start' && Number.isFinite(block.time) ? block.time : null
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (start === null) return undefined
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [start])
+  const elapsed = start === null ? 0 : now - start
+  if (!interrupted && elapsed < MCP_WAIT_MS) return null
+  return h('div', { className: 'bt-event' },
+    h('span', null, interrupted ? name : `${name} · ${elapsedLabel(elapsed)}`),
+    h('span', { role: 'status' }, interrupted
+      ? t('The outcome is unknown. Check the external service before retrying any write.')
+      : t('Still waiting for a result. Check the external service before retrying any write.')))
+}
+
 function ToolCallBranch({
   block, cwd, openFile, loadImage, registry, fallback,
   sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
@@ -225,9 +251,11 @@ function ToolCallBranch({
     'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
     'data-bt-call-id': callId || undefined,
   }
-  if (subCalls.length === 0) return h('div', anchor, card)
+  const notice = isMcpToolCall(block) ? h(McpToolWait, { block }) : null
+  if (subCalls.length === 0) return h('div', anchor, card, notice)
   return h('div', anchor,
     card,
+    notice,
     h('div', { className: 'dsb-tool-children' },
       subCalls.map((child, index) => h(ToolCallBranch, {
         key: child?.callId ? `call:${child.callId}` : `sub:${index}`,

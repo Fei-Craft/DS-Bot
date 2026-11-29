@@ -21,7 +21,7 @@ import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
 import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
-import { clockLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
+import { callTree, clockLabel, messageClock, normalizeFileLinks, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
@@ -55,7 +55,7 @@ function useUiLanguage() {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache } from './image-cache.js'
-import { GenericToolCard, ToolCallCard } from './tool-card.js'
+import { GenericToolCard, McpToolWait, ToolCallCard, isInterruptedMcpCall, isMcpToolCall } from './tool-card.js'
 
 export { computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
@@ -1031,23 +1031,8 @@ const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, useRoster
 })
 
 
-// Returns true if the tool call tree (root or any nested PTC sub-call) contains a
-// Bot-level tool rendered by DS Bot's `ToolCell`.
-function hasBotToolInTree(block) {
-  if (!block || typeof isBotTool !== 'function') return false
-  const seen = new Set()
-  const stack = [block]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || seen.has(cur)) continue
-    seen.add(cur)
-    const name = cur.name || cur.call?.name || ''
-    if (name !== '' && isBotTool(name)) return true
-    if (Array.isArray(cur.subCalls)) {
-      for (const child of cur.subCalls) stack.push(child)
-    }
-  }
-  return false
+function hasVisibleToolInTree(block) {
+  return Boolean(block && callTree(block).some(call => isBotTool?.(toolName(call)) || isInterruptedMcpCall(call)))
 }
 
 // A tool row, memoized like the message rows: the fallback closures exist only when the
@@ -1062,9 +1047,8 @@ const SessionToolRow = memo(function SessionToolRow({
     () => ({ useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer }),
     [useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer],
   )
-  // Bot DM mode delegates the full call tree (including PTC sub-calls) to DS Bot's
-  // `ToolCell`, matching plugin mode: only Bot-level cards/events draw while non-Bot
-  // and MCP tools stay quiet in the transcript and report running phrases via live notes.
+  // Bot mode keeps regular tools in the activity line. A long MCP wait or an
+  // unconfirmed interruption also needs a notice in the transcript.
   if (!classic) {
     const callId = row.block?.callId || row.callId || ''
     return h('div', {
@@ -1087,7 +1071,7 @@ const SessionToolRow = memo(function SessionToolRow({
       useBrowserPages,
       useComputer,
       actions,
-    }))
+    }), callTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, { key: block.callId, block })))
   }
 
   const renderToolFallback = (ownerProps) => {
@@ -1264,11 +1248,10 @@ function renderTranscriptRows({
     // A Bot condenses its conversation quietly; compaction checkpoints belong to Classic mode.
     if (row.kind === 'compaction' && !classic) return []
 
-    // Bot DM mode hides settled non-Bot/MCP tools completely and keeps running ones silent
-    // (mounted only so `ToolCell` can report live activity phrases via `useLiveNote`).
+    // Ordinary tool calls do not introduce a timestamp or a row after they settle.
     let silentTool = false
     if (row.kind === 'tool' && !classic) {
-      if (!hasBotToolInTree(row.block)) {
+      if (!hasVisibleToolInTree(row.block)) {
         if (row.block?.kind === 'tool-result') return []
         silentTool = true
       }
