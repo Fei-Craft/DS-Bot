@@ -30569,7 +30569,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
     },
     hasPlugins: () => true,
-    openPlugins: (focus = null) => openSettings("plugins", focus),
+    openPlugins: (focus2 = null) => openSettings("plugins", focus2),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
     closeSignIn: () => ui.set((state) => ({ ...state, signIn: null })),
     learningAnswer: (id, approve) => after(call2("learning-answer", { id, approve })),
@@ -68634,7 +68634,7 @@ function UsagePage({ roster, actions, focusId }) {
   const [picking, setPicking] = (0, import_react75.useState)(false);
   const [by, setBy] = (0, import_react75.useState)("bot");
   const tabs = (0, import_react75.useRef)(null);
-  const focus = focusOf(focusId);
+  const focus2 = focusOf(focusId);
   (0, import_react75.useEffect)(() => {
     let stopped = false;
     let timer2;
@@ -68687,8 +68687,8 @@ function UsagePage({ roster, actions, focusId }) {
         glyph: (size) => (0, import_react75.createElement)(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size })
       };
     });
-    const ownerAt2 = focus?.kind === "owner" ? view.owners.findIndex((owner) => owner.key === focus.key) : -1;
-    const modelAt2 = focus?.kind === "model" ? view.models.findIndex((model) => model.key === focus.key) : -1;
+    const ownerAt2 = focus2?.kind === "owner" ? view.owners.findIndex((owner) => owner.key === focus2.key) : -1;
+    const modelAt2 = focus2?.kind === "model" ? view.models.findIndex((model) => model.key === focus2.key) : -1;
     const isBot2 = (at2) => ["bot", "agent"].includes(view.owners[at2]?.kind);
     const all2 = summarize(view, range, void 0, (row) => by === "bot" ? isBot2(row[OWNER]) ? `o${row[OWNER]}` : "rest" : `m${row[MODEL]}`);
     const keep = ownerAt2 >= 0 ? (row) => row[OWNER] === ownerAt2 : modelAt2 >= 0 ? (row) => row[MODEL] === modelAt2 : () => true;
@@ -72708,7 +72708,7 @@ function chatRows(roster, list, sessionId, query = "") {
   const bots = roster.bots.filter((bot) => bot.id !== here.self?.id).map((bot) => {
     const id = currentPart(bot);
     return { sessionId: id, label: t("Chat with {name}", { name: bot.name }), bot, updatedAt: byId[id]?.updatedAt };
-  }).filter((row) => matches3(row.bot.name) || matches3(row.label));
+  }).filter((row) => matches3(row.bot.name) || matches3(row.label) || matches3(row.bot.role));
   const team = /* @__PURE__ */ new Set([
     ...roster.bots.flatMap((bot) => [bot.id, currentPart(bot), ...bot.parts ?? []]),
     ...roster.rooms.flatMap((room2) => [room2.id, room2.sessionId, ...room2.ownParts ?? [], ...room2.parts ?? []].filter((id) => id !== void 0))
@@ -73253,8 +73253,9 @@ function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, u
   const button = (0, import_react82.useRef)(null);
   const menu = (0, import_react82.useRef)(null);
   const insertion = (0, import_react82.useRef)(void 0);
-  const chatRef = useUi?.((state) => state.chatRef && state.chatRef.owner === sessionId ? state.chatRef : null);
-  const pickerOpen = useUi?.((state) => Boolean(state.palette && state.palette.mode === "reference" && state.palette.owner === sessionId));
+  const owner = chatOfSession(roster, sessionId)?.id ?? sessionId;
+  const chatRef = useUi?.((state) => state.chatRef && state.chatRef.owner === owner ? state.chatRef : null);
+  const pickerOpen = useUi?.((state) => Boolean(state.palette && state.palette.mode === "reference" && state.palette.owner === owner));
   const pickerWasOpen = (0, import_react82.useRef)(false);
   (0, import_react82.useEffect)(() => {
     const was = pickerWasOpen.current;
@@ -73264,9 +73265,22 @@ function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, u
     if (typeof document === "undefined") return;
     const active = document.activeElement;
     if (active && active !== document.body) return;
-    const focus = inputActions?.focus;
-    if (typeof focus === "function") focus.call(inputActions);
-    else document.querySelector('[role="textbox"][contenteditable="true"]')?.focus();
+    if (typeof focus === "function") {
+      focus.call(inputActions);
+      return;
+    }
+    syncHostAncestors(button.current);
+    const box = button.current?.closest?.("[data-bt-composer]")?.querySelector?.("[data-bt-composer-input]") ?? document.querySelector("[data-bt-composer] [data-bt-composer-input]");
+    if (box && typeof box.focus === "function") {
+      box.focus();
+      if (typeof box.value === "string" && typeof box.setSelectionRange === "function") {
+        const end = box.value.length;
+        box.setSelectionRange(end, end);
+      } else if (typeof HTMLElement !== "undefined" && box instanceof HTMLElement) {
+        const selection = window.getSelection?.();
+        if (selection && !box.contains(selection.anchorNode)) selection.collapseToEnd();
+      }
+    }
   }, [pickerOpen]);
   (0, import_react82.useEffect)(() => {
     if (!chatRef || typeof inputActions?.insertText !== "function") return;
@@ -73375,9 +73389,9 @@ function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, u
       return;
     }
     insertion.current = from;
-    actions.openPalette({ mode: "reference", owner: sessionId });
+    actions.openPalette({ mode: "reference", owner });
   };
-  const canReference = typeof actions.canReferenceChat === "function" ? actions.canReferenceChat(sessionId) : typeof inputActions?.captureInsertion === "function" && typeof inputActions?.insertText === "function";
+  const canReference = typeof actions.canReferenceChat === "function" ? Boolean(actions.canReferenceChat(sessionId)) && typeof inputActions?.captureInsertion === "function" : Boolean(useUi) && typeof inputActions?.captureInsertion === "function" && typeof inputActions?.insertText === "function";
   const room2 = roster.roomsById?.[sessionId];
   const goal = () => {
     setOpen(null);

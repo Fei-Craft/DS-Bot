@@ -313,11 +313,14 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
   // user was typing rather than at the end of the draft.
   const insertion = useRef(undefined)
   // A pick in the reference palette comes back here: the composing Session is the one
-  // that holds the draft and the caret, so it does the insert.
-  const chatRef = useUi?.(state => (state.chatRef && state.chatRef.owner === sessionId ? state.chatRef : null))
+  // that holds the draft and the caret, so it does the insert. The palette is owned by
+  // the conversation, not the Session id: a background switch rekeys the composer while
+  // the picker is open, and a stable owner keeps the pick from being dropped.
+  const owner = chatOfSession(roster, sessionId)?.id ?? sessionId
+  const chatRef = useUi?.(state => (state.chatRef && state.chatRef.owner === owner ? state.chatRef : null))
   // The picker's search field takes focus; when it closes, the caret goes back to this
   // draft, so typing after Escape (or right after a pick) still edits the message.
-  const pickerOpen = useUi?.(state => Boolean(state.palette && state.palette.mode === 'reference' && state.palette.owner === sessionId))
+  const pickerOpen = useUi?.(state => Boolean(state.palette && state.palette.mode === 'reference' && state.palette.owner === owner))
   const pickerWasOpen = useRef(false)
   useEffect(() => {
     const was = pickerWasOpen.current
@@ -334,9 +337,23 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
     // The input's own focus restores the caret the draft last held; a bare DOM focus on
     // the editable would land the caret at the start of the draft, so that is only the
     // fallback for hosts whose InputActions exposes no focus().
-    const focus = inputActions?.focus
-    if (typeof focus === 'function') focus.call(inputActions)
-    else document.querySelector('[role="textbox"][contenteditable="true"]')?.focus()
+    if (typeof focus === 'function') { focus.call(inputActions); return }
+    // The desktop build bans DSH's private `[role="textbox"]` selector
+    // (scripts/check-desktop-selectors.mjs), so the fallback goes through the
+    // `[data-bt-*]` bridge contract, like the quote effect in ComposerVoice does.
+    syncHostAncestors(button.current)
+    const box = button.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-bt-composer-input]')
+      ?? document.querySelector('[data-bt-composer] [data-bt-composer-input]')
+    if (box && typeof box.focus === 'function') {
+      box.focus()
+      if (typeof box.value === 'string' && typeof box.setSelectionRange === 'function') {
+        const end = box.value.length
+        box.setSelectionRange(end, end)
+      } else if (typeof HTMLElement !== 'undefined' && box instanceof HTMLElement) {
+        const selection = window.getSelection?.()
+        if (selection && !box.contains(selection.anchorNode)) selection.collapseToEnd()
+      }
+    }
   }, [pickerOpen])
   useEffect(() => {
     if (!chatRef || typeof inputActions?.insertText !== 'function') return
@@ -441,11 +458,13 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
       return
     }
     insertion.current = from
-    actions.openPalette({ mode: 'reference', owner: sessionId })
+    actions.openPalette({ mode: 'reference', owner })
   }
+  // Both gates must stay symmetric with `reference()` above: a mount that can neither
+  // open the palette (no useUi) nor dispatch reference-chat shows no dead menu item.
   const canReference = typeof actions.canReferenceChat === 'function'
-    ? actions.canReferenceChat(sessionId)
-    : (typeof inputActions?.captureInsertion === 'function' && typeof inputActions?.insertText === 'function')
+    ? (Boolean(actions.canReferenceChat(sessionId)) && typeof inputActions?.captureInsertion === 'function')
+    : (Boolean(useUi) && typeof inputActions?.captureInsertion === 'function' && typeof inputActions?.insertText === 'function')
   const room = roster.roomsById?.[sessionId]
   const goal = () => {
     setOpen(null)

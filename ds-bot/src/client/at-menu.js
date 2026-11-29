@@ -54,7 +54,8 @@ export function chatRows(roster, list, sessionId, query = '') {
   const bots = roster.bots.filter((bot) => bot.id !== here.self?.id).map((bot) => {
     const id = currentPart(bot)
     return { sessionId: id, label: t('Chat with {name}', { name: bot.name }), bot, updatedAt: byId[id]?.updatedAt }
-  }).filter((row) => matches(row.bot.name) || matches(row.label))
+  // A Bot row's subtitle in the palette is its role, so a role hit finds it too.
+  }).filter((row) => matches(row.bot.name) || matches(row.label) || matches(row.bot.role))
   const team = new Set([
     ...roster.bots.flatMap((bot) => [bot.id, currentPart(bot), ...(bot.parts ?? [])]),
     ...roster.rooms.flatMap((room) => [room.id, room.sessionId, ...(room.ownParts ?? []), ...(room.parts ?? [])].filter((id) => id !== undefined)),
