@@ -27,11 +27,18 @@ const READ_CHARS_PER_SECOND = 4.2
 
 // Speaker output reaching the microphone and the user speaking are both just
 // loudness. What separates them is when: the reading is steady, a person
-// starting to talk is a sudden sustained rise above it.
+// starting to talk is a sudden sustained rise above it. The reference is a
+// peak-hold with a slow release, not an average: an average needs about a
+// second to converge, so the first few hundred milliseconds of every reading
+// look like a rise over it and the reading trips itself.
 const QUIET = 0.12
 const FLOOR_MIN = 0.08
-const FLOOR_RATIO = 1.12
-const FLOOR_MARGIN = 0.02
+const PEAK_RELEASE = 0.985
+const PEAK_RATIO = 1.15
+const PEAK_MARGIN = 0.03
+// A loud speaker can push the reference above anything the user can produce
+// through the same microphone; this absolute line is a second way in.
+const ABSOLUTE_HOT = 0.35
 const HOT_MS = 160
 const WARM_MS = 250
 const PREROLL_SECONDS = 0.3
@@ -47,12 +54,8 @@ const plain = text => String(text ?? '').replace(/[\s，。、！？,.!?；;：:
  * Listen while a reply is read aloud and turn that reading into an interruption.
  * Inert unless `phase` is 'speaking', the Voice Input plugin is on, and the pane
  * has not switched the listener off after two misses.
- *
- * `ctl` is the pane's shared transcription slot: the abort that pause, close and
- * unmount send lands on the interruption's own request instead of on a
- * throwaway controller nothing can reach.
  */
-export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl }) {
+export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn }) {
   // The reply being read, read when the listener starts. A ref keeps the effect
   // from re-running on every render of the text it already captured, while the
   // value it reads is always the current reply — never the previous one.
@@ -67,29 +70,36 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
     let stopped = false
     let settled = false
     let began = 0
-    let floor = 0
+    let peak = 0
     let hotSince = 0
     let quietSince = 0
     let hitFrom = -1
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1000
+    // Both engines index the reply differently: the system engine reports a
+    // character position in the raw text (punctuation included), the cloud
+    // player has no position at all. The window is cut in plain() coordinates,
+    // so the raw position is converted before use.
     const readAt = () => barge.current.boundary
-      ? barge.current.pos
+      ? plain(String(saidRef.current ?? '').slice(0, barge.current.pos)).length
       : Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1000 * READ_CHARS_PER_SECOND))
     // The reading's own words coming back: the transcript overlaps the stretch
-    // of the reply that was being read when the hit landed. Short interjections
-    // are compared the same way — '好' during a reading is that reading.
+    // of the reply that was being read when the hit landed. A single shared
+    // trigram is not enough — the preroll keeps a little of the reading in every
+    // real interruption — so coverage has to be the majority of the transcript.
     const isEcho = (raw) => {
       const heard = plain(raw)
       if (!heard || !reading) return false
       const at = readAt()
-      const around = reading.slice(Math.max(0, at - 4), at + heard.length + 12)
+      const around = reading.slice(Math.max(0, at - 6), at + heard.length + 16)
       if (around.includes(heard)) return true
       if (heard.length < 4) return false
-      if (reading.includes(heard)) return true
-      for (let index = 0; index + 3 <= heard.length; index += 2) {
-        if (around.includes(heard.slice(index, index + 3))) return true
+      let hits = 0
+      let total = 0
+      for (let index = 0; index + 3 <= heard.length; index += 1) {
+        total += 1
+        if (around.includes(heard.slice(index, index + 3))) hits += 1
       }
-      return false
+      return total > 0 && hits / total >= 0.6
     }
     const miss = () => {
       if (++barge.current.fails < 2) return
@@ -102,7 +112,7 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
       settled = true
       setPhase('transcribing')
       const controller = new AbortController()
-      ctl.current = controller
+      barge.current.ctl = controller
       try {
         const wave = await current.finish(catalog.maxDurationSeconds, from)
         if (controller.signal.aborted) return
@@ -116,7 +126,7 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
         setPhase('listening')
         setNote(t(CAPTURE_NOTES[error?.kind] ?? "Couldn't hear that"))
       } finally {
-        if (ctl.current === controller) ctl.current = null
+        if (barge.current.ctl === controller) barge.current.ctl = null
       }
     }
     openCapture().then((opened) => {
@@ -128,9 +138,9 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
         const now = performance.now()
         const level = capture.level()
         if (hitFrom < 0) {
-          floor = floor * 0.95 + level * 0.05
+          peak = Math.max(level, peak * PEAK_RELEASE)
           const ready = now - barge.current.start >= WARM_MS && reading.length >= 10
-          const hot = ready && level > Math.max(FLOOR_MIN, floor * FLOOR_RATIO + FLOOR_MARGIN)
+          const hot = ready && (level > Math.max(FLOOR_MIN, peak * PEAK_RATIO + PEAK_MARGIN) || level > ABSOLUTE_HOT)
           if (hot) hotSince ||= now
           else hotSince = 0
           if (hotSince && now - hotSince >= HOT_MS) {
