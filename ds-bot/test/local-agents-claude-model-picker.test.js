@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ClaudeEngine, readClaudeModelCapabilities, readClaudeModelPicker } from '../src/host/local-agents/claude.js'
+import { ClaudeEngine, normalizeCliEffort, readClaudeModelCapabilities, readClaudeModelPicker, safeCliModel } from '../src/host/local-agents/claude.js'
 
 function engineFor(configDir) {
   const spec = {
@@ -112,6 +112,39 @@ test('readClaudeModelCapabilities maps each model to the effort stops its flags 
   }
 })
 
+test('a picker id that only differs from the capability key in case still gets its levels', async () => {
+  const dir = tempDir()
+  try {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      env: {
+        // Magpie lowercases provider prefixes in the capability list, while the
+        // picker keeps the display spelling: both must resolve.
+        CLAUDE_CODE_MODEL_CAPABILITIES: 'zcode/glm-5.3-flash=effort,xhigh_effort,max_effort',
+      },
+      modelPicker: {
+        options: [
+          { label: 'ZCode Flash', model: 'zcode/GLM-5.3-Flash[1m]' },
+        ],
+      },
+    }), 'utf8')
+
+    const models = await engineFor(dir).listModels()
+    assert.deepEqual(models[1], {
+      id: 'zcode/GLM-5.3-Flash[1m]',
+      name: 'ZCode Flash',
+      reasoning: { efforts: [
+        { id: 'low', name: 'low' },
+        { id: 'medium', name: 'medium' },
+        { id: 'high', name: 'high' },
+        { id: 'xhigh', name: 'xhigh' },
+        { id: 'max', name: 'max' },
+      ] },
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a model that supports effort carries its thinking levels next to its name', async () => {
   const dir = tempDir()
   try {
@@ -157,4 +190,84 @@ test('a model that supports effort carries its thinking levels next to its name'
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('picker rows with unsafe or default model ids are dropped', () => {
+  const dir = tempDir()
+  try {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      modelPicker: {
+        options: [
+          { label: 'skip permissions', model: '--dangerously-skip-permissions' }, // argv option injection
+          { label: 'spaces', model: 'group/cheap first' }, // whitespace splits argv
+          { label: 'newline', model: 'group/x\n--model=opus' }, // control characters
+          { label: 'cli default', model: 'default' }, // listModels prepends its own row
+          { label: 'kept', model: 'group/smart-split[1m]' },
+        ],
+      },
+    }), 'utf8')
+    const rows = readClaudeModelPicker(engineFor(dir).engine)
+    assert.deepEqual(rows, [{ id: 'group/smart-split[1m]', name: 'kept' }])
+    assert.equal(safeCliModel(' opus '), 'opus', 'plain ids survive, trimmed')
+    assert.equal(safeCliModel('-flag'), undefined)
+    assert.equal(safeCliModel('a\tb'), undefined)
+    assert.equal(safeCliModel(''), undefined)
+    assert.equal(safeCliModel(42), undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a picker that only re-labels the CLI default falls back to the built-ins', async () => {
+  const dir = tempDir()
+  try {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      modelPicker: { options: [{ label: '默认', model: 'default' }] },
+    }), 'utf8')
+    assert.deepEqual(readClaudeModelPicker(engineFor(dir).engine), [])
+    assert.deepEqual((await engineFor(dir).listModels()).map(model => model.id), ['default', 'opus', 'sonnet', 'haiku'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('capabilities resolve from engine.env, then settings.env, then process.env', () => {
+  const dir = tempDir()
+  try {
+    const engine = engineFor(dir)
+    // engine.env wins even when settings.json carries a different list; the
+    // config dir key stays so settings.json itself still resolves.
+    engine.engine.env = { ...engine.engine.env, claude_code_model_capabilities: 'group/from-engine-env=effort' }
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+      env: { CLAUDE_CODE_MODEL_CAPABILITIES: 'group/from-settings=effort' },
+    }), 'utf8')
+    const withEngine = readClaudeModelCapabilities(engine.engine)
+    assert.deepEqual(withEngine.get('group/from-engine-env'), ['low', 'medium', 'high'])
+    assert.equal(withEngine.has('group/from-settings'), false)
+    // Without engine.env, settings.env takes over.
+    engine.engine.env = engine.engine.env ? { CLAUDE_CONFIG_DIR: dir } : undefined
+    assert.deepEqual(readClaudeModelCapabilities(engine.engine).get('group/from-settings'), ['low', 'medium', 'high'])
+    // And without either, the process environment is the last source.
+    const saved = process.env.CLAUDE_CODE_MODEL_CAPABILITIES
+    process.env.CLAUDE_CODE_MODEL_CAPABILITIES = 'group/from-process-env=effort'
+    try {
+      rmSync(join(dir, 'settings.json'), { force: true })
+      assert.deepEqual(readClaudeModelCapabilities(engine.engine).get('group/from-process-env'), ['low', 'medium', 'high'])
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CODE_MODEL_CAPABILITIES
+      else process.env.CLAUDE_CODE_MODEL_CAPABILITIES = saved
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('normalizeCliEffort normalizes spellings and rejects unknown stops', () => {
+  assert.equal(normalizeCliEffort(' High '), 'high')
+  assert.equal(normalizeCliEffort('XHIGH'), 'xhigh')
+  assert.equal(normalizeCliEffort('max'), 'max')
+  assert.equal(normalizeCliEffort('ultra'), undefined)
+  assert.equal(normalizeCliEffort(''), undefined)
+  assert.equal(normalizeCliEffort(42), undefined)
+  assert.equal(normalizeCliEffort(undefined), undefined)
 })

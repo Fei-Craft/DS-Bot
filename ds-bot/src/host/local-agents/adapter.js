@@ -17,6 +17,7 @@ import { textOf } from '../text.js'
 import { engineOf, cliMode, localTeamCall, signInFor, sortEfforts } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp } from './mcp.js'
+import { normalizeCliEffort } from './claude.js'
 
 async function cleanupProbeDir(dir) {
   if (typeof dir !== 'string' || dir === '') return
@@ -408,8 +409,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (isDeepStrictEqual(live.secrets, resolveSecrets()) && isDeepStrictEqual(live.spec?.env ?? {}, spec.env ?? {})) {
         // Claude Code holds `--model` and `--effort` for the life of its process,
         // so a changed thinking level reopens the session (resuming the CLI
-        // conversation) just like a changed model does.
-        const effortChanged = live.spec?.kind === 'claude' && (live.effort ?? undefined) !== (options.reasoningEffort ?? undefined)
+        // conversation) just like a changed model does. The comparison uses the
+        // CLI's normalized stops, and stands down once the CLI proved it takes
+        // no `--effort` at all (`noEffort`): a switch then rebuilds a process
+        // that would ignore the flag anyway.
+        const effortChanged = live.spec?.kind === 'claude'
+          && live.engineSession?.engine?.noEffort !== true
+          && normalizeCliEffort(live.effort) !== normalizeCliEffort(options.reasoningEffort)
         if (((live.model === options.model && live.preset === preset) && !effortChanged) || live.state !== 'idle') return live
       } else {
         if (live.pending.size > 0 || live.orphanedPending?.size > 0) {

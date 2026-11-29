@@ -1299,6 +1299,60 @@ test('claude: the retry replays the input the dead CLI never read', async (t) =>
   assert.match(readFileSync(`${runs}.prompts`, 'utf8'), /fix the login/)
 })
 
+// An older CLI build rejects `--effort` before init: the turn must retry without
+// the flag in the same request, not fail the user's first message outright.
+test('claude: a CLI that rejects --effort retries the turn without it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-effort-'))
+  const runs = join(dir, 'runs')
+  const adapter = makeAdapter({ claude: FIXTURE('fake-claude-no-effort.mjs'), claudeArgs: [runs, `${runs}.argv`] })
+  t.after(() => { adapter.dispose(); rmSync(dir, { recursive: true, force: true }) })
+  const out = await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  assert.equal(out.finish.kind, 'stop')
+  assert.match(out.text, /hello/)
+  assert.equal(readFileSync(runs, 'utf8'), '2')
+  const argvs = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(argvs.length, 2, 'the retry stays inside the same request')
+  assert.equal(argvs[0][argvs[0].indexOf('--effort') + 1], 'high', 'the first run tries --effort')
+  assert.equal(argvs[1].includes('--effort'), false, 'the retry drops the flag the CLI refused')
+  // The engine remembers the refusal, so later turns never try again: a switch
+  // to another level reuses this very process instead of spawning one that
+  // would have the flag dropped anyway.
+  const engine = adapter.engines.get('local-claude-code')
+  assert.equal(engine.noEffort, true)
+  const kept = adapter.live.get('s1').engineSession
+  const again = await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.equal(adapter.live.get('s1').engineSession, kept)
+  assert.match(again.text, /again/)
+  const argvsAfter = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(argvsAfter.length, 2, 'no further spawn, so --effort is never retried')
+})
+
+// The stored effort and a newly requested one are compared as CLI stops: two
+// spellings of the same level (`High` vs `high`) must not reopen the process.
+test('claude: switching between spellings of the same effort stop keeps the process', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'High' })))
+  const first = adapter.live.get('s1').engineSession
+  await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  assert.equal(adapter.live.get('s1').engineSession, first, 'same normalized stop, same process')
+  // But a genuinely different stop still reopens it.
+  await collect(adapter.stream(options('s1', [user('m3', 'third')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.notEqual(adapter.live.get('s1').engineSession, first, 'a real change reopens the process')
+})
+
+// Once the CLI proved it takes no `--effort`, switching thinking levels must
+// not rebuild a process that would ignore the flag anyway.
+test('claude: an engine without --effort keeps its process across thinking-level switches', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  const first = adapter.live.get('s1').engineSession
+  first.engine.noEffort = true
+  await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.equal(adapter.live.get('s1').engineSession, first, 'no --effort, no rebuild for a level change')
+})
+
 // The repair card's Retry adds a `continue` message; the new CLI must still see
 // the user message that never got an answer.
 test('claude: the retry flow replays the unanswered message', async (t) => {
