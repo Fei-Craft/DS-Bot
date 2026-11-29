@@ -1,4 +1,5 @@
 import { createScope, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { isDshSkillName } from '../shared/dsh-skills.js'
 import { serviceOf } from './services.js'
 import { ownChatSessions } from './threads.js'
 
@@ -8,13 +9,14 @@ const inherited = skill => !BUILTIN_PROVIDERS.has(skill.provider)
 
 export function cleanDshSkills(value) {
   if (value === null || value === undefined) return value
-  if (!Array.isArray(value) || value.some(name => typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) {
+  const names = Array.isArray(value) ? [...new Set(value)] : null
+  if (!names?.every(isDshSkillName)) {
     throw new Error('Choose DSH Skills by their lowercase, hyphen-separated names.')
   }
-  return [...new Set(value)].sort()
+  return names.sort()
 }
 
-export function botSkillSelection(rt) {
+export function botSkillSelection(rt, expandCapabilityNames) {
   const { ctx } = rt
   const mounts = new Map()
   const liveAgent = id => serviceOf(ctx, 'agents')?.get?.(id)
@@ -70,7 +72,7 @@ export function botSkillSelection(rt) {
     mounts.set(agent, mount)
   }
 
-  async function sessionCatalog(bot, id, signal) {
+  async function sessionCatalog(bot, id, signal, readPreset = (cwd, presetId) => presetCatalog(bot, cwd, presetId, signal)) {
     const agent = liveAgent(id)
     if (agent) {
       const registry = registryFor(agent)
@@ -100,7 +102,7 @@ export function botSkillSelection(rt) {
         observation?.[Symbol.dispose]?.()
       }
     }
-    return presetCatalog(bot, cwd, presetId, signal)
+    return readPreset(cwd, presetId)
   }
 
   async function presetCatalog(bot, cwd, presetId, signal) {
@@ -133,21 +135,43 @@ export function botSkillSelection(rt) {
     }
     // A running part keeps its cwd and preset until it can hand off. Settings
     // should already offer the skills that the Bot's next part will inherit.
-    const cwd = rt.workDirOf({ botId: id }) ?? rt.teamFolder()
-    add(await presetCatalog(bot, cwd, undefined, signal))
-    const sessions = new Set([rt.chatOf(id), ...ownChatSessions(bot), ...rt.groupSessionsOf(id)])
-    for (const sid of sessions) add(await sessionCatalog(bot, sid, signal))
+    const defaultPreset = (await rt.botPresetOf(bot))?.id
+    const cold = new Map()
+    function readPreset(cwd, presetId = defaultPreset) {
+      const key = JSON.stringify([cwd, presetId])
+      if (!cold.has(key)) cold.set(key, presetCatalog(bot, cwd, presetId, signal))
+      return cold.get(key)
+    }
+    const folders = new Set([rt.workDirOf({ botId: id }) ?? rt.teamFolder()])
+    for (const room of rt.roomsOf(id)) {
+      folders.add(rt.workDirOf({ botId: id, roomId: room.id }) ?? rt.teamFolder())
+    }
+    for (const folder of folders) add(await readPreset(folder))
+    const sessions = new Set([rt.chatOf(id), ...ownChatSessions(bot), ...rt.groupSessionsOf(id)].filter(Boolean))
+    for (const sid of sessions) add(await sessionCatalog(bot, sid, signal, readPreset))
     return [...names.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
   // DSH's user-facing slash catalog can be read while a conversation is cold,
   // before there is an Agent on which to mount the selection.
   async function coldSlashSkills(bot, id, signal) {
     const { skills } = await sessionCatalog(bot, id, signal)
-    const selected = new Set(bot.dshSkills)
-    return skills.filter(skill => skill.invocation.userInvocable && (!inherited(skill) || selected.has(skill.name))).map(skill => ({
-      name: skill.name, description: skill.description, modelInvocable: skill.invocation.modelInvocable,
-      ...(skill.path && { path: skill.path }), ...(skill.whenToUse && { whenToUse: skill.whenToUse }),
-    }))
+    const selected = Array.isArray(bot.dshSkills) ? new Set(bot.dshSkills) : undefined
+    const entries = new Map()
+    for (const skill of skills) {
+      if (!skill.invocation.userInvocable || (selected && inherited(skill) && !selected.has(skill.name))) continue
+      entries.set(skill.name, {
+        name: skill.name, description: skill.description, modelInvocable: skill.invocation.modelInvocable,
+        ...(skill.path !== undefined && { path: skill.path }), ...(skill.whenToUse !== undefined && { whenToUse: skill.whenToUse }),
+      })
+    }
+    // Permanent team grants live in the Agent layer and shadow even a selected
+    // inherited skill with the same name. On-demand packs start unloaded.
+    const library = rt.state.capabilities.items
+    for (const name of expandCapabilityNames(bot.capabilities, library)) {
+      const item = library[name]
+      if (item.kind === 'skill' && item.description) entries.set(name, { name, description: item.description, modelInvocable: true })
+    }
+    return [...entries.keys()].sort().map(name => entries.get(name))
   }
   return { sync, drop, dispose: () => { for (const agent of mounts.keys()) drop(agent) }, catalogForBot, coldSlashSkills }
 }

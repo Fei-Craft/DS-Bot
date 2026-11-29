@@ -85,7 +85,7 @@ const stringMap = (value, label) => {
 export function install(rt) {
   const { ctx, state } = rt
   const agents = new Map()
-  const skillSelection = botSkillSelection(rt)
+  const skillSelection = botSkillSelection(rt, expandCapabilityNames)
   // Mounted fibers live in each Agent's own context, so they outlive this plugin unless
   // its cleanup disposes them; a strong map keeps them reachable for that.
   const mounts = new Map()
@@ -605,8 +605,32 @@ export function install(rt) {
       void disposeMount(mount)
     }
   }
+  const syncAgentSkills = async (agent, editedBot) => {
+    let session = agent.session
+    let owner = rt.selfOf(session.id)
+    const seen = new Set([session.id])
+    // A DSH subagent may use a different preset scope. Follow its Session lineage
+    // for the selection only. Explicit team attachments belong to the direct Session.
+    while (owner === undefined && session?.header?.origin === 'subagent') {
+      const parentId = session.header.parentSession
+      if (typeof parentId !== 'string' || seen.has(parentId)) break
+      seen.add(parentId)
+      owner = rt.selfOf(parentId)
+      if (owner !== undefined) break
+      session = serviceOf(ctx, 'agents')?.get?.(parentId)?.session
+        ?? serviceOf(ctx, 'sessions')?.get?.(parentId)
+        ?? await serviceOf(ctx, 'sessionPersistence')?.stat?.(parentId)
+    }
+    if (stopped || agents.get(agent.session.id)?.deref() !== agent) return
+    if (editedBot === undefined || owner === editedBot.id) skillSelection.sync(agent, rt.botOf(owner))
+  }
+  const syncLiveSkills = (active, editedBot) => Promise.all([...active].map(agent => {
+    if (rt.selfOf(agent.session.id) === undefined && agent.session.header?.origin !== 'subagent') return
+    trackAgent(agent)
+    return syncAgentSkills(agent, editedBot)
+  }))
   const reconcileAgent = async (agent, bot) => {
-    skillSelection.sync(agent, bot)
+    await syncAgentSkills(agent)
     await pruneAgent(agent)
     const desired = desiredFor(agent, bot)
     const agentMounts = mounts.get(agent) ?? new Map()
@@ -897,7 +921,7 @@ export function install(rt) {
     try {
       await rt.load()
       const bot = botOfSession(agent.session.id)
-      skillSelection.sync(agent, bot)
+      await syncAgentSkills(agent)
       if ((bot?.capabilities ?? []).length > 0) await prepare(agent, agent.session.id)
     } catch (error) {
       rt.warn('ds-bot: capability load failed: %s', error)
@@ -906,13 +930,7 @@ export function install(rt) {
   ctx.effect(() => {
     void rt.load().then(async () => {
       if (stopped) return
-      for (const agent of serviceOf(ctx, 'agents')?.list?.() ?? []) {
-        const bot = botOfSession(agent.session.id)
-        if (bot) {
-          trackAgent(agent)
-          skillSelection.sync(agent, bot)
-        }
-      }
+      await syncLiveSkills(serviceOf(ctx, 'agents')?.list?.() ?? [])
       for (const bot of Object.values(state.bots)) {
         if ((bot.capabilities ?? []).length > 0) await trackBotAgents(bot, { liveOnly: true })
       }
@@ -941,11 +959,7 @@ export function install(rt) {
         const agent = reference.deref()
         if (agent) active.add(agent)
       }
-      for (const agent of active) {
-        if (botOfSession(agent.session.id)?.id !== bot.id) continue
-        trackAgent(agent)
-        skillSelection.sync(agent, bot)
-      }
+      return syncLiveSkills(active, bot)
     },
     capabilitySave,
     capabilityDelete,

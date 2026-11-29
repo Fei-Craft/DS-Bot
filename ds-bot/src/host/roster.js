@@ -812,7 +812,7 @@ export function install(rt) {
       else bot.extraDirs = extraDirs
     }
     await rt.save()
-    if (dshSkills !== undefined) rt.syncBotSkillSelection(bot)
+    if (dshSkills !== undefined) await rt.syncBotSkillSelection(bot)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
     // lands; notify the Bot's chat so the next turn honors the new profile.

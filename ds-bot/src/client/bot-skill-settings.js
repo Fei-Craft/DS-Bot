@@ -1,4 +1,5 @@
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useState } from 'react'
+import { isDshSkillName, storedDshSkills } from '../shared/dsh-skills.js'
 import { hostText, t } from './i18n.js'
 import { Segmented } from './motion.js'
 
@@ -11,7 +12,16 @@ function SkillChoices({ botId, actions, selected, saved, disabled, onToggle }) {
     let live = true
     setError('')
     actions.botSkillCatalog(botId).then(
-      items => { if (live) setCatalog(items) },
+      items => {
+        if (!live) return
+        if (!Array.isArray(items)) {
+          setError('DSH skill discovery is incomplete. Try again after the providers are ready.')
+          return
+        }
+        setCatalog(items.filter(skill => isDshSkillName(skill?.name)).map(({ name, description }) => ({
+          name, description: typeof description === 'string' ? description : '',
+        })))
+      },
       failure => { if (live) setError(failure?.message ?? String(failure)) },
     )
     return () => { live = false }
@@ -49,7 +59,7 @@ export function BotSkillSettings({ bot, actions, run, Card }) {
   // undefined follows the roster while null explicitly restores DSH defaults.
   const [draft, setDraft] = useState(undefined)
   const [saving, setSaving] = useState(false)
-  const saved = bot.dshSkills ?? null
+  const saved = useMemo(() => storedDshSkills(bot.dshSkills) ?? null, [bot.dshSkills])
   const value = draft === undefined ? saved : draft
   const selected = new Set(value)
   const change = update => setDraft(previous => {

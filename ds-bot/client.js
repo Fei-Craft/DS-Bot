@@ -100,6 +100,10 @@ var init_zh = __esm({
       "Dismiss failed message": "关闭失败提示",
       "Skills": "技能",
       "DSH skills": "DSH 技能",
+      "Choose DSH Skills by their lowercase, hyphen-separated names.": "请选择小写名称的 DSH 技能，多个单词用连字符连接。",
+      "The DSH skill registry is unavailable in this agent preset.": "这个 Agent 预设无法访问 DSH 技能注册表。",
+      "DSH skill discovery is incomplete. Try again after the providers are ready.": "DSH 技能尚未加载完毕。请等技能提供方就绪后重试。",
+      "This Bot’s DSH skill selection applies only in DSH mode.": "此 Bot 的 DSH 技能选择仅在 DSH 模式下生效。",
       "Use DSH defaults": "使用 DSH 默认设置",
       "Only selected skills": "仅使用选中的技能",
       "Search skills": "搜索技能",
@@ -2820,6 +2824,7 @@ var init_zh = __esm({
       [/^The agent preset "(.+)" cannot be used for a Bot: (.+)\. Pick another preset in the Bot's settings\.$/, "这个 Agent 预设「$1」不能用于 Bot：$2。请在 Bot 设置里换一个预设。"],
       [/^The default agent preset "(.+)" cannot be used for a Bot: (.+)\. Choose a preset for the Bot in its settings\.$/, "默认 Agent 预设「$1」不能用于 Bot：$2。请在 Bot 设置里为这个 Bot 选一个预设。"],
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, "$2 的 Agent 预设「$1」无法在当前 DeepSeek Harness 中运行 Bot，因此已有的对话会继续沿用创建时的预设。请在 Bot 设置里换一个预设。"],
+      [/^Only the user can select the DSH Skills of (.+)$/, "只有你能为 $1 选择 DSH 技能"],
       [/^Only the user can choose the agent preset of (.+)$/, "只有你能选择 $1 的 Agent 预设"],
       [/^Model (.+) is not available\. Available: (.*)$/, "模型 $1 不可用。可用的：$2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 的 API key 是在 DS Bot 之外设置的，这里改不了"],
@@ -3332,6 +3337,10 @@ var init_ja = __esm({
       "Dismiss failed message": "失敗したメッセージを閉じる",
       "Skills": "スキル",
       "DSH skills": "DSH スキル",
+      "Choose DSH Skills by their lowercase, hyphen-separated names.": "DSH スキルは小文字の名前で指定し、単語はハイフンで区切ってください。",
+      "The DSH skill registry is unavailable in this agent preset.": "この Agent プリセットでは DSH スキルレジストリを利用できません。",
+      "DSH skill discovery is incomplete. Try again after the providers are ready.": "DSH スキルの検出が完了していません。プロバイダーの準備ができてから再試行してください。",
+      "This Bot’s DSH skill selection applies only in DSH mode.": "この Bot の DSH スキル選択は DSH モードでのみ適用されます。",
       "Use DSH defaults": "DSH の既定値を使う",
       "Only selected skills": "選択したスキルのみ",
       "Search skills": "スキルを検索",
@@ -6249,6 +6258,7 @@ var init_ja = __esm({
       [/^The agent preset "(.+)" cannot be used for a Bot: (.+)\. Pick another preset in the Bot's settings\.$/, "Agent プリセット「$1」は Bot に使用できません: $2。Bot の設定で別のプリセットを選んでください。"],
       [/^The default agent preset "(.+)" cannot be used for a Bot: (.+)\. Choose a preset for the Bot in its settings\.$/, "既定の Agent プリセット「$1」は Bot に使用できません: $2。Bot の設定でプリセットを選んでください。"],
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, "$2 の Agent プリセット「$1」は現在の DeepSeek Harness で Bot を実行できないため、進行中の会話は作成時のプリセットのまま維持されます。Bot の設定で別のプリセットを選んでください。"],
+      [/^Only the user can select the DSH Skills of (.+)$/, "$1 の DSH スキルを選択できるのはユーザーだけです"],
       [/^Only the user can choose the agent preset of (.+)$/, "$1 の Agent プリセットを選択できるのはユーザーだけです"],
       [/^Plugin disabled by the kill list: (.+)$/, "プラグインはセキュリティキルリストによって無効化されました：$1"],
       [/^Plugin disabled by the kill list\.$/, "プラグインはセキュリティキルリストによって無効化されました。"],
@@ -7037,6 +7047,10 @@ var init_ko = __esm({
       "Dismiss failed message": "실패 알림 닫기",
       "Skills": "스킬",
       "DSH skills": "DSH 스킬",
+      "Choose DSH Skills by their lowercase, hyphen-separated names.": "DSH 스킬은 소문자 이름으로 선택하고 단어는 하이픈으로 구분하세요.",
+      "The DSH skill registry is unavailable in this agent preset.": "이 Agent 프리셋에서는 DSH 스킬 레지스트리를 사용할 수 없습니다.",
+      "DSH skill discovery is incomplete. Try again after the providers are ready.": "DSH 스킬 검색이 완료되지 않았습니다. 제공자가 준비되면 다시 시도하세요.",
+      "This Bot’s DSH skill selection applies only in DSH mode.": "이 Bot의 DSH 스킬 선택은 DSH 모드에서만 적용됩니다.",
       "Use DSH defaults": "DSH 기본값 사용",
       "Only selected skills": "선택한 스킬만 사용",
       "Search skills": "스킬 검색",
@@ -9998,6 +10012,7 @@ var init_ko = __esm({
       [/^The agent preset "(.+)" cannot be used for a Bot: (.+)\. Pick another preset in the Bot's settings\.$/, 'Agent 프리셋 "$1"은(는) Bot에 사용할 수 없습니다: $2. Bot 설정에서 다른 프리셋을 선택하세요.'],
       [/^The default agent preset "(.+)" cannot be used for a Bot: (.+)\. Choose a preset for the Bot in its settings\.$/, '기본 Agent 프리셋 "$1"은(는) Bot에 사용할 수 없습니다: $2. Bot 설정에서 이 Bot의 프리셋을 선택하세요.'],
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, '$2의 Agent 프리셋 "$1"은(는) 현재 DeepSeek Harness에서 Bot을 실행할 수 없으므로, 기존 대화는 생성 당시의 프리셋을 유지합니다. Bot 설정에서 다른 프리셋을 선택하세요.'],
+      [/^Only the user can select the DSH Skills of (.+)$/, "$1의 DSH 스킬은 사용자만 선택할 수 있습니다"],
       [/^Only the user can choose the agent preset of (.+)$/, "$1의 Agent 프리셋은 사용자만 선택할 수 있습니다"],
       [/^Plugin disabled by the kill list: (.+)$/, "플러그인이 보안 킬 리스트에 의해 비활성화되었습니다: $1"],
       [/^Plugin disabled by the kill list\.$/, "플러그인이 보안 킬 리스트에 의해 비활성화되었습니다."],
@@ -10787,6 +10802,10 @@ var init_es = __esm({
       "Dismiss failed message": "Descartar aviso de error",
       "Skills": "Habilidades",
       "DSH skills": "Habilidades de DSH",
+      "Choose DSH Skills by their lowercase, hyphen-separated names.": "Selecciona las habilidades de DSH por su nombre en minúsculas, con las palabras separadas por guiones.",
+      "The DSH skill registry is unavailable in this agent preset.": "El registro de habilidades de DSH no está disponible en este preajuste de Agent.",
+      "DSH skill discovery is incomplete. Try again after the providers are ready.": "La búsqueda de habilidades de DSH aún no ha terminado. Vuelve a intentarlo cuando los proveedores estén listos.",
+      "This Bot’s DSH skill selection applies only in DSH mode.": "La selección de habilidades de DSH de este Bot solo se aplica en modo DSH.",
       "Use DSH defaults": "Usar valores predeterminados de DSH",
       "Only selected skills": "Solo las habilidades seleccionadas",
       "Search skills": "Buscar habilidades",
@@ -13748,6 +13767,7 @@ var init_es = __esm({
       [/^The agent preset "(.+)" cannot be used for a Bot: (.+)\. Pick another preset in the Bot's settings\.$/, 'El preajuste de Agent "$1" no se puede usar en un Bot: $2. Elige otro en los ajustes del Bot.'],
       [/^The default agent preset "(.+)" cannot be used for a Bot: (.+)\. Choose a preset for the Bot in its settings\.$/, 'El preajuste de Agent predeterminado "$1" no se puede usar en un Bot: $2. Elige un preajuste para el Bot en sus ajustes.'],
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, 'El preajuste de Agent "$1" de $2 no puede ejecutar un Bot en este DeepSeek Harness, así que mantiene el preajuste con el que se crearon sus conversaciones actuales. Elige otro en los ajustes del Bot.'],
+      [/^Only the user can select the DSH Skills of (.+)$/, "Solo el usuario puede seleccionar las habilidades de DSH de $1"],
       [/^Only the user can choose the agent preset of (.+)$/, "Solo el usuario puede elegir el preajuste de Agent de $1"],
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin desactivado por la lista de bloqueo: $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin desactivado por la lista de bloqueo."],
@@ -14537,6 +14557,10 @@ var init_fr = __esm({
       "Dismiss failed message": "Fermer l’avis d’échec",
       "Skills": "Compétences",
       "DSH skills": "Compétences DSH",
+      "Choose DSH Skills by their lowercase, hyphen-separated names.": "Sélectionnez les compétences DSH par leur nom en minuscules, avec des traits d’union entre les mots.",
+      "The DSH skill registry is unavailable in this agent preset.": "Le registre des compétences DSH est indisponible dans ce préréglage Agent.",
+      "DSH skill discovery is incomplete. Try again after the providers are ready.": "La recherche des compétences DSH est incomplète. Réessayez lorsque les fournisseurs seront prêts.",
+      "This Bot’s DSH skill selection applies only in DSH mode.": "La sélection de compétences DSH de ce Bot s’applique uniquement en mode DSH.",
       "Use DSH defaults": "Utiliser les réglages par défaut de DSH",
       "Only selected skills": "Compétences sélectionnées uniquement",
       "Search skills": "Rechercher des compétences",
@@ -17454,6 +17478,7 @@ var init_fr = __esm({
       [/^The agent preset "(.+)" cannot be used for a Bot: (.+)\. Pick another preset in the Bot's settings\.$/, "Le préréglage Agent « $1 » ne peut pas servir pour un Bot : $2. Choisissez-en un autre dans les paramètres du Bot."],
       [/^The default agent preset "(.+)" cannot be used for a Bot: (.+)\. Choose a preset for the Bot in its settings\.$/, "Le préréglage Agent par défaut « $1 » ne peut pas servir pour un Bot : $2. Choisissez un préréglage pour le Bot dans ses paramètres."],
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, "Le préréglage Agent « $1 » de $2 ne peut pas exécuter de Bot dans ce DeepSeek Harness ; ses conversations en cours conservent donc le préréglage utilisé lors de leur création. Choisissez-en un autre dans les paramètres du Bot."],
+      [/^Only the user can select the DSH Skills of (.+)$/, "Seul l’utilisateur peut choisir les compétences DSH de $1"],
       [/^Only the user can choose the agent preset of (.+)$/, "Seul l’utilisateur peut choisir le préréglage Agent de $1"],
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin désactivé par la liste de blocage : $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin désactivé par la liste de blocage."],
@@ -18242,6 +18267,10 @@ var init_de = __esm({
       "Dismiss failed message": "Fehlerhinweis schließen",
       "Skills": "Skills",
       "DSH skills": "DSH-Skills",
+      "Choose DSH Skills by their lowercase, hyphen-separated names.": "Wähle DSH-Skills anhand ihrer kleingeschriebenen Namen mit Bindestrichen zwischen den Wörtern.",
+      "The DSH skill registry is unavailable in this agent preset.": "Die DSH-Skill-Registrierung ist in dieser Agent-Voreinstellung nicht verfügbar.",
+      "DSH skill discovery is incomplete. Try again after the providers are ready.": "Die Erkennung der DSH-Skills ist noch nicht abgeschlossen. Versuche es erneut, sobald die Anbieter bereit sind.",
+      "This Bot’s DSH skill selection applies only in DSH mode.": "Die DSH-Skill-Auswahl dieses Bots gilt nur im DSH-Modus.",
       "Use DSH defaults": "DSH-Vorgaben verwenden",
       "Only selected skills": "Nur ausgewählte Skills",
       "Search skills": "Skills suchen",
@@ -21203,6 +21232,7 @@ var init_de = __esm({
       [/^The agent preset "(.+)" cannot be used for a Bot: (.+)\. Pick another preset in the Bot's settings\.$/, 'Die Agent-Voreinstellung "$1" kann für einen Bot nicht verwendet werden: $2. Wähle eine andere in den Bot-Einstellungen.'],
       [/^The default agent preset "(.+)" cannot be used for a Bot: (.+)\. Choose a preset for the Bot in its settings\.$/, 'Die Standard-Agent-Voreinstellung "$1" kann für einen Bot nicht verwendet werden: $2. Wähle in den Einstellungen eine Voreinstellung für den Bot.'],
       [/^The agent preset "(.+)" of (.+) cannot run a Bot in this DeepSeek Harness, so it keeps the preset its running conversations were made with\. Pick another preset in the Bot's settings\.$/, 'Die Agent-Voreinstellung "$1" von $2 kann in diesem DeepSeek Harness keinen Bot ausführen, daher behalten laufende Unterhaltungen die Voreinstellung, mit der sie erstellt wurden. Wähle eine andere in den Bot-Einstellungen.'],
+      [/^Only the user can select the DSH Skills of (.+)$/, "Nur der Benutzer kann die DSH-Skills von $1 auswählen"],
       [/^Only the user can choose the agent preset of (.+)$/, "Nur der Benutzer kann die Agent-Voreinstellung von $1 auswählen"],
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin von der Kill-Liste deaktiviert: $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin von der Kill-Liste deaktiviert."],
@@ -40061,6 +40091,7 @@ function runModeNotes({ bot, roster, target, agent }) {
   notes.push(t("Earlier messages stay readable. Its memory and instructions stay the same."));
   if (!isLocalRoute(target)) return notes;
   if ((bot.capabilities ?? []).length > 0) notes.push(t("Its shared MCP servers and skills do not reach a local agent."));
+  if (Array.isArray(bot.dshSkills)) notes.push(t("This Bot’s DSH skill selection applies only in DSH mode."));
   if (agent?.signedIn === false) notes.push(t("{agent} is not signed in. Sign in first, or its turns fail.", { agent: agent.name }));
   if (bot.private === true) notes.push(t("The privacy rules of a private Bot do not cover the tools of a local agent."));
   return notes;
@@ -41321,6 +41352,15 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card: Card3 }) {
   );
 }
 
+// src/shared/dsh-skills.js
+var isDshSkillName = (name) => typeof name === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
+function storedDshSkills(value) {
+  if (value === void 0) return void 0;
+  if (!Array.isArray(value)) return [];
+  const names = [...new Set(value.filter(isDshSkillName))].sort();
+  return names.length === value.length && names.every((name, i) => name === value[i]) ? value : names;
+}
+
 // src/client/bot-skill-settings.js
 var import_react28 = require("react");
 function SkillChoices({ botId, actions, selected, saved, disabled, onToggle }) {
@@ -41333,7 +41373,15 @@ function SkillChoices({ botId, actions, selected, saved, disabled, onToggle }) {
     setError("");
     actions.botSkillCatalog(botId).then(
       (items) => {
-        if (live) setCatalog(items);
+        if (!live) return;
+        if (!Array.isArray(items)) {
+          setError("DSH skill discovery is incomplete. Try again after the providers are ready.");
+          return;
+        }
+        setCatalog(items.filter((skill) => isDshSkillName(skill?.name)).map(({ name, description }) => ({
+          name,
+          description: typeof description === "string" ? description : ""
+        })));
       },
       (failure) => {
         if (live) setError(failure?.message ?? String(failure));
@@ -41388,7 +41436,7 @@ function SkillChoices({ botId, actions, selected, saved, disabled, onToggle }) {
 function BotSkillSettings({ bot, actions, run: run2, Card: Card3 }) {
   const [draft, setDraft] = (0, import_react28.useState)(void 0);
   const [saving, setSaving] = (0, import_react28.useState)(false);
-  const saved = bot.dshSkills ?? null;
+  const saved = (0, import_react28.useMemo)(() => storedDshSkills(bot.dshSkills) ?? null, [bot.dshSkills]);
   const value = draft === void 0 ? saved : draft;
   const selected = new Set(value);
   const change = (update) => setDraft((previous) => {

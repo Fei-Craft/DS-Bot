@@ -43,6 +43,7 @@ function makeHarness({
   planActive = false,
   continued = [],
   coldContinued = [],
+  skillRegistry,
   inboxBySession = {},
   rooms = {},
   onSteerQueued = null,
@@ -289,6 +290,7 @@ function makeHarness({
     permissionPresets: permService,
     commands: commandsService,
     sessionSkillCatalog: skillsService,
+    skills: skillRegistry,
     fileReferences: fileRefsService,
     sessionProjections: projectionsService,
     sessionQuery: sessionQueryService,
@@ -302,6 +304,7 @@ function makeHarness({
   }
 
   const ctx = fakeContext({ services })
+  ctx.workspaceRegistry = { get: () => ({ path: home }) }
   ctx.agents = agentsService
   ctx.sessions = sessionsService
   ctx.llm.listProviders = () => [{ id: 'deepseek', name: 'DeepSeek' }]
@@ -583,6 +586,62 @@ test('session-commands stays lazy on cold sessions unless wake: true, forwards a
   const files = await h.call('session-files', { sessionId: 'classic-1', query: 'plan' })
   assert.equal(files.body.ok, true)
   assert.deepEqual(files.body.value.files, [{ path: 'docs/my plan.md', kind: 'file' }])
+})
+
+test('session-skills merges permanent grants into a cold Bot catalog and leaves local CLI catalogs alone', async t => {
+  const reads = []
+  const summary = (name, extra = {}) => ({
+    name, description: name, provider: 'project',
+    invocation: { modelInvocable: false, userInvocable: true }, ...extra,
+  })
+  const h = makeHarness({ skillRegistry: {
+    snapshot: async ({ signal }) => {
+      reads.push(signal)
+      return { complete: true, skills: [
+        summary('chosen', { path: '/project/chosen/SKILL.md', whenToUse: 'when asked' }),
+        summary('hidden'), summary('overlap', { path: '/user/overlap/SKILL.md' }),
+        summary('model-only', { invocation: { modelInvocable: true, userInvocable: false } }),
+        summary('manual', { provider: 'ds-bot-manual' }),
+      ] }
+    },
+  } })
+  t.after(h.stop)
+  await h.rt.load()
+  const bot = h.rt.botOf('m1')
+  h.liveAgents.delete('m1')
+  const list = async signal => {
+    const wakeups = h.resolveAgentCalls.length
+    const result = await h.rt.sessionControlsEndpoint('skills', { sessionId: 'm1' }, signal)
+    assert.equal(h.resolveAgentCalls.length, wakeups, 'opening the Bot slash catalog never wakes an Agent')
+    return result.skills
+  }
+  const save = body => h.rt.capabilityEndpoint('capability-save', body)
+  const attach = (name, mode) => h.rt.capabilityEndpoint('bot-capability', { botId: 'm1', name, mode, attached: true })
+  for (const name of ['overlap', 'pack-child', 'on-demand']) {
+    await save({ kind: 'skill', name, description: 'Team ' + name, content: 'Team instructions' })
+  }
+  await save({ kind: 'pack', name: 'work-pack', items: ['pack-child'] })
+  await attach('overlap', 'always')
+  await attach('work-pack', 'always')
+  await attach('on-demand', 'catalog')
+  const all = await list()
+  assert.deepEqual(all.map(s => s.name), ['chosen', 'hidden', 'manual', 'overlap', 'pack-child'])
+  assert.deepEqual(all.find(s => s.name === 'overlap'), { name: 'overlap', description: 'Team overlap', modelInvocable: true })
+  assert.deepEqual(all.find(s => s.name === 'chosen'), {
+    name: 'chosen', description: 'chosen', modelInvocable: false, path: '/project/chosen/SKILL.md', whenToUse: 'when asked',
+  })
+  assert.ok(reads[0] instanceof AbortSignal, 'a cold read without a caller signal has a deadline')
+  await h.rt.updateBot('m1', { dshSkills: ['chosen'] })
+  const supplied = new AbortController().signal
+  assert.deepEqual((await list(supplied)).map(s => s.name), ['chosen', 'manual', 'overlap', 'pack-child'])
+  assert.equal(reads.at(-1), supplied)
+  bot.model = 'local-codex-cli/default'
+  assert.deepEqual(await list(), [])
+  h.liveAgents.set('m1', { session: { id: 'm1' } })
+  assert.deepEqual(await list(), [])
+  assert.equal(reads.length, 2)
+  delete bot.model
+  assert.deepEqual((await list()).map(s => s.name), ['code-review', 'refactor'], 'live DSH Bots read the scoped native catalog')
 })
 
 test('user-questions/request passes through untouched outside desktop app or when no desktop window is connected', async (t) => {

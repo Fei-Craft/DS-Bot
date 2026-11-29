@@ -353,7 +353,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   const [retryingFailedId, setRetryingFailedId] = useState(null)
   const [classicControls, setClassicControls] = useState(null)
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
-  const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
+  const [sessionSkills, setSessionSkills] = useState(EMPTY_LIST)
   const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
   const [stopping, setStopping] = useState(false)
   const lastEscAt = useRef(0)
@@ -380,7 +380,6 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   const commandsLoadedForRef = useRef(null)
   const commandsPromiseRef = useRef(null)
   const skillsLoadedForRef = useRef(null)
-  const skillsPromiseRef = useRef(null)
   const hydratedChatRef = useRef(null)
   const skipNextSaveRef = useRef(false)
   const ownedUrlsRef = useRef(undefined)
@@ -457,43 +456,18 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     return promise
   }, [isAgentChat, sessionId, actions])
 
-  const ensureClassicSkills = useCallback(async () => {
-    if (!isAgentChat || !sessionId || typeof actions?.sessionSkills !== 'function') return EMPTY_LIST
-    if (skillsLoadedForRef.current === sessionId) return EMPTY_LIST
-    if (skillsPromiseRef.current?.sessionId === sessionId) return skillsPromiseRef.current.promise
-    const targetSession = sessionId
-    const promise = Promise.resolve(actions.sessionSkills(targetSession))
-      .then((value) => {
-        const list = Array.isArray(value?.skills) ? value.skills : EMPTY_LIST
-        if (mountedRef.current && sessionIdRef.current === targetSession) {
-          skillsLoadedForRef.current = targetSession
-          setClassicSkills(list)
-        }
-        return list
-      })
-      .catch(() => EMPTY_LIST)
-      .finally(() => {
-        if (skillsPromiseRef.current?.promise === promise) skillsPromiseRef.current = null
-      })
-    skillsPromiseRef.current = { sessionId: targetSession, promise }
-    return promise
-  }, [isAgentChat, sessionId, actions])
-
   const refreshClassicControlsRef = useRef(refreshClassicControls)
   refreshClassicControlsRef.current = refreshClassicControls
   const ensureClassicCommandsRef = useRef(ensureClassicCommands)
   ensureClassicCommandsRef.current = ensureClassicCommands
-  const ensureClassicSkillsRef = useRef(ensureClassicSkills)
-  ensureClassicSkillsRef.current = ensureClassicSkills
 
   useEffect(() => {
     classicCommandsRef.current = EMPTY_LIST
     commandsLoadedForRef.current = null
     commandsPromiseRef.current = null
     skillsLoadedForRef.current = null
-    skillsPromiseRef.current = null
     setClassicCommands(EMPTY_LIST)
-    setClassicSkills(EMPTY_LIST)
+    setSessionSkills(EMPTY_LIST)
     setClassicFiles(EMPTY_LIST)
     if (!isAgentChat || !sessionId) {
       setClassicControls(null)
@@ -911,7 +885,7 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey])
 
-  // Composer trigger menus: "+ → Reference a chat", "@mention" / "@file", and "/command" (+ skills/files in Classic).
+  // Composer trigger menus: "+ → Reference a chat", "@mention" / "@file", and "/command" (with Bot and Classic skills).
   const rawTrigger = disabled ? null : (referenceTrigger
     ? { kind: 'reference', start: referenceTrigger.start, end: referenceTrigger.end, query: '' }
     : activeComposerTrigger(text, caret, { fileMentions: isAgentChat }))
@@ -921,8 +895,25 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   useEffect(() => {
     if (!isAgentChat || trigger?.kind !== 'command') return
     void ensureClassicCommandsRef.current()
-    void ensureClassicSkillsRef.current()
   }, [isAgentChat, sessionId, trigger?.kind])
+
+  // Bot grants and pack contents can change in the same chat. Read the host's
+  // effective catalog each time the menu opens, and after a team revision.
+  const bot = roster.byId?.[sessionId]
+  const hasBotSkills = Boolean(bot && !bot.engine)
+  const skillRevision = hasBotSkills ? roster.revision : undefined
+  useEffect(() => {
+    if ((!isAgentChat && !hasBotSkills) || trigger?.kind !== 'command' || !actions?.sessionSkills) return
+    if (isAgentChat && skillsLoadedForRef.current === sessionId) return
+    let current = true
+    setSessionSkills(EMPTY_LIST)
+    void Promise.resolve(actions.sessionSkills(sessionId)).then(value => {
+      if (!current) return
+      if (isAgentChat) skillsLoadedForRef.current = sessionId
+      setSessionSkills(Array.isArray(value?.skills) ? value.skills : EMPTY_LIST)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [isAgentChat, hasBotSkills, skillRevision, sessionId, trigger?.kind, actions])
 
   useEffect(() => {
     if (!isAgentChat || !trigger || (trigger.kind !== 'command' && trigger.kind !== 'mention')) return undefined
@@ -941,10 +932,10 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   const planActive = Boolean(classicControls?.plan && (classicControls.plan.pending ? !classicControls.plan.active : classicControls.plan.active))
   const classicCatalog = useMemo(() => (isAgentChat ? {
     commands: classicCommands,
-    skills: classicSkills,
+    skills: sessionSkills,
     files: classicFiles,
     planActive,
-  } : null), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
+  } : null), [isAgentChat, classicCommands, sessionSkills, classicFiles, planActive])
 
   const menuItems = useMemo(() => (trigger
     ? buildComposerMenuItems({
@@ -956,9 +947,10 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       sessionId,
       actions,
       classicCatalog,
+      botSkills: hasBotSkills ? sessionSkills : EMPTY_LIST,
       onRunCommand: line => { void runClassicCommand(line) },
     })
-    : []), [trigger, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand])
+    : []), [trigger, roster, sessions, sessionId, actions, classicCatalog, hasBotSkills, sessionSkills, runClassicCommand])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   useEffect(() => { setMenuIndex(0) }, [triggerKey])
 

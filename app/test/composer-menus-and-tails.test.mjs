@@ -625,6 +625,8 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
   }
   const shortcutsOpened = []
   const sentMessages = []
+  const skillReads = []
+  let botSkills = [{ name: 'team-skill', description: 'Team instructions' }]
   const roster = {
     ready: true,
     readOnly: null,
@@ -645,6 +647,10 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
       speech: () => undefined, openVoice() {}, clearQuote() {},
       canReferenceChat: () => true,
       referenceChat: (sid, ins) => feed.emit('reference-chat', { sessionId: sid, insertion: ins }),
+      sessionSkills: async sid => {
+        skillReads.push(sid)
+        return { skills: botSkills }
+      },
       openShortcuts: () => shortcutsOpened.push(true),
       turnFacts: () => ({ turns: undefined, openTurn: undefined }),
       watchTurns: () => () => {},
@@ -716,6 +722,21 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
     tree = second.render()
     assert.equal(shortcutsOpened.length, 1)
     assert.equal(all(tree, n => n.type === 'textarea')[0].props.value, '')
+
+    // Reopen the menu after a same-chat edit and insert the newly granted skill.
+    botSkills = [{ name: 'project-skill', description: 'Project instructions' }]
+    all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: '/', selectionStart: 1 } })
+    second.render()
+    await tick()
+    tree = second.render()
+    const menu = all(tree, n => n.props?.className === 'dsb-cmenu')[0]
+    assert.deepEqual(skillReads, ['b1', 'b1'])
+    assert.doesNotMatch(textOf(menu), /team-skill/)
+    const row = all(menu, n => n.props?.className === 'dsb-cmenu-row' && textOf(n).includes('Project instructions'))[0]
+    assert.ok(row)
+    row.props.onClick()
+    tree = second.render()
+    assert.equal(all(tree, n => n.type === 'textarea')[0].props.value, '/project-skill ')
 
     // 5. Blur closes an open @ mention menu so it never sticks over other UI.
     all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'hello @Wr', selectionStart: 9 } })

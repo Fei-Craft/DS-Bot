@@ -713,17 +713,15 @@ export function install(rt) {
     const sessionId = requireSessionId(body?.sessionId)
     const bot = rt.isBotSession?.(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined
     if (!bot && !isOwnedClassic(sessionId)) return { skills: [] }
-    if (Array.isArray(bot?.dshSkills) && !serviceOf(ctx, 'agents')?.get?.(sessionId)) {
-      try {
-        return { skills: await rt.coldBotSlashSkills(bot, sessionId, signal) }
-      } catch {
-        return { skills: [] }
-      }
-    }
-    const catalog = serviceOf(ctx, 'sessionSkillCatalog')
-    if (typeof catalog?.list !== 'function') return { skills: [] }
+    if (bot && rt.localAgentOf(bot)) return { skills: [] }
+    const readSignal = signal ?? AbortSignal.timeout(15_000)
     try {
-      const value = await catalog.list({ sessionId }, signal ?? AbortSignal.timeout(15_000))
+      if (bot && !serviceOf(ctx, 'agents')?.get?.(sessionId)) {
+        return { skills: await rt.coldBotSlashSkills(bot, sessionId, readSignal) }
+      }
+      const catalog = serviceOf(ctx, 'sessionSkillCatalog')
+      if (typeof catalog?.list !== 'function') return { skills: [] }
+      const value = await catalog.list({ sessionId }, readSignal)
       return { skills: Array.isArray(value?.skills) ? value.skills : [] }
     } catch {
       return { skills: [] }

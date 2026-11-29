@@ -37,17 +37,20 @@ test('Bot settings restrict both real DSH invocation paths across current and ne
   const dir = name => join(home, name)
   const cwd = dir('direct')
   const groupCwd = dir('group')
+  const pendingRoomCwd = dir('pending-room')
   const nextCwd = mkdtempSync(join(tmpdir(), 'ds-bot-next-workdir-'))
   t.after(() => rmSync(nextCwd, { recursive: true, force: true }))
   const selected = Array.from({ length: 7 }, (_, i) => `skill-${i}`)
   for (const name of [...selected, 'hidden', 'overlap']) writeSkill(dir('user/skills'), name)
+  writeSkill(join(pendingRoomCwd, '.dsh/skills'), 'before-first-turn')
   writeSkill(join(groupCwd, '.dsh/skills'), 'project-only')
   writeSkill(join(cwd, '.dsh/skills'), 'old-project')
   writeSkill(join(nextCwd, '.dsh/skills'), 'next-project')
   const bot = (id, extra = {}) => ({ id, name: id, sessionId: id, createdAt: 1, workDir: cwd, ...extra })
   writeFileSync(dir('state.json'), JSON.stringify({
     version: 1, mainBotIds: ['chief'], bots: { chief: bot('chief'), peer: bot('peer') },
-    rooms: { room: { id: 'room', members: ['chief'], sessions: { chief: 'member' }, admin: 'chief', workDir: groupCwd } },
+    rooms: { room: { id: 'room', members: ['chief'], sessions: { chief: 'member' }, admin: 'chief', workDir: groupCwd },
+      pending: { id: 'pending', members: ['chief'], sessions: {}, workDir: pendingRoomCwd } },
   }))
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
@@ -58,7 +61,7 @@ test('Bot settings restrict both real DSH invocation paths across current and ne
   await ctx.plugin({ name: 'bundled-skill', inject: ['skills'], apply(c) {
     c.skills.registerProvider(() => ({
       name: 'ds-bot-manual',
-      list: () => [{ name: 'manual', description: 'manual', provider: 'ds-bot-manual', source: 'bundled', rank: 550, locator: 'manual', invocation: { userInvocable: true, modelInvocable: true } }],
+      list: async () => [{ name: 'manual', description: 'manual', provider: 'ds-bot-manual', source: 'bundled', rank: 550, locator: 'manual', invocation: { userInvocable: true, modelInvocable: true } }],
       get: async item => ({ ...item, content: 'HELP' }),
     }))
   } })
@@ -117,6 +120,8 @@ test('Bot settings restrict both real DSH invocation paths across current and ne
   const catalog = await rt.channelCall('bot-skill-catalog', { botId: 'chief' })
   assert.equal(catalog.ok, true, JSON.stringify(catalog))
   const available = catalog.value.map(s => s.name)
+  assert.ok(available.includes('before-first-turn'))
+  assert.deepEqual(rt.state.rooms.pending.sessions, {})
   assert.ok(available.includes('preset-only'))
   assert.ok(available.includes('project-only'))
   assert.ok(available.includes('hidden'))

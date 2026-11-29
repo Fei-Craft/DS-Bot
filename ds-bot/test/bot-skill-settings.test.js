@@ -31,7 +31,10 @@ function editor(t, fields, catalog) {
       writes.push(payload)
       const gate = Promise.withResolvers()
       response = gate
-      return gate.promise.then(() => { bot.dshSkills = payload.dshSkills })
+      return gate.promise.then(() => {
+        if (payload.dshSkills === null) delete bot.dshSkills
+        else bot.dshSkills = payload.dshSkills
+      })
     },
     after: promise => promise,
   })
@@ -69,6 +72,40 @@ test('legacy defaults, an explicit empty list and restoring defaults are distinc
   page.button('Save changes').props.onClick()
   await page.settle()
   assert.deepEqual(page.writes, [{ id: 'writer', dshSkills: [] }, { id: 'writer', dshSkills: null }])
+  assert.equal(page.button('Use DSH defaults').props['aria-pressed'], true)
+})
+
+test('the skill picker keeps malformed roster restrictions editable without restoring defaults', async t => {
+  const page = editor(t, { dshSkills: { old: true } }, async () => [{ name: 'available' }])
+  assert.equal(page.button('Only selected skills').props['aria-pressed'], true)
+  await tick()
+  assert.equal(page.input('available').props.checked, false)
+  assert.match(page.text(), /0 selected/)
+  page.bot.dshSkills = [null, 'unavailable', 123, 'bad.name', 'unavailable']
+  assert.equal(page.input('unavailable').props.checked, true)
+  assert.equal(page.input('bad.name'), undefined)
+  assert.match(page.text(), /1 selected/)
+  assert.equal(page.button('Save changes'), undefined)
+  page.check('available', true)
+  page.button('Save changes').props.onClick()
+  await page.settle()
+  assert.deepEqual(page.writes, [{ id: 'writer', dshSkills: ['unavailable', 'available'] }])
+})
+
+test('the skill picker retries malformed catalogs and offers only saveable names', async t => {
+  const reads = [null, [null, { name: 9 }, { name: 'x_bad' }, { name: 'good-2', description: {} }]]
+  const page = editor(t, { dshSkills: ['kept'] }, async () => reads.shift())
+  page.text()
+  await tick()
+  assert.equal(page.input('kept').props.checked, true)
+  page.button('Retry').props.onClick()
+  page.text()
+  await tick()
+  assert.equal(page.input('x_bad'), undefined)
+  assert.equal(page.input('good-2').props.checked, false)
+  page.input('Search skills').props.onChange({ target: { value: 'missing' } })
+  assert.match(page.text(), /No matches/)
+  assert.deepEqual(page.writes, [])
 })
 
 test('rapid checkbox edits across filtered results preserve other selections and save once', async t => {
