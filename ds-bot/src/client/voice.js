@@ -22,6 +22,37 @@ const VOICE_LABELS = {
 }
 const CAPTURE_NOTES = { blocked: 'Microphone access is blocked', unavailable: 'Voice chat is not available in this browser', 'too-long': 'That was too long to recognize', service: "Couldn't reach the speech service" }
 
+// The floating card: it starts bottom-right of the window, can be dragged
+// anywhere inside the viewport, and remembers where it was left. The geometry
+// lives here rather than in styles.js because a moved pane needs inline
+// coordinates anyway, and one module owning it keeps the two from drifting.
+const PANE_GAP = 16
+const PANE_MAX_WIDTH = 'min(420px, calc(100vw - 32px))'
+const PANE_BASE = {
+  position: 'fixed',
+  zIndex: 60,
+  width: PANE_MAX_WIDTH,
+  maxHeight: 'calc(100vh - 32px)',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'stretch',
+  justifyContent: 'flex-start',
+  borderRadius: 20,
+  border: '0.5px solid var(--bt-line)',
+  background: 'var(--bt-card)',
+  boxShadow: 'var(--bt-dialog-shadow)',
+  overflow: 'hidden',
+}
+const paneAnchored = { left: 'auto', top: 'auto', right: `${PANE_GAP}px`, bottom: `${PANE_GAP}px` }
+const readSavedPos = () => {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem('bt.voice.pos') || 'null')
+    return saved && Number.isFinite(saved.left) && Number.isFinite(saved.top) ? saved : null
+  } catch {
+    return null
+  }
+}
+
 // One utterance: finish the recording, transcribe it, submit the text.
 // isCurrent() is the pane's turn guard — a pause, close or session switch that
 // ran since the recording began makes a late transcript drop instead of
@@ -122,6 +153,9 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const [note, setNote] = useState('')
   const [cycle, setCycle] = useState(0)
   const orbRef = useRef(null)
+  const paneRef = useRef(null)
+  const drag = useRef(null)
+  const [pos, setPos] = useState(readSavedPos)
   const waiting = useRef(null)
   const reply = useRef(lastReply)
   reply.current = lastReply
@@ -149,6 +183,43 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   }
   const close = () => { turn.current += 1; transcribeCtl.current?.abort(); stopSpeech(); actions.closeVoice() }
   useEscape(close)
+  // Drag by the card's own surface: controls keep their own pointer handling,
+  // and the card stays inside the viewport on both axes.
+  const startDrag = (event) => {
+    if (event.button !== 0) return
+    if (event.target?.closest?.('button,a,input,textarea,select')) return
+    const node = paneRef.current
+    if (!node) return
+    const rect = node.getBoundingClientRect()
+    drag.current = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, moved: false }
+    node.dataset.dragging = 'true'
+    try { node.setPointerCapture(event.pointerId) } catch {}
+  }
+  const moveDrag = (event) => {
+    const state = drag.current
+    const node = paneRef.current
+    if (!state || !node) return
+    state.moved = true
+    const w = node.offsetWidth
+    const h = node.offsetHeight
+    const left = Math.min(Math.max(8, event.clientX - state.dx), Math.max(8, window.innerWidth - w - 8))
+    const top = Math.min(Math.max(8, event.clientY - state.dy), Math.max(8, window.innerHeight - h - 8))
+    setPos({ left: Math.round(left), top: Math.round(top) })
+  }
+  const endDrag = () => {
+    const state = drag.current
+    const node = paneRef.current
+    if (!state) return
+    drag.current = null
+    if (node) delete node.dataset.dragging
+    if (!state.moved) return
+    setPos(current => {
+      if (current) {
+        try { window.localStorage.setItem('bt.voice.pos', JSON.stringify(current)) } catch {}
+      }
+      return current
+    })
+  }
   const submit = (text) => {
     setHeard(text)
     setPhase('thinking')
@@ -360,12 +431,22 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   }
   const caption = phase === 'speaking' ? said : heard
   const shownNote = note || dictation.note
-  return h('div', { className: 'bt-pane bt-voice-pane', style: { left: paneLeft } },
-    h('div', { className: 'bt-voice-stage', role: 'dialog', 'aria-label': t('Voice chat with {name}', { name }), 'data-phase': phase === 'transcribing' ? 'thinking' : phase },
-      h('div', { ref: orbRef, className: 'bt-voice-orb' },
+  const paneStyle = { ...PANE_BASE, ...(pos ? { left: `${pos.left}px`, top: `${pos.top}px`, right: 'auto', bottom: 'auto' } : paneAnchored) }
+  return h('div', {
+    ref: paneRef,
+    className: 'bt-pane bt-voice-pane',
+    style: paneStyle,
+    'data-floating': '',
+    onPointerDown: startDrag,
+    onPointerMove: moveDrag,
+    onPointerUp: endDrag,
+    onPointerCancel: endDrag,
+  },
+    h('div', { className: 'bt-voice-stage', role: 'dialog', 'aria-label': t('Voice chat with {name}', { name }), 'data-phase': phase === 'transcribing' ? 'thinking' : phase, style: { padding: '18px 18px 6px' } },
+      h('div', { ref: orbRef, className: 'bt-voice-orb', style: { width: 120, height: 120, marginBottom: 4 } },
         h('span', { className: 'bt-voice-ring', 'aria-hidden': true }),
         h('span', { className: 'bt-voice-ring bt-voice-ring-2', 'aria-hidden': true }),
-        bot ? h(BotMark, { bot, size: 112, state: markState, live: true, gaze: phase === 'listening' }) : room ? h(RoomAvatar, { room, roster, size: 112 }) : null),
+        bot ? h(BotMark, { bot, size: 76, state: markState, live: true, gaze: phase === 'listening' }) : room ? h(RoomAvatar, { room, roster, size: 76 }) : null),
       h('div', { className: 'bt-voice-name' }, name),
       h('div', { className: 'bt-voice-status', role: 'status' },
         phase === 'thinking' ? h(Shimmer, null, t('Thinking…'))
@@ -374,7 +455,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
       h('div', { className: 'bt-voice-caption', key: `${phase}:${caption.slice(0, 12)}` }, caption),
       openSetup ? h('button', { type: 'button', className: 'bt-voice-setup', onClick: startSetup }, t('Set up voice input')) : null,
       shownNote ? h('div', { className: 'bt-voice-note' }, shownNote) : null),
-    h('div', { className: 'bt-voice-bar' },
+    h('div', { className: 'bt-voice-bar', style: { padding: '2px 0 14px' } },
       h('button', {
         type: 'button', className: 'bt-voice-btn', 'aria-pressed': phase === 'paused', disabled: blocked,
         'aria-label': phase === 'paused' ? t('Resume listening') : t('Pause'), onClick: togglePause,
