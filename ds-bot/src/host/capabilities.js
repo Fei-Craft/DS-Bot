@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { botSkillSelection } from './bot-skills.js'
 import { encodeUrlComponent } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
@@ -84,6 +85,7 @@ const stringMap = (value, label) => {
 export function install(rt) {
   const { ctx, state } = rt
   const agents = new Map()
+  const skillSelection = botSkillSelection(rt)
   // Mounted fibers live in each Agent's own context, so they outlive this plugin unless
   // its cleanup disposes them; a strong map keeps them reachable for that.
   const mounts = new Map()
@@ -604,6 +606,7 @@ export function install(rt) {
     }
   }
   const reconcileAgent = async (agent, bot) => {
+    skillSelection.sync(agent, bot)
     await pruneAgent(agent)
     const desired = desiredFor(agent, bot)
     const agentMounts = mounts.get(agent) ?? new Map()
@@ -687,7 +690,8 @@ export function install(rt) {
     await rt.load()
     const bot = botOfSession(sessionId)
     if (!bot) return
-    if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return
+    const hasCapabilities = (bot.capabilities ?? []).length > 0 || loaded.get(sessionId)?.size || mounts.get(agents.get(sessionId)?.deref())?.size
+    if (!hasCapabilities && !Array.isArray(bot.dshSkills)) return
     let agent
     try {
       agent = await rt.resolveAgent(sessionId)
@@ -696,7 +700,8 @@ export function install(rt) {
       return
     }
     trackAgent(agent)
-    await prepare(agent, sessionId)
+    skillSelection.sync(agent, bot)
+    if (hasCapabilities) await prepare(agent, sessionId)
   }
   const trackAgent = agent => {
     const sessionId = agent?.session?.id
@@ -711,6 +716,7 @@ export function install(rt) {
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
       }
+      skillSelection.drop(agent)
       for (const mount of mounts.get(agent)?.values() ?? []) void disposeMount(mount)
       mounts.delete(agent)
     }, `ds-bot: capabilities ${sessionId}`)
@@ -891,6 +897,7 @@ export function install(rt) {
     try {
       await rt.load()
       const bot = botOfSession(agent.session.id)
+      skillSelection.sync(agent, bot)
       if ((bot?.capabilities ?? []).length > 0) await prepare(agent, agent.session.id)
     } catch (error) {
       rt.warn('ds-bot: capability load failed: %s', error)
@@ -898,6 +905,14 @@ export function install(rt) {
   })
   ctx.effect(() => {
     void rt.load().then(async () => {
+      if (stopped) return
+      for (const agent of serviceOf(ctx, 'agents')?.list?.() ?? []) {
+        const bot = botOfSession(agent.session.id)
+        if (bot) {
+          trackAgent(agent)
+          skillSelection.sync(agent, bot)
+        }
+      }
       for (const bot of Object.values(state.bots)) {
         if ((bot.capabilities ?? []).length > 0) await trackBotAgents(bot, { liveOnly: true })
       }
@@ -905,6 +920,7 @@ export function install(rt) {
     }).catch(error => rt.warn('ds-bot: capability startup failed: %s', error))
     return async () => {
       stopped = true
+      skillSelection.dispose()
       const live = [...mounts.values()]
       mounts.clear()
       agents.clear()
@@ -917,6 +933,20 @@ export function install(rt) {
     }
   }, 'ds-bot: capabilities')
   Object.assign(rt, {
+    botSkillCatalog: skillSelection.catalogForBot,
+    coldBotSlashSkills: skillSelection.coldSlashSkills,
+    syncBotSkillSelection(bot) {
+      const active = new Set(serviceOf(ctx, 'agents')?.list?.() ?? [])
+      for (const reference of agents.values()) {
+        const agent = reference.deref()
+        if (agent) active.add(agent)
+      }
+      for (const agent of active) {
+        if (botOfSession(agent.session.id)?.id !== bot.id) continue
+        trackAgent(agent)
+        skillSelection.sync(agent, bot)
+      }
+    },
     capabilitySave,
     capabilityDelete,
     dropOrphanCapabilities,

@@ -1,13 +1,11 @@
 import { isImeComposing } from './enter-key.js'
+import { isMacPlatform } from './platform.js'
 import { sectionCollapsed } from './sources.js'
 import { currentPart } from './text.js'
 
-const STORAGE_KEY = 'ds-bot.shortcuts.v1'
+export { isMacPlatform }
 
-export function isMacPlatform() {
-  if (typeof navigator === 'undefined') return false
-  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
-}
+const STORAGE_KEY = 'ds-bot.shortcuts.v1'
 
 export const SHORTCUT_GROUPS = [
   { id: 'navigation', label: 'Navigation' },

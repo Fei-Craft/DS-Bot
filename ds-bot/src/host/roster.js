@@ -1,3 +1,4 @@
+import { cleanDshSkills } from './bot-skills.js'
 // Roster: creating, changing, and deleting Bots and group chats, the Main Bot role, and
 // the first Main Bot of a new team.
 import { isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
@@ -679,6 +680,10 @@ export function install(rt) {
       throw new Error(`Only the user can choose the agent preset of ${bot.name}`)
     }
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
+    if (patch.dshSkills !== undefined && actorId !== undefined) {
+      throw new Error(`Only the user can select the DSH Skills of ${bot.name}`)
+    }
+    const dshSkills = cleanDshSkills(patch.dshSkills)
     const presetPick = cleanPreset(patch.agentPreset)
     const presetBefore = bot.agentPreset
     if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined && !rt.isMain(actorId)) {
@@ -794,6 +799,8 @@ export function install(rt) {
       if (nextSecId === null || nextSecId === undefined) delete bot.sectionId
       else bot.sectionId = nextSecId
     }
+    if (dshSkills === null) delete bot.dshSkills
+    else if (dshSkills !== undefined) bot.dshSkills = dshSkills
     const moved = moving && workDir !== bot.workDir
     if (moving) {
       if (workDir === undefined) delete bot.workDir
@@ -805,6 +812,7 @@ export function install(rt) {
       else bot.extraDirs = extraDirs
     }
     await rt.save()
+    if (dshSkills !== undefined) rt.syncBotSkillSelection(bot)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
     // lands; notify the Bot's chat so the next turn honors the new profile.

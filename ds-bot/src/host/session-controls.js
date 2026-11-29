@@ -711,7 +711,15 @@ export function install(rt) {
   async function listSkills(body, signal) {
     await rt.load()
     const sessionId = requireSessionId(body?.sessionId)
-    if (!isOwnedClassic(sessionId)) return { skills: [] }
+    const bot = rt.isBotSession?.(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined
+    if (!bot && !isOwnedClassic(sessionId)) return { skills: [] }
+    if (Array.isArray(bot?.dshSkills) && !serviceOf(ctx, 'agents')?.get?.(sessionId)) {
+      try {
+        return { skills: await rt.coldBotSlashSkills(bot, sessionId, signal) }
+      } catch {
+        return { skills: [] }
+      }
+    }
     const catalog = serviceOf(ctx, 'sessionSkillCatalog')
     if (typeof catalog?.list !== 'function') return { skills: [] }
     try {

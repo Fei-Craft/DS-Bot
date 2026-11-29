@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, FolderIcon, PencilIcon } from './icons.js'
 import { Caret, useAnchoredMenu } from './model-menu.js'
 import { t } from './i18n.js'
+import { isMacPlatform } from './platform.js'
 
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 export const folderName = path => String(path).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(path)
@@ -20,6 +21,7 @@ export function FolderMenu({ value, group = false, team = false, adding = false,
   const [view, setView] = useState('list')
   const [draft, setDraft] = useState('')
   const [listing, setListing] = useState(null)
+  const [showHidden, setShowHidden] = useState(false)
   const [problem, setProblem] = useState('')
   const fallback = group ? t("Each Bot's own folder") : t('Team workspace')
   const toggle = () => {
@@ -59,7 +61,10 @@ export function FolderMenu({ value, group = false, team = false, adding = false,
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
     info?.picker === 'native' ? h('button', { type: 'button', role: 'menuitem', onClick: pickNative }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Choose a folder…'))) : null,
     info?.picker === 'browse' ? h('button', { type: 'button', role: 'menuitem', onClick: () => browse(value) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Browse folders…'))) : null,
-    h('button', { type: 'button', role: 'menuitem', onClick: () => { setDraft(value ?? ''); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Enter a path…'))))
+    h('button', { type: 'button', role: 'menuitem', onClick: () => { setDraft(value ?? ''); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Enter a path…'))),
+    info?.picker === 'native' ? h('div', { className: 'bt-folder-path bt-folder-here' }, isMacPlatform()
+      ? t('In the Mac folder picker, press ⌘⇧. to show hidden folders.')
+      : t('To choose a hidden folder, enter its full path.')) : null)
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },
     h('button', { type: 'button', className: 'bt-folder-back', onClick: () => setView('list') }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
     h('input', {
@@ -69,14 +74,16 @@ export function FolderMenu({ value, group = false, team = false, adding = false,
     }),
     h('button', { type: 'button', className: 'bt-folder-use', disabled: draft.trim() === '', onClick: typed }, t('Use this folder')))
   const parent = listing?.crumbs?.length > 1 ? listing.crumbs.at(-2) : undefined
-  const inside = listing?.entries?.filter(entry => !entry.hidden) ?? []
+  const inside = listing?.entries?.filter(entry => showHidden || !entry.hidden) ?? []
   const browseView = listing ? h('div', { key: `browse:${listing.path}`, className: 'bt-folder-view' },
     h('button', { type: 'button', className: 'bt-folder-back', onClick: () => setView('list') }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
     h('div', { className: 'bt-folder-path bt-folder-here' }, listing.path),
+    h('button', { type: 'button', role: 'menuitemcheckbox', 'aria-checked': showHidden, onClick: () => setShowHidden(shown => !shown) },
+      h('span', { className: 'bt-menu-label' }, t('Show hidden folders')), h(Tick, { on: showHidden })),
     parent ? h('button', { type: 'button', role: 'menuitem', title: parent.path, onClick: () => browse(parent.path) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Up one level'))) : null,
     inside.map(entry => h('button', { key: entry.path, type: 'button', role: 'menuitem', onClick: () => browse(entry.path) },
       h(FolderIcon), h('span', { className: 'bt-menu-label' }, entry.name), h(ChevronRightIcon))),
-    inside.length === 0 ? h('div', { className: 'bt-model-none' }, t('No folders inside.')) : null,
+    !listing.entries?.length ? h('div', { className: 'bt-model-none' }, t('No folders inside.')) : null,
     listing.truncated ? h('div', { className: 'bt-folder-path bt-folder-here' }, t('Some folders are not shown.')) : null,
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
     h('button', { type: 'button', className: 'bt-folder-use', onClick: () => choose(listing.path) }, t('Use this folder'))) : null
