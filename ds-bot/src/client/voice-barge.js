@@ -54,8 +54,12 @@ const plain = text => String(text ?? '').replace(/[\s，。、！？,.!?；;：:
  * Listen while a reply is read aloud and turn that reading into an interruption.
  * Inert unless `phase` is 'speaking', the Voice Input plugin is on, and the pane
  * has not switched the listener off after two misses.
+ *
+ * `ctl` is the pane's shared transcription slot: the abort that pause, close and
+ * unmount send lands on the interruption's own request instead of on a
+ * throwaway controller nothing can reach.
  */
-export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn }) {
+export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl }) {
   // The reply being read, read when the listener starts. A ref keeps the effect
   // from re-running on every render of the text it already captured, while the
   // value it reads is always the current reply — never the previous one.
@@ -112,7 +116,7 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
       settled = true
       setPhase('transcribing')
       const controller = new AbortController()
-      barge.current.ctl = controller
+      ctl.current = controller
       try {
         const wave = await current.finish(catalog.maxDurationSeconds, from)
         if (controller.signal.aborted) return
@@ -126,7 +130,7 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
         setPhase('listening')
         setNote(t(CAPTURE_NOTES[error?.kind] ?? "Couldn't hear that"))
       } finally {
-        if (barge.current.ctl === controller) barge.current.ctl = null
+        if (ctl.current === controller) ctl.current = null
       }
     }
     openCapture().then((opened) => {
