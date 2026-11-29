@@ -14,6 +14,8 @@ import { hostText, t } from './i18n.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
 import { ViewCard } from './widget-cell.js'
+import { lruSet } from './memo.js'
+import { clientFacts } from './diagnostics.js'
 
 export { GitHubMark } from './connector-marks.js'
 import { MARKS } from './connector-marks.js'
@@ -61,10 +63,11 @@ function BrowserPanel({ connector, actions, run }) {
 // The copy has to start before the sign-in page takes the focus, and the host's
 // update can mount the panel before or after it ends. The panel watches this
 // count, so it says "copied" only for a write that worked, in either order.
-const codeCopies = new Map()
+const MAX_CODE_COPIES = 50
+export const codeCopies = new Map()
 const copyWatchers = new Set()
 const copyCode = code => navigator.clipboard?.writeText(code).then(() => {
-  codeCopies.set(code, (codeCopies.get(code) ?? 0) + 1)
+  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES)
   for (const watcher of copyWatchers) watcher()
 }, () => {})
 const watchCopies = (watcher) => { copyWatchers.add(watcher); return () => copyWatchers.delete(watcher) }
@@ -308,6 +311,30 @@ const guessProvider = (address) => {
   return ''
 }
 
+// The host's Gmail verification failures, by code. Copied diagnostics carry the code
+// and the client facts only, never the address, the password or the host's text.
+const GMAIL_FAILURES = {
+  'bot/mail-gmail-timeout': 'Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.',
+  'bot/mail-gmail-network': 'Could not reach Gmail. Check your network, firewall, or proxy, then try again.',
+  'bot/mail-gmail-tls': 'Could not open a secure connection to Gmail. Check your network or proxy settings, then try again.',
+  'bot/mail-gmail-auth': 'Gmail refused the sign-in. Check your app password, then try again.',
+  'bot/mail-gmail-signin': 'Gmail needs a browser sign-in. Sign in to Google in your browser, complete any security checks, then try Add again.',
+  'bot/mail-gmail-verification': 'Could not verify Gmail. Try again, or copy the diagnostics for support.',
+}
+
+export function mailDiagnostics(code, provider) {
+  const facts = clientFacts()
+  return [
+    'DS Bot mailbox add diagnostics',
+    `Code: ${code}`,
+    `Provider: ${provider}`,
+    `Surface: ${facts.surface}`,
+    `Language: ${facts.language}`,
+    `User agent: ${facts.userAgent}`,
+    `Time: ${new Date().toISOString()}`,
+  ].join('\n')
+}
+
 // The add form opens under the Mailbox catalog row. While the host verifies the
 // login every field is disabled, so a second click cannot add twice; a good add
 // closes the form and drops what was typed.
@@ -315,6 +342,7 @@ function MailForm({ mail, actions, onClose }) {
   const [fields, setFields] = useState({ address: '', password: '', provider: '', imapHost: '', smtpHost: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [copies, setCopies] = useState(0)
   const busyRef = useRef(false)
   const set = (key, value) => setFields(current => ({ ...current, [key]: value }))
   const chosen = fields.provider || guessProvider(fields.address) || 'qq'
@@ -325,7 +353,15 @@ function MailForm({ mail, actions, onClose }) {
     busyRef.current = true
     setBusy(true)
     setError(null)
-    void Promise.resolve().then(task).then(done, (failure) => { setError(failure?.message ?? String(failure)) }).finally(() => { busyRef.current = false; setBusy(false) })
+    setCopies(0)
+    void Promise.resolve().then(task).then(done, (failure) => {
+      const code = typeof failure?.code === 'string' ? failure.code : undefined
+      setError({ message: failure?.message ?? String(failure), code, provider: chosen })
+    }).finally(() => { busyRef.current = false; setBusy(false) })
+  }
+  const gmailFailure = error && Object.hasOwn(GMAIL_FAILURES, error.code ?? '') ? GMAIL_FAILURES[error.code] : null
+  const copyDiagnostics = () => {
+    void navigator.clipboard?.writeText(mailDiagnostics(error.code, error.provider)).then(() => setCopies(n => n + 1), () => {})
   }
   const add = () => go(() => actions.mailAccountAdd({ address: fields.address.trim(), password: fields.password, provider: chosen, imapHost: fields.imapHost.trim(), smtpHost: fields.smtpHost.trim() }), onClose)
   const signInWithGoogle = () => {
@@ -349,7 +385,12 @@ function MailForm({ mail, actions, onClose }) {
     input('address', t('Email address'), { type: 'email' }),
     h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value: fields.password, onChange: value => set('password', value), onEnter: add, label: t(guide?.label ?? 'Password or app password'), disabled: busy })),
     chosen === 'other' ? h('div', { className: 'bt-provider-pair' }, input('imapHost', t('IMAP host')), input('smtpHost', t('SMTP host'))) : null,
-    error ? h('div', { className: 'bt-mail-error', role: 'alert' }, hostText(error)) : null,
+    busy && chosen === 'gmail' ? h('div', { className: 'bt-set-hint', role: 'status' }, t('Checking Gmail. This can take up to 20 seconds.')) : null,
+    error ? h('div', { className: 'bt-mail-error', role: 'alert' }, gmailFailure ? t(gmailFailure) : hostText(error.message)) : null,
+    gmailFailure ? h('div', { className: 'bt-mail-links' },
+      h('button', { type: 'button', className: 'bt-connector-link', onClick: copyDiagnostics }, t('Copy diagnostics')),
+      h('span', { className: 'bt-connector-copied', role: 'status' },
+        copies > 0 ? h('span', { key: copies, className: 'bt-connector-copied-text' }, h(CheckIcon), t('Copied to clipboard')) : null)) : null,
     h('div', { className: 'bt-secret-row-actions' },
       google ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: signInWithGoogle }, t('Sign in with Google')) : null,
       h('span', { className: 'bt-set-hint' }),
@@ -374,8 +415,8 @@ export function MailCatalogRow({ mail, actions }) {
 }
 
 // Your own MCP servers: an address, a command, or ones found in other apps.
-export function AddMenu({ actions, run }) {
-  const [kind, setKind] = useState(null)
+export function AddMenu({ actions, run, initialKind = null, onCancel = null }) {
+  const [kind, setKind] = useState(initialKind)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [oauth, setOauth] = useState(false)
@@ -384,7 +425,16 @@ export function AddMenu({ actions, run }) {
   const [picked, setPicked] = useState([])
   const row = useRef(null)
   useMorph(row, `${kind}:${found === null}`)
-  const reset = () => { setKind(null); setName(''); setUrl(''); setOauth(false); setCommand(''); setFound(null); setPicked([]) }
+  const reset = () => {
+    setKind(initialKind)
+    setName('')
+    setUrl('')
+    setOauth(false)
+    setCommand('')
+    setFound(null)
+    setPicked([])
+    if (initialKind !== null) onCancel?.()
+  }
   const choose = (next) => {
     setKind(next)
     // Only an address can sign in, so leaving that kind drops the choice with it.
@@ -476,7 +526,7 @@ const connectorView = (request, settled = false) => ({
   ].filter(Boolean),
 })
 
-function ConnectorCard({ sessionId, bot, request, actions, inline = false }) {
+export function ConnectorCard({ sessionId, bot, request, actions, inline = false }) {
   const name = request.name ?? request.connectorId
   return h(RequestView, {
     sessionId, kind: 'connector', request, actions, inline,
@@ -667,6 +717,9 @@ export function MailDock({ sessionId, useRoster, useCards, useHeldCards, actions
 }
 
 export const CONNECTOR_CSS = `
+.bt-connector-mark{--bt-mark-ink:var(--bt-ink)}
+.bt-provider-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.bt-provider-pair .bt-sel{height:36px}
 .bt-connector-form .bt-set-row{padding:0}
 .bt-connector-mono{display:inline-flex;width:20px;height:20px;border-radius:6px;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-card);font-size:12px;font-weight:600;filter:hue-rotate(calc(var(--bt-hue,0)*1deg))}
 .bt-connector-name{display:inline-flex;align-items:center;gap:6px}
