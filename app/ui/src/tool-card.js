@@ -187,18 +187,37 @@ export const isMcpToolCall = block => nameOfTool(block)?.startsWith('mcp__') ===
 export const isInterruptedMcpCall = block => isMcpToolCall(block) && phaseOf(block) === 'result'
   && ['interrupted', 'ABORTED'].includes(block.error?.code)
 
-export function McpToolWait({ block }) {
+const NO_WORK = select => select({ approvals: [] })
+
+export function McpToolWait({ block, sessionId, useWork = NO_WORK }) {
   const name = nameOfTool(block)
   const interrupted = isInterruptedMcpCall(block)
-  const start = block.phase === 'start' && Number.isFinite(block.time) ? block.time : null
+  // The engine records tool/call before the approval gate, so the call is not with the
+  // service while the user decides. The clock starts when the approval clears.
+  const held = useWork(work => (work.approvals ?? []).some(entry => entry.sessionId === sessionId && entry.tool === name))
+  const [resumedAt, setResumedAt] = useState(0)
+  const [wasHeld, setWasHeld] = useState(held)
+  if (held !== wasHeld) {
+    setWasHeld(held)
+    if (!held) setResumedAt(Date.now())
+  }
+  const pending = block.phase === 'start' && Number.isFinite(block.time)
+  const start = pending ? Math.max(block.time, resumedAt) : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
-    if (start === null) return undefined
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [start])
-  const elapsed = start === null ? 0 : now - start
+    if (start === null || held) return undefined
+    // Nothing shows before the threshold, so the per-second refresh starts there.
+    let tick
+    const timer = setTimeout(() => {
+      setNow(Date.now())
+      tick = setInterval(() => setNow(Date.now()), 1000)
+    }, Math.max(0, start + MCP_WAIT_MS - Date.now()))
+    return () => {
+      clearTimeout(timer)
+      clearInterval(tick)
+    }
+  }, [start, held])
+  const elapsed = start === null || held ? 0 : now - start
   if (!interrupted && elapsed < MCP_WAIT_MS) return null
   return h('div', { className: 'bt-event' },
     h('span', null, interrupted ? name : `${name} · ${elapsedLabel(elapsed)}`),

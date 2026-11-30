@@ -2175,6 +2175,37 @@ test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces int
   }
 })
 
+test('SessionTranscript Bot DM with a numeric visit and a tool row still renders', () => {
+  const T0 = 1_700_000_000_000
+  const snapshot = {
+    type: 'snapshot',
+    header: { id: 'b1', cwd: '/repo' },
+    cursor: 5,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'look it up' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 2, time: T0 + 1000, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'tool/call', seq: 3, time: T0 + 1100, data: { turn: 1, step: 1, callId: 'mcp-1', name: 'mcp__github__get_me', arguments: '{}' } } },
+      { type: 'event', event: { type: 'tool/result', seq: 4, time: T0 + 1200, data: { turn: 1, step: 1, message: { toolCallId: 'mcp-1', isError: false, content: [{ type: 'text', text: 'ok' }] } } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 5, time: T0 + 1300, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Found it.' }] } } } },
+    ],
+  }
+  const { log } = applyFrame(emptyLog(), snapshot)
+  const bot = { id: 'b1', name: 'Chief', color: 'blue' }
+  const roster = { bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, prefs: { layout: 'flat' }, exchangeTurns: {} }
+  // A conversation reopened after the user last left it: `seen` is a number.
+  const uiState = { visits: { b1: { seen: T0 + 500, entered: T0 + 5000 } } }
+  const inst = mount(SessionTranscript, {
+    log, sessionId: 'b1', bot, roster, actions: {}, classic: false,
+    useUi: select => select(uiState),
+  })
+  try {
+    assert.match(textOf(inst.render()), /Found it\./)
+  } finally {
+    inst.unmount()
+  }
+})
+
 test('SessionTranscript reply watermark ignores Load earlier prepends and only notifies on live tail replies', () => {
   const msg = (seq, text = 'reply') => ({ kind: 'assistant', seq, texts: [text] })
 

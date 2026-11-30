@@ -1032,7 +1032,7 @@ const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, useRoster
 
 
 function hasVisibleToolInTree(block) {
-  return Boolean(block && callTree(block).some(call => isBotTool?.(toolName(call)) || isInterruptedMcpCall(call)))
+  return Boolean(block && callTree(block).some(call => isBotTool(toolName(call)) || isInterruptedMcpCall(call)))
 }
 
 // A tool row, memoized like the message rows: the fallback closures exist only when the
@@ -1071,7 +1071,7 @@ const SessionToolRow = memo(function SessionToolRow({
       useBrowserPages,
       useComputer,
       actions,
-    }), callTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, { key: block.callId, block })))
+    }), callTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, { key: block.callId, block, sessionId, useWork })))
   }
 
   const renderToolFallback = (ownerProps) => {
@@ -1577,7 +1577,7 @@ export function SessionTranscript({
     for (const list of [rowParts.committed, rowParts.live]) {
       for (const row of list) {
         if (row.kind === 'part-start' || row.kind === 'compaction' || row.kind === 'turn-tail') continue
-        if (row.kind === 'tool' && !hasBotToolInTree(row.block)) continue
+        if (row.kind === 'tool' && !hasVisibleToolInTree(row.block)) continue
         if (row.kind === 'assistant' && row.texts.length === 0 && (row.images?.length ?? 0) === 0 && row.activity.length === 0 && !(showThinking && row.reasoning !== '')) continue
         if (unseenSince(visit, row.time)) return row.key
       }
