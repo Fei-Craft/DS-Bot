@@ -3,6 +3,7 @@
 // avoiding currency false positives (`$5 and $10`). KaTeX and its stylesheet load only
 // when a message actually contains math.
 import { createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { cjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/markdown/cjkFriendlyStrong.ts'
 
 let katexApi = null
 let katexLoadPromise = null
@@ -319,6 +320,17 @@ function walkMarkdownProse(text, onProseChar) {
 }
 
 /**
+ * Remark plugin that injects DSH's upstream `cjkFriendlyStrong` micromark syntax
+ * extension via `micromarkExtensions`, keeping desktop CJK strong emphasis identical
+ * to plugin mode (`dsh web`) with zero source-text mutation.
+ */
+export function remarkCjkFriendlyStrong() {
+  const data = this.data()
+  const micromarkExtensions = data.micromarkExtensions || (data.micromarkExtensions = [])
+  micromarkExtensions.push(cjkFriendlyStrong())
+}
+
+/**
  * Converts LaTeX `\(...\)` and `\[...\]` math delimiters into `$...$` / `$$...$$`
  * outside fenced code blocks (` ``` ` / `~~~`), CommonMark indented code blocks,
  * and inline code spans. Outside blockquotes, `\[...\]` is separated by blank lines
@@ -402,23 +414,31 @@ function findLatexClose(text, start, closer, singleLine = false) {
 
 const CURRENCY_NUM_RE = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[kKmMbBtT](?![A-Za-z0-9_]))?/
 
-function findNextSingleDollar(text, start) {
+function findNextSingleDollar(text, start, includeEscaped = false) {
   for (let i = start; i < text.length; i += 1) {
     const ch = text[i]
-    if (ch === '\n' || ch === '`') return -1
-    if (ch === '\\') { i += 1; continue }
+    if (ch === '\n' || ch === '`') return null
+    if (ch === '\\') {
+      // remark-math treats backslashes inside an open inline span as literal.
+      if (includeEscaped && text[i + 1] === '$' && text[i + 2] !== '$') {
+        return { index: i + 1, escaped: true }
+      }
+      i += 1
+      continue
+    }
     if (ch === '$') {
-      if (text[i + 1] === '$') return -1
-      return i
+      if (text[i + 1] === '$') return null
+      return { index: i, escaped: false }
     }
   }
-  return -1
+  return null
 }
 
-function isCurrencyOpeningDollar(text, open, close) {
-  if (close === -1) return false
+function isCurrencyOpeningDollar(text, open, closer) {
+  if (!closer) return false
+  const { index: close, escaped } = closer
   if (open > 0 && /[A-Za-z0-9]/.test(text[open - 1])) return false
-  const inner = text.slice(open + 1, close)
+  const inner = text.slice(open + 1, escaped ? close - 1 : close)
   if (inner === '') return false
   const numMatch = CURRENCY_NUM_RE.exec(inner)
   if (!numMatch) return false
@@ -504,14 +524,20 @@ export function escapeCurrencyDollars(text) {
       }
       return i + 2
     }
-    const close = findNextSingleDollar(src, i + 1)
-    if (isCurrencyOpeningDollar(src, i, close)) {
+    let closer = findNextSingleDollar(src, i + 1, true)
+    let currency = isCurrencyOpeningDollar(src, i, closer)
+    // Keep the legacy unescaped lookahead if an escaped candidate is inconclusive.
+    if (!currency && closer?.escaped) {
+      closer = findNextSingleDollar(src, closer.index + 1)
+      currency = isCurrencyOpeningDollar(src, i, closer)
+    }
+    if (currency) {
       flushSeg(i)
       out.push('\\$')
       return i + 1
     }
     // Real inline math span `$...$`: skip verbatim through closing `$` so we don't inspect its body.
-    if (close !== -1) return close + 1
+    if (closer) return closer.index + 1
     return i + 1
   })
 }
@@ -550,18 +576,22 @@ export function remarkGuardCurrencyMath() {
  * Renders inline or display math with lazy-loaded KaTeX (falls back gracefully to TeX text until loaded).
  */
 export const MathExpression = memo(function MathExpression({ tex, display = false }) {
-  const [, setReady] = useState(() => isKatexLoaded())
-  const loaded = isKatexLoaded()
+  const [ready, setReady] = useState(() => isKatexLoaded())
+  const loaded = ready || isKatexLoaded()
   const html = useMemo(() => (loaded ? renderKatexSync(tex, display) : null), [tex, display, loaded])
 
   useEffect(() => {
-    if (katexApi !== null) return undefined
+    if (loaded) return undefined
+    if (katexApi !== null) {
+      setReady(true)
+      return undefined
+    }
     let alive = true
     void ensureKatex().then((api) => {
       if (alive && api !== null) setReady(true)
     })
     return () => { alive = false }
-  }, [])
+  }, [loaded])
 
   if (html !== null) {
     if (display) {
@@ -584,3 +614,192 @@ export const MathExpression = memo(function MathExpression({ tex, display = fals
     ? h('pre', { className: 'dsb-math-block dsb-math-fallback', 'data-math-display': '', 'data-tex': tex }, h('code', null, tex))
     : h('code', { className: 'dsb-math-inline dsb-math-fallback', 'data-math-inline': '', 'data-tex': tex }, tex)
 })
+
+const BLOCK_COPY_TAGS = new Set(['ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'CAPTION', 'DD', 'DIV', 'DL', 'DT', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'UL'])
+const TABLE_SECTION_TAGS = new Set(['TABLE', 'THEAD', 'TBODY', 'TFOOT'])
+const TABLE_ROW_OR_SECTION_TAGS = new Set(['THEAD', 'TBODY', 'TFOOT', 'TR'])
+const COPY_SKIP_TAGS = new Set(['BUTTON', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'])
+
+function isCopyIgnoredElement(el) {
+  if (!el || el.nodeType !== 1) return false
+  if (COPY_SKIP_TAGS.has(el.tagName)) return true
+  if (typeof el.getAttribute === 'function') {
+    if (el.getAttribute('aria-hidden') === 'true') return true
+    if (el.hasAttribute?.('data-copy-ignore')) return true
+    const cls = el.getAttribute('class') ?? ''
+    if (/(?:^|\s)(?:md-code-bar|md-copy|md-code-lang|bt-tools|bt-tool)(?:\s|$)/.test(cls)) return true
+  }
+  if (el.style?.userSelect === 'none') return true
+  return false
+}
+
+function closestMathElement(node, boundary) {
+  let cur = node
+  while (cur && cur !== boundary) {
+    if (cur.nodeType === 1 && typeof cur.hasAttribute === 'function' && cur.hasAttribute('data-tex')) {
+      return cur
+    }
+    cur = cur.parentNode
+  }
+  if (cur === boundary && cur?.nodeType === 1 && typeof cur.hasAttribute === 'function' && cur.hasAttribute('data-tex')) {
+    return cur
+  }
+  return null
+}
+
+function formatCopiedMath(el) {
+  const tex = el.getAttribute('data-tex') ?? ''
+  return el.hasAttribute('data-math-display') ? `$$${tex}$$` : `$${tex}$`
+}
+
+function hasTrailingNewline(parts) {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const chunk = parts[i]
+    if (chunk !== '') return chunk.endsWith('\n')
+  }
+  return false
+}
+
+function ensureLineBreak(ctx) {
+  if (ctx.parts.length > 0 && !hasTrailingNewline(ctx.parts)) {
+    ctx.parts.push('\n')
+  }
+  ctx.needBreak = false
+}
+
+function appendText(ctx, text) {
+  if (text === '') return
+  if (ctx.needBreak) {
+    if (ctx.parts.length > 0 && !hasTrailingNewline(ctx.parts) && !text.startsWith('\n')) {
+      ctx.parts.push('\n')
+    }
+    ctx.needBreak = false
+  }
+  ctx.parts.push(text)
+}
+
+function extractTableRowCells(node, state) {
+  const cells = []
+  const children = node.childNodes ?? []
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i]
+    if (child.nodeType === 1 && (child.tagName === 'TD' || child.tagName === 'TH')) {
+      cells.push(extractPlainText(child, state).replace(/\n+/g, ' '))
+    }
+  }
+  return cells
+}
+
+function fragmentHasTableChildren(node) {
+  const children = node.childNodes ?? []
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i]
+    if (child.nodeType === 1 && TABLE_ROW_OR_SECTION_TAGS.has(child.tagName)) return true
+  }
+  return false
+}
+
+function collectPlainText(node, state, ctx, inTableSection) {
+  if (!node) return
+  if (node.nodeType === 3) {
+    const value = node.nodeValue ?? ''
+    if (value === '') return
+    if (inTableSection && /^[ \t\r\n]+$/.test(value)) return
+    appendText(ctx, value)
+    return
+  }
+  if (node.nodeType !== 1 && node.nodeType !== 11) return
+  if (node.nodeType === 1 && typeof node.hasAttribute === 'function' && node.hasAttribute('data-tex')) {
+    if (state) state.touchedMath = true
+    const formatted = formatCopiedMath(node)
+    if (node.hasAttribute('data-math-display')) {
+      ensureLineBreak(ctx)
+      ctx.parts.push(formatted)
+      ctx.needBreak = true
+    } else {
+      appendText(ctx, formatted)
+    }
+    return
+  }
+  if (node.nodeType === 1 && isCopyIgnoredElement(node)) return
+  if (node.nodeType === 1 && node.tagName === 'BR') {
+    ctx.needBreak = false
+    ctx.parts.push('\n')
+    return
+  }
+  if (node.nodeType === 1 && node.tagName === 'TR') {
+    const cells = extractTableRowCells(node, state)
+    if (cells.length > 0) {
+      ensureLineBreak(ctx)
+      ctx.parts.push(cells.join('\t'))
+      ctx.needBreak = true
+      return
+    }
+  }
+  if (node.nodeType === 11) {
+    const cells = extractTableRowCells(node, state)
+    if (cells.length > 0) {
+      ensureLineBreak(ctx)
+      ctx.parts.push(cells.join('\t'))
+      ctx.needBreak = true
+      return
+    }
+  }
+  const tag = node.nodeType === 1 ? node.tagName : ''
+  const isBlock = tag !== '' && BLOCK_COPY_TAGS.has(tag)
+  const childInTableSection = (tag !== '' && TABLE_SECTION_TAGS.has(tag))
+    || (node.nodeType === 11 && fragmentHasTableChildren(node))
+  const beforeLen = ctx.parts.length
+  if (isBlock) ensureLineBreak(ctx)
+  const children = node.childNodes ?? []
+  for (let i = 0; i < children.length; i += 1) {
+    collectPlainText(children[i], state, ctx, childInTableSection)
+  }
+  if (isBlock && ctx.parts.length > beforeLen) {
+    ctx.needBreak = true
+  }
+}
+
+function extractPlainText(node, state) {
+  const ctx = { parts: [], needBreak: false }
+  collectPlainText(node, state, ctx, false)
+  return ctx.parts.join('')
+}
+
+/**
+ * Serializes the active selection inside `container` with rendered KaTeX nodes restored
+ * to `$...$` (inline) or `$$...$$` (display) TeX delimiters. Returns `null` when the
+ * selection does not intersect any math element so native copy stays untouched.
+ */
+export function serializeMathCopySelection(selection, container) {
+  if (!selection || selection.isCollapsed || !Number.isInteger(selection.rangeCount) || selection.rangeCount <= 0) {
+    return null
+  }
+  const ownerDoc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+  if (!ownerDoc) return null
+  const state = { touchedMath: false }
+  const rangeTexts = []
+  for (let r = 0; r < selection.rangeCount; r += 1) {
+    const range = selection.getRangeAt(r)
+    if (!range) continue
+    const commonMath = closestMathElement(range.commonAncestorContainer, container)
+    if (commonMath) {
+      state.touchedMath = true
+      rangeTexts.push(formatCopiedMath(commonMath))
+      continue
+    }
+    const startMath = closestMathElement(range.startContainer, container)
+    const endMath = closestMathElement(range.endContainer, container)
+    let workRange = range
+    if ((startMath || endMath) && typeof range.cloneRange === 'function') {
+      workRange = range.cloneRange()
+      if (startMath && typeof workRange.setStartBefore === 'function') workRange.setStartBefore(startMath)
+      if (endMath && typeof workRange.setEndAfter === 'function') workRange.setEndAfter(endMath)
+    }
+    const fragment = typeof workRange.cloneContents === 'function' ? workRange.cloneContents() : null
+    if (!fragment) continue
+    rangeTexts.push(extractPlainText(fragment, state))
+  }
+  if (!state.touchedMath) return null
+  return rangeTexts.join('\n')
+}

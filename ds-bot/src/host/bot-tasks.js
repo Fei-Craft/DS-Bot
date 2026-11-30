@@ -31,6 +31,7 @@ const MAX_SETTLED_TASKS = 50
 const MAX_REPLACED_IDS = 1000
 const PEER_BUSY_WAIT_MS = 5000
 const TASK_FORK_MAX_RATIO = 0.6
+const INTERRUPTED_TASK_NOTE = 'DeepSeek Harness restarted while this background task was waiting on an in-memory background command or pending step, so it did not finish. Tell the user or start a new task if needed.'
 
 const oneLine = (text, max) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 // Keep only session anchors for read_own_chat history lookups; omit multi-KB segment.note
@@ -78,6 +79,7 @@ export function install(rt) {
   const taskWorkIdOf = task => task?.workId ?? (task?.origin === 'bot-handoff' && task?.exchangeId ? task.exchangeId : (task?.id ? taskAddress(task.id) : undefined))
   const reportsDir = join(rt.home, 'task-reports')
   const settling = new Set()
+  const reportsReadWhileSettling = new Map()
   const delivering = new Set()
   // Message IDs currently being restored to an old foreground Agent (pre-commit failure)
   // or forwarded onto a newly forked foreground Agent, so `interceptForegroundUserMessage`
@@ -349,6 +351,7 @@ export function install(rt) {
       }
       const postSaves = new Set()
       for (const { id, entry, result: extraResult, liveMatch } of extraOps) {
+        if (entry.taskId !== undefined) unsavedHandoffTasks.delete(entry.taskId)
         entry.operationIds.delete(id)
         entry.savedOperationIds.add(id)
         pendingSaveMoveOps.delete(id)
@@ -487,6 +490,7 @@ export function install(rt) {
     rt.forgetSessionParts?.(id)
     rt.forgetSessionTurn?.(id)
     rt.forgetSessionModel?.(id)
+    rt.releaseSession?.(id, { reason: 'task-pruned' })
     return rt.deleteSegmentNotes?.([id])
   }
 
@@ -497,10 +501,65 @@ export function install(rt) {
       || (rt.runningJobs?.(id)?.length ?? 0) > 0
   }
 
-  const hasSessionOwner = id => rt.agentOf(id) !== undefined
-    || rt.chatOwners.has(id) || rt.pastOwners.has(id) || rt.groupOwners.has(id) || rt.roomOwners.has(id)
+  const hasLiveSessionOwner = id => rt.agentOf(id) !== undefined
+    || rt.chatOwners.has(id) || rt.groupOwners.has(id) || rt.roomOwners.has(id)
+  const hasSessionOwner = id => hasLiveSessionOwner(id) || rt.pastOwners.has(id)
   const isInherited = id => Object.values(state.bots).some(bot => tasksOf(bot).some(task =>
       task.from === id || task.inheritedSegments?.some(segment => segment.sessionId === id)))
+  const isInheritedByActiveTask = id => Object.values(state.bots).some(bot => tasksOf(bot).some(task =>
+      isActiveTask(task) && (task.from === id || task.inheritedSegments?.some(segment => segment.sessionId === id))))
+  const archivesOnSettle = task => task?.origin === 'fg-handoff'
+    || (task?.origin === 'bot-handoff' && task.forkedPrefixSessionId !== undefined)
+
+  const MAX_ARCHIVED_TASK_FALLBACK = 2000
+  const archivedTaskSessions = new Set()
+  const hasRegistryArchiveList = () => {
+    try {
+      const archived = ctx.workspaceRegistry?.archivedSessionIds
+      return archived !== undefined && archived !== null
+    } catch {
+      return false
+    }
+  }
+  const rememberArchivedTaskSession = (id) => {
+    if (typeof id !== 'string' || id === '') return
+    // On hosts exposing `workspaceRegistry.archivedSessionIds`, `sessionAlreadyArchived()`
+    // reads the registry directly, so skip duplicating IDs into the local fallback Set.
+    if (hasRegistryArchiveList()) return
+    // Fallback for older DSH/mock hosts without `archivedSessionIds`: keep bounded so
+    // long-running processes never grow this Set without limit.
+    archivedTaskSessions.delete(id)
+    archivedTaskSessions.add(id)
+    if (archivedTaskSessions.size > MAX_ARCHIVED_TASK_FALLBACK) {
+      const oldest = archivedTaskSessions.values().next().value
+      if (oldest !== undefined) archivedTaskSessions.delete(oldest)
+    }
+  }
+  const unsavedHandoffTasks = new Set()
+  const sessionAlreadyArchived = (id) => {
+    try {
+      const archived = ctx.workspaceRegistry?.archivedSessionIds
+      if (archived !== undefined && archived !== null) {
+        if (archived instanceof Set) return archived.has(id)
+        if (Array.isArray(archived)) return archived.includes(id)
+        if (typeof archived[Symbol.iterator] === 'function') {
+          for (const item of archived) if (item === id) return true
+          return false
+        }
+      }
+    } catch {}
+    return archivedTaskSessions.has(id)
+  }
+
+  const unarchivedSettledHandoffIds = (bot, task) => {
+    if (isActiveTask(task) || !archivesOnSettle(task) || unsavedHandoffTasks.has(task.id)) return []
+    if (settling.has(task.id) || delivering.has(task.id) || hasOpenOutgoingWorks(bot, task)) return []
+    return ownedTaskSessionIds(task).filter(id => !hasLiveSessionOwner(id) && !sessionAlreadyArchived(id))
+  }
+  const hasUnarchivedSettledHandoff = (bot, sessionId) => tasksOf(bot).some((task) => {
+    const ids = unarchivedSettledHandoffIds(bot, task)
+    return sessionId === undefined ? ids.length > 0 : ids.includes(sessionId)
+  })
 
   const retiredTasks = () => Array.isArray(state.retiredTasks) ? state.retiredTasks : []
   const hasExcessSettledTasks = bot => tasksOf(bot).filter(task => !isActiveTask(task)).length > MAX_SETTLED_TASKS
@@ -587,7 +646,13 @@ export function install(rt) {
       const pruned = bots.filter(bot => rt.botOf(bot.id) === bot)
         .flatMap(bot => pruneSettledTasks(bot, keepSessions))
       const pending = retiredTasks().slice()
-      if (pruned.length === 0 && (access !== 'locked' || pending.length === 0)) return
+      const unarchivedHandoffs = access === 'locked'
+        ? Object.values(state.bots).flatMap(bot => tasksOf(bot).flatMap((task) => {
+            const ids = unarchivedSettledHandoffIds(bot, task)
+            return ids.length > 0 ? [{ bot, task, sessionIds: ids }] : []
+          }))
+        : []
+      if (pruned.length === 0 && (access !== 'locked' || (pending.length === 0 && unarchivedHandoffs.length === 0))) return
       await rt.save({ required: true })
       if (access !== 'locked') return
       let retry = false
@@ -612,7 +677,10 @@ export function install(rt) {
               remaining.push(id)
               continue
             }
-            await ctx.workspaceRegistry.archiveSession(id)
+            if (!sessionAlreadyArchived(id)) {
+              await ctx.workspaceRegistry.archiveSession(id)
+              rememberArchivedTaskSession(id)
+            }
           } catch (error) {
             if (error?.name !== 'WorkspaceUnknownSessionError' || error.sessionId !== id) {
               remaining.push(id)
@@ -622,6 +690,7 @@ export function install(rt) {
               }
               continue
             }
+            rememberArchivedTaskSession(id)
           }
           if (!current()) return
           if (!hasSessionOwner(id)) await cleanPrunedSession(id)
@@ -638,6 +707,48 @@ export function install(rt) {
         // If the host stops between these writes, cleanup can be tried again.
         if (dropReportFile(completed.reportFile)) await updateRetirement(completed, undefined)
       }
+      for (const { bot, task, sessionIds } of unarchivedHandoffs) {
+        if (!ownsRetirement()) return
+        if (rt.botOf(bot.id) !== bot || !tasksOf(bot).includes(task) || isActiveTask(task)) continue
+        for (const id of sessionIds) {
+          if (!ownsRetirement()) return
+          if (rt.botOf(bot.id) !== bot || !tasksOf(bot).includes(task) || isActiveTask(task)) break
+          if (hasLiveSessionOwner(id) || sessionAlreadyArchived(id)) continue
+          if (keepSessions.has(id) || sessionBusy(id) || isInheritedByActiveTask(id)
+            || unsavedHandoffTasks.has(task.id) || pendingHandoff(bot.id) || handoffing.has(bot.id)
+            || settling.has(task.id) || delivering.has(task.id) || hasOpenOutgoingWorks(bot, task)) {
+            if (ctx.get('agents')?.get(id)?.status !== 'running' && (rt.runningJobs?.(id)?.length ?? 0) > 0) retry = true
+            continue
+          }
+          try {
+            const target = retirementTarget({ botId: bot.id, roomId: task.roomId })
+            if (target !== undefined && target !== id) await rt.moveSchedules(id, target)
+            if (!ownsRetirement()) return
+            if (rt.botOf(bot.id) !== bot || !tasksOf(bot).includes(task) || isActiveTask(task)) break
+            if (hasLiveSessionOwner(id) || sessionAlreadyArchived(id)) continue
+            if (keepSessions.has(id) || sessionBusy(id) || isInheritedByActiveTask(id)
+              || unsavedHandoffTasks.has(task.id) || pendingHandoff(bot.id) || handoffing.has(bot.id)
+              || settling.has(task.id) || delivering.has(task.id) || hasOpenOutgoingWorks(bot, task)
+              || retirementTarget({ botId: bot.id, roomId: task.roomId }) !== target) {
+              if (ctx.get('agents')?.get(id)?.status !== 'running' && (rt.runningJobs?.(id)?.length ?? 0) > 0) retry = true
+              continue
+            }
+            await ctx.workspaceRegistry.archiveSession(id)
+            rememberArchivedTaskSession(id)
+            rt.releaseSession?.(id, { reason: 'task-archived' })
+          } catch (error) {
+            if (error?.name === 'WorkspaceUnknownSessionError' && error.sessionId === id) {
+              rememberArchivedTaskSession(id)
+              rt.releaseSession?.(id, { reason: 'task-archived' })
+              continue
+            }
+            if (error?.code !== 'schedule/pending') {
+              rt.warn('ds-bot: task Session %s not archived yet: %s', id, error)
+              retry = true
+            }
+          }
+        }
+      }
       if (retry) retryRetirement()
       else resetRetirementRetry()
     }).catch(error => rt.warn('ds-bot: retiring background task Sessions failed: %s', error))
@@ -652,7 +763,7 @@ export function install(rt) {
 
   function retireSettledTasksAfterIdle(sessionId) {
     const bot = rt.botOf(rt.selfOf(sessionId))
-    if (hasExcessSettledTasks(bot)) void retireTasks([bot])
+    if (hasExcessSettledTasks(bot) || hasUnarchivedSettledHandoff(bot, sessionId)) void retireTasks([bot])
     else if (retiredTasks().some(entry => entry.sessionIds.includes(sessionId))) void retireTasks()
   }
 
@@ -770,7 +881,7 @@ export function install(rt) {
     })
   }
 
-  const lastReplyOf = (session, workDir) => {
+  const lastReplyOf = (session, workDir, { includeCutoff = false } = {}) => {
     const all = session?.snapshotEvents?.() ?? []
     const inherited = Number.isInteger(session?.inheritedEventCount) && session.inheritedEventCount > 0 ? session.inheritedEventCount : 0
     const events = inherited > 0 ? all.slice(inherited) : all
@@ -783,7 +894,9 @@ export function install(rt) {
       const text = textOf(event.data?.message?.content ?? []).trim()
       if (text !== '') replies.push(folder ? absoluteLinks(text, folder) : text)
     }
-    return replies.join('\n\n').trim()
+    const reply = replies.join('\n\n').trim()
+    const end = includeCutoff ? slice.findLast(event => event.type === 'turn/end') : undefined
+    return end?.data?.reason?.kind === 'max-tokens' ? cutOffText(reply) : reply
   }
 
   const statusOf = (task) => {
@@ -884,7 +997,7 @@ export function install(rt) {
             body = `This background task failed: ${task.error ?? 'unknown error'}.${fullText ? `\n\nLast output:\n${fullText.slice(0, REPORT_MAX)}` : ''}`
           } else if (outcome === 'interrupted') {
             note = `"${task.title}" (${task.id}) interrupted by restart`
-            body = 'DeepSeek Harness restarted while this background task was waiting on an in-memory background command or pending step, so it did not finish. Tell the user or start a new task if needed.'
+            body = INTERRUPTED_TASK_NOTE
           } else {
             note = `"${task.title}" (${task.id}) stopped`
             body = task.error ? `Stopped: ${task.error}` : 'This background task was stopped.'
@@ -1015,6 +1128,7 @@ export function install(rt) {
           ...reportPayload,
           sessionId: targetSession,
           logicalAddress: task.roomId !== undefined ? roomMemberAddress(task.roomId, bot.id) : foregroundAddress(bot.id),
+          shouldEnqueue: () => !reportsReadWhileSettling.get(task.id)?.has(targetSession),
         })
       } catch (error) {
         if (task.roomId !== undefined) {
@@ -1033,7 +1147,8 @@ export function install(rt) {
         rt.forgetSessionTurn?.(sid)
       }
       settling.delete(task.id)
-      if (settled && (hasExcessSettledTasks(bot) || retiredTasks().length > 0)) await retireTasks([bot])
+      reportsReadWhileSettling.delete(task.id)
+      if (settled && (hasExcessSettledTasks(bot) || hasUnarchivedSettledHandoff(bot) || retiredTasks().length > 0)) await retireTasks([bot])
     }
   }
 
@@ -1220,10 +1335,15 @@ export function install(rt) {
       // foreground delivery failed (e.g. disk full).
       rt.cancelApprovals?.(sessionId)
       const jobs = ctx.get?.('jobs')
+      let killedJobs = false
       for (const job of rt.runningJobs?.(sessionId) ?? []) {
-        try { jobs?.kill(job.id, sessionId, reason) } catch { /* already ended */ }
+        try { jobs?.kill(job.id, sessionId, reason); killedJobs = true } catch { /* already ended */ }
       }
       ctx.get('agents')?.get(sessionId)?.cancel({ kind: 'hook', reason: 'ds-bot: task stopped' })
+      if (killedJobs && rt.botOf(bot.id) === bot
+        && (hasExcessSettledTasks(bot) || hasUnarchivedSettledHandoff(bot, sessionId))) {
+        void retireTasks([bot])
+      }
     }
     return wasActive
   }
@@ -1441,7 +1561,7 @@ export function install(rt) {
     }
     // Replay any foreground handoff inputs left on disk by a prior host crash/restart.
     await reconcilePendingHandoffInputs()
-    const bots = Object.values(state.bots).filter(hasExcessSettledTasks)
+    const bots = Object.values(state.bots).filter(bot => hasExcessSettledTasks(bot) || hasUnarchivedSettledHandoff(bot))
     if (bots.length > 0 || retiredTasks().length > 0) await retireTasks(bots, keep)
   }
 
@@ -1484,13 +1604,21 @@ export function install(rt) {
           if (prepareContext !== undefined) {
             try {
               await rt.save({ required: true })
-              if (stillPending(entry)) await prepareContext()
+              unsavedHandoffTasks.delete(prepareContext.taskId)
+              if (stillPending(entry)) await prepareContext.prepare()
             } catch {
               deferredAny = true
               continue
             }
             postSaveContextByInput.delete(entry)
-            if (!stillPending(entry)) continue
+            if (!stillPending(entry)) {
+              const bot = entry.botId === undefined ? undefined : rt.botOf(entry.botId)
+              if (bot !== undefined && !handoffing.has(bot.id) && !pendingHandoff(bot.id)
+                && hasUnarchivedSettledHandoff(bot)) {
+                void retireTasks([bot])
+              }
+              continue
+            }
           }
           if (entry.discarded === true) {
             await clearPendingTransfers([{ key, token }])
@@ -1618,6 +1746,7 @@ export function install(rt) {
     stagedMoveOps.clear()
     inFlightSaveMoveOps.clear()
     pendingSaveMoveOps.clear()
+    unsavedHandoffTasks.clear()
     completedMoveOps.clear()
     inspectedSettledSessionRpcIds.clear()
     transferOwnerToken.clear()
@@ -1852,12 +1981,14 @@ export function install(rt) {
     if (drop.size === 0) return
     for (const [key, token] of drop) releaseTransferLock(key, token)
     if (rt.readOnly?.() !== undefined || !Array.isArray(state.pendingHandoffInputs)) return
+    const affectedBots = new Set()
     const next = state.pendingHandoffInputs.filter((entry) => {
       if (entry === null || typeof entry !== 'object') return false
       const key = transferKey(entry)
       if (!drop.has(key)) return true
       const token = drop.get(key)
       if (token !== undefined && entry.token !== undefined && entry.token !== token) return true
+      if (typeof entry.botId === 'string' && entry.botId !== '') affectedBots.add(entry.botId)
       return false
     })
     if (next.length === state.pendingHandoffInputs.length) return
@@ -1866,6 +1997,11 @@ export function install(rt) {
       reconcileRetryDelayMs = 1000
     } else state.pendingHandoffInputs = next
     await rt.save().catch(() => {})
+    const bots = [...affectedBots]
+      .filter(botId => !pendingHandoff(botId) && !handoffing.has(botId))
+      .map(botId => rt.botOf(botId))
+      .filter(bot => bot !== undefined && (hasExcessSettledTasks(bot) || hasUnarchivedSettledHandoff(bot)))
+    if (bots.length > 0 || retiredTasks().some(entry => affectedBots.has(entry.botId))) void retireTasks(bots)
   }
 
   const logicalOwnerOf = (ref) => {
@@ -2932,6 +3068,7 @@ export function install(rt) {
         ...(movedImOrigin !== undefined ? { imOrigin: movedImOrigin } : {}),
       }
       ;(bot.tasks ??= []).push(task)
+      unsavedHandoffTasks.add(task.id)
       bot.sessionId = newSid
       if (forked) {
         bot.cacheAffinitySessionId = newSid
@@ -3017,6 +3154,7 @@ export function install(rt) {
                 workspaceDir: task.workDir,
                 apiMeta: { taskId: task.id, origin },
               })
+              if (Number.isInteger(runningTurn)) rt.coordDb.recordActiveTurn(movedWorkId, runningTurn)
             }
           })
         } catch (error) {
@@ -3141,6 +3279,7 @@ export function install(rt) {
         }
       }
       const finishPostSave = async () => {
+        unsavedHandoffTasks.delete(task.id)
         await preparePostSaveContext()
         // Drain any Desktop/Web messages intercepted while the handoff was running
         // (including when `channel.js:sendUser` initiated the handoff).
@@ -3152,6 +3291,10 @@ export function install(rt) {
           for (const entry of deferredInputs) postSaveContextByInput.delete(entry)
           await reconcilePendingHandoffInputs(deferredInputs)
           deferredInputs.clear()
+        }
+        if (!handoffing.has(bot.id) && !pendingHandoff(bot.id) && rt.botOf(bot.id) === bot
+          && hasUnarchivedSettledHandoff(bot)) {
+          void retireTasks([bot])
         }
       }
 
@@ -3173,7 +3316,7 @@ export function install(rt) {
           const { key, token } = transferRefOf(item)
           const entry = pendingTransferOf(key)
           if (entry !== undefined && entry.token === token) {
-            postSaveContextByInput.set(entry, prepareReplayContext)
+            postSaveContextByInput.set(entry, { taskId: task.id, prepare: prepareReplayContext })
             deferredInputs.add(entry)
           }
           releaseTransferLock(key, token)
@@ -3198,6 +3341,7 @@ export function install(rt) {
         let checkpointed = record.messages.length
         try {
           await rt.save({ required: true })
+          unsavedHandoffTasks.delete(task.id)
           commitStagedMoveOps(staged)
           record.savedMoveResult = moveResult
         } catch (error) {
@@ -3220,6 +3364,7 @@ export function install(rt) {
           rememberMoveOp(id, moveResult)
         }
         for (const { id, entry, result } of supersededOps) {
+          if (entry.taskId !== undefined) unsavedHandoffTasks.delete(entry.taskId)
           entry.operationIds.delete(id)
           entry.savedOperationIds.add(id)
           pendingSaveMoveOps.delete(id)
@@ -3263,6 +3408,11 @@ export function install(rt) {
         } else {
           for (const item of leftover) releaseTransferLock(item.transferKey, item.transferToken)
         }
+      }
+      if (!handoffing.has(bot.id) && !pendingHandoff(bot.id) && rt.botOf(bot.id) === bot
+        && (hasExcessSettledTasks(bot) || hasUnarchivedSettledHandoff(bot)
+          || retiredTasks().some(entry => entry.botId === bot.id))) {
+        void retireTasks([bot])
       }
     })
     handoffing.set(bot.id, record)
@@ -3593,6 +3743,10 @@ export function install(rt) {
       rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id)
       return
     }
+    if (src?.kind === SOURCE_KIND && src.role === 'room' && typeof src.exchangeId === 'string' && src.exchangeId !== '' && !rt.isMovingInboxMessage?.(message.id)) {
+      rt.finishLateRoomExchange?.(src.exchangeId)
+      return
+    }
     if (src?.kind !== 'user' || movingHandoffInputs.has(message.id)
       || rt.isMovingInboxMessage?.(message.id) || !Array.isArray(state.pendingHandoffInputs)) return
     const owner = transferOwnerKey(logicalOwnerOf(agent?.id ?? agent?.session?.id))
@@ -3650,6 +3804,7 @@ export function install(rt) {
   ctx.on?.('agent/disposed', ({ agent }) => {
     if (agent?.id !== undefined) forgetTaskSession(agent.id)
   })
+  rt.onSessionReleased?.(forgetTaskSession)
 
   async function handleTurnEnd(bot, task, reason, failure, said) {
     if (!isActiveTask(task) || settling.has(task.id)) return
@@ -3836,6 +3991,32 @@ export function install(rt) {
     },
   }))
 
+  async function consumeTaskReport(task, agent) {
+    if (agent.status !== 'running' || rt.taskReportHasImOrigin?.(task.id)) return
+    if (settling.has(task.id)) {
+      let readers = reportsReadWhileSettling.get(task.id)
+      if (readers === undefined) reportsReadWhileSettling.set(task.id, readers = new Set())
+      readers.add(agent.id)
+    }
+
+    const inbox = agent.inbox
+    if (inbox === undefined) return
+    let removed = false
+    for (const message of [...inbox.nextStep, ...inbox.nextTurn]) {
+      const source = message.source
+      if (source?.kind !== SOURCE_KIND || source.role !== 'task-report' || source.taskId !== task.id) continue
+      if (inbox.remove(message.id)) removed = true
+    }
+    if (removed) {
+      rt.forgetDelivery(`task-report:${task.id}`)
+      try {
+        await ctx.sessions.flush(agent.session)
+      } catch (error) {
+        rt.warn('ds-bot: flushing consumed task-report %s failed: %s', task.id, error)
+      }
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'task_read',
     description: 'Read the full report or latest reply of one of your background tasks in this chat.',
@@ -3850,12 +4031,22 @@ export function install(rt) {
       const scope = callerScopeOf(exec)
       const task = scope === undefined ? undefined : findTask(scope.bot, ref, scope.roomId)
       if (task === undefined) return 'No such task of yours. See task_list.'
-      const header = `${task.id} · ${task.title} · ${statusOf(task)}`
+      const settled = !isActiveTask(task)
+      const status = statusOf(task)
+      const header = `${task.id} · ${task.title} · ${status}`
       const saved = readReportFile(task.reportFile)
-      if (saved !== undefined) return `${header}\n\n${saved}`
-      const agent = ctx.get('agents')?.get(task.sessionId) ?? await rt.resolveAgent(task.sessionId).catch(() => undefined)
-      const latest = agent !== undefined ? lastReplyOf(agent.session, task.workDir) : ''
-      if (latest !== '') return `${header}\n\n${latest}`
+      let report = saved
+      if (report === undefined) {
+        const agent = ctx.get('agents')?.get(task.sessionId) ?? await rt.resolveAgent(task.sessionId).catch(() => undefined)
+        if (agent !== undefined) report = lastReplyOf(agent.session, task.workDir, { includeCutoff: status === 'completed' }) || undefined
+      }
+      if (settled && (report !== undefined || !task.summary)) await consumeTaskReport(task, exec.agent)
+      const diagnostic = status === 'failed' ? `Error: ${task.error ?? 'unknown error'}`
+        : status === 'interrupted' ? INTERRUPTED_TASK_NOTE
+        : status === 'stopped' ? (task.error ? `Stopped: ${task.error}` : 'This background task was stopped.')
+        : undefined
+      if (diagnostic !== undefined) return [header, diagnostic, report || task.summary].filter(Boolean).join('\n\n')
+      if (report !== undefined) return `${header}\n\n${report}`
       if (task.summary) return `${header}\n\n${task.summary}`
       if (task.error) return `${header}\n\nError: ${task.error}`
       return `${header}\n\n(No output recorded yet.)`

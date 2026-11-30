@@ -10,7 +10,8 @@ import { viewCardText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { isSilentTurnText, REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
-import { extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
+import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
+import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
@@ -723,6 +724,8 @@ export function install(rt) {
     } catch { /* best-effort */ }
     return undefined
   }
+  const taskReportImOrigin = (taskId, sourceOrigin) => coordImOriginOfTask(taskId)
+    ?? rt.taskById?.(taskId)?.task?.imOrigin ?? normalizeCoordImOrigin(sourceOrigin)
   const coordImOriginOfCall = (replyTo, coordCallId) => {
     const db = readableCoordDb()
     if (!db) return undefined
@@ -837,7 +840,7 @@ export function install(rt) {
   // IM origin held across a part switch until the resumed/handoff message opens.
   const resumedOrigins = new Map()
   const jobImageBytes = (job) => {
-    const data = job?.image?.data
+    const data = job?.image?.data ?? job?.file?.data
     if (data === undefined || data === null) return 0
     return typeof data === 'string' ? Buffer.byteLength(data) : Number(data.byteLength ?? data.length ?? 0)
   }
@@ -879,6 +882,10 @@ export function install(rt) {
     withheldOrigins.set(sessionId, value)
     while (withheldOrigins.size > WITHHELD_ORIGINS_MAX) withheldOrigins.delete(withheldOrigins.keys().next().value)
   }
+  const platformOfOrigin = connId => fresh(connId)?.platform
+  const markWithheldOrigin = (sessionId, reason, platform) => {
+    if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, { reason, platform })
+  }
   const holdImOrigin = (sessionId) => {
     if (sessionId === undefined || mixed.has(sessionId)) return undefined
     const entry = origins.get(sessionId)
@@ -917,9 +924,12 @@ export function install(rt) {
   }
   const claimOrigin = (sessionId, connId, chatKey, senderId, binding) => {
     if (sessionId === undefined || connId === undefined) return
-    if (apiOrigins.has(sessionId)) return
+    if (apiOrigins.has(sessionId)) {
+      markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
+      return
+    }
     if (mixed.has(sessionId)) {
-      if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, false)
+      markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(connId))
       return
     }
     const previous = origins.get(sessionId)
@@ -944,8 +954,10 @@ export function install(rt) {
   const forgetHeldOrigins = (sessionId) => {
     for (const [token, held] of resumedOrigins) if (held.activeOn === sessionId) resumedOrigins.delete(token)
   }
-  const dropOrigin = (sessionId) => {
-    if (origins.has(sessionId) && !withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, false)
+  const dropOrigin = (sessionId, missingRequestPlatform) => {
+    const origin = origins.get(sessionId)
+    if (missingRequestPlatform !== undefined) markWithheldOrigin(sessionId, 'unknown IM request', missingRequestPlatform)
+    else if (origin !== undefined) markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(origin.connId))
     origins.delete(sessionId)
     mixed.add(sessionId)
     forgetHeldOrigins(sessionId)
@@ -960,10 +972,16 @@ export function install(rt) {
     nonImTurn.delete(sessionId)
     withheldOrigins.delete(sessionId)
   }
-  const warnWithheldOrigin = (sessionId) => {
-    if (withheldOrigins.get(sessionId) !== false) return
-    setWithheldOrigin(sessionId, true)
-    rt.warn('ds-bot: IM reply withheld: turn origin was dropped or mixed')
+  const warnWithheldOrigin = (sessionId, turn) => {
+    const withheld = withheldOrigins.get(sessionId)
+    if (withheld === null) return
+    const origin = origins.get(sessionId)
+    if (withheld === undefined && origin === undefined) return
+    const reason = withheld?.reason ?? 'IM origin is no longer routable'
+    const platform = withheld?.platform ?? platformOfOrigin(origin?.connId)
+    setWithheldOrigin(sessionId, null)
+    rt.warn('ds-bot: IM reply withheld: %s (session=%s turn=%s source=%s)', reason, sessionId,
+      Number.isInteger(turn) ? turn : 'unknown', imPlatform(platform)?.id ?? 'unknown')
   }
   const clearImOrigin = (sessionId) => {
     resetOrigin(sessionId)
@@ -1185,6 +1203,11 @@ export function install(rt) {
               throw Object.assign(new Error('This IM platform cannot send images'), { permanent: true })
             }
             sent = await runner.handle.sendImage(job.chat, job.image)
+          } else if (job.file !== undefined) {
+            if (typeof runner.handle.sendFile !== 'function') {
+              throw Object.assign(new Error('This IM platform cannot send files'), { permanent: true })
+            }
+            sent = await runner.handle.sendFile(job.chat, job.file)
           } else {
             sent = await runner.handle.send(job.chat, job)
           }
@@ -1315,36 +1338,50 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    const imageLinks = extractLocalMarkdownImages(body)
+    const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
+    const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
     const maybeImages = typeof rt.mobileEndpoint === 'function'
       && (typeof runner?.handle?.sendImage === 'function' || runner?.handle === undefined)
-      && extractLocalMarkdownImages(body).length > 0
-    if (!maybeImages && !outboundStages.has(stageKey)) {
+      && imageLinks.length > 0
+    const maybeFiles = filesPossible && fileLinks.length > 0
+    if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
       enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
       return
     }
     afterStage(conn, chatKey, async () => {
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (before === undefined) return
-      if (!maybeImages || typeof runner?.handle?.sendImage !== 'function') {
+      const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
+      const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
+      if (!canImages && !canFiles) {
         enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
         return
       }
       const prepared = await prepareOutboundReply(body, {
         maxBytes: adapters[conn.platform]?.imageMaxBytes,
-        resolveImage: (path) => rt.mobileEndpoint('markdown-image', {
+        resolveImage: canImages ? (path) => rt.mobileEndpoint('markdown-image', {
           sessionId,
-          ...(botId !== undefined ? { botId } : {}),
           path,
-        }),
+        }, { allowAgentArtifacts: true, trustedAuthorId: botId }) : undefined,
+        maxFileBytes: adapters[conn.platform]?.fileMaxBytes,
+        resolveFile: canFiles ? (path) => resolveOutboundFile(rt, {
+          sessionId,
+          path,
+          trustedAuthorId: botId,
+          maxBytes: adapters[conn.platform]?.fileMaxBytes,
+        }) : undefined,
       })
       for (const failure of prepared.failed) {
-        rt.warn('ds-bot: im outbound image %s skipped: %s', failure.path, failure.reason)
+        rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (liveConn === undefined) return
-      const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (prepared.images.length > 0 && prefix !== '' ? prefix.trimEnd() : '')
+      const mediaCount = prepared.images.length + prepared.files.length
+      const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
+      for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
   }
 
@@ -2557,9 +2594,10 @@ export function install(rt) {
     claimOrigin(sessionId, saved.connId, saved.chatKey, saved.senderId, saved.binding)
   }
   const admitImRpc = (sessionId, rpcId, savedRequest, eventSeq) => {
+    const platform = rpcId.split(':', 2)[1]
     if (Number.isInteger(eventSeq)) {
       for (const sid of imVia.keys()) if (sid !== sessionId && !rt.chatOwners.has(sid)) imVia.delete(sid)
-      const seqs = { ...imVia.get(sessionId), [eventSeq]: rpcId.split(':')[1] }
+      const seqs = { ...imVia.get(sessionId), [eventSeq]: platform }
       const keys = Object.keys(seqs)
       if (keys.length > IM_VIA_SEQS_MAX) {
         keys.sort((a, b) => Number(a) - Number(b))
@@ -2576,7 +2614,7 @@ export function install(rt) {
       entry.consumedOn = sessionId
       void rt.save().catch(() => {})
       claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding)
-    } else if (asked === undefined) dropOrigin(sessionId)
+    } else if (asked === undefined) dropOrigin(sessionId, platform)
     else {
       consumedRequests.add(rpcId)
       if (consumedRequests.size > CONSUMED_REQUESTS_KEEP) consumedRequests.delete(consumedRequests.values().next().value)
@@ -2609,7 +2647,7 @@ export function install(rt) {
   // ----------------------------------------------------------------- outbound
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') {
-      turnWork.set(session.id, { jobs: new Map(), children: new Map() })
+      turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
       const room = rt.roomOf(session.id)
       if (room === undefined) {
@@ -2683,10 +2721,7 @@ export function install(rt) {
           // so deferred redelivery and post-restart recovery never lose the IM chat claim.
           // For group tasks, `onRoomLine` reads `originOf(room.sessionId)`, so restore onto
           // the group's own Session without clobbering an unrelated live group origin.
-          const coordSaved = coordImOriginOfTask(source.taskId)
-          const saved = coordSaved !== undefined
-            ? coordSaved
-            : (rt.taskById?.(source.taskId)?.task?.imOrigin ?? normalizeCoordImOrigin(imOrigin))
+          const saved = taskReportImOrigin(source.taskId, imOrigin)
           const roomId = typeof source.roomId === 'string' && source.roomId !== '' ? source.roomId : undefined
           restoreSavedOrigin(session.id, saved, { roomId, requireBinding: false, dropWhenUnsaved: false })
         } else if (isDispatchReturn) {
@@ -2759,14 +2794,68 @@ export function install(rt) {
       return
     }
     const origin = originOf(session.id)
-    for (const item of rt.displayItems(session.id, [event])) {
+    const liveInfo = rt.live?.get(session.id)?.info
+    // The audience filter is a QQ-only quota adaptation: bots messaging each
+    // other stay off the limited passive-reply budget. Other platforms keep
+    // their exact source-kind classification and rendering behavior.
+    const qqOrigin = origin?.conn?.platform === 'qq'
+    const silentBotTurn = qqOrigin
+      ? liveInfo?.kind === SOURCE_KIND && liveInfo.audience !== 'user'
+      : liveInfo?.kind === SOURCE_KIND
+    const displayItems = rt.displayItems(session.id, [event])
+    const outboundItems = qqOrigin ? [] : displayItems
+    if (qqOrigin) {
+      // QQ passive replies have a hard per-inbound-message quota. One assistant
+      // event can carry many progress text blocks; send consecutive blocks as one
+      // reply so the final answer is not pushed past that quota.
+      const botTriggered = silentBotTurn
+      let pendingText = ''
+      const flushText = () => {
+        if (pendingText !== '') outboundItems.push({ kind: 'bot', text: pendingText })
+        pendingText = ''
+      }
+      // One assistant event blocks are separate chunks of Markdown; coalescing
+      // must not let an unclosed code fence in the first block swallow the next
+      // block (image and file links in it are extracted before rendering). When
+      // the pending text ends inside a fence, close that fence at the join.
+      const unclosedFence = (markdown) => {
+        let open
+        for (const line of markdown.split('\n')) {
+          const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+          if (fence === null) continue
+          if (open === undefined) open = fence[1][0].repeat(fence[1].length)
+          else if (fence[1][0] === open[0] && fence[1].length >= open.length) open = undefined
+        }
+        return open
+      }
+      const appendText = (text) => {
+        if (pendingText === '') {
+          pendingText = text
+          return
+        }
+        const fence = unclosedFence(pendingText)
+        pendingText = fence === undefined
+          ? `${pendingText}\n\n${text}`
+          : `${pendingText}\n${fence}\n\n${text}`
+      }
+      for (const item of displayItems) {
+        if (item.kind === 'bot') {
+          if (!(botTriggered && isSilentTurnText(item.text))) appendText(item.text)
+        } else {
+          flushText()
+          outboundItems.push(item)
+        }
+      }
+      flushText()
+    }
+    for (const item of outboundItems) {
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
-        warnWithheldOrigin(session.id)
+        warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
       const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
-      if (item.kind === 'bot' && rt.live?.get(session.id)?.info?.kind === SOURCE_KIND && isSilentTurnText(body)) continue
+      if (item.kind === 'bot' && silentBotTurn && isSilentTurnText(body)) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })
@@ -2777,7 +2866,7 @@ export function install(rt) {
     const roomSessionId = room.sessionId ?? room.id
     const origin = originOf(roomSessionId)
     if (origin === undefined) {
-      warnWithheldOrigin(roomSessionId)
+      warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
     sendReply(origin, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
@@ -2866,5 +2955,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource })
+  Object.assign(rt, { imView, imStatusView, imViaView, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+    taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
+  })
 }

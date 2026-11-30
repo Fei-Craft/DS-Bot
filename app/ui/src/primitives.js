@@ -1,6 +1,6 @@
 // The window's own versions of the DSH interface primitives the Bot views draw with (see
 // ds-bot/src/client/dsh-primitives.js and vite.config.js).
-import { Fragment, createContext, createElement as h, isValidElement, memo, useContext, useMemo, useRef, useState } from 'react'
+import { Fragment, createContext, createElement as h, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -9,7 +9,9 @@ import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
 import { ArchiveIcon, DownloadIcon, GearIcon, PersonIcon, SlidersIcon, SpinnerIcon, StackIcon } from '../../../ds-bot/src/client/icons.js'
 import { renderHighlightedBlock, useHighlightedCode } from './code-highlight.js'
 import { FileRefChip, isInlineCodeFilePath, matchFileMention, parseLocalFileHref, remarkFileReferences } from './file-references.js'
-import { MathExpression, escapeCurrencyDollars, normalizeMathDelimiters, remarkGuardCurrencyMath } from './math-render.js'
+import { fileSizeText } from './image-cache.js'
+import { MarkdownImage, MarkdownImageSession, isLocalMarkdownImage } from './markdown-image.js'
+import { MathExpression, escapeCurrencyDollars, normalizeMathDelimiters, remarkCjkFriendlyStrong, remarkGuardCurrencyMath, serializeMathCopySelection } from './math-render.js'
 
 // Official DeepSeek Harness FishLogo geometry (@deepseek-ai/dsh-client-ui-primitives).
 export const FISH_LOGO_VIEWBOX = { width: 23.16, height: 17.04 }
@@ -64,8 +66,9 @@ export const writeClipboard = text => (navigator.clipboard === undefined
   ? Promise.resolve(fallbackCopy(text))
   : navigator.clipboard.writeText(text).then(() => true, () => fallbackCopy(text)))
 
-const BASE_PLUGINS = [remarkGfm, remarkMath, remarkGuardCurrencyMath]
-const LINKED_PLUGINS = [remarkGfm, remarkMath, remarkGuardCurrencyMath, remarkFileReferences]
+const REMARK_GFM = [remarkGfm, { singleTilde: false }]
+const BASE_PLUGINS = [REMARK_GFM, remarkCjkFriendlyStrong, remarkMath, remarkGuardCurrencyMath]
+const LINKED_PLUGINS = [REMARK_GFM, remarkCjkFriendlyStrong, remarkMath, remarkGuardCurrencyMath, remarkFileReferences]
 
 const InPreContext = createContext(false)
 const InLinkContext = createContext(false)
@@ -337,6 +340,7 @@ function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMenti
 // Links open outside the window; mention links stay for the chat's own click handler;
 // local file/folder links open in the workspace right panel.
 const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
+  img: function MarkdownImg(props) { return h(MarkdownImage, { ...props, inLink: useContext(InLinkContext) }) },
   a: ({ node: _node, children, ...props }) => {
     if (props.href?.startsWith(MENTION_ORIGIN)) {
       return h(InLinkContext.Provider, { value: true }, h('a', props, children))
@@ -383,15 +387,21 @@ function defaultSafeUrlTransform(value) {
 }
 
 // Preserves recognized local file/folder destinations (prose `dsb-file://`, `file://`,
-// Windows drive links including percent-encoded backslashes, and `README.md:42`) ONLY on
-// anchor `href` attributes consumed by our custom `a` renderer; delegates every other URL
-// (including `javascript:`, `data:`, and non-anchor elements like `<img>`) to the safe allowlist.
+// Windows drive links including percent-encoded backslashes, and `README.md:42`) on
+// anchor `href` attributes consumed by our custom `a` renderer; delegates every other
+// URL (including `javascript:` and `data:`) to the safe allowlist.
 export function markdownUrlTransform(url, key, node) {
   if (typeof url === 'string' && key === 'href' && (!node || node.tagName === 'a') && parseLocalFileHref(url) !== null) {
     return url
   }
   return defaultSafeUrlTransform(url)
 }
+
+const withWorkspaceImages = transform => (url, key, node) => (
+  key === 'src' && node?.tagName === 'img' && isLocalMarkdownImage(url) ? url : transform(url, key, node)
+)
+const workspaceImageUrlTransform = withWorkspaceImages(defaultSafeUrlTransform)
+const linkedWorkspaceImageUrlTransform = withWorkspaceImages(markdownUrlTransform)
 
 const preprocessMarkdown = text => escapeCurrencyDollars(normalizeMathDelimiters(text ?? ''))
 
@@ -416,13 +426,23 @@ const DESKTOP_SPLIT_OPTIONS = { allowDuplicateHeadings: true }
 // The class keeps the `_markdown` stem that the Bot views' styles give DSH's Markdown.
 export function MarkdownText({ text, labels, variant, streaming = false, onOpenFile, onRevealFolder, fileMentions }) {
   const linkFiles = typeof onOpenFile === 'function' || typeof onRevealFolder === 'function'
+  const workspaceImages = Boolean(useContext(MarkdownImageSession))
   const remarkPlugins = linkFiles ? LINKED_PLUGINS : BASE_PLUGINS
-  const urlTransform = linkFiles ? markdownUrlTransform : defaultSafeUrlTransform
+  const urlTransform = workspaceImages
+    ? (linkFiles ? linkedWorkspaceImageUrlTransform : workspaceImageUrlTransform)
+    : (linkFiles ? markdownUrlTransform : defaultSafeUrlTransform)
   // New element types on every render would remount each code block as a reply streams in.
   const components = useMemo(
     () => elements({ labels, onOpenFile, onRevealFolder, fileMentions }),
     [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions],
   )
+  const onCopy = useCallback((event) => {
+    const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null
+    const restored = serializeMathCopySelection(selection, event.currentTarget)
+    if (restored === null || !event.clipboardData) return
+    event.clipboardData.setData('text/plain', restored)
+    event.preventDefault()
+  }, [])
   const raw = text ?? ''
   // Incremental prefix cache: while a reply grows monotonically, closed blocks stay intact
   // and only the unclosed suffix is scanned, keeping per-chunk split cost O(|tail|). Also
@@ -502,7 +522,7 @@ export function MarkdownText({ text, labels, variant, streaming = false, onOpenF
       ? h(StaticMarkdownBlock, { key: tailKey, text: tailRaw, components, remarkPlugins, urlTransform })
       : h(Markdown, { remarkPlugins, components, urlTransform }, tailState.source))
 
-  return h('div', { className: variant === 'compact' ? 'md_markdown bt-md md-compact' : 'md_markdown bt-md' },
+  return h('div', { className: variant === 'compact' ? 'md_markdown bt-md md-compact' : 'md_markdown bt-md', onCopy },
     split
       ? [
         ...blocks.slice(0, -1).map((block, index) => h(StaticMarkdownBlock, { key: index, text: block, components, remarkPlugins, urlTransform })),
@@ -537,11 +557,4 @@ export const projectUserText = undefined
 export const FileTypeIcon = undefined
 export const JsonBlock = undefined
 export const fileExtension = name => /\.([^./\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
-const UNITS = ['B', 'KB', 'MB', 'GB']
-export function fileSizeText(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return ''
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < UNITS.length - 1) { value /= 1024; unit += 1 }
-  return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${UNITS[unit]}`
-}
+export { fileSizeText }
