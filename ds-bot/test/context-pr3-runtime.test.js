@@ -331,7 +331,7 @@ test('B4: group prompt sends full boilerplate once per epoch, shrinks unchanged 
   await runRound('c1', 'Kick off Launch planning')
   const r1 = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
   assert.match(r1, /Members: the user, Writer, Coder and you \(admin\)\./)
-  assert.match(r1, /Writing "@Name" calls that member at once/)
+  assert.match(r1, /Use delegate_work to assign tasks to group members/)
   assert.match(r1, /Group notice \(shared instructions for every member\):\nAlways include benchmark numbers/)
   assert.match(r1, /You are this group's admin\./)
   assert.match(r1, /Reply with your message for the group, no name prefix/)
@@ -340,7 +340,7 @@ test('B4: group prompt sends full boilerplate once per epoch, shrinks unchanged 
   delivered.length = 0
   await runRound('c2', 'Status check on Launch?')
   const r2 = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
-  assert.doesNotMatch(r2, /Writing "@Name" calls that member at once/)
+  assert.doesNotMatch(r2, /Use delegate_work to assign tasks to group members/)
   assert.doesNotMatch(r2, /Group notice \(shared instructions for every member\):/)
   assert.doesNotMatch(r2, /You are this group's admin\./)
   assert.match(r2, /Reply for the group \(no name prefix; \[PASS\] to stay silent\)\./)
@@ -369,7 +369,7 @@ test('B4: group prompt sends full boilerplate once per epoch, shrinks unchanged 
 // 4. L2: Strip DSH-only tool sections for local CLIs & stop duplicating system
 //    instructions in Codex/Claude replay while keeping ACP prompt instructions.
 
-test('L2: system-prompt/assemble strips DSH-only tool sections for local CLIs while preserving team tool sections and API Bot sections', async (t) => {
+test('L2: system-prompt/assemble keeps only CLI-compatible sections for local CLIs and leaves API Bots unchanged', async (t) => {
   const host = startHost()
   t.after(() => host.stop())
   await host.rt.load()
@@ -378,22 +378,31 @@ test('L2: system-prompt/assemble strips DSH-only tool sections for local CLIs wh
   assert.ok(assembleHook)
   const sampleAssembled = {
     sections: [
+      { name: 'harness:identity', text: 'You are powered by DeepSeek Harness' },
+      { name: 'deployment:persona-prefix', text: 'DSH deployment persona' },
       { name: 'bot-team-rules', text: 'team rules' },
       { name: 'tool:read', text: 'DSH built-in read tool instructions' },
       { name: 'tool:bash', text: 'DSH built-in bash tool instructions' },
       { name: 'tool:list_bots', text: 'Bridged team tool list_bots' },
       { name: 'bot-identity', text: 'identity' },
+      { name: 'bot-memory', text: 'Bot memory' },
+      { name: 'feature-packs', text: 'Bot feature pack catalog' },
+      { name: 'bot-extra-folders', text: 'DSH file sandbox instructions' },
+      { name: 'free-search:engines', text: 'Use free_search tools' },
+      { name: 'ui:deliverable-file-references', text: 'Use present' },
+      { name: 'computer-use:dsh-cua', text: 'Use cua' },
+      { name: 'computer-use:ds-bot', text: 'Use computer_handoff' },
+      { name: 'plugin:future', text: 'Instructions for a tool the CLI cannot call' },
     ],
     tools: [],
   }
 
-  // Local CLI Bot (b3 -> local-codex-cli): DSH-only tool:read / tool:bash stripped, bridged tool:list_bots kept.
   const localOut = await assembleHook(
     {},
     { agent: { id: 'b3', session: { id: 'b3', requestHeader: () => ({ config: { provider: 'local-codex-cli', model: 'gpt-5.1-codex' } }) } } },
     async () => sampleAssembled,
   )
-  assert.deepEqual(localOut.sections.map(s => s.name), ['bot-team-rules', 'tool:list_bots', 'bot-identity'])
+  assert.deepEqual(localOut.sections.map(s => s.name), ['bot-team-rules', 'tool:list_bots', 'bot-identity', 'bot-memory', 'feature-packs'])
 
   // API model Bot (b2 -> deepseek/v4): keeps DSH built-in tool sections intact.
   const modelOut = await assembleHook(
@@ -401,7 +410,7 @@ test('L2: system-prompt/assemble strips DSH-only tool sections for local CLIs wh
     { agent: { id: 'b2', session: { id: 'b2', requestHeader: () => ({ config: { provider: 'deepseek', model: 'v4' } }) } } },
     async () => sampleAssembled,
   )
-  assert.deepEqual(modelOut.sections.map(s => s.name), ['bot-team-rules', 'tool:read', 'tool:bash', 'tool:list_bots', 'bot-identity'])
+  assert.deepEqual(modelOut, sampleAssembled)
 })
 
 test('L2: Codex and Claude receive instructions via their native channel without duplicating them in replay prompt, while ACP keeps prompt instructions', async (t) => {
@@ -637,8 +646,8 @@ test('regression: epoch opening on delegated wake still sends ROOM_CALLS on the 
   const membersList = 'Members: the user, Writer, Coder and you (admin).'
   const adminText = [
     'You are this group\'s admin.',
-    'Plain messages come to you first: answer them, or call the members who should answer with @Name.',
-    '"@all" calls every member. When the user asks, change the group with update_group.',
+    'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.',
+    'When the user asks, change the group with update_group.',
     'When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it.',
   ].join(' ')
   const { createHash } = await import('node:crypto')
@@ -661,13 +670,13 @@ test('regression: epoch opening on delegated wake still sends ROOM_CALLS on the 
   // First ordinary discussion turn after delegated opener MUST receive ROOM_CALLS.
   await runRound('d1', 'Let us discuss the release')
   const ordinary1 = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
-  assert.match(ordinary1, /Writing "@Name" calls that member at once/)
+  assert.match(ordinary1, /Use delegate_work to assign tasks to group members/)
 
   // Subsequent ordinary turn omits ROOM_CALLS again.
   delivered.length = 0
   await runRound('d2', 'Any other thoughts?')
   const ordinary2 = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
-  assert.doesNotMatch(ordinary2, /Writing "@Name" calls that member at once/)
+  assert.doesNotMatch(ordinary2, /Use delegate_work to assign tasks to group members/)
 })
 
 test('regression: mcp-stdio.js subscribes to GET SSE after initialize and forwards notifications/tools/list_changed to stdout', async (t) => {

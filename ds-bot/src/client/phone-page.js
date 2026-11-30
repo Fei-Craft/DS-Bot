@@ -49,6 +49,7 @@ const APP_DOWNLOAD = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
 
 // Settings → Connect → Phone: the DS Bot phone app reaches this computer through a Relay Server.
 export function PhonePage({ roster, actions, Section, Row }) {
+  const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
   const [server, setServer] = useState(phone.server)
   const [editingServer, setEditingServer] = useState(false)
@@ -91,6 +92,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
     const prev = prevState.current
     prevState.current = { on: phone.on, status: phone.status, error: phone.error }
     if (!wantPair || !wantPairRef.current) return
+    if (readOnly) { wantPairRef.current = false; setWantPair(false); return }
     if (pairing) { wantPairRef.current = false; setWantPair(false); return }
     const newlyFailed = Boolean(phone.error) && phone.error !== prev.error
     const newlyOffline = phone.status === 'offline' && prev.status !== 'offline'
@@ -101,14 +103,14 @@ export function PhonePage({ roster, actions, Section, Row }) {
       setWantPair(false)
       void run(actions.phonePair())
     }
-  }, [wantPair, phone.on, phone.status, pairing, phone.error])
+  }, [wantPair, readOnly, phone.on, phone.status, pairing, phone.error])
 
   const saveServer = () => {
-    if (busy || server.trim() === phone.server) return
+    if (readOnly || busy || server.trim() === phone.server) return
     void run(actions.phoneSet({ server })).then((ok) => { if (ok) setEditingServer(false) })
   }
   const startPair = () => {
-    if (busy || wantPairRef.current) return
+    if (readOnly || busy || wantPairRef.current) return
     if (phone.on && phone.status === 'online') {
       void run(actions.phonePair())
       return
@@ -151,17 +153,18 @@ export function PhonePage({ roster, actions, Section, Row }) {
         h(Switch, {
           on: phone.on,
           label: t('Phone access'),
-          disabled: busy,
+          disabled: busy || readOnly,
           onChange: (on) => {
+            if (readOnly) return
             if (!on) { wantPairRef.current = false; setWantPair(false) }
             void run(actions.phoneSet({ on }))
           },
         })),
       h(Row, { label: t('Server'), hint: serverHost(phone.server), tour: 'phone-server' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setEditingServer(open => !open) }, editingServer ? t('Hide') : t('Edit'))),
-      editingServer ? h('div', { className: 'bt-set-row bt-phone-server' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) setEditingServer(open => !open) } }, editingServer ? t('Hide') : t('Edit'))),
+      editingServer && !readOnly ? h('div', { className: 'bt-set-row bt-phone-server' },
         h('input', { className: 'bt-input', value: server, placeholder: 'wss://relay.dsbot.app/v1/link', spellCheck: false, 'aria-label': t('Server'), onChange: event => setServer(event.target.value), onKeyDown: event => { if (event.key === 'Enter') saveServer() } }),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || server.trim() === phone.server, onClick: saveServer }, t('Save'))) : null),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || server.trim() === phone.server, onClick: saveServer }, t('Save'))) : null),
     error ? h('div', { className: 'bt-connector-error bt-phone-error', role: 'alert' }, error) : null,
     h(Section, { title: t('Pair a phone'), tour: 'phone-pair' },
       h('div', { className: 'bt-set-row' },
@@ -187,15 +190,15 @@ export function PhonePage({ roster, actions, Section, Row }) {
               ]
             : null,
           h('div', { className: 'bt-phone-pair-actions' },
-            qrText ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !online, onClick: startPair }, t('Show new QR code')) : null,
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => void run(actions.phonePairCancel()) }, t('Cancel')))))
+            qrText ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || !online, onClick: startPair }, t('Show new QR code')) : null,
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => { if (!readOnly) void run(actions.phonePairCancel()) } }, t('Cancel')))))
       : h(Row, { key: 'qr', label: t('Show QR code') },
         wantPair
           ? [
               h('span', { key: 'wait', className: 'bt-set-hint' }, t('Waiting for connection…')),
               h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { wantPairRef.current = false; setWantPair(false) } }, t('Cancel')),
             ]
-          : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy, onClick: startPair }, online ? t('Show QR code') : t('Turn on & pair'))),
+          : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: startPair }, online ? t('Show QR code') : t('Turn on & pair'))),
       h(Row, { key: 'app', label: t('Android beta') },
         h('a', { className: 'bt-soft bt-soft-sm', href: APP_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
     h(Section, { title: t('Paired devices') }, phone.phones.length === 0
@@ -208,6 +211,6 @@ export function PhonePage({ roster, actions, Section, Row }) {
           key: entry.id,
           label: name || t(browser ? 'Browser access' : 'Phone'),
           hint: browser && name ? `${t('Browser access')} · ${status}` : status,
-        }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => void run(actions.phoneRemove(entry.id)) }, t('Remove')))
+        }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => { if (!readOnly) void run(actions.phoneRemove(entry.id)) } }, t('Remove')))
       })))
 }

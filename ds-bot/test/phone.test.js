@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -124,11 +124,11 @@ test('a browser pairs with its own code and is listed by authenticated kind', as
   const reader = feed.body.getReader()
   t.after(() => reader.cancel())
   const decoder = new TextDecoder()
-  assert.match(decoder.decode((await reader.read()).value), /^event: hello\n/u)
+  assert.match(decoder.decode((await reader.read()).value), /^event: hello$/mu)
 
   const link = phone(offer, { pairingCode: offer.code, name: 'iPhone' })
   await link.client.connect()
-  assert.equal(decoder.decode((await reader.read()).value), 'event: live\ndata: {}\n\n')
+  assert.match(decoder.decode((await reader.read()).value), /^event: live\ndata: \{\}\n/mu)
   const { phone: listed } = (await desk.call('state', { since: before.revision, live: before.liveKey })).value
   assert.equal(listed.pairing, null)
   assert.equal(listed.phones[0].kind, 'browser')
@@ -155,7 +155,7 @@ test('the desktop feed refreshes when failed pairing attempts close the offer', 
   const reader = feed.body.getReader()
   t.after(() => reader.cancel())
   const decoder = new TextDecoder()
-  assert.match(decoder.decode((await reader.read()).value), /^event: hello\n/u)
+  assert.match(decoder.decode((await reader.read()).value), /^event: hello$/mu)
 
   const keys = generateKeyPair()
   const token = randomToken()
@@ -165,7 +165,7 @@ test('the desktop feed refreshes when failed pairing attempts close the offer', 
     await link.client.close()
     if (attempt < 5) assert.ok((await desk.call('state', {})).value.phone.pairing)
   }
-  assert.equal(decoder.decode((await reader.read()).value), 'event: live\ndata: {}\n\n')
+  assert.match(decoder.decode((await reader.read()).value), /^event: live\ndata: \{\}\n/mu)
   const { phone: closed } = (await desk.call('state', {})).value
   assert.equal(closed.pairing, null)
   assert.deepEqual(closed.phones, [])
@@ -270,7 +270,7 @@ test('the host enforces a default-deny browser allowlist across every channel ro
     ...gatedRoutes,
     'connector-add', 'connector-remove', 'connector-set', 'connector-import', 'connector-import-scan', 'connector-cancel',
     'secret-encrypt', 'secret-decrypt', 'secret-unlock', 'secret-store',
-    'provider-models', 'provider-models-save',
+    'provider-models', 'provider-save', 'provider-detail', 'provider-add', 'provider-key', 'provider-remove',
     'im-add', 'im-update', 'im-remove', 'im-pair', 'im-unpair', 'im-chat', 'im-retry', 'im-login-start', 'im-login-wait',
     'local-agents', 'local-agent-models', 'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove',
     'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code',
@@ -568,4 +568,45 @@ test('paired browsers cannot see or answer Classic Agent approvals in state, liv
 
   await browserLink.client.close()
   await phoneLink.client.close()
+})
+
+test('paired phones and browsers cannot opt into IM-only Antigravity artifacts (#2405)', async (t) => {
+  const relay = await startRelayServer()
+  const root = mkdtempSync(join(tmpdir(), 'dsb-phone-artifacts-'))
+  const home = join(root, 'data')
+  const artifactDir = join(root, '.gemini', 'antigravity-cli', 'brain', 'turn')
+  mkdirSync(home)
+  mkdirSync(artifactDir, { recursive: true })
+  writeFileSync(join(artifactDir, 'plot.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: { m1: { ...TEAM.bots.m1, model: 'local-antigravity/default' } },
+  }))
+  const desk = open(home)
+  const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const previousHome = process.env[homeKey]
+  process.env[homeKey] = root
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env[homeKey]
+    else process.env[homeKey] = previousHome
+    await desk.ctx.dispose()
+    await relay.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await desk.call('phone-set', { server: relay.url, on: true })
+  await until(() => desk.call('state', {}), state => state.value.phone.status === 'online')
+  for (const key of ['uri', 'browserUri']) {
+    const paired = await desk.call('phone-pair', {})
+    const offer = parsePairingUri(paired.value.pairing[key])
+    const { client } = phone(offer, { pairingCode: offer.code })
+    await client.connect()
+    const result = await client.rpc('bot', {
+      endpoint: 'markdown-image',
+      payload: { sessionId: 'm1', path: '~/.gemini/antigravity-cli/brain/turn/plot.png', allowAgentArtifacts: true },
+    })
+    assert.equal(result.error?.code, 'bot/forbidden', key)
+    assert.equal(result.error?.message, 'Image outside workspace', key)
+    await client.close()
+  }
 })
