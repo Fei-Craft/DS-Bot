@@ -224,8 +224,15 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
-    .map(schema => schema.name).filter(name => isComputerTool(name))
+  // toolNames reads the raw definitions: schemas() deep-clones every visible schema, and this
+  // runs for every Agent on every tools/change, which made a burst of registrations cost minutes.
+  const toolNames = agent => {
+    if (typeof ctx.tools?.definitions === 'function') {
+      try { return ctx.tools.definitions(agent).map(definition => definition.name) } catch {}
+    }
+    return typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent).map(schema => schema.name) : []
+  }
+  const denyNames = agent => toolNames(agent).filter(name => isComputerTool(name))
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id
     if (enabled() !== true || providerStatus.state !== 'ready') return false
