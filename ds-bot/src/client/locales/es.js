@@ -1595,6 +1595,7 @@ export const ES = {
   tokens: 'tokens',
   'Compared with the {range} before': 'En comparación con el periodo anterior ({range})',
   '{share}% of all usage in the last {range}': '{share}% de todo el uso en el último periodo ({range})',
+  '{share}% of all usage today': '{share}% de todo el uso de hoy',
   Calls: 'Llamadas',
   'Cache hit rate': 'Tasa de acierto de caché',
   'Tokens over time': 'Tokens a lo largo del tiempo',

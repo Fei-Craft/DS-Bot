@@ -1595,6 +1595,7 @@ export const DE = {
   tokens: 'Tokens',
   'Compared with the {range} before': 'Im Vergleich zu den {range} davor',
   '{share}% of all usage in the last {range}': '{share}% der Gesamtnutzung in den letzten {range}',
+  '{share}% of all usage today': '{share}% der heutigen Gesamtnutzung',
   Calls: 'Aufrufe',
   'Cache hit rate': 'Cache-Trefferquote',
   'Tokens over time': 'Token-Verlauf',

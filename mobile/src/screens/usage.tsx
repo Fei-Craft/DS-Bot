@@ -10,7 +10,7 @@ import { ChevronLeftIcon } from '../ui/icons.tsx'
 import { BotMark } from '../ui/marks.tsx'
 import { inkColor, radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 
-const rangeName = (id: string) => t(({ '24h': '24 hours', '7d': '7 days', '30d': '30 days', '12w': '12 weeks', '12m': '12 months' })[id] ?? id)
+const rangeName = (id: string) => t(({ today: 'Today', '24h': '24 hours', '7d': '7 days', '30d': '30 days', '12w': '12 weeks', '12m': '12 months' })[id] ?? id)
 const unitName = (unit: string) => t(({ hour: 'Per hour', day: 'Per day', week: 'Per week', month: 'Per month' })[unit] ?? unit)
 const MODEL_INKS = ['deepseek', 'tangerine', 'green', 'violet', 'sky', 'rose', 'yellow']
 const full = (value: number) => Math.round(value).toLocaleString()
@@ -57,13 +57,13 @@ function Totals({ report, range }: { report: UsageReport; range: UsageRange }) {
   ]
   return <View style={[styles.card, { backgroundColor: p.card, borderColor: p.line }]}>
     <View style={styles.hero}>
-      <Text style={[typeScale.small, { color: p.ink2 }]}>{t('Last {range}', { range: rangeName(range.id) })}</Text>
+      <Text style={[typeScale.small, { color: p.ink2 }]}>{range.id === 'today' ? rangeName(range.id) : t('Last {range}', { range: rangeName(range.id) })}</Text>
       <Text accessibilityLabel={t('{count} tokens', { count: full(total.total) })} style={[styles.total, { color: p.ink }]}>
         {compact(total.total)}<Text style={[typeScale.settingsRow, { color: p.ink3 }]}> {t('tokens')}</Text>
       </Text>
       {change !== null ? <Text style={[typeScale.caption, { color: p.ink2 }]}>
         <Text style={{ color: p.accent, fontWeight: '600' }}>{change >= 0 ? '↑' : '↓'} {Math.abs(change)}% </Text>
-        {t('Compared with the {range} before', { range: rangeName(range.id) })}
+        {range.id === 'today' ? t('Compared with the day before') : t('Compared with the {range} before', { range: rangeName(range.id) })}
       </Text> : null}
     </View>
     <View style={[styles.metrics, { borderColor: p.line }]}>
@@ -176,9 +176,9 @@ export function TeamUsage({ navigation }: any) {
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [reload, setReload] = useState(0)
-  const [rangeId, setRangeId] = useState('7d')
+  const [rangeId, setRangeId] = useState('today')
   const [by, setBy] = useState<'bot' | 'model'>('bot')
-  const range = usageRanges.find(item => item.id === rangeId) ?? usageRanges[1]
+  const range = usageRanges.find(item => item.id === rangeId) ?? usageRanges[0]
   useEffect(() => {
     if (!focused) return
     let stopped = false

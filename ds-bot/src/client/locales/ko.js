@@ -1595,6 +1595,7 @@ export const KO = {
   tokens: '토큰',
   'Compared with the {range} before': '이전 {range} 대비',
   '{share}% of all usage in the last {range}': '최근 {range} 전체 사용량의 {share}%',
+  '{share}% of all usage today': '오늘 전체 사용량의 {share}%',
   Calls: '호출 횟수',
   'Cache hit rate': '캐시 적중률',
   'Tokens over time': '시간별 토큰 추이',

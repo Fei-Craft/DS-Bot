@@ -1569,6 +1569,7 @@ export const FR = {
   "tokens": "jetons",
   "Compared with the {range} before": "Par rapport aux {range} précédents",
   "{share}% of all usage in the last {range}": "{share} % de l’utilisation totale sur les derniers {range}",
+  "{share}% of all usage today": "{share} % de l’utilisation totale d’aujourd’hui",
   "Calls": "Appels",
   "Cache hit rate": "Taux de succès du cache",
   "Tokens over time": "Jetons au fil du temps",

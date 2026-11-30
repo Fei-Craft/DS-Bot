@@ -30,6 +30,28 @@ test('buckets end at the current hour, day, week, or month, after as many before
   assert.equal(months[0].key, '2024-03')
 })
 
+test('today starts at local midnight and compares with the previous calendar day', () => {
+  const view = {
+    now: '2027-01-01 01',
+    rows: [
+      row('2026-12-30 23', 0, 100),
+      row('2026-12-31 00', 0, 7),
+      row('2026-12-31 23', 0, 11),
+      row('2027-01-01 00', 0, 13),
+      row('2027-01-01 01', 0, 17),
+      row('2027-01-01 02', 0, 100),
+    ],
+  }
+  const today = summarize(view, range('today'))
+  assert.equal(today.buckets.length, 24)
+  assert.equal(today.buckets[0].key, '2027-01-01 00')
+  assert.equal(today.buckets.at(-1).key, '2027-01-01 23')
+  assert.equal(today.total.total, 30)
+  assert.equal(today.previous, 18)
+  assert.equal(summarize(view, range('24h')).total.total, 41)
+  assert.equal(summarize({ ...view, now: '2027-01-01 00' }, range('today')).total.total, 13)
+})
+
 test('a summary sums the range, the span before it, and each owner, model, and stack', () => {
   const view = {
     now: '2026-10-09 22',

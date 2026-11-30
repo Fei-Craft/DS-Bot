@@ -9,8 +9,9 @@ export const KIND = 3
 export const HOUR_MS = 3_600_000
 export const DAY_MS = 86_400_000
 
-// `stride`: every how many buckets the time axis prints a label, counted back from now.
+// `stride`: every how many buckets the time axis prints a label.
 export const RANGES = [
+  { id: 'today', unit: 'hour', count: 24, stride: 6 },
   { id: '24h', unit: 'hour', count: 24, stride: 6 },
   { id: '7d', unit: 'day', count: 7, stride: 1 },
   { id: '30d', unit: 'day', count: 30, stride: 5 },
@@ -73,8 +74,10 @@ export function spanOf(range, now) {
 
 // The range's buckets, oldest first, after as many before them for the comparison.
 export function bucketsOf(range, now) {
-  const end = hourMs(now)
-  const today = end - (end % DAY_MS)
+  const hour = hourMs(now)
+  const today = hour - (hour % DAY_MS)
+  // Today keeps a full day's axis; spanOf still caps the rows at the current hour.
+  const end = range.id === 'today' ? today + DAY_MS - HOUR_MS : hour
   const buckets = []
   for (let back = range.count * 2 - 1; back >= 0; back -= 1) {
     let start

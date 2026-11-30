@@ -1718,6 +1718,7 @@ var init_zh = __esm({
       tokens: "Token",
       "Compared with the {range} before": "与再往前 {range} 相比",
       "{share}% of all usage in the last {range}": "占最近 {range}全部用量的 {share}%",
+      "{share}% of all usage today": "占今天全部用量的 {share}%",
       Calls: "调用次数",
       "Cache hit rate": "缓存命中率",
       "Tokens over time": "Token 走势",
@@ -4150,7 +4151,7 @@ var init_ja = __esm({
       "Post": "投稿",
       "Duration": "期間",
       "1 hour": "1 時間",
-      "Today": "今日中",
+      "Today": "今日",
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
       "Show less": "折りたたむ",
@@ -5036,6 +5037,7 @@ var init_ja = __esm({
       "tokens": "トークン",
       "Compared with the {range} before": "その前の {range} と比較",
       "{share}% of all usage in the last {range}": "過去 {range} の全使用量の {share}%",
+      "{share}% of all usage today": "今日の全使用量の {share}%",
       "Calls": "呼び出し回数",
       "Cache hit rate": "キャッシュヒット率",
       "Tokens over time": "トークン使用量の推移",
@@ -8965,6 +8967,7 @@ var init_ko = __esm({
       tokens: "토큰",
       "Compared with the {range} before": "이전 {range} 대비",
       "{share}% of all usage in the last {range}": "최근 {range} 전체 사용량의 {share}%",
+      "{share}% of all usage today": "오늘 전체 사용량의 {share}%",
       Calls: "호출 횟수",
       "Cache hit rate": "캐시 적중률",
       "Tokens over time": "시간별 토큰 추이",
@@ -12902,6 +12905,7 @@ var init_es = __esm({
       tokens: "tokens",
       "Compared with the {range} before": "En comparación con el periodo anterior ({range})",
       "{share}% of all usage in the last {range}": "{share}% de todo el uso en el último periodo ({range})",
+      "{share}% of all usage today": "{share}% de todo el uso de hoy",
       Calls: "Llamadas",
       "Cache hit rate": "Tasa de acierto de caché",
       "Tokens over time": "Tokens a lo largo del tiempo",
@@ -16802,6 +16806,7 @@ var init_fr = __esm({
       "tokens": "jetons",
       "Compared with the {range} before": "Par rapport aux {range} précédents",
       "{share}% of all usage in the last {range}": "{share} % de l’utilisation totale sur les derniers {range}",
+      "{share}% of all usage today": "{share} % de l’utilisation totale d’aujourd’hui",
       "Calls": "Appels",
       "Cache hit rate": "Taux de succès du cache",
       "Tokens over time": "Jetons au fil du temps",
@@ -20731,6 +20736,7 @@ var init_de = __esm({
       tokens: "Tokens",
       "Compared with the {range} before": "Im Vergleich zu den {range} davor",
       "{share}% of all usage in the last {range}": "{share}% der Gesamtnutzung in den letzten {range}",
+      "{share}% of all usage today": "{share}% der heutigen Gesamtnutzung",
       Calls: "Aufrufe",
       "Cache hit rate": "Cache-Trefferquote",
       "Tokens over time": "Token-Verlauf",
@@ -70091,6 +70097,7 @@ var KIND = 3;
 var HOUR_MS = 36e5;
 var DAY_MS = 864e5;
 var RANGES = [
+  { id: "today", unit: "hour", count: 24, stride: 6 },
   { id: "24h", unit: "hour", count: 24, stride: 6 },
   { id: "7d", unit: "day", count: 7, stride: 1 },
   { id: "30d", unit: "day", count: 30, stride: 5 },
@@ -70138,8 +70145,9 @@ function spanOf(range, now2) {
   return { buckets: buckets.slice(range.count), from: hourKey(buckets[range.count].start), to: now2, before: hourKey(buckets[0].start) };
 }
 function bucketsOf(range, now2) {
-  const end = hourMs(now2);
-  const today = end - end % DAY_MS;
+  const hour = hourMs(now2);
+  const today = hour - hour % DAY_MS;
+  const end = range.id === "today" ? today + DAY_MS - HOUR_MS : hour;
   const buckets = [];
   for (let back = range.count * 2 - 1; back >= 0; back -= 1) {
     let start;
@@ -71111,7 +71119,7 @@ var HEAT_WEEKS = 53;
 var TOP_SERIES = 7;
 var RING_R = 42;
 var RING = 2 * Math.PI * RING_R;
-var rangeLabel = (id) => ({ "24h": t("24 hours"), "7d": t("7 days"), "30d": t("30 days"), "12w": t("12 weeks"), "12m": t("12 months") })[id];
+var rangeLabel = (id) => ({ today: t("Today"), "24h": t("24 hours"), "7d": t("7 days"), "30d": t("30 days"), "12w": t("12 weeks"), "12m": t("12 months") })[id];
 var unitLabel = (unit) => ({ hour: t("Per hour"), day: t("Per day"), week: t("Per week"), month: t("Per month") })[unit];
 var MODEL_INKS = ["deepseek", "tangerine", "green", "violet", "sky", "rose", "yellow", "cyan", "magenta", "brown"];
 var PARTS = [["output", 1], ["input", 0.6], ["cacheRead", 0.32]];
@@ -71152,10 +71160,11 @@ function spanText(from, to) {
   return from === to ? format.format(start) : `${format.format(start)} – ${format.format(end)}`;
 }
 var daysText = (count) => count === 1 ? t("1 day") : t("{count} days", { count });
-var lastText = (range) => range.from ? spanText(range.from, range.to) : t("Last {range}", { range: rangeLabel(range.id) });
+var lastText = (range) => range.id === "today" ? rangeLabel(range.id) : range.from ? spanText(range.from, range.to) : t("Last {range}", { range: rangeLabel(range.id) });
 function compareText(range) {
+  if (range.id === "today" || range.days === 1) return t("Compared with the day before");
   if (!range.from) return t("Compared with the {range} before", { range: rangeLabel(range.id) });
-  return range.days === 1 ? t("Compared with the day before") : t("Compared with the {count} days before", { count: range.days });
+  return t("Compared with the {count} days before", { count: range.days });
 }
 function tickOf(range, bucket) {
   if (range.unit === "hour") {
@@ -71301,6 +71310,7 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
   const [hoverKey, setHoverKey] = (0, import_react78.useState)(null);
   const top = niceTop(Math.max(0, ...columns2.map((column) => column.total)));
   const count = columns2.length;
+  const isToday = range.id === "today";
   const fillOf = new Map(series.map((entry) => [entry.key, entry.fill]));
   const tipOf = new Map(tipSeries.map((entry) => [entry.key, entry]));
   const activeSeries = hoverKey && series.some((entry) => entry.key === hoverKey) ? hoverKey : null;
@@ -71367,11 +71377,11 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
       (0, import_react78.createElement)(
         "div",
         { className: "bt-us-ticks", "aria-hidden": true },
-        // A preset counts its labels back from now; a picked span forward from its first day.
+        // Calendar ranges count labels from their start; rolling ranges count back from now.
         columns2.map((column, at2) => (0, import_react78.createElement)(
           "span",
-          { key: column.key, "data-now": at2 === count - 1 && range.ends !== false ? "" : void 0 },
-          (range.from ? at2 : count - 1 - at2) % range.stride === 0 ? column.tick : ""
+          { key: column.key, "data-now": !isToday && at2 === count - 1 && range.ends !== false ? "" : void 0 },
+          (isToday || range.from ? at2 : count - 1 - at2) % range.stride === 0 ? column.tick : ""
         ))
       )
     ),
@@ -71432,6 +71442,8 @@ function ListCard({ title, count, index, children }) {
 }
 function Profile({ face, share, range }) {
   const arc = Math.max(0, Math.min(1, share)) * RING;
+  const shareText = percent2(share, 1);
+  const detail = range.id === "today" ? t("{share}% of all usage today", { share: shareText }) : range.from ? t("{share}% of all usage from {span}", { share: shareText, span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: shareText, range: rangeLabel(range.id) });
   return (0, import_react78.createElement)(
     "section",
     { className: "bt-us-profile" },
@@ -71456,7 +71468,7 @@ function Profile({ face, share, range }) {
       { className: "bt-us-profile-copy" },
       (0, import_react78.createElement)("h3", null, face.name),
       face.sub ? (0, import_react78.createElement)("span", { className: "bt-us-profile-sub" }, face.sub) : null,
-      (0, import_react78.createElement)("span", { className: "bt-us-profile-share" }, range.from ? t("{share}% of all usage from {span}", { share: percent2(share, 1), span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: percent2(share, 1), range: rangeLabel(range.id) }))
+      (0, import_react78.createElement)("span", { className: "bt-us-profile-share" }, detail)
     )
   );
 }
@@ -71706,7 +71718,7 @@ var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? 
 function UsagePage({ roster, actions, focusId }) {
   const [view, setView] = (0, import_react78.useState)(null);
   const [error, setError] = (0, import_react78.useState)("");
-  const [rangeId, setRangeId] = (0, import_react78.useState)("7d");
+  const [rangeId, setRangeId] = (0, import_react78.useState)("today");
   const [span, setSpan] = (0, import_react78.useState)(null);
   const [picking, setPicking] = (0, import_react78.useState)(false);
   const [by, setBy] = (0, import_react78.useState)("bot");

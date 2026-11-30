@@ -24,7 +24,7 @@ const TOP_SERIES = 7
 const RING_R = 42
 const RING = 2 * Math.PI * RING_R
 
-const rangeLabel = id => ({ '24h': t('24 hours'), '7d': t('7 days'), '30d': t('30 days'), '12w': t('12 weeks'), '12m': t('12 months') })[id]
+const rangeLabel = id => ({ today: t('Today'), '24h': t('24 hours'), '7d': t('7 days'), '30d': t('30 days'), '12w': t('12 weeks'), '12m': t('12 months') })[id]
 const unitLabel = unit => ({ hour: t('Per hour'), day: t('Per day'), week: t('Per week'), month: t('Per month') })[unit]
 const MODEL_INKS = ['deepseek', 'tangerine', 'green', 'violet', 'sky', 'rose', 'yellow', 'cyan', 'magenta', 'brown']
 // Token kinds, from the solid output to the faint cache hits.
@@ -66,10 +66,12 @@ function spanText(from, to) {
   return from === to ? format.format(start) : `${format.format(start)} – ${format.format(end)}`
 }
 const daysText = count => (count === 1 ? t('1 day') : t('{count} days', { count }))
-const lastText = range => (range.from ? spanText(range.from, range.to) : t('Last {range}', { range: rangeLabel(range.id) }))
+const lastText = range => (range.id === 'today' ? rangeLabel(range.id)
+  : range.from ? spanText(range.from, range.to) : t('Last {range}', { range: rangeLabel(range.id) }))
 function compareText(range) {
+  if (range.id === 'today' || range.days === 1) return t('Compared with the day before')
   if (!range.from) return t('Compared with the {range} before', { range: rangeLabel(range.id) })
-  return range.days === 1 ? t('Compared with the day before') : t('Compared with the {count} days before', { count: range.days })
+  return t('Compared with the {count} days before', { count: range.days })
 }
 
 function tickOf(range, bucket) {
@@ -205,6 +207,7 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
   const [hoverKey, setHoverKey] = useState(null)
   const top = niceTop(Math.max(0, ...columns.map(column => column.total)))
   const count = columns.length
+  const isToday = range.id === 'today'
   const fillOf = new Map(series.map(entry => [entry.key, entry.fill]))
   const tipOf = new Map(tipSeries.map(entry => [entry.key, entry]))
   const activeSeries = hoverKey && series.some(entry => entry.key === hoverKey) ? hoverKey : null
@@ -248,9 +251,9 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
             h('b', null, compact(value)),
             showShare ? h('small', { className: 'bt-us-tip-share' }, `${percent(value, tip.total)}%`) : null))) : null),
       h('div', { className: 'bt-us-ticks', 'aria-hidden': true },
-        // A preset counts its labels back from now; a picked span forward from its first day.
-        columns.map((column, at) => h('span', { key: column.key, 'data-now': at === count - 1 && range.ends !== false ? '' : undefined },
-          (range.from ? at : count - 1 - at) % range.stride === 0 ? column.tick : '')))),
+        // Calendar ranges count labels from their start; rolling ranges count back from now.
+        columns.map((column, at) => h('span', { key: column.key, 'data-now': !isToday && at === count - 1 && range.ends !== false ? '' : undefined },
+          (isToday || range.from ? at : count - 1 - at) % range.stride === 0 ? column.tick : '')))),
     series.length > 1 || series[0]?.pick ? h('div', { className: 'bt-us-legend', onMouseLeave: () => setHoverKey(null) },
       series.map(entry => h(entry.pick ? 'button' : 'span', {
         key: entry.key,
@@ -294,6 +297,10 @@ function ListCard({ title, count, index, children }) {
 // One Bot, group chat, or model: its face inside a ring as long as its share of the range.
 function Profile({ face, share, range }) {
   const arc = Math.max(0, Math.min(1, share)) * RING
+  const shareText = percent(share, 1)
+  const detail = range.id === 'today' ? t('{share}% of all usage today', { share: shareText })
+    : range.from ? t('{share}% of all usage from {span}', { share: shareText, span: spanText(range.from, range.to) })
+    : t('{share}% of all usage in the last {range}', { share: shareText, range: rangeLabel(range.id) })
   return h('section', { className: 'bt-us-profile' },
     h('span', { className: 'bt-us-ring' },
       h('svg', { viewBox: '0 0 96 96', 'aria-hidden': true },
@@ -305,9 +312,7 @@ function Profile({ face, share, range }) {
     h('div', { className: 'bt-us-profile-copy' },
       h('h3', null, face.name),
       face.sub ? h('span', { className: 'bt-us-profile-sub' }, face.sub) : null,
-      h('span', { className: 'bt-us-profile-share' }, range.from
-        ? t('{share}% of all usage from {span}', { share: percent(share, 1), span: spanText(range.from, range.to) })
-        : t('{share}% of all usage in the last {range}', { share: percent(share, 1), range: rangeLabel(range.id) }))))
+      h('span', { className: 'bt-us-profile-share' }, detail)))
 }
 
 const monthOf = ms => Date.UTC(yearOf(ms), new Date(ms).getUTCMonth(), 1)
@@ -522,7 +527,7 @@ const focusOf = id => (typeof id !== 'string' ? null
 export function UsagePage({ roster, actions, focusId }) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
-  const [rangeId, setRangeId] = useState('7d')
+  const [rangeId, setRangeId] = useState('today')
   const [span, setSpan] = useState(null)
   const [picking, setPicking] = useState(false)
   const [by, setBy] = useState('bot')

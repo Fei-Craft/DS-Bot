@@ -1662,6 +1662,7 @@ export const ZH = {
   tokens: 'Token',
   'Compared with the {range} before': '与再往前 {range} 相比',
   '{share}% of all usage in the last {range}': '占最近 {range}全部用量的 {share}%',
+  '{share}% of all usage today': '占今天全部用量的 {share}%',
   Calls: '调用次数',
   'Cache hit rate': '缓存命中率',
   'Tokens over time': 'Token 走势',
