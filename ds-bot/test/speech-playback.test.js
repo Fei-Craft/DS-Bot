@@ -205,6 +205,60 @@ test('settleSpeech ignores a replaced or stale speech', async () => {
   assert.deepEqual(events, [])
 })
 
+test('position reads the finished chunks plus the live clip\'s own clock', async () => {
+  setup()
+  const player = createSpeechPlayer(async () => clip('AQID'))
+  const said = player.say('First chunk. Second chunk.', 'stella')
+  await tick()
+  FakeAudio.all[0].end()
+  await tick()
+  const audio = FakeAudio.all[1]
+  audio.duration = 13
+  audio.currentTime = 1
+  // 'First chunk.' is 12 characters; 1/13 through the second's 13 is one more.
+  assert.equal(player.position(), 13)
+  audio.end()
+  assert.equal(await said, 'done')
+  assert.equal(player.position(), 25)
+})
+
+test('stop freezes the read position where the clip actually stopped', async () => {
+  setup()
+  const player = createSpeechPlayer(async () => clip('AQID'))
+  const said = player.say('a'.repeat(40), 'stella')
+  await tick()
+  const audio = FakeAudio.all[0]
+  audio.duration = 10
+  audio.currentTime = 2.5
+  audio.ontimeupdate?.()
+  player.stop()
+  assert.equal(await said, 'aborted')
+  // A quarter of the only chunk was heard: the position is 10, not the chunk's
+  // end at 40 — crediting unheard words would shift the echo window past them.
+  assert.equal(player.position(), 10)
+})
+
+test('onFirstAudio fires when the first clip starts, once per say', async () => {
+  setup()
+  const releases = []
+  const player = createSpeechPlayer(() => new Promise(resolve => releases.push(resolve)))
+  let first = 0
+  const said = player.say('One. Two.', 'tide', () => { first += 1 })
+  await tick()
+  // Not at say() time — the first chunk's synthesize request is still out.
+  assert.equal(first, 0)
+  releases[0](clip('AQID'))
+  await tick()
+  assert.equal(first, 1)
+  FakeAudio.all[0].end()
+  await tick()
+  releases[1](clip('AQID'))
+  await tick()
+  assert.equal(first, 1)
+  FakeAudio.all[1].end()
+  assert.equal(await said, 'done')
+})
+
 test('a second say replaces the first speech, not plays over it', async () => {
   setup()
   const calls = []
