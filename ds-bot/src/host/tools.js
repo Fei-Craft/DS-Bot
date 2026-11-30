@@ -1059,6 +1059,19 @@ export function install(rt) {
       if (Array.isArray(result.pending)) {
         return ['Escalations waiting for a grant:', ...result.pending.map(row => `- ${row.approvalId}: ${row.tool} by ${row.executor}${row.escalation ? ` (escalation: ${row.escalation})` : ''} — ${row.reason}`)].join('\n')
       }
+      if (typeof result.completion?.then === 'function') {
+        const terminal = await result.completion
+        if (terminal?.outcome === 'allowed-once' && terminal.reasonCode === 'authorization-granted') {
+          return 'The independent second review approved the exact action for one execution. It created no lasting permission.'
+        }
+        if (terminal?.outcome === 'allowed-once' && terminal.reviewed === true) {
+          return `The fresh first review allowed the exact action once (${terminal.reasonCode ?? 'policy-allowed'}). No lasting permission was created.`
+        }
+        if (terminal?.outcome === 'manual') {
+          return `The grant did not authorize execution (${terminal.reasonCode ?? 'manual'}). The original manual approval remains the fallback.`
+        }
+        return `The approval was settled separately with ${terminal?.outcome ?? 'an unknown outcome'}; no grant result was replayed.`
+      }
       return result.message
     },
   }))

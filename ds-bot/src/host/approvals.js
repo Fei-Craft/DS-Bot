@@ -416,6 +416,7 @@ export function install(rt) {
         original?.removeEventListener('abort', abort)
         reviewer.abort()
         entry.secondReview?.abort?.()
+        entry.secondReview?.finish?.(entry.secondReview.terminal ?? { outcome, reviewed, reasonCode: entry.review?.reasonCode })
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
         rt.noteApproval?.(owner.ownerSessionId, undefined)
@@ -512,6 +513,14 @@ export function install(rt) {
         chainState.stale = false
         const chainReviewer = new AbortController()
         chainState.abort = () => chainReviewer.abort()
+        let resolveCompletion
+        let completionSettled = false
+        chainState.completion = new Promise(resolve => { resolveCompletion = resolve })
+        chainState.finish = terminal => {
+          if (completionSettled) return
+          completionSettled = true
+          resolveCompletion(terminal)
+        }
         changed(entry)
         let chainTimer
         const chainTimeout = new Promise((_, fail) => {
@@ -522,8 +531,10 @@ export function install(rt) {
         })
         const finalizeManual = code => {
           chainState.phase = 'manual'
+          chainState.terminal = { outcome: 'manual', reviewed: true, reasonCode: code }
           entry.review = { ...entry.review, status: 'manual', reason: copyFor(code), reasonCode: code }
           auditFinal({ decision: 'manual', reasonCode: code })
+          chainState.finish(chainState.terminal)
           if (pending.has(id)) changed(entry)
         }
         const runChain = (async () => {
@@ -539,6 +550,7 @@ export function install(rt) {
             // verdict is needed; the same single-writer settlement owns it.
             if (firstDecision.decision !== 'manual') {
               if (pending.has(id) && !entry.answering) {
+                chainState.terminal = { outcome: OUTCOMES[firstDecision.decision], reviewed: true, reasonCode: firstDecision.reasonCode }
                 complete(OUTCOMES[firstDecision.decision], true)
                 auditFinal(firstDecision)
               }
@@ -582,6 +594,7 @@ export function install(rt) {
           if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
           if (!pending.has(id) || entry.answering) return
           if (chainReviewer.signal.aborted) throw reviewError('superseded', 'Automatic review was invalidated')
+          chainState.terminal = { outcome: OUTCOMES.allow, reviewed: true, reasonCode: 'authorization-granted' }
           complete(OUTCOMES.allow, true)
           auditFinal({
             decision: 'allow', reasonCode: 'authorization-granted',
@@ -936,7 +949,7 @@ export function install(rt) {
     if (entry.secondReview.phase !== 'reviewing') {
       return { ok: false, error: 'This request already has a grant being reviewed.' }
     }
-    return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.' }
+    return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.', completion: entry.secondReview.completion }
   }
   Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, authorizePendingEscalation })
 }
