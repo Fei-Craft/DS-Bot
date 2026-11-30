@@ -3620,6 +3620,7 @@ export function install(rt) {
       return
     }
     slot.status = 'speaking'
+    slot.speakingSince = Date.now()
     let session
     try {
       session = await groupSessionFor(room, member)

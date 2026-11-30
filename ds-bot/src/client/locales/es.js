@@ -706,6 +706,8 @@ export const ES = {
   'example.com — leave empty for all sites': 'example.com — déjalo vacío para todos los sitios',
   About: 'Acerca de',
   'Show less': 'Mostrar menos',
+  '{count} at work': '{count} trabajando',
+  '{name} is thinking': '{name} está pensando',
   'Show more': 'Mostrar más',
   'Admin leads': 'El administrador dirige',
   'The admin answers plain messages.': 'El administrador responde a los mensajes sin menciones.',

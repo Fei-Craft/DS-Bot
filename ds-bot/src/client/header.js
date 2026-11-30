@@ -11,6 +11,7 @@ import { ApprovalIslandPod, roomApprovals } from './member-status.js'
 import { Modal } from './dsh-primitives.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { EarlierUserAttachments } from './user-message.js'
+import { GroupActivityBar } from './group-activity-bar.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -221,7 +222,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }, h(SearchIcon))
       : null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
-    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
+    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }),
+    room !== undefined ? h(GroupActivityBar, { room, roster, actions, useRoster, useUi, away }) : null)
 }
 
 // Checks whether the scroller is currently unpinned from the bottom using DS Bot's

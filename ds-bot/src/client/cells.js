@@ -11,6 +11,7 @@ import { goalEventText } from './goal.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
+import { subscribeRoomProgress } from './room-progress-store.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
 import { AnsweredReply, ClosedView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
@@ -1883,33 +1884,21 @@ export const settledRows = new Map()
 
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
   const [live, setLive] = useState({ replies: [], speaking: [] })
+  // The bar and every open round share one poll per group Session; this round only
+  // reads its own entry, and keeps the last one once the round leaves the progress.
   useEffect(() => {
     if (done) return undefined
-    let stop = false
-    let timer
     let seen = ''
-    let delay = 1000
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId)
-        if (stop) return
-        if (Array.isArray(result)) {
-          delay = 1000
-          const entry = result.find(item => item.callId === callId) ?? result[0]
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
-          if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
-        } else {
-          delay = Math.min(delay * 2, 30_000)
-        }
-      } catch {
-        if (stop) return
-        delay = Math.min(delay * 2, 30_000)
-      }
-      timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
-    }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [done, sessionId, callId])
+    return subscribeRoomProgress(actions, sessionId, (snapshot) => {
+      if (!snapshot.ok) return
+      const entry = snapshot.entries.find(item => item.callId === callId) ?? snapshot.entries[0]
+      if (entry === undefined) return
+      const key = JSON.stringify([entry.replies, entry.speaking])
+      if (key === seen) return
+      seen = key
+      setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() })
+    }, { replay: false })
+  }, [done, sessionId, callId, actions])
   // A settled round names where its rows are in the group's book; one from before
   // the ledger carries them in its result.
   const resultText = done ? contentText(content) : ''

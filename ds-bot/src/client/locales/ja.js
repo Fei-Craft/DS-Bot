@@ -693,6 +693,8 @@ export const JA = {
   "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
   "About": "概要",
   "Show less": "折りたたむ",
+  "{count} at work": "{count} 人が作業中",
+  "{name} is thinking": "{name} さんが考えています",
   "Show more": "もっと見る",
   "Admin leads": "管理者が進行",
   "The admin answers plain messages.": "通常のメッセージには管理者が返信します。",

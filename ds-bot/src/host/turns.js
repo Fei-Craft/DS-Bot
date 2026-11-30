@@ -15,6 +15,7 @@ import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
 import { INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf } from './overload.js'
+import { createLiveReasoning } from './live-reasoning.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
 // until it is fixed (`bot.blocked`, for the repair card). Temporary overload codes
@@ -270,6 +271,8 @@ export function install(rt) {
   const roomWaiters = new Map()
   /** @type {Map<string, {roomId:string, replies:any[], members:string[], speaking:string|null}>} */
   const roomProgress = new Map()
+  // Current reasoning per Session, in memory only; cleared at turn end.
+  const reasoning = createLiveReasoning()
   /** @type {Map<string, {text:string, botId?:string, name?:string, reportBack?:boolean, kickoff?:boolean, references?:{labels:string[], text:string}[]}[]>} messages a room's next relay posts */
   const roomInbox = new Map()
   const queueRoomMessage = (roomId, item) => roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), item])
@@ -1240,8 +1243,16 @@ export function install(rt) {
   ])
   const ROOM_STREAM_TOUCH_INTERVAL_MS = 5_000
   const lastRoomStreamTouch = new Map()
+  // One listener covers both group-turn keep-alive and the reasoning text the
+  // group activity bar exposes: reasoning is captured for any Session, then the
+  // group-owned stream frames below still feed the room reply timeout.
   ctx.on?.('agent/assistant-stream', ({ agent, frame } = {}) => {
     const id = agent?.id
+    // A new attempt starts a new step, so the previous step's reasoning is dropped.
+    if (typeof id === 'string' && id !== '') {
+      if (frame?.type === 'start') reasoning.start(id)
+      else if (frame?.type === 'chunk' && frame.chunk?.type === 'reasoning-delta') reasoning.delta(id, frame.chunk.text)
+    }
     if (id === undefined || frame?.type !== 'chunk' || !rt.groupOwners.has(id)) return
     if (!ROOM_STREAM_PROGRESS_TYPES.has(frame.chunk?.type)) return
     const now = Date.now()
@@ -1744,6 +1755,7 @@ export function install(rt) {
         break
       }
       case 'turn/end': {
+        reasoning.clear(id)
         setActivity(id, undefined)
         const cut = entry.cut
         entry.cut = undefined
@@ -2250,6 +2262,7 @@ export function install(rt) {
 
   const forgetSessionTurn = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    reasoning.clear(sessionId)
     const entry = live.get(sessionId)
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined) live.delete(sessionId)
     latestTurns.delete(sessionId)
@@ -2259,11 +2272,12 @@ export function install(rt) {
   }
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id
+    if (typeof id === 'string') reasoning.clear(id)
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionTurn(id)
   })
   rt.onSessionReleased?.(forgetSessionTurn)
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, stopSubagents, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, liveReasoningOf: id => reasoning.of(id), latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, stopSubagents, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

@@ -11,6 +11,7 @@ import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
+import { speakingInfoOf } from './room-activity.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
@@ -886,7 +887,17 @@ export function install(rt) {
         case 'room-progress': {
           // Any part id of the group's own Session means the group itself.
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
-          return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === (room?.id ?? body.roomId)).map(([callId, entry]) => ({ callId, replies: rt.groupRows(entry.roomId, entry.from, undefined, entry.anchor), speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id) })))
+          const roomId = room?.id ?? body.roomId
+          // One member's whole reasoning, asked for only when a chip is opened.
+          if (typeof body.thinkingOf === 'string' && body.thinkingOf !== '') {
+            const sessionId = room?.sessions?.[body.thinkingOf]
+            return ok({ thinking: sessionId === undefined ? '' : rt.liveReasoningOf?.(sessionId) ?? '' })
+          }
+          const work = rt.roomWorkView?.()[roomId] ?? []
+          return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === roomId).map(([callId, entry]) => {
+            const speaking = entry.slots.filter(slot => slot.status === 'speaking')
+            return { callId, replies: rt.groupRows(entry.roomId, entry.from, undefined, entry.anchor), speaking: speaking.map(slot => slot.id), speakingInfo: speakingInfoOf(entry, room, work, rt.liveReasoningOf) }
+          }))
         }
         // Search a group's messages, newest first, each hit with its neighbours.
         // `before` (a seq) or `offset` continues into older hits.
