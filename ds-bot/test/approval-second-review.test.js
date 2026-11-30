@@ -230,6 +230,23 @@ test('identity: an unknown session cannot forge a grantor identity', async t => 
   assert.equal(await result, 'rejected')
 })
 
+test('identity: discovery and unknown ids do not disclose raw justification or another role\'s approval', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: { ...ESCALATED('npm run build'), justification: 'synthetic-private-marker' }, reason: 'escalate sandbox to danger-full-access: synthetic-private-marker' })
+  const entry = await waitManual()
+  const discovery = rt.authorizePendingEscalation('m', {})
+  assert.equal(discovery.ok, true)
+  assert.equal(JSON.stringify(discovery).includes('synthetic-private-marker'), false)
+  assert.equal(discovery.pending[0].reason, undefined, 'the host does not forward executor-controlled justification')
+  const unknown = rt.authorizePendingEscalation('p', { approvalId: 'not-present', scope: 'x' })
+  const invisible = rt.authorizePendingEscalation('p', { approvalId: entry.id, scope: 'x' })
+  assert.equal(unknown.ok, false)
+  assert.equal(invisible.ok, false)
+  assert.equal(invisible.error, unknown.error, 'invisible and unknown ids are indistinguishable')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
 test('identity: an executor turning private after the chain opened can no longer be granted', async t => {
   const { rt, ask, waitManual, bots } = setupV2(t, { script: secondScript(highAllow(), covered) })
   const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
@@ -274,6 +291,19 @@ test('covered: execution is exact-once and the next identical request goes throu
   assert.equal(second.secondReview?.phase, 'awaiting-grant')
   rt.answerApproval(second.id, 'reject')
   assert.equal(await again, 'rejected')
+})
+
+test('covered: the second payload preserves edit replace_all and cwd', async t => {
+  const { rt, ask, calls, waitManual, outcome, project } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const file = `${project}/package.json`
+  const result = ask({ toolName: 'edit', args: { file_path: file, old_string: 'x', new_string: 'y', replace_all: true, sandbox_permissions: 'danger-full-access', justification: 'scope test' } })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'replace every x in this file once' })
+  assert.equal(await outcome(result), 'allowed-once')
+  const action = secondPayloadOf(calls).action
+  assert.equal(action.replace_all, true)
+  assert.equal(action.cwd, project)
+  assert.equal(action.targets[0].path.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
 })
 
 test('verdict: strict schema rejections fall back to manual without executing', async () => {
@@ -338,6 +368,28 @@ test('verdict: the chain timeout falls back to manual and late grants are refuse
   assert.equal(await result, 'rejected')
   assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'too late' }).ok, false,
     'a grant after settlement is refused')
+})
+
+test('verdict: settlement timeout releases the waiting grant and reopens the manual phase immediately', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, workingDirectory } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  // The model can finish while the final native evidence read stalls. The
+  // chain timeout must not wait forever for that read.
+  workingDirectory.ensure = async () => hold
+  t.mock.timers.tick(30_000)
+  await ticks(10)
+  assert.equal(rt.approvalsView()[0]?.secondReview?.phase, 'manual')
+  assert.equal(auditOf(rt, entry.id)[0]?.reasonCode, 'timeout')
+  assert.equal((await grant.completion).outcome, 'manual')
+  assert.equal(rt.approvalById(entry.id) !== undefined, true, 'timeout leaves the original request open for a human answer')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
 })
 
 test('verdict: not-covered never executes even when the text claims otherwise', async t => {
@@ -523,6 +575,89 @@ test('binding: a Main Bot losing the role before settlement fails closed', async
   assert.equal(await outcome(result), 'rejected')
 })
 
+test('binding: role withdrawal while the parent Session resolves cannot settle the grant', async t => {
+  let releaseSecond
+  const secondHold = new Promise(resolve => { releaseSecond = resolve })
+  let releaseOwner
+  const ownerHold = new Promise(resolve => { releaseOwner = resolve })
+  let ownerStarted
+  const ownerResolving = new Promise(resolve => { ownerStarted = resolve })
+  t.after(() => { releaseSecond(); releaseOwner() })
+  const { rt, ask, agents, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold: secondHold }),
+  })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.resolveAgent = async id => {
+    if (id === 'g') { ownerStarted(); await ownerHold }
+    return agents[id]
+  }
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  releaseSecond()
+  await ownerResolving
+  rt.isMain = () => false
+  releaseOwner()
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit[0].reasonCode, 'grant-expired')
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: the native sandbox mode is rechecked at the settlement point', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, agents, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  agents.b.session.sandboxMode = 'danger-full-access'
+  release()
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit[0].reasonCode, 'grant-expired')
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: a fresh direct allow cannot win after invalidation during final ownership resolution', async t => {
+  let releaseOwner
+  const ownerHold = new Promise(resolve => { releaseOwner = resolve })
+  let ownerStarted
+  const ownerResolving = new Promise(resolve => { ownerStarted = resolve })
+  t.after(() => releaseOwner())
+  let firstCalls = 0
+  const script = ({ args }) => {
+    if (isSecond(args)) return covered
+    firstCalls += 1
+    return firstCalls === 1 ? highAllow() : review({ risk: 'low', auth: 'medium', outcome: 'allow' })
+  }
+  const { rt, ask, agents, events, waitManual, outcome } = setupV2(t, { script })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.resolveAgent = async id => {
+    if (id === 'g') { ownerStarted(); await ownerHold }
+    return agents[id]
+  }
+  events.push(user('Allow the exact build now.', 2))
+  rt.cancelApprovalReviews({ roomId: 'r' })
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await ownerResolving
+  rt.cancelApprovalReviews({ roomId: 'r' })
+  releaseOwner()
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit[0].outcome, 'superseded')
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  assert.equal(firstCalls, 2, 'the fresh first review ran, but no second pass was needed')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
 // ---------------------------------------------------------------------------
 // E. Races and the single terminal state.
 // ---------------------------------------------------------------------------
@@ -589,7 +724,9 @@ test('audit: the grant terminal record is complete and carries no action payload
   assert.equal(item.authorization, 'unknown')
   assert.equal(item.grant?.grantor, 'm')
   assert.equal(item.grant?.role, 'main')
-  assert.equal(item.grant?.scope, 'this exact escalated action once')
+  assert.equal(item.grant?.binding, 'exact-request')
+  assert.equal(item.grant?.mode, 'danger-full-access')
+  assert.equal('scope' in item.grant, false, 'the free-form grant sentence is never persisted')
   assert.equal(item.reason, copyFor('authorization-granted'), 'audit copy is host-controlled')
   const raw = JSON.stringify(item)
   assert.equal(raw.includes('npm run build'), false, 'the raw command never enters the audit record')
@@ -627,7 +764,7 @@ test('sandboxEscalationOf: only a sandbox-reason native tool escalation qualifie
   const escalation = mode => `escalate sandbox to ${mode}: because tests`
   const evidenceOf = mode => ({
     kind: 'tool', tool: 'bash', arguments: { command: 'x' },
-    execution: { tool: 'bash', arguments: { command: 'x', sandbox_permissions: mode } },
+    execution: { tool: 'bash', arguments: { command: 'x', sandbox_permissions: mode }, cwd: process.cwd() },
   })
   assert.deepEqual(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('danger-full-access') }), { mode: 'danger-full-access' })
   assert.deepEqual(sandboxEscalationOf(evidenceOf('workspace-write'), { reason: escalation('workspace-write') }), { mode: 'workspace-write' })
@@ -646,4 +783,13 @@ test('sandboxEscalationOf: only a sandbox-reason native tool escalation qualifie
     'a non-tool evidence kind never enters the chain')
   assert.equal(sandboxEscalationOf(undefined, { reason: escalation('danger-full-access') }), undefined)
   assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), {}), undefined, 'no reason string, no candidate')
+  const unbound = evidenceOf('danger-full-access')
+  delete unbound.execution.cwd
+  assert.equal(sandboxEscalationOf(unbound, { reason: escalation('danger-full-access') }), undefined, 'no real cwd, no candidate')
+  assert.equal(sandboxEscalationOf({ kind: 'tool', tool: 'run_code', execution: { tool: 'run_code', arguments: { sandbox_permissions: 'danger-full-access' } } }, { reason: escalation('danger-full-access') }), undefined,
+    'PTC run_code stays manual until its execution scope is supported')
+  const file = { kind: 'tool', tool: 'edit', execution: { tool: 'edit', cwd: process.cwd(), targets: [{ path: process.cwd() + '/fixture.txt' }], arguments: { sandbox_permissions: 'danger-full-access' } } }
+  assert.deepEqual(sandboxEscalationOf(file, { reason: escalation('danger-full-access') }), { mode: 'danger-full-access' }, 'a fully bound native file action is eligible')
+  file.execution.targets = []
+  assert.equal(sandboxEscalationOf(file, { reason: escalation('danger-full-access') }), undefined, 'file actions require real targets')
 })

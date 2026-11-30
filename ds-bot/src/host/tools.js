@@ -1057,7 +1057,7 @@ export function install(rt) {
       if (result === undefined) refuse('Authorization of pending escalations is not available here.')
       if (!result.ok) refuse(result.error)
       if (Array.isArray(result.pending)) {
-        return ['Escalations waiting for a grant:', ...result.pending.map(row => `- ${row.approvalId}: ${row.tool} by ${row.executor}${row.escalation ? ` (escalation: ${row.escalation})` : ''} — ${row.reason}`)].join('\n')
+        return ['Escalations waiting for a grant:', ...result.pending.map(row => `- ${row.approvalId}: ${row.tool} by ${row.executor}${row.escalation ? ` (escalation: ${row.escalation})` : ''}`)].join('\n')
       }
       if (typeof result.completion?.then === 'function') {
         const terminal = await result.completion
