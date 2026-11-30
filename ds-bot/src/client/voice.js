@@ -34,6 +34,9 @@ export async function transcribeUtterance({ speech, catalog, capture, isCurrent,
   try {
     const wave = await capture.finish(catalog.maxDurationSeconds)
     if (!wave || !isCurrent() || controller.signal.aborted) { if (isCurrent()) resume(); return }
+    // The slot may still hold an interruption's transcription: orphaning it
+    // would leave a paid request nothing can abort.
+    ctl.current?.abort()
     ctl.current = controller
     const text = await transcribeWave(speech, catalog, wave, controller.signal)
     if (!isCurrent() || controller.signal.aborted) return
@@ -159,7 +162,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   // The barge-in listener's shared state: whether it may still run this pane,
   // how many transcripts it has dropped as the Bot's own voice, and where the
   // reading had got to when it was interrupted.
-  const barge = useRef({ armed: true, fails: 0, hit: false, pos: 0, base: 0, start: 0, boundary: false })
+  const barge = useRef({ armed: true, fails: 0, hit: false, pos: 0, start: 0, boundary: false, readPos: null })
   const stopSpeech = () => {
     speechSeq.current += 1
     window.speechSynthesis?.cancel()
@@ -305,13 +308,15 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
         barge.current.hit = false
         barge.current.boundary = false
         barge.current.pos = 0
-        barge.current.base = 0
         barge.current.start = performance.now()
         // The cloud player knows exactly where the reading is, so the echo
         // window takes the position from it instead of guessing by elapsed time.
         barge.current.readPos = () => player.current?.position?.() ?? null
         setPhase('speaking')
-        void settleSpeech(player.current.say(spoken, cloud), () => speechSeq.current === own, {
+        // Warming up counts from the first audible clip, not from say(): the
+        // first chunk's synthesize request would otherwise burn the window
+        // before a word is heard, and the reading's own onset could trip it.
+        void settleSpeech(player.current.say(spoken, cloud, () => { barge.current.start = performance.now() }), () => speechSeq.current === own, {
           failed: () => setNote(t("Couldn't read the reply")),
           done: () => setPhase(current => (current === 'speaking' ? 'listening' : current)),
         })
@@ -319,27 +324,30 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
       }
       if (!window.speechSynthesis) { setPhase('listening'); return }
       // Switching to the system engine makes any cloud say still out stale.
-      speechSeq.current += 1
+      const own = ++speechSeq.current
       player.current?.stop()
       const utterance = new SpeechSynthesisUtterance(spoken)
       utterance.lang = /[\u3400-\u9fff]/.test(spoken) ? 'zh-CN' : 'en-US'
       // Where the reading got to, character by character: the barge-in guard
-      // matches a transcript against that stretch of the reply.
+      // matches a transcript against that stretch of the reply. The seq guard
+      // keeps a replaced utterance's late events from writing into this one.
       utterance.onboundary = (event) => {
+        if (speechSeq.current !== own) return
         barge.current.boundary = true
         barge.current.pos = event.charIndex || 0
       }
       // A reading that was stopped fires `end` as well; without this the phase
       // would fall to listening and tear down the interruption's recording.
+      // The seq guard covers the older utterance cancel() retires late: its
+      // `end` arrives after this speak has reset `hit`, and must not move it.
       utterance.onend = () => {
-        if (barge.current.hit) return
+        if (barge.current.hit || speechSeq.current !== own) return
         setPhase(current => (current === 'speaking' ? 'listening' : current))
       }
       utterance.onerror = utterance.onend
       barge.current.hit = false
       barge.current.boundary = false
       barge.current.pos = 0
-      barge.current.base = 0
       barge.current.start = performance.now()
       barge.current.readPos = null
       setPhase('speaking')
@@ -358,7 +366,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
       })
   }, [phase, running, lastReply])
   // Talking over the reading stops it and submits what was said instead.
-  useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl: transcribeCtl })
+  useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl: transcribeCtl, level: orbRef })
   // Unmount (close, or the pane's key moving to another Session) invalidates
   // every pending completion before it settles: the late transcript drops and
   // the say's then is stale before its state writes would land.

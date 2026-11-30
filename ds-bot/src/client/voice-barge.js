@@ -20,9 +20,11 @@ const CAPTURE_NOTES = {
   service: "Couldn't reach the speech service",
 }
 
-// The system engine reports boundaries; the cloud player does not, so where a
-// reading got to is estimated from how long it has played. Chinese is read at
-// roughly four characters a second, which is close enough for a window match.
+// Both engines can report where a reading got to — the system engine through
+// boundary events, the cloud player through the position() it derives from
+// each clip's own clock. Where neither has answered yet, how long the text
+// has played estimates it instead: Chinese is read at roughly four characters
+// a second, which is close enough for a window match.
 const READ_CHARS_PER_SECOND = 4.2
 
 // Speaker output reaching the microphone and the user speaking are both just
@@ -43,6 +45,16 @@ const HOT_MS = 160
 const WARM_MS = 250
 const PREROLL_SECONDS = 0.3
 const END_SILENCE_MS = 1100
+
+// One frame of the trigger, kept pure so the order is checkable: loudness is
+// judged against the previous peak — updating the peak first would pin it at
+// or above the level and the relative line could never trip. And while a rise
+// already looks like speech the peak holds: letting the user's own voice into
+// the reference would reset the sustained-hit timer on the very next frame.
+export const bargeTrigger = (level, peak, ready) => {
+  const hot = ready && (level > Math.max(FLOOR_MIN, peak * PEAK_RATIO + PEAK_MARGIN) || level > ABSOLUTE_HOT)
+  return { hot, peak: !ready || !hot ? Math.max(level, peak * PEAK_RELEASE) : peak }
+}
 
 // Both sides of the echo check are transcripts of speech: whitespace and
 // punctuation are artifacts of the recognizer, not words. Normalizing them the
@@ -78,7 +90,7 @@ export const echoMatch = (reading, heard, at) => {
  * unmount send lands on the interruption's own request instead of on a
  * throwaway controller nothing can reach.
  */
-export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl }) {
+export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl, level: levelRef }) {
   // The reply being read, read when the listener starts. A ref keeps the effect
   // from re-running on every render of the text it already captured, while the
   // value it reads is always the current reply — never the previous one.
@@ -97,6 +109,20 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
     let hotSince = 0
     let quietSince = 0
     let hitFrom = -1
+    // Where the reading was when the hit landed, frozen then: after the stop
+    // the engines' positions are gone (the cloud player zeroes its clip), so a
+    // later readAt() would place the echo window past what was actually read.
+    let hitAt = -1
+    let smooth = 0
+    let lastLevel = ''
+    // The user's own voice on the orb while the reading plays: the first frame
+    // of a hit already looks like the Bot hearing them, before the transcript.
+    const writeLevel = (value) => {
+      const next = String(value)
+      if (next === lastLevel) return
+      lastLevel = next
+      levelRef?.current?.style.setProperty('--bt-level', next)
+    }
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1000
     // Both engines index the reply differently: the system engine reports a
     // character position in the raw text (punctuation included), the cloud
@@ -106,14 +132,13 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
     const readAt = () => {
       if (barge.current.boundary) return plain(String(saidRef.current ?? '').slice(0, barge.current.pos)).length
       const exact = barge.current.readPos?.()
-      if (typeof exact === 'number' && Number.isFinite(exact)) return Math.min(reading.length, Math.max(0, Math.round(exact)))
-      return Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1000 * READ_CHARS_PER_SECOND))
+      if (typeof exact === 'number' && Number.isFinite(exact)) return Math.min(reading.length, plain(String(saidRef.current ?? '').slice(0, Math.max(0, Math.round(exact)))).length)
+      return Math.min(reading.length, Math.floor((performance.now() - barge.current.start) / 1000 * READ_CHARS_PER_SECOND))
     }
-    // The reading's own words coming back: the transcript overlaps the stretch
-    // of the reply that was being read when the hit landed. A single shared
-    // trigram is not enough — the preroll keeps a little of the reading in every
-    // real interruption — so coverage has to be the majority of the transcript.
-    const isEcho = (raw) => echoMatch(reading, plain(raw), readAt())
+    const isEcho = (raw) => echoMatch(reading, plain(raw), hitAt)
+    // A miss is a dropped transcript: empty, or the Bot's own voice. A service
+    // or capture failure is not the listener mishearing, so it does not count
+    // toward disarming; a submitted utterance clears the count.
     const miss = () => {
       if (++barge.current.fails < 2) return
       barge.current.armed = false
@@ -123,19 +148,23 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
       capture = null
       if (!current) return
       settled = true
+      writeLevel(0)
       setPhase('transcribing')
+      // The slot may still hold a transcription the listening leg started:
+      // orphaning it would leave a paid request nothing can abort.
+      ctl.current?.abort()
       const controller = new AbortController()
       ctl.current = controller
       try {
         const wave = await current.finish(catalog.maxDurationSeconds, from)
-        if (controller.signal.aborted) return
+        if (turn.current !== own || controller.signal.aborted) return
         const text = wave ? await transcribeWave(speech, catalog, wave, controller.signal) : ''
         if (turn.current !== own || controller.signal.aborted) return
         if (!text || isEcho(text)) { miss(); setPhase('listening'); return }
+        barge.current.fails = 0
         submit(text)
       } catch (error) {
         if (turn.current !== own || controller.signal.aborted) return
-        miss()
         setPhase('listening')
         setNote(t(CAPTURE_NOTES[error?.kind] ?? "Couldn't hear that"))
       } finally {
@@ -150,14 +179,17 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
         if (!capture || stopped) return
         const now = performance.now()
         const level = capture.level()
+        smooth = smooth * 0.8 + level * 0.2
+        writeLevel(Math.round(smooth * 100) / 100)
         if (hitFrom < 0) {
-          peak = Math.max(level, peak * PEAK_RELEASE)
           const ready = now - barge.current.start >= WARM_MS && reading.length >= 10
-          const hot = ready && (level > Math.max(FLOOR_MIN, peak * PEAK_RATIO + PEAK_MARGIN) || level > ABSOLUTE_HOT)
-          if (hot) hotSince ||= now
+          const gate = bargeTrigger(level, peak, ready)
+          peak = gate.peak
+          if (gate.hot) hotSince ||= now
           else hotSince = 0
           if (hotSince && now - hotSince >= HOT_MS) {
             hitFrom = Math.max(0, (hotSince - began - PREROLL_SECONDS * 1000) / 1000)
+            hitAt = readAt()
             barge.current.hit = true
             stopSpeech()
           }
@@ -182,6 +214,7 @@ export function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech,
     return () => {
       stopped = true
       cancelAnimationFrame(frame)
+      writeLevel(0)
       // A finished recording owns its own teardown; the state change that ends
       // this effect must not cancel the transcript it just started.
       if (!settled) capture?.cancel()

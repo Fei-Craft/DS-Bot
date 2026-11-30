@@ -169,7 +169,7 @@ export const createSpeechPlayer = (synthesize) => {
   // the chunks that already finished plus the progress inside the live clip.
   let done = 0
   let live = null
-  const run = async (text, voice, own) => {
+  const run = async (text, voice, own, onFirstAudio) => {
     for (const chunk of splitSpeech(text)) {
       if (own !== generation) return 'aborted'
       const abort = new AbortController()
@@ -189,9 +189,19 @@ export const createSpeechPlayer = (synthesize) => {
         return 'aborted'
       }
       const start = done
-      const outcome = await playClip(clip, abort.signal, (audio) => { live = { audio, start, length: chunk.length } })
+      // The clip's own clock is gone by the time playClip resolves (the abort
+      // teardown clears the element), so progress is snapshotted on timeupdate.
+      let clipAt = 0
+      let clipDur = 0
+      const outcome = await playClip(clip, abort.signal, (audio) => {
+        live = { audio, start, length: chunk.length }
+        if (start === 0) onFirstAudio?.()
+        audio.ontimeupdate = () => { clipAt = audio.currentTime; clipDur = audio.duration }
+      })
       live = null
-      done = start + chunk.length
+      // A chunk cut short is credited to where it stopped, never to its end:
+      // callers asking where the reading was must not see words nobody heard.
+      done = start + (outcome === 'done' ? chunk.length : (clipDur > 0 ? Math.min(chunk.length, (clipAt / clipDur) * chunk.length) : 0))
       if (active === abort) active = null
       if (own !== generation || outcome === 'aborted') return 'aborted'
       if (outcome === 'failed') return 'failed'
@@ -199,14 +209,14 @@ export const createSpeechPlayer = (synthesize) => {
     return 'done'
   }
   return {
-    say(text, voice) {
+    say(text, voice, onFirstAudio) {
       generation += 1
       active?.abort()
       active = null
       done = 0
       live = null
       const own = generation
-      playing = run(text, voice, own)
+      playing = run(text, voice, own, onFirstAudio)
       return playing
     },
     stop() {

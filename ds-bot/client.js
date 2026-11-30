@@ -78469,7 +78469,7 @@ var createSpeechPlayer = (synthesize) => {
   let playing = Promise.resolve("done");
   let done = 0;
   let live = null;
-  const run2 = async (text, voice, own) => {
+  const run2 = async (text, voice, own, onFirstAudio) => {
     for (const chunk of splitSpeech(text)) {
       if (own !== generation) return "aborted";
       const abort = new AbortController();
@@ -78486,11 +78486,18 @@ var createSpeechPlayer = (synthesize) => {
         return "aborted";
       }
       const start = done;
+      let clipAt = 0;
+      let clipDur = 0;
       const outcome = await playClip(clip3, abort.signal, (audio) => {
         live = { audio, start, length: chunk.length };
+        if (start === 0) onFirstAudio?.();
+        audio.ontimeupdate = () => {
+          clipAt = audio.currentTime;
+          clipDur = audio.duration;
+        };
       });
       live = null;
-      done = start + chunk.length;
+      done = start + (outcome === "done" ? chunk.length : clipDur > 0 ? Math.min(chunk.length, clipAt / clipDur * chunk.length) : 0);
       if (active === abort) active = null;
       if (own !== generation || outcome === "aborted") return "aborted";
       if (outcome === "failed") return "failed";
@@ -78498,14 +78505,14 @@ var createSpeechPlayer = (synthesize) => {
     return "done";
   };
   return {
-    say(text, voice) {
+    say(text, voice, onFirstAudio) {
       generation += 1;
       active?.abort();
       active = null;
       done = 0;
       live = null;
       const own = generation;
-      playing = run2(text, voice, own);
+      playing = run2(text, voice, own, onFirstAudio);
       return playing;
     },
     stop() {
@@ -78546,6 +78553,10 @@ var HOT_MS = 160;
 var WARM_MS = 250;
 var PREROLL_SECONDS = 0.3;
 var END_SILENCE_MS = 1100;
+var bargeTrigger = (level, peak, ready) => {
+  const hot = ready && (level > Math.max(FLOOR_MIN, peak * PEAK_RATIO + PEAK_MARGIN) || level > ABSOLUTE_HOT);
+  return { hot, peak: !ready || !hot ? Math.max(level, peak * PEAK_RELEASE) : peak };
+};
 var plainText = (text) => String(text ?? "").replace(/[\s，。、！？,.!?；;：:“”"'’‘（）()\[\]【】…—–-]+/g, "");
 var plain = plainText;
 var echoMatch = (reading, heard, at2) => {
@@ -78561,7 +78572,7 @@ var echoMatch = (reading, heard, at2) => {
   }
   return total > 0 && hits / total >= 0.6;
 };
-function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl }) {
+function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl, level: levelRef }) {
   const saidRef = (0, import_react93.useRef)(said);
   saidRef.current = said;
   (0, import_react93.useEffect)(() => {
@@ -78577,14 +78588,23 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
     let hotSince = 0;
     let quietSince = 0;
     let hitFrom = -1;
+    let hitAt = -1;
+    let smooth = 0;
+    let lastLevel = "";
+    const writeLevel = (value) => {
+      const next = String(value);
+      if (next === lastLevel) return;
+      lastLevel = next;
+      levelRef?.current?.style.setProperty("--bt-level", next);
+    };
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1e3;
     const readAt = () => {
       if (barge.current.boundary) return plain(String(saidRef.current ?? "").slice(0, barge.current.pos)).length;
       const exact = barge.current.readPos?.();
-      if (typeof exact === "number" && Number.isFinite(exact)) return Math.min(reading.length, Math.max(0, Math.round(exact)));
-      return Math.min(reading.length, barge.current.base + Math.floor((performance.now() - barge.current.start) / 1e3 * READ_CHARS_PER_SECOND));
+      if (typeof exact === "number" && Number.isFinite(exact)) return Math.min(reading.length, plain(String(saidRef.current ?? "").slice(0, Math.max(0, Math.round(exact)))).length);
+      return Math.min(reading.length, Math.floor((performance.now() - barge.current.start) / 1e3 * READ_CHARS_PER_SECOND));
     };
-    const isEcho = (raw) => echoMatch(reading, plain(raw), readAt());
+    const isEcho = (raw) => echoMatch(reading, plain(raw), hitAt);
     const miss = () => {
       if (++barge.current.fails < 2) return;
       barge.current.armed = false;
@@ -78594,12 +78614,14 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
       capture = null;
       if (!current2) return;
       settled = true;
+      writeLevel(0);
       setPhase("transcribing");
+      ctl.current?.abort();
       const controller = new AbortController();
       ctl.current = controller;
       try {
         const wave2 = await current2.finish(catalog.maxDurationSeconds, from);
-        if (controller.signal.aborted) return;
+        if (turn.current !== own || controller.signal.aborted) return;
         const text = wave2 ? await transcribeWave(speech, catalog, wave2, controller.signal) : "";
         if (turn.current !== own || controller.signal.aborted) return;
         if (!text || isEcho(text)) {
@@ -78607,10 +78629,10 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
           setPhase("listening");
           return;
         }
+        barge.current.fails = 0;
         submit(text);
       } catch (error) {
         if (turn.current !== own || controller.signal.aborted) return;
-        miss();
         setPhase("listening");
         setNote(t(CAPTURE_NOTES[error?.kind] ?? "Couldn't hear that"));
       } finally {
@@ -78628,14 +78650,17 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
         if (!capture || stopped) return;
         const now2 = performance.now();
         const level = capture.level();
+        smooth = smooth * 0.8 + level * 0.2;
+        writeLevel(Math.round(smooth * 100) / 100);
         if (hitFrom < 0) {
-          peak = Math.max(level, peak * PEAK_RELEASE);
           const ready = now2 - barge.current.start >= WARM_MS && reading.length >= 10;
-          const hot = ready && (level > Math.max(FLOOR_MIN, peak * PEAK_RATIO + PEAK_MARGIN) || level > ABSOLUTE_HOT);
-          if (hot) hotSince ||= now2;
+          const gate = bargeTrigger(level, peak, ready);
+          peak = gate.peak;
+          if (gate.hot) hotSince ||= now2;
           else hotSince = 0;
           if (hotSince && now2 - hotSince >= HOT_MS) {
             hitFrom = Math.max(0, (hotSince - began - PREROLL_SECONDS * 1e3) / 1e3);
+            hitAt = readAt();
             barge.current.hit = true;
             stopSpeech();
           }
@@ -78657,6 +78682,7 @@ function useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit
     return () => {
       stopped = true;
       cancelAnimationFrame(frame3);
+      writeLevel(0);
       if (!settled) capture?.cancel();
     };
   }, [speech, catalog, phase]);
@@ -78683,6 +78709,7 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
       if (isCurrent()) resume();
       return;
     }
+    ctl.current?.abort();
     ctl.current = controller;
     const text = await transcribeWave(speech, catalog, wave2, controller.signal);
     if (!isCurrent() || controller.signal.aborted) return;
@@ -78796,7 +78823,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const player = (0, import_react94.useRef)(null);
   const transcribeCtl = (0, import_react94.useRef)(null);
   const speechSeq = (0, import_react94.useRef)(0);
-  const barge = (0, import_react94.useRef)({ armed: true, fails: 0, hit: false, pos: 0, base: 0, start: 0, boundary: false });
+  const barge = (0, import_react94.useRef)({ armed: true, fails: 0, hit: false, pos: 0, start: 0, boundary: false, readPos: null });
   const stopSpeech = () => {
     speechSeq.current += 1;
     window.speechSynthesis?.cancel();
@@ -78951,15 +78978,16 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       if (cloud) {
         window.speechSynthesis?.cancel();
         player.current ??= createSpeechPlayer((text2, voice, signal) => actions.synthesizeSpeech({ text: text2, voice }, signal));
-        const own = ++speechSeq.current;
+        const own2 = ++speechSeq.current;
         barge.current.hit = false;
         barge.current.boundary = false;
         barge.current.pos = 0;
-        barge.current.base = 0;
         barge.current.start = performance.now();
         barge.current.readPos = () => player.current?.position?.() ?? null;
         setPhase("speaking");
-        void settleSpeech(player.current.say(spoken, cloud), () => speechSeq.current === own, {
+        void settleSpeech(player.current.say(spoken, cloud, () => {
+          barge.current.start = performance.now();
+        }), () => speechSeq.current === own2, {
           failed: () => setNote(t("Couldn't read the reply")),
           done: () => setPhase((current2) => current2 === "speaking" ? "listening" : current2)
         });
@@ -78969,23 +78997,23 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         setPhase("listening");
         return;
       }
-      speechSeq.current += 1;
+      const own = ++speechSeq.current;
       player.current?.stop();
       const utterance = new SpeechSynthesisUtterance(spoken);
       utterance.lang = /[\u3400-\u9fff]/.test(spoken) ? "zh-CN" : "en-US";
       utterance.onboundary = (event) => {
+        if (speechSeq.current !== own) return;
         barge.current.boundary = true;
         barge.current.pos = event.charIndex || 0;
       };
       utterance.onend = () => {
-        if (barge.current.hit) return;
+        if (barge.current.hit || speechSeq.current !== own) return;
         setPhase((current2) => current2 === "speaking" ? "listening" : current2);
       };
       utterance.onerror = utterance.onend;
       barge.current.hit = false;
       barge.current.boundary = false;
       barge.current.pos = 0;
-      barge.current.base = 0;
       barge.current.start = performance.now();
       barge.current.readPos = null;
       setPhase("speaking");
@@ -79005,7 +79033,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       }
     );
   }, [phase, running, lastReply]);
-  useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl: transcribeCtl });
+  useVoiceBarge({ speech, catalog, phase, said, barge, stopSpeech, submit, setPhase, setNote, turn, ctl: transcribeCtl, level: orbRef });
   (0, import_react94.useEffect)(() => () => {
     turn.current += 1;
     transcribeCtl.current?.abort();
