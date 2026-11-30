@@ -603,7 +603,7 @@ export function install(rt) {
           }
           if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
           if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
-          const effectiveMode = ctx.sandboxPolicy?.resolve?.({ session: request.agent?.session })?.mode
+          const effectiveMode = ctx.get?.('sandboxPolicy')?.resolve?.({ session: request.agent?.session })?.mode
           const widerModes = effectiveMode === 'read-only' ? ['workspace-write', 'danger-full-access']
             : effectiveMode === 'workspace-write' ? ['danger-full-access'] : []
           if (!widerModes.includes(firstDecision.escalation?.mode)) {

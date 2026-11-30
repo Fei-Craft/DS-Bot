@@ -137,7 +137,7 @@ export function setupV2(t, options = {}) {
     groupLinesAfter: options.groupLines ?? (async () => []),
     ctx: {
       on(name, fn) { listeners.set(name, fn) }, effect(fn) { dispose.push(fn()) },
-      get: name => name === 'workingDirectory' ? workingDirectory : name === 'shell' ? shell : name === 'fs' ? realfs : ({ request: request => listeners.get('approval/request')(request, () => new Promise(() => {})) }),
+      get: name => name === 'workingDirectory' ? workingDirectory : name === 'shell' ? shell : name === 'fs' ? realfs : name === 'sandboxPolicy' ? rt.ctx.sandboxPolicy : ({ request: request => listeners.get('approval/request')(request, () => new Promise(() => {})) }),
       sandboxPolicy: {
         resolve: ({ session } = {}) => ({ mode: session?.sandboxMode ?? options.nativeMode ?? 'workspace-write' }),
       },
