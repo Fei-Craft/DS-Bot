@@ -941,7 +941,7 @@ export function install(rt) {
     }
     const entry = pending.get(String(approvalId))
     if (entry?.botId !== undefined && entry.botId === callerId) {
-      return { ok: false, error: 'An executor cannot authorize its own request.' }
+      return { ok: false, error: 'This approval is unavailable for your grant.' }
     }
     // Do not reveal whether another role's or group's approval exists, which
     // phase it is in, or whether it is private. Unknown and invisible are one response.

@@ -886,6 +886,8 @@ test('second review: self-approval, plain Bots and foreign admins cannot grant',
   const entry = await waitManual()
   const own = rt.authorizePendingEscalation('g', { approvalId: entry.id, scope: 'self grant' })
   assert.equal(own.ok, false, 'the executor can never authorize its own request')
+  assert.equal(own.error, rt.authorizePendingEscalation('m', { approvalId: 'unknown-id', scope: 'unknown' }).error,
+    'self, unknown and invisible ids share one indistinguishable refusal')
   const plain = rt.authorizePendingEscalation('p', { approvalId: entry.id, scope: 'plain member grant' })
   assert.equal(plain.ok, false, 'a plain member holds no granting role')
   const foreign = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'other group admin' })
