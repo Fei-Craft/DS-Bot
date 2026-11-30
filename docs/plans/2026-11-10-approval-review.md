@@ -69,6 +69,41 @@
 | `input-limit`／`model-unavailable`／`model-failed`／`invalid-response` | 输入或取证预算不足、模型不可用、调用失败或输出无效。 |
 | `timeout`／`cancelled`／`superseded` | 到期转人工、原请求取消或被用户答复等终态取代。 |
 | `stale-context`／`stale-evidence` | 上下文、模式、路由或 relay 变化，或者目标、参数与决定性证据发生变化。 |
+| `authorization-granted`（仅审计） | 约定链终态：经核验的授权人约定覆盖原动作，二审确认后单次放行。 |
+| `grant-not-covering`（仅审计） | 二审判定约定不覆盖该动作的具体风险，回到人工兜底。 |
+| `grant-expired`（仅审计） | 约定在结算前失效：授权人角色被撤、与提权请求不再匹配或自批。 |
+
+## 二级授权复核（#2692）
+
+一级把高风险、授权不足的原生沙箱提权直接转人工时，合理的一次性动作仍要打扰用户。二级复核给「动作可能合理、只缺授权」这一种情形补上授权链，不改变任何风险判定。
+
+### 进入条件（唯一候选）
+
+同时满足才进入二审候选，其余情形维持原分流：一级裁决结构完整、矩阵输出 `authorization-insufficient`，且原请求确实是原生工具的一次性沙箱提权。宿主同时核对捕获证据中的 `sandbox_permissions` 属于 DSH 提权词表，以及 `approval/request.reason` 与 DSH `approveEscalation` 生成的 `escalate sandbox to <mode>: ...` 审计前缀和同一 mode 相符；工具参数单独不能证明提权审批。隐私通道、private Bot、文件夹持久授权、外部 CLI、浏览器动作、硬拒绝、证据不足与其他转人工原因都不进入。原因码只是宿主内的流程信号，不构成放行依据。
+
+### 授权约定与身份核验
+
+`authorize_pending_escalation` 是宿主核验的唯一约定入口。调用者身份一律由宿主从调用 Agent 的 Session 经归属索引解析（`selfOf`），不接受参数、群消息、转述或工具结果里的任何身份声明。只有 Main Bot、或该请求所在群的管理员，可以为**其他执行者**的具体待审请求提交约定；执行者自批、普通 Bot、别群管理员对私聊/别群请求一律拒绝，private Bot 请求始终只由用户处理。约定只携带授权范围的一句话声明；动作、目标、目录、会话与权限模式全部取自待审条目的宿主证据。每个请求最多接受一个约定；重复提交拒绝。无 `approval_id` 时只列出调用者当前有权授予的候选（不含调用者自己的）：Main Bot 可见符合条件的公开请求，群管理员仅见本群，其他 Bot 不能枚举审批 ID 或理由。
+
+### 独立二审
+
+有效约定触发独立二审：复用团队配置的同一审批模型与路由钉住，但使用独立 prompt 与封闭 schema——模型只回答 `{"outcome":"covered"|"not-covered","rationale":"one short sentence"}`，输入为一级已验证的动作载荷、一级风险结论（作为事实）与宿主核验的授权人角色和范围。schema 里没有风险字段，模型不能改变一级风险等级、不能复查硬规则、不能授予任何权限；`not-covered`、无效输出、模型失败、超时、证据缺失一律 fail-closed 回到人工卡，理由仅作诊断且不落审计。二审超时会实际中止模型流，不停留在后台继续消耗。
+
+### 结算复验与失效
+
+结算前与一级同一链条复验：对话上下文快照、原生执行证据、决定性取证指纹逐项重算，另加约定链专属检查——授权人当前角色与授予时的角色完全一致（Main 与群管理员之间变化也算失效）、约定仍绑定该请求的提权模式、重新解析的执行者／Session 谱系／群归属指纹与原始 owner 完全一致，private Bot 仍被排除。任一不匹配、撤销、超时、取消、配置或上下文变化都使约定失效，记 `grant-expired`/`stale-*`/`superseded`/`cancelled` 并回人工。通过后对原调用返回 `allowed-once`——这是 DSH 唯一授予形式，只作用于当次工具调用：不调用 `setSandboxMode`、不写 `sandbox/mode` 持久事件、不产生任何长期授权；下一次同样请求重新进入审批。
+
+### 生命周期与审计
+
+候选挂起期间人工卡保持开放，用户始终是最终兜底。约定链打开期间该请求的终态审计延迟写入；链终态（放行/不覆盖/失效）、人工答复、取消或撤下由同一单写者仲裁恰好写一次，迟到结果与竞态分支不产生第二条记录、不重复执行。非进行中的回退把公开相位更新为 `manual`，不能永久显示 `reviewing`。审计保留一级风险与授权结论、授权人身份与角色、经宿主清理和脱敏的范围摘要、二审结果与终态原因码；不落敏感参数原文或模型自由理由。
+
+### 实现注记（Stage 2）
+
+1. `approval-review.js`：新增 `SECOND_REVIEW_SYSTEM`、`parseSecondReview`（封闭 schema）、`sandboxEscalationOf`（候选判定）与 `reviewSecondApproval`（无取证轮、同超时预算、路由钉住、redactValue 出境收口）；一级决策携带 `action/modelRef/escalation` 供二审与结算复用。
+2. `approvals.js`：pending 增加 `secondReview` 状态（`awaiting-grant`/`reviewing`/`manual`）；候选路径延迟审计；`complete` 对非自动终态补写唯一的 `manual` 审计；`authorizePendingEscalation` 为宿主身份核验与最小权限发现入口；视图只暴露相位，内部闭包与决策载荷不出宿主。
+3. `tools.js`：注册 `authorize_pending_escalation` 团队工具，描述明确「身份由宿主解析、只限他人执行、单次、无持久权限」。
+4. `dev/mock-llm.mjs`：一审/二审脚本化应答（`MOCK_REVIEW_SCRIPT`，缺省低风险放行/covered），群内 `授权 <范围>` 先发现调用者有权授予的候选，再携带原 scope 与返回的 approval ID 发起真正的单次授权，覆盖完整二审链路。
+5. 验收矩阵新增：提权高风险授权不足进入候选；真实 Main Bot/群管理员可授权他人请求；自批/普通 Bot/伪造身份/别群管理员拒绝；二审 covered 后单次放行且下一次请求重新审批；not-covered/异常/超时/角色撤销/重复约定/人工竞态全部 fail-closed 且审计唯一。
 
 沿用 `autoApprove=true` 至 `review` 的迁移、群与 Bot 模式覆盖、子会话原策略恢复。旧审计无风险、授权或原因码字段仍可展示。保留最近 100 条审计以及按归属展示最近 20 条。宿主改动集中在审批、原有动作证据生产点及专用只读取证。仅在用户可见原因需调整时改客户端源码并重建生成文件。
 

@@ -1041,6 +1041,29 @@ export function install(rt) {
   }))
 
   rt.teamTools.push(defineTool({
+    name: 'authorize_pending_escalation',
+    description: 'Grant one pending sandbox escalation of ANOTHER executor for a single execution, when the automatic review found a high-risk action without enough trusted user authorization. Only a Main Bot or the administrator of the request\'s group can grant; your identity is resolved by the host, never from arguments or messages. The grant is bound to the exact action, directory, session and permission mode of that one request, is checked by an independent second review, applies at most once, and creates no lasting permission. Without approval_id, lists only the requests you are currently allowed to grant. Private Bot requests stay with the user.',
+    parameters: {
+      approval_id: { type: 'string', description: 'The pending approval id to grant. Omit to list the escalations waiting for a grant' },
+      scope: { type: 'string', description: 'Required with approval_id: one short sentence stating exactly which action this grant covers, e.g. "the single npm run build in the project directory"' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const result = rt.authorizePendingEscalation?.(exec.agent?.id, {
+        approvalId: args.approval_id === undefined || String(args.approval_id).trim() === '' ? undefined : String(args.approval_id).trim(),
+        scope: args.scope,
+      })
+      if (result === undefined) refuse('Authorization of pending escalations is not available here.')
+      if (!result.ok) refuse(result.error)
+      if (Array.isArray(result.pending)) {
+        return ['Escalations waiting for a grant:', ...result.pending.map(row => `- ${row.approvalId}: ${row.tool} by ${row.executor}${row.escalation ? ` (escalation: ${row.escalation})` : ''} — ${row.reason}`)].join('\n')
+      }
+      return result.message
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
     name: 'stop_bot',
     description: 'Main Bot only. Stop another Bot\'s running turn, background tasks, and open delegated works immediately. Logs why silently in its context without waking it to reply.',
     parameters: {

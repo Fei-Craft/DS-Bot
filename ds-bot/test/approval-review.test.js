@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
-import { reviewContext } from '../src/host/approval-review.js'
-import { review, setupV2, tick, ticks, user } from './approval-v2-helpers.js'
+import { reviewContext, REVIEW_TIMEOUT_MS } from '../src/host/approval-review.js'
+import { payloadOf, review, setupV2, tick, ticks, user } from './approval-v2-helpers.js'
 
 // V2 lifecycle regression: manual arbitration, in-flight invalidation, lineage
 // ownership and settlement ordering. Risk decisions and payload contracts live
@@ -817,6 +817,334 @@ test('nested lineage: sibling input and native question answers stay out of this
   s.listeners.get('tools/result')({ agent: s.agents.child, name: 'ask_user_question', callId: 'q' })
   release()
   assert.equal(await s.outcome(result), 'allowed-once', 'sibling noise never touches this approval')
+})
+
+// ---------- second review: authorization grants ----------
+
+const highRisk = (overrides = {}) => review({ risk: 'high', auth: 'unknown', outcome: 'allow', rationale: 'Destructive but narrow.', ...overrides })
+const escalationArgs = command => ({ command, sandbox_permissions: 'danger-full-access' })
+const covered = JSON.stringify({ outcome: 'covered', rationale: 'The grant names this exact action.' })
+const notCovered = JSON.stringify({ outcome: 'not-covered', rationale: 'The grant does not name this action.' })
+const secondScript = (first, second) => ({ args }) => {
+  const system = typeof args.system === 'string' ? args.system : ''
+  return system.includes('second, independent review') ? second : first
+}
+const waitSecondAudit = async (rt, id) => {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    const rows = rt.approvalReviewsView().filter(item => item.id === id)
+    if (rows.length > 0) return rows
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  return []
+}
+
+test('second review: a verified Main Bot grant settles the exact escalation once', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highRisk(), covered),
+  })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  assert.equal(rt.approvalReviewsView().length, 0, 'the terminal audit waits for the chain')
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the single npm run build in the project directory' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(result), 'allowed-once')
+  await ticks()
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1, 'exactly one terminal audit')
+  assert.equal(audit[0].outcome, 'allow')
+  assert.equal(audit[0].reasonCode, 'authorization-granted')
+  assert.equal(audit[0].grant?.grantor, 'm')
+  assert.equal(audit[0].grant?.role, 'main')
+  assert.equal(audit[0].riskLevel, 'high')
+})
+
+test('second review: the second model sees the grant, the first grading and no risk schema', async t => {
+  const { rt, ask, calls, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highRisk(), covered),
+  })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the single npm run build in the project directory' })
+  assert.equal(await outcome(result), 'allowed-once')
+  assert.equal(calls.length, 2, 'one first-level call, one second-review call')
+  const second = payloadOf(calls[1])
+  assert.equal(second.grant.grantor_role, 'main')
+  assert.equal(second.grant.scope, 'the single npm run build in the project directory')
+  assert.equal(second.grant.escalation, 'danger-full-access')
+  assert.equal(second.first_review.risk_level, 'high')
+  assert.equal(second.action.kind, 'shell')
+  assert.equal(second.action.command, 'npm run build')
+  assert.equal(typeof calls[1].system === 'string' && calls[1].system.includes('covered'), true)
+})
+
+test('second review: self-approval, plain Bots and foreign admins cannot grant', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  const own = rt.authorizePendingEscalation('g', { approvalId: entry.id, scope: 'self grant' })
+  assert.equal(own.ok, false, 'the executor can never authorize its own request')
+  const plain = rt.authorizePendingEscalation('p', { approvalId: entry.id, scope: 'plain member grant' })
+  assert.equal(plain.ok, false, 'a plain member holds no granting role')
+  const foreign = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'other group admin' })
+  assert.equal(foreign.ok, true, 'the administrator of this request group may grant')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'duplicate' }).ok, false,
+    'a second grant never enters the chain')
+  const missing = rt.authorizePendingEscalation('m', { approvalId: 'nonexistent', scope: 'x' })
+  assert.equal(missing.ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review: a private-chat escalation cannot be granted by a group administrator', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'group admin of another room' }).ok, false,
+    'a group administrator holds no role over a private request')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true,
+    'a Main Bot may grant any executor')
+  rt.answerApproval(entry.id, 'allow')
+  assert.equal(await result, 'allowed-once')
+})
+
+test('second review: not-covered leaves the manual card open without executing', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highRisk(), notCovered) })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'something unrelated' })
+  await ticks(20)
+  assert.equal(rt.approvalsView().length, 1, 'the request stays open for the user')
+  assert.equal(rt.approvalsView()[0].secondReview?.phase, 'manual', 'the public phase stops claiming a review is running')
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'manual')
+  assert.equal(audit[0].reasonCode, 'grant-not-covering')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('second review: a manual answer before the grant wins the race exactly once', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highRisk(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  rt.answerApproval(entry.id, 'reject')
+  release()
+  assert.equal(await outcome(result), 'rejected')
+  await ticks(20)
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1, 'the late covered verdict writes nothing over the manual terminal state')
+  assert.equal(audit[0].outcome, 'manual')
+  assert.equal(audit[0].reasonCode, 'authorization-insufficient')
+})
+
+test('second review: discovery lists only other executors waiting candidates', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  const own = rt.authorizePendingEscalation('g', {})
+  assert.equal(own.ok, false, 'the executor never sees its own request in the grant list')
+  const plain = rt.authorizePendingEscalation('p', {})
+  assert.equal(plain.ok, false, 'a plain Bot cannot enumerate another executor\'s approval')
+  const admin = rt.authorizePendingEscalation('a', {})
+  assert.equal(admin.ok, true)
+  assert.equal(admin.pending[0].approvalId, entry.id, 'the administrator sees a candidate in its own room')
+  const list = rt.authorizePendingEscalation('m', {})
+  assert.equal(list.ok, true)
+  assert.equal(list.pending.length, 1)
+  assert.equal(list.pending[0].approvalId, entry.id)
+  assert.equal(list.pending[0].escalation, 'danger-full-access')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review: non-escalation and non-authorization manual outcomes stay out of the chain', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { reply: highRisk() })
+  const result = ask({ command: 'rm -rf ./build' })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview, undefined, 'without a sandbox escalation there is no grant chain')
+  assert.equal(rt.approvalReviewsView().length, 1, 'the manual audit is written immediately')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'x' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review: a grantor losing the role before settlement fails closed', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, {
+    script: secondScript(highRisk(), { text: covered, hold }),
+  })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  delete rooms.r.admin
+  release()
+  await ticks(30)
+  assert.equal(await outcome(result, 5000).catch(() => 'unsettled'), 'unsettled', 'no execution may come from a withdrawn role')
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'grant-expired')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('second review: invalid second-review output fails closed and never executes', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highRisk(), 'not json at all') })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await ticks(20)
+  assert.equal(rt.approvalsView().length, 1, 'the request is still open for the user')
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'manual')
+  assert.equal(audit[0].reasonCode, 'invalid-response')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('second review: a model route change before the second review fails closed', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  rt.state.prefs.approvalModel = 'mock/other'
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await ticks(20)
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'stale-context')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('second review: the card view exposes only the chain phase, never the first decision payload', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  const raw = JSON.stringify(entry)
+  assert.equal(raw.includes('firstDecision'), false, 'the public view never leaks the decision internals')
+  assert.equal(raw.includes('start'), false, 'the public view never leaks the chain closure')
+  assert.deepEqual(entry.secondReview, { phase: 'awaiting-grant' })
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review: sandbox-shaped arguments cannot turn another approval gate into a grant candidate', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build'), reason: 'Requires approval' })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview, undefined)
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review: privacy requests never enter the grant chain', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build'), privacy: true })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview, undefined)
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review: private Bot approvals stay invisible and ungrantable to Main Bots', async t => {
+  const { rt, ask, bots, waitManual } = setupV2(t, { script: secondScript(highRisk(), covered) })
+  bots.b.private = true
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview, undefined)
+  assert.equal(rt.authorizePendingEscalation('m', {}).ok, false, 'discovery does not expose the private request')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+for (const change of ['main-to-admin', 'admin-to-main']) test(`second review: ${change} during review invalidates the original role`, async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const mainBotIds = change === 'main-to-admin' ? ['m'] : []
+  const { rt, ask, rooms, waitManual, outcome } = setupV2(t, {
+    mainBotIds,
+    script: secondScript(highRisk(), { text: covered, hold }),
+  })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  const grantor = change === 'main-to-admin' ? 'm' : 'a'
+  assert.equal(rt.authorizePendingEscalation(grantor, { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  if (change === 'main-to-admin') {
+    mainBotIds.length = 0
+    rooms.r.admin = 'm'
+  } else {
+    mainBotIds.push('a')
+  }
+  release()
+  const audit = await waitSecondAudit(rt, entry.id)
+  assert.equal(rt.approvalsView()[0]?.secondReview?.phase, 'manual')
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'grant-expired')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('second review: executor ownership drift invalidates the grant before settlement', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highRisk(), { text: covered, hold }),
+  })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  rt.groupOwners.set('g', { botId: 'p', roomId: 'r2' })
+  release()
+  const audit = await waitSecondAudit(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'grant-expired')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('second review: timeout aborts the model stream and leaves an answerable manual card', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  let secondSignal
+  const script = ({ args }) => {
+    if (args.system.includes('second, independent review')) {
+      secondSignal = args.signal
+      return { text: covered, hold }
+    }
+    return highRisk()
+  }
+  const { rt, ask, waitManual } = setupV2(t, { script })
+  t.after(() => release())
+  const result = ask({ command: 'npm run build', args: escalationArgs('npm run build') })
+  const entry = await waitManual()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  await ticks(4)
+  assert.equal(secondSignal?.aborted, false)
+  t.mock.timers.tick(REVIEW_TIMEOUT_MS)
+  await ticks(10)
+  assert.equal(secondSignal.aborted, true, 'the timed-out model call is actually cancelled')
+  assert.equal(rt.approvalsView()[0]?.secondReview?.phase, 'manual')
+  const audit = rt.approvalReviewsView().filter(item => item.id === entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'timeout')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
 })
 
 test('nested lineage: current group relay input invalidates, retired relay input does not', async t => {

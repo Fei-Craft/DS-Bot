@@ -55,10 +55,21 @@
 // in the model input. MOCK_LOG_TOOLS=1 records each request's tool names as toolNames.
 // Non-streaming requests with web_search_* tools are treated as native search, and
 // POST /api/web_search is an Ollama-shaped search API for the searchApis config.
+//
+// Approval reviews: the risk-review and second-review prompts are answered by a
+// script file, re-read on every call so a driver can rewrite it between steps —
+// MOCK_REVIEW_SCRIPT, defaulting to mock-review-script.json beside MOCK_LOG:
+//   {"risk":"high","auth":"unknown","outcome":"allow","rounds":[...],
+//    "second":{"outcome":"covered"|"not-covered"}}
+// rounds[i] takes effect at inspection round i and overrides the top-level verdict
+// fields; a round entry shaped {"inspect":{"kind":...,"target":...}} is emitted as
+// an inspection request. Without a file the first review allows at low risk and
+// the second review covers. In a group, 授权 <范围> discovers an eligible request
+// and then calls authorize_pending_escalation with its id and the same scope.
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PORT = Number(process.env.MOCK_PORT ?? 8765)
@@ -160,6 +171,34 @@ function decide(body) {
     return [text(JSON.stringify({ action, reason: `mock: ${action}` }))]
   }
 
+  // Scripted approval reviews. The first-level risk review can ask for bounded
+  // inspections round by round before its verdict; the second review answers a
+  // single coverage verdict. Both re-read the script file on every call.
+  if (system.includes('You are the second, independent review of one pending sandbox escalation.')) {
+    const script = reviewScript()
+    const outcome = script.second?.outcome ?? 'covered'
+    return [text(JSON.stringify({ outcome, rationale: script.second?.rationale ?? 'mock second review verdict.' }))]
+  }
+  if (system.includes('You review one pending action for the user of a Bot team')) {
+    const script = reviewScript()
+    // Evidence deltas appended after the first user message mark the round,
+    // like the inspection loop the real review runs.
+    const rounds = (body.messages ?? []).slice(1).filter(message => message.role === 'user'
+      && textOf(message.content).includes('"evidence"')).length
+    const step = Array.isArray(script.rounds) && rounds < script.rounds.length
+      ? { ...script, ...script.rounds[rounds] }
+      : script
+    if (step.inspect && typeof step.inspect === 'object') {
+      return [text(JSON.stringify({ inspect: { kind: step.inspect.kind ?? 'inspect_project', ...(step.inspect.target === undefined ? {} : { target: step.inspect.target }), reason: step.inspect.reason ?? 'mock inspection' } }))]
+    }
+    return [text(JSON.stringify({
+      risk_level: step.risk === undefined ? 'low' : step.risk,
+      user_authorization: { level: step.auth === undefined ? 'unknown' : step.auth, evidence: Array.isArray(step.evidence) ? step.evidence : [] },
+      outcome: step.outcome ?? 'allow',
+      rationale: step.rationale ?? 'mock review verdict.',
+    }))]
+  }
+
   // The memory panel: a prose summary of the entries it lists, and "ask or update".
   if (system.includes('You write the memory summary')) return [text(memorySummary(textOf(last?.content)))]
   if (/You keep the memory of one (Bot|group chat)/.test(system)) return [text(JSON.stringify(memoryAsk(textOf(last?.content))))]
@@ -258,6 +297,16 @@ function decide(body) {
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
       case 'note_bot': return [text(`已给 ${used.input.to} 留了静默备注。`)]
+      case 'authorize_pending_escalation': {
+        if (result.is_error) return [text(`授权没成：${resultText.slice(0, 160)}`)]
+        if (used.input.approval_id === undefined) {
+          const approvalId = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i.exec(resultText)?.[0]
+          if (approvalId !== undefined) {
+            return [tool('authorize_pending_escalation', { approval_id: approvalId, scope: used.input.scope })]
+          }
+        }
+        return [text(`授权已提交：${resultText.slice(0, 160)}`)]
+      }
       case 'cancel_work': return [text('已静默取消该任务。')]
       case 'ask_back': return [text('已向派活方追问，等它答复。')]
       case 'answer_work': return [text('[PASS]')]
@@ -419,6 +468,11 @@ function decide(body) {
     const shell = ['pwsh', 'bash'].find(name => tools.has(name))
     if (/提权/.test(userLine) && !leads && shell) {
       return [text('这一步要写工作区外的文件，我申请一次提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'danger-full-access' })]
+    }
+    // 授权 <范围>: the speaker grants the pending escalation with that scope.
+    // Only a Main Bot or the group's administrator passes the host check.
+    if ((ask = /^User: 授权(?:\s*[:：]?\s*(\S[^\n]*))?$/.exec(userLine)) && tools.has('authorize_pending_escalation')) {
+      return [tool('authorize_pending_escalation', { scope: (ask[1] ?? 'this exact escalated action once').trim() })]
     }
     // "派活 N": the admin hands a member N seconds of work via delegate_work: a file lookup,
     // then a model step that takes N seconds. The member posts the result when done, and
@@ -684,6 +738,18 @@ function decide(body) {
     return [think('用户想让我认真想一下。先拆成三件事：目标、约束、下一步。'), text('想了一下，建议分三步走：先定目标，再看约束，最后定下一步。')]
   }
   return [text(`收到：${userText.slice(0, 60)}`), text('还有别的要我盯的吗？')]
+}
+
+// The approval-review script, re-read on every call so a bench driver can
+// rewrite it between steps. A missing or broken file is the permissive default:
+// the first review allows at low risk, the second review covers.
+const REVIEW_SCRIPT = process.env.MOCK_REVIEW_SCRIPT ?? join(dirname(LOG), 'mock-review-script.json')
+function reviewScript() {
+  try {
+    const parsed = JSON.parse(readFileSync(REVIEW_SCRIPT, 'utf8'))
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+  } catch { /* absent or being rewritten: fall back to the default verdicts */ }
+  return {}
 }
 
 // The memory panel's summary: headed paragraphs that restate the listed entries.

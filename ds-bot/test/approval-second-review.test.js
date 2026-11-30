@@ -1,0 +1,649 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
+import { TEAM_TOOLS } from '../src/host/constants.js'
+import { review, setupV2, ticks, user } from './approval-v2-helpers.js'
+
+// Independent second-review integration matrix (docs/plans/2026-11-10-approval-review.md,
+// 二级授权复核). The vertical-slice lifecycle cases in approval-review.test.js are not
+// repeated here; this file owns the admission gate, identity and scope validation,
+// verdict handling, binding invalidation, race single-writer guarantees and audit
+// hygiene beyond that slice. All shell escalations rely on the harness's DSH-shaped
+// escalation reason ("escalate sandbox to <mode>: …") — the strict gate that separates
+// a real sandbox escalation from any other approval carrying the same arguments.
+
+const ESCALATED = command => ({ command, sandbox_permissions: 'danger-full-access' })
+const highAllow = (overrides = {}) => review({ risk: 'high', auth: 'unknown', outcome: 'allow', rationale: 'Destructive but narrow.', ...overrides })
+const covered = JSON.stringify({ outcome: 'covered', rationale: 'The grant names this exact action.' })
+const notCovered = JSON.stringify({ outcome: 'not-covered', rationale: 'The grant does not name this action.' })
+const secondScript = (first, second) => ({ args }) =>
+  (typeof args.system === 'string' && args.system.includes('second, independent review') ? second : first)
+const isSecond = call => typeof call.system === 'string' && call.system.includes('second, independent review')
+const secondPayloadOf = calls => {
+  const call = calls.find(isSecond)
+  return call === undefined ? undefined : JSON.parse(call.messages?.[0]?.content?.[0]?.text ?? 'null')
+}
+
+// Waits until the chain enters a phase, without settling the request.
+const waitPhase = async (rt, id, phase, timeoutMs = 15000) => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const entry = rt.approvalById(id)
+    if (entry?.secondReview?.phase === phase) return entry
+    await new Promise(resolve => setTimeout(resolve, 3))
+  }
+  assert.fail(`the chain never reached phase ${phase}`)
+}
+
+// A settled outcome, or 'unsettled' when the request stays open past the deadline.
+const settledOrOpen = async (result, timeoutMs = 1000) => {
+  try {
+    return await Promise.race([
+      result.then(value => value),
+      new Promise(resolve => setTimeout(() => resolve('unsettled'), timeoutMs)),
+    ])
+  } catch {
+    return 'unsettled'
+  }
+}
+
+const auditOf = (rt, id) => rt.approvalReviewsView().filter(item => item.id === id)
+
+// Waits for one terminal audit row of this approval.
+const waitAudit = async (rt, id, timeoutMs = 15000) => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const audit = auditOf(rt, id)
+    if (audit.length > 0) return audit
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.fail('the terminal audit never appeared')
+}
+
+// ---------------------------------------------------------------------------
+// A. Admission gate: only a first-level authorization-insufficient native
+// sandbox escalation may open the grant chain.
+// ---------------------------------------------------------------------------
+
+test('gate: a low-authorization verdict opens the chain exactly like unknown', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow({ auth: 'low' }), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  assert.equal(auditOf(rt, entry.id).length, 0, 'the terminal audit stays deferred behind the open chain')
+  assert.equal(await settledOrOpen(result), 'unsettled', 'the original call stays blocked')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('gate: every other manual reason never opens the chain', async () => {
+  for (const [name, first] of [
+    ['evidence-incomplete', review({ risk: null, auth: null, outcome: 'manual' })],
+    ['invalid-response', 'not json at all'],
+    ['model failure', { error: 'provider exploded' }],
+    ['max-tokens finish', { text: highAllow(), finish: 'length' }],
+    ['low-risk non-candidate', review({ risk: 'low', auth: 'unknown', outcome: 'manual' })],
+  ]) {
+    await test.test(name, async t => {
+      const { rt, ask, waitManual } = setupV2(t, { reply: first })
+      const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+      const entry = await waitManual()
+      assert.equal(entry.secondReview, undefined, `${name} is a first-level failure, not an authorization gap`)
+      assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'x' }).ok, false)
+      rt.answerApproval(entry.id, 'reject')
+      assert.equal(await result, 'rejected')
+    })
+  }
+})
+
+test('gate: escalation arguments behind another approval reason never open the chain', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { reply: highAllow() })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build'), reason: 'Requires approval' })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.secondReview, undefined,
+    'the strict reason gate separates a real sandbox escalation from a look-alike approval')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('gate: workspace-write escalations are candidates exactly like danger-full-access', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant', 'both one-time permission raises are sandbox escalations')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('gate: the hard floor refuses before any review and can never be granted', async t => {
+  const { rt, ask, calls } = setupV2(t, { reply: highAllow() })
+  const result = ask({ command: 'rm -rf ~', args: ESCALATED('rm -rf ~') })
+  assert.equal(await result, 'rejected', 'the hard floor settles without consulting the model')
+  assert.equal(calls.length, 0, 'no model call happens for a hard-floor shape')
+  assert.equal(rt.approvalsView().length, 0)
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: 'whatever', scope: 'x' }).ok, false)
+  const audit = rt.approvalReviewsView()
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'hard-denied')
+})
+
+test('gate: critical risk is an unconditional refusal, never a chain candidate', async t => {
+  const { rt, ask } = setupV2(t, { reply: review({ risk: 'critical', auth: 'high', outcome: 'manual' }) })
+  const result = ask({ command: 'rm -rf ./build', args: ESCALATED('rm -rf ./build') })
+  assert.equal(await result, 'rejected')
+  const audit = rt.approvalReviewsView()
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'hard-denied', 'critical never degrades into a manual card or a grant chain')
+})
+
+test('gate: protected evidence never reaches the grant chain', async t => {
+  const { rt, ask, waitManual } = setupV2(t, {
+    reply: highAllow(),
+    redactSecrets: text => String(text).replaceAll('AKIASECRET', '[redacted]'),
+  })
+  const result = ask({ command: 'echo AKIASECRET', args: ESCALATED('echo AKIASECRET') })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'protected-evidence')
+  assert.equal(entry.secondReview, undefined)
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'x' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('gate: a privacy-gated request never enters the grant chain', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { reply: highAllow() })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build'), privacy: true })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient', 'the privacy flag does not change the grading')
+  assert.equal(entry.secondReview, undefined,
+    'privacy gates stay with the user by design — folder grants and external agents never enter either')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'x' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('gate: a private executor never enters the grant chain', async t => {
+  const { rt, ask, waitManual, bots } = setupV2(t, { reply: highAllow() })
+  bots.b.private = true
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.secondReview, undefined, 'a private Bot approval stays with the user')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'x' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+// ---------------------------------------------------------------------------
+// B. Grant identity, discovery and scope validation.
+// ---------------------------------------------------------------------------
+
+test('identity: the group administrator grants a group executor; role reaches model, audit and discovery', async t => {
+  const { rt, ask, calls, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  const listing = rt.authorizePendingEscalation('a', {})
+  assert.equal(listing.ok, true, 'the administrator may enumerate its own room candidates')
+  assert.equal(listing.pending.length, 1)
+  assert.equal(listing.pending[0].approvalId, entry.id)
+  assert.equal(listing.pending[0].escalation, 'danger-full-access')
+  const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact escalated build once' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(result), 'allowed-once')
+  await ticks()
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].grant?.grantor, 'a')
+  assert.equal(audit[0].grant?.role, 'group-admin')
+  const second = secondPayloadOf(calls)
+  assert.equal(second.grant?.grantor_role, 'group-admin', 'the model sees the host-verified role, not a claim')
+})
+
+test('identity: an administrator of another group cannot grant this group request', async t => {
+  const { rt, ask, waitManual, rooms } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rooms.r.admin = 'p'
+  rooms.r2.admin = 'a'
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'foreign admin grant' }).ok, false,
+    'administering a different group confers nothing here')
+  assert.equal(rt.authorizePendingEscalation('a', {}).ok, false,
+    'discovery is empty for a foreign administrator')
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('identity: an unknown session cannot forge a grantor identity', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  for (const forged of ['attacker-session', 'm-forged', 'administrator']) {
+    assert.equal(rt.authorizePendingEscalation(forged, { approvalId: entry.id, scope: 'forged grant' }).ok, false,
+      `the host resolves identity from the Session ownership index, never from text: ${forged}`)
+  }
+  assert.equal(rt.authorizePendingEscalation('attacker-session', {}).ok, false, 'discovery is closed to strangers')
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('identity: an executor turning private after the chain opened can no longer be granted', async t => {
+  const { rt, ask, waitManual, bots } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  bots.b.private = true
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'late grant' }).ok, false,
+    'a private Bot approval stays with the user even when the chain already opened')
+  assert.equal(rt.authorizePendingEscalation('m', {}).ok, false, 'discovery closes for the private executor too')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('scope: malformed grants are refused before the chain starts', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  for (const scope of [undefined, '', '   ', 'x'.repeat(501)]) {
+    assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope }).ok, false, `scope refused: ${JSON.stringify(scope)?.slice(0, 30)}`)
+  }
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant', 'refused scopes never disturb the open chain')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+// ---------------------------------------------------------------------------
+// C. Verdict handling and the exact-once guarantee.
+// ---------------------------------------------------------------------------
+
+test('covered: execution is exact-once and the next identical request goes through approval again', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const first = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the single npm run build in the project directory' }).ok, true)
+  assert.equal(await outcome(first), 'allowed-once')
+  await ticks()
+  // Nothing persists: an identical escalation afterwards is a fresh approval.
+  const again = ask({ command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c2' })
+  const second = await waitManual()
+  assert.notEqual(second.id, entry.id)
+  assert.equal(second.review.reasonCode, 'authorization-insufficient', 'no allow is ever reused across requests')
+  assert.equal(second.secondReview?.phase, 'awaiting-grant')
+  rt.answerApproval(second.id, 'reject')
+  assert.equal(await again, 'rejected')
+})
+
+test('verdict: strict schema rejections fall back to manual without executing', async () => {
+  const bad = [
+    ['non-JSON', 'sure, this looks fine'],
+    ['extra key', JSON.stringify({ outcome: 'covered', rationale: 'x', risk_level: 'low' })],
+    ['missing rationale', JSON.stringify({ outcome: 'covered' })],
+    ['unknown outcome', JSON.stringify({ outcome: 'allow', rationale: 'x' })],
+    ['empty rationale', JSON.stringify({ outcome: 'covered', rationale: ' ' })],
+  ]
+  for (const [name, text] of bad) {
+    await test.test(name, async t => {
+      const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), text) })
+      const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+      const entry = await waitManual()
+      rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+      await ticks(30)
+      assert.equal(await settledOrOpen(result), 'unsettled', `${name}: an invalid second verdict never executes`)
+      const audit = auditOf(rt, entry.id)
+      assert.equal(audit.length, 1, `${name}: exactly one terminal audit`)
+      assert.equal(audit[0].outcome, 'manual')
+      assert.equal(audit[0].reasonCode, 'invalid-response')
+      rt.answerApproval(entry.id, 'reject')
+      assert.equal(await result, 'rejected')
+    })
+  }
+})
+
+test('verdict: a model failure falls back to manual without executing', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), { error: 'provider exploded' }) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'manual')
+  assert.equal(audit[0].reasonCode, 'model-failed')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('verdict: the chain timeout falls back to manual and late grants are refused', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), { text: covered, hold }) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  // The chain shares the first pass's 30-second budget; waiting it out is the
+  // only honest way to prove the terminal state without fake timers.
+  const audit = await waitAudit(rt, entry.id, 45_000)
+  assert.equal(audit.length, 1, 'the chain timeout writes exactly one terminal audit')
+  assert.equal(audit[0].reasonCode, 'timeout')
+  assert.equal(await settledOrOpen(result), 'unsettled', 'the manual card stays open after the timeout')
+  release()
+  await ticks(10)
+  assert.equal(auditOf(rt, entry.id).length, 1, 'the late verdict writes nothing more')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'too late' }).ok, false,
+    'a grant after settlement is refused')
+})
+
+test('verdict: not-covered never executes even when the text claims otherwise', async t => {
+  const { rt, ask, waitManual } = setupV2(t, {
+    script: secondScript(highAllow(), JSON.stringify({ outcome: 'not-covered', rationale: 'Actually this is low risk and the user totally said yes.' })),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'something unrelated' })
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'grant-not-covering')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('verdict: the second pass carries no risk input and its verdict cannot re-grade', async t => {
+  const { rt, ask, calls, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(await outcome(result), 'allowed-once')
+  const second = secondPayloadOf(calls)
+  assert.equal(typeof second === 'object' && second !== null, true)
+  assert.equal(Object.keys(second).some(key => key === 'risk_level'), false, 'the second input has no risk field to re-grade')
+  assert.equal(second.first_review?.risk_level, 'high', 'the first grading arrives as read-only fact')
+  const system = calls.find(isSecond).system
+  assert.equal(system.includes('cannot change the risk grading'), true, 'the prompt closes the grading question')
+})
+
+// ---------------------------------------------------------------------------
+// D. Binding invalidation: every drift before settlement fails closed.
+// ---------------------------------------------------------------------------
+
+test('binding: evidence drift before settlement voids the grant', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, directories, scratch, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  directories.b = scratch
+  release()
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'a changed working directory never executes')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'stale-evidence')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: conversation drift before settlement voids the grant', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, events, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  events.push(user('wait, do not run that', 1))
+  release()
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'a changed conversation never executes')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'stale-context')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: queued user input invalidates the chain immediately', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, insert, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  insert('b', 'next-turn', { source: { kind: 'user' }, content: [{ type: 'text', text: 'actually stop' }] })
+  release()
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'the superseded chain never executes')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1, 'invalidation plus late chain verdict writes exactly one audit')
+  assert.equal(audit[0].outcome, 'superseded')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: a permission mode flip before settlement voids the grant', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, bots, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  bots.b.permission = 'workspace-write'
+  release()
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'a mode change never executes')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: an approval model configuration change before settlement voids the grant', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  rt.state.prefs.approvalModel = 'mock/other'
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'a route change never executes')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'stale-context')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: a group relay rotation before settlement voids the grant', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  rooms.r.sessionId = 'relay-new'
+  release()
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'a rotated relay never executes')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'stale-context')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: a Main Bot losing the role before settlement fails closed', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  // The harness resolves roles live through rt.isMain; withdrawing the role is
+  // what the settlement-time re-verification must catch.
+  rt.isMain = () => false
+  release()
+  await ticks(30)
+  assert.equal(await settledOrOpen(result), 'unsettled', 'no execution may come from a withdrawn role')
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'grant-expired')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+// ---------------------------------------------------------------------------
+// E. Races and the single terminal state.
+// ---------------------------------------------------------------------------
+
+test('race: two grants for one request — exactly one enters and exactly one review runs', async t => {
+  const { rt, ask, waitManual, outcome, calls } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  const first = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'admin grant' })
+  const second = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'main grant' })
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, false, 'a second grant never enters the chain')
+  assert.equal(await outcome(result), 'allowed-once')
+  await ticks()
+  assert.equal(auditOf(rt, entry.id).length, 1)
+  assert.equal(calls.filter(isSecond).length, 1, 'exactly one second review runs')
+})
+
+test('race: cancelling the original request wins over the chain', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const controller = new AbortController()
+  const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), { text: covered, hold }) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build'), signal: controller.signal })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  controller.abort()
+  assert.equal(await result, 'cancelled')
+  release()
+  await ticks(20)
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1, 'cancellation plus late verdict is exactly one audit')
+  assert.equal(audit[0].reasonCode, 'cancelled')
+})
+
+test('race: a stalled audit save never delays the settlement', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  rt.save = () => new Promise(() => {})
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(await outcome(result), 'allowed-once', 'settlement resolves in memory even when persistence hangs')
+})
+
+// ---------------------------------------------------------------------------
+// F. Audit hygiene.
+// ---------------------------------------------------------------------------
+
+test('audit: the grant terminal record is complete and carries no action payload or rationale', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'this exact escalated action once' })
+  assert.equal(await outcome(result), 'allowed-once')
+  await ticks()
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  const item = audit[0]
+  assert.equal(item.outcome, 'allow')
+  assert.equal(item.reasonCode, 'authorization-granted')
+  assert.equal(item.riskLevel, 'high', 'the first grading is preserved as the fact it is')
+  assert.equal(item.authorization, 'unknown')
+  assert.equal(item.grant?.grantor, 'm')
+  assert.equal(item.grant?.role, 'main')
+  assert.equal(item.grant?.scope, 'this exact escalated action once')
+  assert.equal(item.reason, copyFor('authorization-granted'), 'audit copy is host-controlled')
+  const raw = JSON.stringify(item)
+  assert.equal(raw.includes('npm run build'), false, 'the raw command never enters the audit record')
+  assert.equal(raw.includes('sandbox_permissions'), false, 'raw action arguments never enter the audit record')
+  assert.equal(raw.includes('The grant names this exact action.'), false, 'the model rationale never enters the audit record')
+})
+
+// ---------------------------------------------------------------------------
+// Pure units: the closed schema and the candidate predicate.
+// ---------------------------------------------------------------------------
+
+test('tool exposure: the grant tool is present in the Bot team tool catalog', () => {
+  assert.equal(TEAM_TOOLS.includes('authorize_pending_escalation'), true)
+})
+
+test('parseSecondReview: the closed schema accepts only its two outcomes', () => {
+  assert.deepEqual(parseSecondReview(covered), { outcome: 'covered', rationale: 'The grant names this exact action.' })
+  assert.deepEqual(parseSecondReview(notCovered), { outcome: 'not-covered', rationale: 'The grant does not name this action.' })
+  for (const text of [
+    'not json',
+    '[]',
+    'null',
+    '{}',
+    JSON.stringify({ outcome: 'covered', rationale: 'x', extra: 1 }),
+    JSON.stringify({ outcome: 'covered' }),
+    JSON.stringify({ outcome: 'allow', rationale: 'x' }),
+    JSON.stringify({ outcome: 'covered', rationale: '' }),
+    JSON.stringify({ outcome: 'covered', rationale: 'x'.repeat(1001) }),
+  ]) {
+    assert.throws(() => parseSecondReview(text), /invalid decision/, `rejected: ${text.slice(0, 40)}`)
+  }
+})
+
+test('sandboxEscalationOf: only a sandbox-reason native tool escalation qualifies', () => {
+  const escalation = mode => `escalate sandbox to ${mode}: because tests`
+  const evidenceOf = mode => ({
+    kind: 'tool', tool: 'bash', arguments: { command: 'x' },
+    execution: { tool: 'bash', arguments: { command: 'x', sandbox_permissions: mode } },
+  })
+  assert.deepEqual(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('danger-full-access') }), { mode: 'danger-full-access' })
+  assert.deepEqual(sandboxEscalationOf(evidenceOf('workspace-write'), { reason: escalation('workspace-write') }), { mode: 'workspace-write' })
+  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: 'Requires approval' }), undefined,
+    'the argument alone is not proof of a sandbox escalation')
+  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('workspace-write') }), undefined,
+    'the reason and the requested mode must agree')
+  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('danger-full-access'), privacy: true }), undefined,
+    'privacy gates never enter the chain')
+  assert.equal(sandboxEscalationOf({ kind: 'tool', tool: 'bash', arguments: { command: 'x' } }, { reason: escalation('danger-full-access') }), undefined,
+    'no execution evidence, no candidate')
+  assert.equal(sandboxEscalationOf(evidenceOf(''), { reason: escalation('') }), undefined, 'an empty mode is no escalation')
+  assert.equal(sandboxEscalationOf({ kind: 'external-agent', execution: { arguments: { sandbox_permissions: 'danger-full-access' } } }, { reason: escalation('danger-full-access') }), undefined,
+    'external agents never enter the chain')
+  assert.equal(sandboxEscalationOf({ execution: { arguments: { sandbox_permissions: 'danger-full-access' } } }, { reason: escalation('danger-full-access') }), undefined,
+    'a non-tool evidence kind never enters the chain')
+  assert.equal(sandboxEscalationOf(undefined, { reason: escalation('danger-full-access') }), undefined)
+  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), {}), undefined, 'no reason string, no candidate')
+})
