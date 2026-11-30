@@ -42,6 +42,7 @@ const makeReact = (overrides = {}) => {
     useMemo: make => make(),
     useRef: current => ({ current }),
     useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     startTransition: fn => fn(),
     createElement: (type, p, ...children) => ({ type, props: p ? { ...p, children } : { children } }),
     Fragment: 'fragment',

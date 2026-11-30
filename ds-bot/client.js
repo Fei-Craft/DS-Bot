@@ -801,6 +801,9 @@ var init_zh = __esm({
       Change: "更换",
       "Can create and change Bots, and runs every group chat.": "可以创建和修改 Bot，并管理所有群聊。",
       Sidebar: "侧栏",
+      "Sidebar shortcuts": "侧栏快捷入口",
+      "Move {name} up": "上移{name}",
+      "Move {name} down": "下移{name}",
       "Kept above the other chats.": "排在其他对话上面。",
       "Search still finds it.": "仍然可以搜索到。",
       Manage: "管理",
@@ -4321,6 +4324,9 @@ var init_ja = __esm({
       "Change": "変更",
       "Can create and change Bots, and runs every group chat.": "Bot の作成・変更ができ、すべてのグループチャットを管理します。",
       "Sidebar": "サイドバー",
+      "Sidebar shortcuts": "サイドバーのショートカット",
+      "Move {name} up": "{name}を上へ移動",
+      "Move {name} down": "{name}を下へ移動",
       "Kept above the other chats.": "他のチャットより上に固定されます。",
       "Search still finds it.": "非表示にしても検索からは見つけられます。",
       "Manage": "管理",
@@ -8225,6 +8231,9 @@ var init_ko = __esm({
       Change: "변경",
       "Can create and change Bots, and runs every group chat.": "Bot을 생성·수정하고 모든 그룹 채팅을 관리할 수 있습니다.",
       Sidebar: "사이드바",
+      "Sidebar shortcuts": "사이드바 바로가기",
+      "Move {name} up": "{name} 위로 이동",
+      "Move {name} down": "{name} 아래로 이동",
       "Kept above the other chats.": "다른 대화 위에 고정됩니다.",
       "Search still finds it.": "검색을 통해 계속 찾을 수 있습니다.",
       Manage: "관리",
@@ -12163,6 +12172,9 @@ var init_es = __esm({
       Change: "Cambiar",
       "Can create and change Bots, and runs every group chat.": "Puede crear y modificar Bots, y gestiona todos los chats grupales.",
       Sidebar: "Barra lateral",
+      "Sidebar shortcuts": "Accesos directos de la barra lateral",
+      "Move {name} up": "Subir {name}",
+      "Move {name} down": "Bajar {name}",
       "Kept above the other chats.": "Se mantiene por encima de los demás chats.",
       "Search still finds it.": "Aún aparece en la búsqueda.",
       Manage: "Gestionar",
@@ -16090,6 +16102,9 @@ var init_fr = __esm({
       "Change": "Modifier",
       "Can create and change Bots, and runs every group chat.": "Peut créer et modifier des Bots, et gère toutes les discussions de groupe.",
       "Sidebar": "Barre latérale",
+      "Sidebar shortcuts": "Raccourcis de la barre latérale",
+      "Move {name} up": "Monter {name}",
+      "Move {name} down": "Descendre {name}",
       "Kept above the other chats.": "Affiché au-dessus des autres discussions.",
       "Search still finds it.": "Reste trouvable via la recherche.",
       "Manage": "Gérer",
@@ -19994,6 +20009,9 @@ var init_de = __esm({
       Change: "Ändern",
       "Can create and change Bots, and runs every group chat.": "Kann Bots erstellen und ändern sowie alle Gruppenchats verwalten.",
       Sidebar: "Seitenleiste",
+      "Sidebar shortcuts": "Schnellzugriffe in der Seitenleiste",
+      "Move {name} up": "{name} nach oben verschieben",
+      "Move {name} down": "{name} nach unten verschieben",
       "Kept above the other chats.": "Bleibt über den anderen Chats angeheftet.",
       "Search still finds it.": "Über die Suche weiterhin auffindbar.",
       Manage: "Verwalten",
@@ -34616,12 +34634,13 @@ html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{b
 .bt-leftcol[data-left=drawer]{background:var(--bt-sidebar);box-shadow:8px 0 24px rgba(0,0,0,.14)}
 .bt-leftcol>.bt-side{width:100%}
 .bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
+.bt-leftcol-shortcuts{display:flex;min-width:0;gap:inherit;flex-wrap:wrap}
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px}
 .bt-rail-top{display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
 @media (max-width:600px) and (min-height:501px){
-.bt-rail-top .bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account),.bt-leftcol-foot-rail .bt-you{width:56px;height:56px;flex:none}
-.bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account) svg{width:22px;height:22px}
+.bt-rail-top .bt-round,.bt-leftcol-foot-rail :is(.bt-round,.bt-account,.bt-you){width:56px;height:56px;flex:none}
+.bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail :is(.bt-round,.bt-account) svg{width:22px;height:22px}
 }
 .bt-rail-sep{width:24px;height:1px;flex:none;background:var(--bt-line)}
 .bt-rail .bt-agent{width:56px}
@@ -34633,6 +34652,7 @@ html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{b
    edge need room beside the 56px rows, or the list scrolls sideways. */
 .bt-leftcol[data-left=rail]{padding:calc(var(--bt-lc-clear) + 8px) 0 8px}
 .bt-leftcol-foot-rail{flex-direction:column;gap:8px}
+.bt-leftcol-foot-rail .bt-leftcol-shortcuts{flex-direction:column;flex-wrap:nowrap;max-height:35dvh;overflow-y:auto;scrollbar-width:none}
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
@@ -47201,6 +47221,35 @@ function parseVscodeTheme(text, fallbackLabel = "VS Code theme") {
   return cleanTheme({ label, light: dark ? other : mode, dark: dark ? mode : other });
 }
 
+// src/client/sidebar-shortcuts.js
+var STORAGE_KEY = "ds-bot.sidebar-shortcuts";
+var DEFAULT_SHORTCUTS = ["plugins", "usage"];
+var SHORTCUTS = [
+  { id: "plugins", label: "Plugins", Icon: PlugIcon, available: (actions) => actions.hasPlugins?.(), open: (actions) => actions.openPlugins() },
+  { id: "usage", label: "Usage", Icon: GaugeIcon, open: (actions) => actions.openSettings("usage") },
+  { id: "models", label: "Models and API keys", Icon: SlidersIcon, available: (actions) => typeof actions.openModels === "function", open: (actions) => actions.openModels() },
+  { id: "connectors", label: "Connectors", Icon: ConnectorIcon, open: (actions) => actions.openConnectors() },
+  { id: "schedules", label: "Scheduled tasks", Icon: ClockIcon, open: (actions) => typeof actions.selectPanel === "function" ? actions.selectPanel("schedules") : actions.openSettings("schedules") }
+];
+var IDS = new Set(SHORTCUTS.map((item) => item.id));
+var availableSidebarShortcuts = (actions) => SHORTCUTS.filter((item) => !item.available || item.available(actions));
+function readSidebarShortcuts() {
+  try {
+    const stored = JSON.parse(globalThis.localStorage.getItem(STORAGE_KEY));
+    if (Array.isArray(stored)) return [...new Set(stored.filter((id) => IDS.has(id)))];
+  } catch {
+  }
+  return DEFAULT_SHORTCUTS;
+}
+var sidebarShortcuts = createSource(readSidebarShortcuts());
+function saveSidebarShortcuts(next) {
+  try {
+    globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+  }
+  sidebarShortcuts.set(next);
+}
+
 // src/client/appearance-page.js
 var import_react30 = require("react");
 var import_react_dom5 = require("react-dom");
@@ -48036,6 +48085,47 @@ function StylesheetField({ value, save, disabled = false }) {
     )
   );
 }
+function SidebarShortcutSettings({ actions, Section: Section2, Row: Row4, Switch: Switch3, readOnly = false }) {
+  const chosen = (0, import_react30.useSyncExternalStore)(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot);
+  const available = new Map(availableSidebarShortcuts(actions).map((item) => [item.id, item]));
+  const shown = chosen.filter((id) => available.has(id));
+  const hidden = [...available.keys()].filter((id) => !chosen.includes(id));
+  const move = (id, target) => {
+    const next = [...chosen];
+    const from = next.indexOf(id);
+    next[next.indexOf(target)] = id;
+    next[from] = target;
+    saveSidebarShortcuts(next);
+  };
+  return (0, import_react30.createElement)(
+    Section2,
+    { title: t("Sidebar shortcuts") },
+    [...shown, ...hidden].map((id, index) => {
+      const label = t(available.get(id).label);
+      const on = index < shown.length;
+      const orderButton = (target, name, Icon) => (0, import_react30.createElement)("button", {
+        type: "button",
+        className: "bt-icon-btn",
+        "aria-label": name,
+        title: name,
+        disabled: readOnly || target === void 0,
+        onClick: () => move(id, target)
+      }, (0, import_react30.createElement)(Icon));
+      return (0, import_react30.createElement)(
+        Row4,
+        { key: id, label },
+        on ? orderButton(shown[index - 1], t("Move {name} up", { name: label }), ChevronUpIcon) : null,
+        on ? orderButton(shown[index + 1], t("Move {name} down", { name: label }), ChevronDownIcon) : null,
+        (0, import_react30.createElement)(Switch3, {
+          label,
+          on,
+          disabled: readOnly,
+          onChange: (enabled) => saveSidebarShortcuts(enabled ? [...chosen, id] : chosen.filter((value) => value !== id))
+        })
+      );
+    })
+  );
+}
 function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, Switch: Switch3, ownWindow, dshRows = [] }) {
   const readOnly = Boolean(roster?.readOnly);
   const prefs = roster.prefs ?? {};
@@ -48068,6 +48158,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
       { key: "density" },
       (0, import_react30.createElement)(Row4, { label: t("Density") }, (0, import_react30.createElement)(Choice3, { label: t("Density"), value: appearance.density ?? "standard", disabled: readOnly, options: DENSITIES.map((id) => [id, DENSITY_LABELS[id]]), pick: (density) => set({ density }) }))
     ),
+    actions.surfaceMode?.() === "agent" ? null : (0, import_react30.createElement)(SidebarShortcutSettings, { key: "sidebar-shortcuts", actions, Section: Section2, Row: Row4, Switch: Switch3, readOnly }),
     (0, import_react30.createElement)(
       Section2,
       { key: "background", title: t("Window background") },
@@ -57284,13 +57375,13 @@ function TeamSidebar(props) {
     main ? (0, import_react48.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react48.createElement)(BootFailed, { actions }) : (0, import_react48.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")),
     (0, import_react48.createElement)("span", { className: "bt-rail-sep", "aria-hidden": true })
   );
-  const foot = wideContent ? (0, import_react48.createElement)("div", { className: "bt-leftcol-foot" }, (0, import_react48.createElement)(AccountLauncher, { seat: false, actions }), (0, import_react48.createElement)(PluginsButton, { actions }), props.renderFooterActions?.(wideContent)) : (0, import_react48.createElement)(
+  const foot = wideContent ? (0, import_react48.createElement)("div", { className: "bt-leftcol-foot" }, (0, import_react48.createElement)(AccountLauncher, { seat: false, actions }), (0, import_react48.createElement)(SidebarShortcuts, { actions }), props.renderFooterActions?.(wideContent)) : (0, import_react48.createElement)(
     "div",
     { className: "bt-leftcol-foot bt-leftcol-foot-rail" },
     (0, import_react48.createElement)(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
     (0, import_react48.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("New…"), title: t("New…"), onClick: () => actions.openNewChat("new") }, (0, import_react48.createElement)(PlusIcon)),
     (0, import_react48.createElement)(AccountLauncher, { seat: false, actions }),
-    (0, import_react48.createElement)(PluginsButton, { actions }),
+    (0, import_react48.createElement)(SidebarShortcuts, { actions }),
     props.renderFooterActions?.(wideContent)
   );
   const content = (0, import_react48.createElement)(
@@ -57561,15 +57652,15 @@ function AccountLauncher({ seat = true, settingsOpen, actions }) {
     setSignOutError("");
     setBusy(false);
   }, [open]);
-  const openModels = actions.openModels;
   const groups = [
     [
-      [t("Usage"), GaugeIcon, () => actions.openSettings("usage")],
-      openModels ? [t("Models and API keys"), SlidersIcon, () => openModels()] : null,
-      [t("Connectors"), ConnectorIcon, () => actions.openConnectors()],
-      [t("Scheduled tasks"), ClockIcon, () => typeof actions.selectPanel === "function" ? actions.selectPanel("schedules") : actions.openSettings("schedules")],
+      ...availableSidebarShortcuts(actions).filter((item) => item.id !== "plugins").map((item) => [
+        t(item.label),
+        item.Icon,
+        () => item.open(actions)
+      ]),
       [t("Settings"), GearIcon, () => actions.openSettings("overview")]
-    ].filter(Boolean),
+    ],
     typeof actions.setSurface === "function" ? [[t("Classic Agent mode"), SwitchIcon, () => actions.setSurface("agent")]] : null
   ].filter(Boolean);
   if (signedIn) groups.push([[accountT("signOut"), SignOutIcon, askSignOut, void 0, true]]);
@@ -57758,12 +57849,23 @@ function useLandOnMainBot(roster, useSessions, actions) {
     return () => clearTimeout(timer2);
   }, [plan.key]);
 }
-function PluginsButton({ actions }) {
-  if (!actions.hasPlugins?.()) return null;
+var useShortcuts = () => (0, import_react48.useSyncExternalStore)(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot);
+function SidebarShortcuts({ actions }) {
+  const chosen = useShortcuts();
+  const available = new Map(availableSidebarShortcuts(actions).map((item) => [item.id, item]));
+  const items = chosen.map((id) => available.get(id)).filter(Boolean);
+  if (items.length === 0) return null;
   return (0, import_react48.createElement)(
-    "button",
-    { type: "button", className: "bt-account", "aria-label": t("Plugins"), title: t("Plugins"), onClick: () => actions.openPlugins() },
-    (0, import_react48.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react48.createElement)(PlugIcon))
+    "div",
+    { className: "bt-leftcol-shortcuts", role: "group", "aria-label": t("Sidebar shortcuts") },
+    items.map(({ id, label, Icon, open }) => (0, import_react48.createElement)("button", {
+      key: id,
+      type: "button",
+      className: "bt-account",
+      title: t(label),
+      "aria-label": t(label),
+      onClick: () => open(actions)
+    }, (0, import_react48.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react48.createElement)(Icon))))
   );
 }
 function FooterAccount(props) {
@@ -58902,7 +59004,7 @@ function settingsPreferences(ctx) {
 }
 
 // src/client/shortcuts-model.js
-var STORAGE_KEY = "ds-bot.shortcuts.v1";
+var STORAGE_KEY2 = "ds-bot.shortcuts.v1";
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
@@ -59314,7 +59416,7 @@ function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = 
 function loadShortcutOverrides(storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
   if (!storage) return {};
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY2);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return {};
@@ -59342,7 +59444,7 @@ function saveShortcutOverrides(overrides, storage = typeof localStorage === "und
   if (!storage) return;
   try {
     let parsed = {};
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY2);
     if (raw) {
       const existing = JSON.parse(raw);
       if (existing && typeof existing === "object") parsed = existing;
@@ -59361,7 +59463,7 @@ function saveShortcutOverrides(overrides, storage = typeof localStorage === "und
       }
     }
     parsed[platformBucket(mac)] = clean;
-    storage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+    storage.setItem(STORAGE_KEY2, JSON.stringify(parsed));
   } catch {
   }
 }

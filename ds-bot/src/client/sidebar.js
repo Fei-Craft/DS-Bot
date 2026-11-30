@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GearIcon, PinMarkIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -24,6 +24,7 @@ import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSideba
 import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox.js'
+import { availableSidebarShortcuts, sidebarShortcuts } from './sidebar-shortcuts.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -1128,12 +1129,12 @@ export function TeamSidebar(props) {
   // The foot stands in for the shell's hidden footer: the account avatar, and on
   // the rail the inbox and new-chat buttons above it.
   const foot = wideContent
-    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
+    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, actions }), h(SidebarShortcuts, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
         h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
         h(AccountLauncher, { seat: false, actions }),
-        h(PluginsButton, { actions }),
+        h(SidebarShortcuts, { actions }),
         props.renderFooterActions?.(wideContent))
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
@@ -1370,15 +1371,13 @@ export function AccountLauncher({ seat = true, settingsOpen, actions }) {
     setSignOutError('')
     setBusy(false)
   }, [open])
-  const openModels = actions.openModels
   const groups = [
     [
-      [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
-      openModels ? [t('Models and API keys'), SlidersIcon, () => openModels()] : null,
-      [t('Connectors'), ConnectorIcon, () => actions.openConnectors()],
-      [t('Scheduled tasks'), ClockIcon, () => (typeof actions.selectPanel === 'function' ? actions.selectPanel('schedules') : actions.openSettings('schedules'))],
+      ...availableSidebarShortcuts(actions).filter(item => item.id !== 'plugins').map(item => [
+        t(item.label), item.Icon, () => item.open(actions),
+      ]),
       [t('Settings'), GearIcon, () => actions.openSettings('overview')],
-    ].filter(Boolean),
+    ],
     typeof actions.setSurface === 'function' ? [[t('Classic Agent mode'), SwitchIcon, () => actions.setSurface('agent')]] : null,
   ].filter(Boolean)
   if (signedIn) groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
@@ -1577,13 +1576,18 @@ function useLandOnMainBot(roster, useSessions, actions) {
   }, [plan.key])
 }
 
-// The Plugins icon beside the foot's account gear: it opens the shell's plugin
-// manager panel. Wherever that panel's navigation face is absent — such as a
-// profile the peer may not list bundles in — nothing renders.
-export function PluginsButton({ actions }) {
-  if (!actions.hasPlugins?.()) return null
-  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Plugins'), title: t('Plugins'), onClick: () => actions.openPlugins() },
-    h('span', { className: 'bt-you', 'aria-hidden': true }, h(PlugIcon)))
+const useShortcuts = () => useSyncExternalStore(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot)
+
+export function SidebarShortcuts({ actions }) {
+  const chosen = useShortcuts()
+  const available = new Map(availableSidebarShortcuts(actions).map(item => [item.id, item]))
+  const items = chosen.map(id => available.get(id)).filter(Boolean)
+  if (items.length === 0) return null
+  return h('div', { className: 'bt-leftcol-shortcuts', role: 'group', 'aria-label': t('Sidebar shortcuts') },
+    items.map(({ id, label, Icon, open }) => h('button', {
+      key: id, type: 'button', className: 'bt-account', title: t(label), 'aria-label': t(label),
+      onClick: () => open(actions),
+    }, h('span', { className: 'bt-you', 'aria-hidden': true }, h(Icon)))))
 }
 
 export function FooterAccount(props) {

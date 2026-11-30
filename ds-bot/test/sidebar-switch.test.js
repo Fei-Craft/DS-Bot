@@ -18,7 +18,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 // fixtures retain refs across commits and run their layout effects after each render.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'\nexport { DSH_SHELL_CSS } from './src/client/styles-dsh.js'\nexport { SIDEBAR_CSS, TeamSidebar, PluginsButton } from './src/client/sidebar.js'\nexport { dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } from './src/client/frame-watch.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'\nexport { DSH_SHELL_CSS } from './src/client/styles-dsh.js'\nexport { SIDEBAR_CSS, TeamSidebar, SidebarShortcuts } from './src/client/sidebar.js'\nexport { SidebarShortcutSettings } from './src/client/appearance-page.js'\nexport { dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } from './src/client/frame-watch.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -61,7 +61,7 @@ const sandbox = {
   window: viewport,
 }
 runInNewContext(outputFiles[0].text, sandbox)
-const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, PluginsButton, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } = module.exports
+const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, SidebarShortcuts, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } = module.exports
 
 function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name: 'Team', members: [], createdAt: 2 } } = {}) {
   const calls = []
@@ -923,21 +923,51 @@ test('the rail spaces its icons on the open column\'s rhythm', () => {
   assert.match(bodyOf('.bt-rail'), /(^|;)gap:6px/)
 })
 
-// The Plugins shortcut calls DSH's plugin page; a host without that navigation
-// face has no page to open, so the button stays out of the foot entirely.
-test('the Plugins shortcut stays out where the host has no plugin navigation', () => {
-  assert.equal(PluginsButton({ actions: {} }), null)
-  assert.equal(PluginsButton({ actions: { hasPlugins: () => false, openPlugins: () => { throw new Error('must not open') } } }), null)
+const shortcutButtons = group => group?.props.children[0] ?? []
+const shortcutNames = group => Array.from(shortcutButtons(group), button => button.props['aria-label'])
+
+test('the sidebar shows Usage when the host has no plugin navigation', () => {
+  const actions = { hasPlugins: () => false }
+  assert.deepEqual(shortcutNames(SidebarShortcuts({ actions })), ['Usage'])
 })
 
-test('the Plugins shortcut opens the plugin manager and names itself', () => {
+test('the default shortcuts open the plugin manager and usage page', () => {
   const calls = []
-  const button = PluginsButton({ actions: { hasPlugins: () => true, openPlugins: () => calls.push('open') } })
-  assert.equal(button.type, 'button')
-  assert.equal(button.props['aria-label'], 'Plugins')
-  assert.equal(button.props.title, 'Plugins')
-  button.props.onClick()
-  assert.deepEqual(calls, ['open'])
+  const actions = { hasPlugins: () => true, openPlugins: () => calls.push('plugins'), openSettings: page => calls.push(page) }
+  const group = SidebarShortcuts({ actions })
+  assert.deepEqual(shortcutNames(group), ['Plugins', 'Usage'])
+  for (const button of shortcutButtons(group)) {
+    assert.equal(button.type, 'button')
+    assert.equal(button.props.title, button.props['aria-label'])
+    button.props.onClick()
+  }
+  assert.deepEqual(calls, ['plugins', 'usage'])
+})
+
+test('sidebar shortcut settings change availability and order immediately and preserve it on reload', () => {
+  let stored = null
+  const localStorage = { getItem: () => stored, setItem: (_key, value) => { stored = value } }
+  const load = () => {
+    const bundle = { exports: {} }
+    runInNewContext(outputFiles[0].text, { ...sandbox, module: bundle, exports: bundle.exports, localStorage })
+    return bundle.exports
+  }
+  const view = load()
+  const actions = { hasPlugins: () => true }
+  const names = () => shortcutNames(view.SidebarShortcuts({ actions }))
+  const row = label => view.SidebarShortcutSettings({ actions, Section: 'section', Row: 'row', Switch: 'switch' })
+    .props.children[0].find(item => item.props.label === label).props.children
+  row('Usage')[0].props.onClick()
+  assert.deepEqual(names(), ['Usage', 'Plugins'])
+  row('Plugins').at(-1).props.onChange(false)
+  row('Connectors').at(-1).props.onChange(true)
+  assert.deepEqual(names(), ['Usage', 'Connectors'])
+  assert.deepEqual(shortcutNames(load().SidebarShortcuts({ actions })), ['Usage', 'Connectors'])
+
+  stored = JSON.stringify(['unknown', 'usage', 'usage'])
+  assert.deepEqual(shortcutNames(load().SidebarShortcuts({ actions })), ['Usage'])
+  stored = '[]'
+  assert.deepEqual(shortcutNames(load().SidebarShortcuts({ actions })), [])
 })
 
 // The foot of the team column is the sidebar's own `.bt-leftcol-foot`, not the

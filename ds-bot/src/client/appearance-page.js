@@ -2,10 +2,10 @@
 // the theme, its colors, text, density, the background, messages and the user
 // stylesheet. A chat's own background is set from its Bot or group settings with the same
 // background editor. The settings page hands in its own rows and controls.
-import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { ACCENT_INKS, INKS } from './inks.js'
-import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, ClockIcon, SearchIcon } from './icons.js'
 import { BotAvatar } from './mark.js'
 import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
 import { parseVscodeTheme } from './vscode-theme-import.js'
@@ -17,6 +17,7 @@ import { registerPopupOwner } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { measureSelectPlace } from './select-menu.js'
 import { hostText, t } from './i18n.js'
+import { availableSidebarShortcuts, saveSidebarShortcuts, sidebarShortcuts } from './sidebar-shortcuts.js'
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
 // The three colors most people change, then the rest of the theme's colors.
@@ -713,6 +714,36 @@ function StylesheetField({ value, save, disabled = false }) {
       size > MAX_CSS ? h('div', { className: 'bt-set-note', role: 'alert' }, t('The stylesheet holds at most {kb} KB', { kb: MAX_CSS / 1024 })) : null))
 }
 
+export function SidebarShortcutSettings({ actions, Section, Row, Switch, readOnly = false }) {
+  const chosen = useSyncExternalStore(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot)
+  const available = new Map(availableSidebarShortcuts(actions).map(item => [item.id, item]))
+  const shown = chosen.filter(id => available.has(id))
+  const hidden = [...available.keys()].filter(id => !chosen.includes(id))
+  const move = (id, target) => {
+    const next = [...chosen]
+    const from = next.indexOf(id)
+    next[next.indexOf(target)] = id
+    next[from] = target
+    saveSidebarShortcuts(next)
+  }
+  return h(Section, { title: t('Sidebar shortcuts') },
+    [...shown, ...hidden].map((id, index) => {
+      const label = t(available.get(id).label)
+      const on = index < shown.length
+      const orderButton = (target, name, Icon) => h('button', {
+        type: 'button', className: 'bt-icon-btn', 'aria-label': name, title: name,
+        disabled: readOnly || target === undefined, onClick: () => move(id, target),
+      }, h(Icon))
+      return h(Row, { key: id, label },
+        on ? orderButton(shown[index - 1], t('Move {name} up', { name: label }), ChevronUpIcon) : null,
+        on ? orderButton(shown[index + 1], t('Move {name} down', { name: label }), ChevronDownIcon) : null,
+        h(Switch, {
+          label, on, disabled: readOnly,
+          onChange: enabled => saveSidebarShortcuts(enabled ? [...chosen, id] : chosen.filter(value => value !== id)),
+        }))
+    }))
+}
+
 /**
  * @param {object} props
  * @param {boolean} props.ownWindow - the desktop app's own window: it owns light or dark, fonts and window material
@@ -743,6 +774,7 @@ export function AppearancePage({ roster, actions, run, Section, Row, Choice, Swi
     h(TextSection, { key: 'text', prefs, actions, run, Section, Row, ownWindow, dshRows, readOnly }),
     h(Section, { key: 'density' },
       h(Row, { label: t('Density') }, h(Choice, { label: t('Density'), value: appearance.density ?? 'standard', disabled: readOnly, options: DENSITIES.map(id => [id, DENSITY_LABELS[id]]), pick: density => set({ density }) }))),
+    actions.surfaceMode?.() === 'agent' ? null : h(SidebarShortcutSettings, { key: 'sidebar-shortcuts', actions, Section, Row, Switch, readOnly }),
     h(Section, { key: 'background', title: t('Window background') },
       h(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: background => set({ background }), actions, run, Row, Choice }),
       ownWindow ? h(Row, { label: t('Window material') },
