@@ -316,11 +316,16 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
   // that holds the draft and the caret, so it does the insert. The palette is owned by
   // the conversation, not the Session id: a background switch rekeys the composer while
   // the picker is open, and a stable owner keeps the pick from being dropped.
-  const owner = chatOfSession(roster, sessionId)?.id ?? sessionId
-  const chatRef = useUi?.(state => (state.chatRef && state.chatRef.owner === owner ? state.chatRef : null))
+  const chat = chatOfSession(roster, sessionId)
+  const owner = chat?.id ?? sessionId
+  // One composer exists per part, and every part of a chat shares the same owner id, so
+  // owner alone would let a backgrounded older part answer the picker and the returning
+  // chat reference too (double insert, stolen focus). Only the chat's current part acts.
+  const partCurrent = chat === undefined || chat.part === sessionId
+  const chatRef = useUi?.(state => (partCurrent && state.chatRef && state.chatRef.owner === owner ? state.chatRef : null))
   // The picker's search field takes focus; when it closes, the caret goes back to this
   // draft, so typing after Escape (or right after a pick) still edits the message.
-  const pickerOpen = useUi?.(state => Boolean(state.palette && state.palette.mode === 'reference' && state.palette.owner === owner))
+  const pickerOpen = useUi?.(state => Boolean(partCurrent && state.palette && state.palette.mode === 'reference' && state.palette.owner === owner))
   const pickerWasOpen = useRef(false)
   useEffect(() => {
     const was = pickerWasOpen.current
@@ -337,7 +342,7 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
     // The input's own focus restores the caret the draft last held; a bare DOM focus on
     // the editable would land the caret at the start of the draft, so that is only the
     // fallback for hosts whose InputActions exposes no focus().
-    if (typeof focus === 'function') { focus.call(inputActions); return }
+    if (typeof inputActions?.focus === 'function') { inputActions.focus(); return }
     // The desktop build bans DSH's private `[role="textbox"]` selector
     // (scripts/check-desktop-selectors.mjs), so the fallback goes through the
     // `[data-bt-*]` bridge contract, like the quote effect in ComposerVoice does.
