@@ -99,6 +99,27 @@ test('Main Bot is told to give a new Bot a short role label, not a two-to-four c
   assert.doesNotMatch(main, /two-to-four/i)
 })
 
+test('only the Main Bot is told to coordinate instead of doing or taking over the work', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const rules = [
+    '- You coordinate; the team does the work. A quick look, a short answer or a small fix you may do yourself. Implementation, test runs, verification and other multi-step work go to the Bot whose role fits (delegate_work or a group request), or to a background task of your own (task_start) when no Bot fits. Do not run such work in this chat: every step here resends your whole conversation.',
+    '- Never take over a Bot\'s work or run its commands because it is waiting on an approval or its sandbox: that bypasses the permissions the user set. Tell the user which Bot is waiting and for what; only the user widens a Bot\'s permissions.',
+    '- When a Bot makes no progress, ask it once for its status. If it still stalls, hand the work to another Bot or tell the user; do not finish it yourself.',
+    '- While work you handed on is running, end your turn: its result comes back to you on its own. Do not poll read_group_chat, list_bots or job_output while you wait.',
+  ]
+  for (const rule of rules) {
+    assert.equal(prompt('main').split('\n').filter(line => line === rule).length, 1)
+  }
+  for (const id of ['worker', 'group-worker']) {
+    assert.doesNotMatch(prompt(id), /You coordinate; the team does the work/)
+    assert.doesNotMatch(prompt(id), /Never take over a Bot's work/)
+    assert.doesNotMatch(prompt(id), /When a Bot makes no progress/)
+    assert.doesNotMatch(prompt(id), /While work you handed on is running/)
+  }
+  assert.equal(prompt('group-worker'), prompt('worker'))
+})
+
 test('ordinary Bot prompts never direct calls to team-admin tools', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())
