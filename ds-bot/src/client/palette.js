@@ -47,7 +47,7 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
           const messageId = rooms.has(id)
             ? (role === 'response' ? entry.messageId : undefined)
             : synthetic ? sessionEventMessageId(entry[`${role}Seq`]) : undefined
-          hits.push([id, entry.turn, (from > 0 ? '…' : '') + text.slice(from, at + wanted.length + 60), synthetic, role, messageId])
+          hits.push([id, entry.turn, (from > 0 ? '…' : '') + text.slice(from, at + wanted.length + 60), synthetic, role, messageId, entry.seq])
           break
         }
       }
@@ -75,13 +75,13 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     run: () => actions.openAgent(agent.id),
   }))
   if (agents.length) sections.push(['DSH Agent', agents])
-  const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId]) => {
+  const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId, seq]) => {
     const bot = roster.byId[id]
     const room = rooms.get(id)
     return {
       key: `${id}:${turn}`, title: bot?.name ?? room?.name ?? t('Bot'), subtitle: snippet,
       avatar: bot ? h(BotAvatar, { bot, size: 24, badge: false, live: false }) : h(RoomAvatar, { room, roster, size: 24 }),
-      run: () => actions.openSession(id, { turn, snippet, role, ...(synthetic ? { synthetic } : {}), ...(room ? { group: true } : {}), ...(messageId ? { messageId } : {}) }),
+      run: () => actions.openSession(id, { turn, snippet, role, ...(synthetic ? { synthetic } : {}), ...(room ? { group: true } : {}), ...(messageId ? { messageId } : {}), ...(Number.isInteger(seq) ? { seq } : {}) }),
     }
   })
   if (messages.length) sections.push([t('Messages'), messages])

@@ -33834,7 +33834,7 @@ function leaveSafeAppearance() {
   }
   for (const listener of safeListeners) listener(false);
 }
-function watchSafeAppearance(target = globalThis.window, now2 = () => Date.now(), wait = setTimeout, unwait = clearTimeout) {
+function watchSafeAppearance(target = globalThis.window, now2 = () => Date.now(), wait2 = setTimeout, unwait = clearTimeout) {
   if (target === void 0 || safe) return () => {
   };
   const until = now2() + SAFE_WINDOW_MS;
@@ -33862,7 +33862,7 @@ function watchSafeAppearance(target = globalThis.window, now2 = () => Date.now()
       unwait(hold);
       hold = 0;
       if (!isShift(event) || otherModifier(event) || now2() > until) return;
-      hold = wait(turnOn, SAFE_HOLD_MS);
+      hold = wait2(turnOn, SAFE_HOLD_MS);
       return;
     }
     if (pointerSeen) return;
@@ -33875,7 +33875,7 @@ function watchSafeAppearance(target = globalThis.window, now2 = () => Date.now()
     for (const type of EVENTS) target.removeEventListener(type, onEvent, true);
   };
   for (const type of EVENTS) target.addEventListener(type, onEvent, true);
-  const timer2 = wait(() => {
+  const timer2 = wait2(() => {
     if (hold === 0) stop();
   }, SAFE_WINDOW_MS + SAFE_HOLD_MS);
   return () => {
@@ -34066,6 +34066,153 @@ function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
   if (waiting) return "wait";
   if (failed || cursor == null || triedCursors.has(cursor)) return "stop";
   return "load";
+}
+
+// src/client/message-jump-paging.js
+var JUMP_GRACE_MS = 250;
+var JUMP_TIMEOUT_MS = 12e3;
+var MOUNT_WAIT_MS = 1500;
+var FOLLOW_MS = 1200;
+var POLL_MS = 60;
+var wait = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
+function releasePaging(scroller, doc) {
+  const win = doc?.defaultView ?? globalThis;
+  const WheelEventCtor = win?.WheelEvent ?? globalThis.WheelEvent;
+  if (scroller === null || scroller === void 0 || typeof WheelEventCtor !== "function") return;
+  scroller.dispatchEvent(new WheelEventCtor("wheel", { bubbles: true, cancelable: true, deltaY: 0, deltaMode: 0 }));
+}
+function clearMarks(doc, keep) {
+  for (const row of doc?.querySelectorAll?.(".bt-message-jump") ?? []) {
+    if (row !== keep) row.classList?.remove?.("bt-message-jump");
+  }
+}
+function scrollerOf(row) {
+  return row?.closest?.("[data-conversation-scroll]") ?? null;
+}
+function centerRow(row) {
+  const scroller = scrollerOf(row);
+  if (scroller === null) {
+    row?.scrollIntoView?.({ block: "center" });
+    return;
+  }
+  const box = scroller.getBoundingClientRect?.();
+  const rect = row?.getBoundingClientRect?.();
+  if (box === void 0 || rect === void 0) return;
+  const middle = scroller.scrollTop + (rect.top - box.top) - Math.max(0, (box.height - rect.height) / 2);
+  scroller.scrollTop = Math.max(0, Math.round(middle));
+}
+function rowInView(row) {
+  const scroller = scrollerOf(row);
+  if (scroller === null) return true;
+  const box = scroller.getBoundingClientRect?.();
+  const rect = row.getBoundingClientRect?.();
+  if (box === void 0 || rect === void 0) return true;
+  return rect.top >= box.top && rect.bottom <= box.bottom - 8;
+}
+async function landRow(row, {
+  settle,
+  isCurrent = () => true,
+  doc = globalThis.document,
+  followMs = FOLLOW_MS,
+  pollMs = POLL_MS,
+  findRow
+} = {}) {
+  clearMarks(doc, row);
+  releasePaging(scrollerOf(row), doc);
+  await settle?.(row);
+  for (let i = 0; i < 8; i += 1) {
+    releasePaging(scrollerOf(row), doc);
+    centerRow(row);
+    await wait(Math.min(70, pollMs));
+    if (rowInView(row)) break;
+  }
+  if (followMs <= 0) return;
+  const until = Date.now() + followMs;
+  while (Date.now() < until) {
+    await wait(Math.min(120, pollMs));
+    if (!isCurrent()) return;
+    const current2 = findRow === void 0 ? row : findRow();
+    if (current2 === null || current2 === void 0) continue;
+    if (rowInView(current2)) continue;
+    releasePaging(scrollerOf(current2), doc);
+    if (!current2.classList?.contains?.("bt-message-jump")) await settle?.(current2);
+    centerRow(current2);
+  }
+}
+async function pageToMessage({
+  seq,
+  findRow,
+  loadThrough,
+  settle,
+  isCurrent = () => true,
+  doc = globalThis.document,
+  now: now2 = Date.now,
+  graceMs = JUMP_GRACE_MS,
+  timeoutMs = JUMP_TIMEOUT_MS,
+  mountWaitMs = MOUNT_WAIT_MS,
+  pollMs = POLL_MS,
+  followMs = FOLLOW_MS
+} = {}) {
+  if (!Number.isInteger(seq) || typeof findRow !== "function" || typeof loadThrough !== "function") return "skipped";
+  const started = now2();
+  const deadline = started + timeoutMs;
+  while (now2() - started < graceMs) {
+    if (!isCurrent()) return "left";
+    const row = findRow();
+    if (row) {
+      await landRow(row, { settle, isCurrent, doc, pollMs, findRow, followMs });
+      return "mounted";
+    }
+    await wait(pollMs);
+  }
+  const tried = /* @__PURE__ */ new Set();
+  let cursor = 0;
+  let attempts = 0;
+  let failed = false;
+  while (now2() < deadline) {
+    if (!isCurrent()) return "left";
+    const row = findRow();
+    const step = messageJumpStep({
+      row,
+      waiting: false,
+      failed,
+      // One request is the whole page-set for this seq: after it, or after it
+      // fails, the shell step itself reports `stop`.
+      cursor: attempts >= 1 ? null : ++cursor
+    }, tried);
+    if (step === "found") {
+      await landRow(row, { settle, isCurrent, doc, pollMs, findRow, followMs });
+      return "mounted";
+    }
+    if (step === "stop") return failed ? "failed" : "missed";
+    tried.add(cursor);
+    attempts += 1;
+    failed = false;
+    try {
+      await loadThrough(seq);
+    } catch {
+      failed = true;
+      continue;
+    }
+    const mounted2 = await waitForRow(findRow, mountWaitMs, isCurrent, pollMs);
+    if (mounted2 === "left") return "left";
+    if (mounted2 !== null) {
+      await landRow(mounted2, { settle, isCurrent, doc, pollMs, findRow, followMs });
+      return "mounted";
+    }
+    return "missed";
+  }
+  return "missed";
+}
+async function waitForRow(findRow, ms, isCurrent, pollMs) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (!isCurrent()) return "left";
+    const row = findRow();
+    if (row) return row;
+    await wait(pollMs);
+  }
+  return null;
 }
 
 // src/client/css-scale.js
@@ -45418,7 +45565,7 @@ var FOLDER_CSS = `
 
 // src/client/schedules.js
 var import_react26 = require("react");
-var POLL_MS = 3e4;
+var POLL_MS2 = 3e4;
 var PENDING_POLL_MS = 1e3;
 var shared = null;
 var publishSeq = 0;
@@ -45442,7 +45589,7 @@ function useSchedulesState(actions) {
     const schedule = (nextView) => {
       clearTimeout(timer2);
       if (stopped || typeof document !== "undefined" && document.hidden) return;
-      timer2 = setTimeout(load, nextView?.pending === true ? PENDING_POLL_MS : POLL_MS);
+      timer2 = setTimeout(load, nextView?.pending === true ? PENDING_POLL_MS : POLL_MS2);
     };
     const onPublish = (nextView) => {
       if (!stopped && !inFlight && nextView?.pending === true) schedule(nextView);
@@ -46471,7 +46618,7 @@ var AVATAR_LIBRARY_CSS = `
 
 // src/client/memory-panel.js
 var import_react29 = require("react");
-var POLL_MS2 = 1500;
+var POLL_MS3 = 1500;
 var MENU_EXIT_MS3 = 120;
 var MOVE_MENU_GAP = 12;
 var MAX_COUNTS = 200;
@@ -46862,7 +47009,7 @@ function useMemoryView(id, actions) {
       const next = await actions.memoryView(id, flags);
       if (!alive.current || ticket !== latest.current) return;
       show2(next);
-      if (next.summarizing) timer2.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS2);
+      if (next.summarizing) timer2.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS3);
     } catch (failure) {
       if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure));
     }
@@ -54667,12 +54814,12 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     if (wantKey === null || shown?.key === wantKey) return void 0;
     const make = () => setShown({ key: wantKey, mode: want.mode, text: want.label ?? drawPhrase(want.pool), bg: want.bg ?? null, at: Date.now() });
     const immediate = !shown || shown.mode !== want.mode || want.mode === "bg";
-    const wait = immediate ? 0 : shown.at + PHRASE_HOLD_MS - Date.now();
-    if (wait <= 0) {
+    const wait2 = immediate ? 0 : shown.at + PHRASE_HOLD_MS - Date.now();
+    if (wait2 <= 0) {
       make();
       return void 0;
     }
-    const timer2 = setTimeout(make, wait);
+    const timer2 = setTimeout(make, wait2);
     return () => clearTimeout(timer2);
   }, [wantKey, shown]);
   const [phase, setPhase] = (0, import_react42.useState)(null);
@@ -76184,13 +76331,13 @@ function createConnectionFeedback(onChange, {
     clear(timer2);
     timer2 = void 0;
   };
-  const later = (run2, wait) => {
+  const later = (run2, wait2) => {
     const active = generation;
     timer2 = schedule(() => {
       if (active !== generation) return;
       timer2 = void 0;
       run2();
-    }, wait);
+    }, wait2);
   };
   const reset = () => {
     outageAt = void 0;
@@ -79300,7 +79447,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
           const from = Math.max(0, at2 - 24);
           const synthetic = entry._synthetic === true;
           const messageId = rooms.has(id) ? role === "response" ? entry.messageId : void 0 : synthetic ? sessionEventMessageId(entry[`${role}Seq`]) : void 0;
-          hits.push([id, entry.turn, (from > 0 ? "…" : "") + text.slice(from, at2 + wanted.length + 60), synthetic, role, messageId]);
+          hits.push([id, entry.turn, (from > 0 ? "…" : "") + text.slice(from, at2 + wanted.length + 60), synthetic, role, messageId, entry.seq]);
           break;
         }
       }
@@ -79342,7 +79489,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
     run: () => actions.openAgent(agent.id)
   }));
   if (agents.length) sections.push(["DSH Agent", agents]);
-  const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId]) => {
+  const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId, seq]) => {
     const bot = roster.byId[id];
     const room2 = rooms.get(id);
     return {
@@ -79350,7 +79497,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
       title: bot?.name ?? room2?.name ?? t("Bot"),
       subtitle: snippet,
       avatar: bot ? (0, import_react89.createElement)(BotAvatar, { bot, size: 24, badge: false, live: false }) : (0, import_react89.createElement)(RoomAvatar, { room: room2, roster, size: 24 }),
-      run: () => actions.openSession(id, { turn, snippet, role, ...synthetic ? { synthetic } : {}, ...room2 ? { group: true } : {}, ...messageId ? { messageId } : {} })
+      run: () => actions.openSession(id, { turn, snippet, role, ...synthetic ? { synthetic } : {}, ...room2 ? { group: true } : {}, ...messageId ? { messageId } : {}, ...Number.isInteger(seq) ? { seq } : {} })
     };
   });
   if (messages.length) sections.push([t("Messages"), messages]);
@@ -85374,7 +85521,20 @@ function apply(ctx) {
       show2(target);
       const jump = messageJumpTarget(id, message);
       const seq = nav.actions.navSeq();
-      if (jump && target === id) jumpToMountedMessage(document, jump, mainView, () => seq === nav.actions.navSeq());
+      if (jump && target === id) {
+        jumpToMountedMessage(document, jump, mainView, () => seq === nav.actions.navSeq());
+        void pageToMessage({
+          seq: message?.seq,
+          findRow: () => findMessageRow(document, jump),
+          settle: (row) => highlightMessage(row),
+          isCurrent: () => seq === nav.actions.navSeq() && mainView() === target,
+          loadThrough: (position) => {
+            const binding = ctx.sessions.binding(target);
+            if (binding === void 0) return Promise.reject(new Error("ds-bot: the Session is gone"));
+            return binding.session.loadThrough(position);
+          }
+        });
+      }
     },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.

@@ -21,7 +21,8 @@ import { appearanceCss, backgroundShown, onSafeAppearance, pictureUrl, safeAppea
 import { dshAppearanceCss } from './appearance-dsh.js'
 import { readSkinSurfaceVars, writeSkinSurfaceVars } from './skin.js'
 import { MENTION_ORIGIN, currentPart } from './text.js'
-import { jumpToMountedMessage, messageJumpTarget } from './message-jump.js'
+import { findMessageRow, highlightMessage, jumpToMountedMessage, messageJumpTarget } from './message-jump.js'
+import { pageToMessage } from './message-jump-paging.js'
 import { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles, RETURN_TOKENS } from './styles.js'
 import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
 import { installDshAdapter } from './adapter-dsh.js'
@@ -629,7 +630,23 @@ export function apply(ctx) {
       show(target)
       const jump = messageJumpTarget(id, message)
       const seq = nav.actions.navSeq()
-      if (jump && target === id) jumpToMountedMessage(document, jump, mainView, () => seq === nav.actions.navSeq())
+      if (jump && target === id) {
+        jumpToMountedMessage(document, jump, mainView, () => seq === nav.actions.navSeq())
+        // An older hit is not mounted: page the window back to it, then hand the
+        // row to the shell's own highlight. Sequence paging only starts when the
+        // mounted jump above found nothing.
+        void pageToMessage({
+          seq: message?.seq,
+          findRow: () => findMessageRow(document, jump),
+          settle: row => highlightMessage(row),
+          isCurrent: () => seq === nav.actions.navSeq() && mainView() === target,
+          loadThrough: (position) => {
+            const binding = ctx.sessions.binding(target)
+            if (binding === undefined) return Promise.reject(new Error('ds-bot: the Session is gone'))
+            return binding.session.loadThrough(position)
+          },
+        })
+      }
     },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.
