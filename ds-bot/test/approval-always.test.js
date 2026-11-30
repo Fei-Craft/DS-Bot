@@ -167,6 +167,39 @@ function setup(t, { privateBot = false, existingExtraDirs = [], readOnly = false
   }
 }
 
+test('a desktop folder drop grants write access only when confirmed for that Bot', async (t) => {
+  const { callApi, rt, bots, ws, extraDir, dshHome } = setup(t)
+  rt.config.ownWindow = true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: ws } } })
+  const nested = join(ws, 'nested folder')
+  mkdirSync(nested)
+
+  const payload = { botId: 'b1', paths: [nested, extraDir] }
+  const preview = await callApi('dropped-folders', payload)
+  assert.deepEqual(preview.value, { folders: [nested, extraDir], needsGrant: [extraDir] })
+  assert.equal(bots.b1.extraDirs, undefined)
+
+  const confirmed = await callApi('dropped-folders', { ...payload, paths: [extraDir], grant: true })
+  assert.deepEqual(confirmed.value, { folders: [extraDir], needsGrant: [] })
+  assert.deepEqual(bots.b1.extraDirs, [extraDir])
+  assert.deepEqual((await callApi('dropped-folders', payload)).value.needsGrant, [])
+  assert.equal((await callApi('dropped-folders', { ...payload, paths: [dshHome], grant: true })).error.code, 'bot/refused')
+})
+
+test('full-access and local-agent Bots can reference dropped folders without a DS Bot grant', async (t) => {
+  const { callApi, rt, bots, ws, extraDir } = setup(t)
+  rt.config.ownWindow = true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: ws } } })
+  rt.ctx.get('sandboxPolicy').resolve = () => ({ mode: 'danger-full-access', workspaceRoot: ws })
+  const payload = { botId: 'b1', paths: [extraDir] }
+  assert.deepEqual((await callApi('dropped-folders', payload)).value, { folders: [extraDir], needsGrant: [] })
+
+  rt.engineOfBot = () => 'codex'
+  assert.deepEqual((await callApi('dropped-folders', payload)).value.needsGrant, [])
+  assert.equal((await callApi('dropped-folders', { ...payload, grant: true })).error.code, 'bot/refused')
+  assert.equal(bots.b1.extraDirs, undefined)
+})
+
 test('browser write approval stays strictly one-time while exposing localized displayReason', async (t) => {
   const env = setup(t)
   const agent = { id: 'b1', session: { id: 'b1', header: { id: 'b1', cwd: env.ws } } }

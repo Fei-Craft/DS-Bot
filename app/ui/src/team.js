@@ -729,6 +729,10 @@ export function createTeam() {
     })),
     sessionSkills: sessionId => call('session-skills', { sessionId }),
     sessionFiles: (sessionId, query = '') => call('session-files', { sessionId, query }),
+    droppedFolders: (paths, botId, grant = false) => {
+      const result = call('dropped-folders', { paths, botId, grant })
+      return grant ? after(result) : result
+    },
     answerUserQuestion: (sessionId, requestId, answers) => after(call('session-question-answer', { sessionId, requestId, answers })),
     dismissUserQuestion: (sessionId, requestId) => after(call('session-question-dismiss', { sessionId, requestId })),
     updateSessionQueue: (sessionId, itemId, action) => after(call('session-queue-update', { sessionId, itemId, action })),

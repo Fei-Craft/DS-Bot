@@ -5,7 +5,7 @@
 // the approval itself. The paths of a shell command cannot be read reliably, so a shell
 // command still asks the user.
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 import { within } from './folders.js'
 import { unquote } from './text.js'
 import { fileTargetsOf as targetsOf, patchParserAvailable } from './native-targets.js'
@@ -243,5 +243,48 @@ export function install(rt) {
     return prepared.commit()
   }
 
-  Object.assign(rt, { extraDirsOf, extraDirsOfSession, cleanExtraDirs, approveExtraDirs, onLocalAgent, resolvableExtraDirs, prepareGrantExtraDirs, grantExtraDirs })
+  async function droppedFolders({ botId, paths, grant }) {
+    const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
+    const bot = rt.botOf(botId)
+    if (botId !== undefined && bot === undefined) throw refused('Unknown Bot')
+    if (!Array.isArray(paths) || paths.length === 0
+      || paths.some(path => typeof path !== 'string' || !isAbsolute(path))) throw refused('Could not open folder')
+
+    const folders = []
+    for (const input of new Set(paths)) {
+      const path = await rt.real(input)
+      // The confirmation names the physical folder. A path that now leads elsewhere
+      // needs a fresh drop and confirmation.
+      if ((grant && path !== input) || !(await rt.isFolder(path)) || await rt.guarded(path)
+        || await rt.privateClash?.(path, { except: botId })) throw refused('Could not open folder')
+      if (!folders.includes(path)) folders.push(path)
+    }
+
+    // Only Bot chats have a single Bot whose extra folders this drop can change.
+    const canGrant = bot !== undefined && !bot.private && !onLocalAgent(bot)
+    const sandbox = ctx.get?.('sandboxPolicy')
+    const session = canGrant && sandbox !== undefined ? (await rt.resolveAgent(rt.chatOf(botId))).session : undefined
+    const policy = session === undefined ? undefined : sandbox.resolve({ session })
+    if (policy?.mode !== 'workspace-write') {
+      if (grant && policy?.mode !== 'danger-full-access') throw refused('Could not add the dropped folders')
+      return { folders, needsGrant: [] }
+    }
+
+    const existing = [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? []), ...extraDirsOf({ botId })].filter(Boolean)
+    const roots = (await Promise.all(existing.map(async dir => await rt.isFolder(dir) ? rt.real(dir) : undefined))).filter(Boolean)
+    const needed = folders.filter(path => !roots.some(root => within(path, root)))
+    if (needed.length === 0) return { folders, needsGrant: [] }
+
+    try {
+      const prepared = await prepareGrantExtraDirs({ botId, dirs: needed, scope: 'bot' })
+      if (!needed.every(path => prepared.cleaned.includes(path)) || !prepared.verifySync()) throw refused('Could not add the dropped folders')
+      if (grant) await prepared.commit()
+    } catch (error) {
+      if (error.code === 'bot/refused') throw refused('Could not add the dropped folders')
+      throw error
+    }
+    return { folders, needsGrant: grant ? [] : needed }
+  }
+
+  Object.assign(rt, { extraDirsOf, extraDirsOfSession, cleanExtraDirs, approveExtraDirs, onLocalAgent, resolvableExtraDirs, prepareGrantExtraDirs, grantExtraDirs, droppedFolders })
 }

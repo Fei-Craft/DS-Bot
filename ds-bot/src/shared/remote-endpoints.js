@@ -56,8 +56,9 @@ export const TEAM_ENDPOINTS = new Set([
 
 // Exact endpoints that belong to the computer even though their names carry no prefix.
 export const COMPUTER_ONLY_ENDPOINTS = new Set([
-  // Opens the native folder chooser on the computer.
+  // Handles native folder selection and drops from the computer.
   'folder-pick',
+  'dropped-folders',
   // Opens the computer's external browser for the ChatGPT sign-in flow.
   'chatgpt-sign-in',
   // The desktop window's side of the Bot browser bridge: a remote client must not

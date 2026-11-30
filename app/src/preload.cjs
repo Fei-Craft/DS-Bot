@@ -5,7 +5,7 @@
 // preload-theme.ts; see NOTICE), but without data-platform: that puts DSH's shortcuts on
 // native menu input, which this window does not have. So macOS takes DSH's caption-band
 // layout too, with the traffic lights where Windows has its caption buttons' band.
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const startPage = argument('ds-bot-start')
@@ -19,6 +19,7 @@ if (startPage !== undefined) {
 } else if (host !== undefined && location.origin === host) {
   let ready = false
   contextBridge.exposeInMainWorld('dsBotApp', {
+    pathForDroppedFile: file => webUtils.getPathForFile(file),
     // The team view has mounted: the start window hands over to this one. With it, where the
     // Main Bot's avatar is drawn, for the start window's whale to land on (start-window §8).
     ready: (place) => {
