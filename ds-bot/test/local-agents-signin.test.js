@@ -39,7 +39,7 @@ const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
   if (typeof node !== 'object') return node
   if (typeof node.type === 'function') return expand(node.type(node.props))
-  return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children) } }
+  return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
 }
 let active = () => expand(AgentSignInRow(props))
 const rerender = () => { idx = 0; concrete = active() }
@@ -48,7 +48,7 @@ const react = {
   useContext: ctx => ctx.value,
   useCallback: fn => fn,
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  createElement: (type, p, ...children) => ({ type, props: { ...(p ?? {}), children } }),
+  createElement: (type, p, ...children) => ({ type, props: { ...p, children } }),
   Fragment: 'fragment',
   useEffect() {}, useLayoutEffect() {},
   useState: (init) => {
@@ -144,6 +144,21 @@ test('conflicted custom agents stay manageable but are absent from CLI choices',
   assert.equal(module.exports.useLocalAgents(false).agents.length, 0)
 })
 
+test('LocalAgentsPage renders a loading state while scanning and Retry on error instead of a blank void', () => {
+  slots.length = 0
+  slots.push(null, null, null, false)
+  active = () => expand(module.exports.LocalAgentsPage({ run: () => {}, Row }))
+  rerender()
+  assert.match(text(concrete), /Checking local agents…/)
+  assert.equal(note('status') !== undefined, true)
+
+  slots.length = 0
+  slots.push(null, null, null, true)
+  rerender()
+  assert.match(text(concrete), /Could not load local agents\./)
+  assert.equal(collect(n => n.type === 'button' && text(n) === 'Try again').length, 1)
+})
+
 test('clicking Sign in says the command was copied and where to run it', async () => {
   const written = []
   nav.clipboard = { writeText: async value => { written.push(value) } }
@@ -237,26 +252,59 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
   assert.deepEqual(written, ['agy acp --login'])
 })
 
-test('Antigravity uses only a positive macOS Keychain lookup as sign-in evidence', async (t) => {
+test('Antigravity detects sign-in via macOS Keychain or acp_token.json fallback (#2479)', async (t) => {
   const { signedIn } = ENGINES['local-antigravity']
   const agy = '/bench/bin/agy'
+  const root = mkdtempSync(join(tmpdir(), 'dsb-antigravity-signin-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const emptyHome = join(root, 'empty')
   const fromExit = code => t.mock.fn((_file, _args, options) => spawn(process.execPath, ['-e', `process.exit(${code})`], options))
   const hit = fromExit(0)
   const miss = fromExit(44) // security returns 44 for an item not found.
-  assert.equal(await probeSignIn(agy, signedIn, { platform: 'darwin', spawnKeychain: hit }), true)
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: hit }), true)
   const [file, args, options] = hit.mock.calls[0].arguments
   assert.equal(file, '/usr/bin/security')
   assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'])
   assert.equal(options.stdio, 'ignore')
-  assert.equal(await probeSignIn(agy, signedIn, { platform: 'darwin', spawnKeychain: miss }), null)
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: miss }), null)
 
   const unavailable = t.mock.fn((_file, _args, options) => spawn(join(process.execPath, 'missing'), [], options))
-  assert.equal(await probeSignIn(agy, signedIn, { platform: 'darwin', spawnKeychain: unavailable }), null)
+  assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform: 'darwin', spawnKeychain: unavailable }), null)
 
   for (const platform of ['linux', 'win32']) {
-    assert.equal(await probeSignIn(agy, signedIn, { platform, spawnKeychain: hit }), null)
+    assert.equal(await probeSignIn(agy, signedIn, { home: emptyHome, platform, spawnKeychain: hit }), null)
   }
   assert.equal(hit.mock.callCount(), 1)
+
+  const home = join(root, 'home')
+  const tokenFile = join(home, '.gemini', 'antigravity-acp', 'acp_token.json')
+  mkdirSync(dirname(tokenFile), { recursive: true })
+  for (const invalid of [
+    '',
+    'not json',
+    'null',
+    '[]',
+    '{}',
+    '{"access_token":"at-only"}',
+    '{"refresh_token":""}',
+    '{"refresh_token":"   "}',
+    '{"refresh_token":123}',
+    '{"refresh_token":true}',
+    '{"refresh_token":{}}',
+    '{"refresh_token":[]}',
+    '{"refresh_token":null}',
+  ]) {
+    writeFileSync(tokenFile, invalid)
+    assert.equal(await probeSignIn(agy, signedIn, { home, platform: 'win32', spawnKeychain: hit }), null, `rejects ${invalid}`)
+  }
+
+  writeFileSync(tokenFile, JSON.stringify({ refresh_token: 'rt-antigravity', access_token: 'at-antigravity' }))
+  assert.equal(await probeSignIn(agy, signedIn, { home, platform: 'win32', spawnKeychain: hit }), true)
+  assert.equal(await probeSignIn(agy, signedIn, { home, platform: 'linux', spawnKeychain: hit }), true)
+  assert.equal(await probeSignIn(agy, signedIn, { home, platform: 'darwin', spawnKeychain: miss }), true)
+  assert.equal(hit.mock.callCount(), 1, 'non-darwin platforms never invoke macOS Keychain')
+
+  assert.equal(await probeSignIn(agy, signedIn, { home, platform: 'win32', isolated: true, spawnKeychain: hit }), null, 'isolated profile never falls back to global acp_token.json')
 })
 
 test('CodeBuddy Code is signed in while its session file holds a login and it has not logged out (#1835)', async (t) => {
@@ -281,6 +329,53 @@ test('CodeBuddy Code is signed in while its session file holds a login and it ha
     writeFileSync(`${session}.logged-out`, '')
     assert.equal(await probeSignIn(cli, signedIn, { home, platform }), null, `${platform}: a logout marker wins over the file`)
   }
+})
+
+test('Local Agents detects Qoder CN sign-in without using its credential for global Qoder (#2179)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-qoder-'))
+  const route = 'local-qoder'
+  const qoder = ENGINES[route]
+  const owner = new Context()
+  const ctx = fakeContext({ services: { llm: new LlmRuntime(owner) } })
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    ENGINES[route] = qoder
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const selectCli = (name) => {
+    const cli = join(home, `${name}.cmd`)
+    writeFileSync(cli, '')
+    ENGINES[route] = { ...qoder, commands: [cli] }
+  }
+  selectCli('qoderclicn')
+  const rt = { ctx, state: { bots: {} } }
+  installLocalAgents(rt, {
+    probeSignIn: (path, check, opts) => probeSignIn(path, check, { ...opts, home, platform: 'win32' }),
+    probeVersion: async () => ({ version: '1.0.0' }),
+  })
+  const refresh = async () => (await rt.localAgentsEndpoint('local-agent-refresh', {})).detected.find(entry => entry.route === route)
+  const unknown = await refresh()
+  assert.equal(unknown.signIn, 'qoderclicn')
+  assert.equal(unknown.signedIn, null)
+
+  const auth = join(home, '.qoder-cn', '.auth')
+  mkdirSync(auth, { recursive: true })
+  writeFileSync(join(auth, 'user'), 'fixture')
+  const signedIn = await refresh()
+  assert.equal(signedIn.signedIn, true)
+  props = { agent: signedIn, Row }
+  render()
+  assert.equal(text(collect(n => n.props?.className === 'bt-la-state')[0]), 'Signed in')
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 0)
+
+  for (const alias of ['qodercn', 'qoder-cn']) {
+    selectCli(alias)
+    assert.equal((await refresh()).signedIn, true, alias)
+  }
+  selectCli('qodercli')
+  assert.equal((await refresh()).signedIn, null)
 })
 
 test('AgentBadge adapts dark monochrome SVG logos to theme ink and preserves brand colors', () => {
