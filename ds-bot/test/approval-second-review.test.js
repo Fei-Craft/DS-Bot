@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
 import { review, setupV2, ticks, user } from './approval-v2-helpers.js'
@@ -600,6 +602,49 @@ test('binding: role withdrawal while the parent Session resolves cannot settle t
   releaseOwner()
   const audit = await waitAudit(rt, entry.id)
   assert.equal(audit[0].reasonCode, 'grant-expired')
+  assert.equal(await settledOrOpen(result), 'unsettled')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: a file target cannot be retargeted while the parent Session resolves', async t => {
+  let releaseSecond
+  const secondHold = new Promise(resolve => { releaseSecond = resolve })
+  let releaseOwner
+  const ownerHold = new Promise(resolve => { releaseOwner = resolve })
+  let ownerStarted
+  const ownerResolving = new Promise(resolve => { ownerStarted = resolve })
+  t.after(() => { releaseSecond(); releaseOwner() })
+  const { rt, ask, agents, waitManual, outcome, project } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold: secondHold }),
+  })
+  const first = join(project, 'first')
+  const second = join(project, 'second')
+  mkdirSync(first)
+  mkdirSync(second)
+  writeFileSync(join(first, 'target.txt'), 'x')
+  writeFileSync(join(second, 'target.txt'), 'x')
+  const link = join(project, 'linked')
+  symlinkSync(first, link, process.platform === 'win32' ? 'junction' : 'dir')
+  const file = join(link, 'target.txt')
+  const result = ask({
+    sessionId: 'groupChild', toolName: 'edit', command: undefined,
+    args: { file_path: file, old_string: 'x', new_string: 'y', sandbox_permissions: 'danger-full-access', justification: 'one reviewed replacement' },
+  })
+  const entry = await waitManual()
+  rt.resolveAgent = async id => {
+    if (id === 'g') { ownerStarted(); await ownerHold }
+    return agents[id]
+  }
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'one replacement in the reviewed target' })
+  await waitPhase(rt, entry.id, 'reviewing')
+  releaseSecond()
+  await ownerResolving
+  rmSync(link, process.platform === 'win32' ? {} : { recursive: true })
+  symlinkSync(second, link, process.platform === 'win32' ? 'junction' : 'dir')
+  releaseOwner()
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit[0].reasonCode, 'stale-evidence')
   assert.equal(await settledOrOpen(result), 'unsettled')
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await outcome(result), 'rejected')

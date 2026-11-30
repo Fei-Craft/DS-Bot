@@ -583,12 +583,15 @@ export function install(rt) {
             return
           }
           if (verdict?.outcome === 'not-covered') return finalizeChain('grant-not-covering')
+          const currentOwner = await ownerOf(request.agent)
           if (JSON.stringify(await reviewContext(rt, owner, chainReviewer.signal)) !== JSON.stringify(firstDecision.context)) {
             throw reviewError('stale-context', 'The conversation changed while saving the review')
           }
-          await validateEvidence?.()
           await reverifyInspections(rt, firstDecision.observations, chainReviewer.signal)
-          const currentOwner = await ownerOf(request.agent)
+          // Native target/path evidence is the final asynchronous check. A slow
+          // parent-Session lookup must not reopen a window for symlink retargeting
+          // after the exact action has been revalidated.
+          await validateEvidence?.()
           // Everything after the last await is synchronous: role, native policy,
           // owner lineage and cancellation are judged at one settlement point.
           if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
