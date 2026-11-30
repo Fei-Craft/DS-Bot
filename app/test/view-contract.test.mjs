@@ -32,6 +32,8 @@ const PLUGIN_ACTION_ALLOWLIST = {
   openFile: 'Desktop-only right-panel preview opener; plugin mode receives openFile from DSH slot props.',
   openShortcuts: 'Desktop-only ShortcutsDialog opener; plugin mode registers into DSH’s own shortcut catalog.',
   renderUserText: 'Optional override checked by EarlierUser in cells.js; neither host puts it on actions.',
+  referenceChat: 'Desktop-only reference-chat event: the desktop app keeps its chat.emit(reference-chat) contract. The plugin face opens the searchable reference picker through actions.openPalette and never dispatches a reference-chat event.',
+  canReferenceChat: 'Desktop-only availability probe for the reference-chat event; the plugin face gates the reference command on useUi plus inputActions.captureInsertion/insertText instead.',
   revealFolder: 'Desktop-only right-panel file-tree reveal; plugin mode uses DSH’s sidebarRight.',
 }
 

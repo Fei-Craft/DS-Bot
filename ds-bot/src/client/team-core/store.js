@@ -64,6 +64,7 @@ export function createTeamStore({
     voice: null,
     palette: null,
     quote: null,
+    chatRef: null,
     paste: {},
     pendingOpen: null,
     settings: null,

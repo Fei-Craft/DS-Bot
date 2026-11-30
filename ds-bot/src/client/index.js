@@ -33,7 +33,7 @@ import { installFrameWatch } from './frame-watch.js'
 import { HeaderPill } from './header.js'
 import { watchAgentTerminals } from './agent-terminals.js'
 import { ComposerPlus, ComposerVoice, DraftKeeper, menuIcons } from './composer.js'
-import { CHATS_SOURCE, atSources } from './at-menu.js'
+import { atSources } from './at-menu.js'
 import { BtwDock, BtwTurnTail } from './btw.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
@@ -983,36 +983,24 @@ export function apply(ctx) {
   }, component))
   const installHeader = () => ctx.slots.inject('conversation.session.header', () => installHeaderNavigation(ctx.slots, () => ({ ...face(), PendingLearning }), HeaderPill, BOT_PRIORITY))
 
-  // The "@" menu's Bot group and the chats "+" references. The composer's controller
-  // for a Session is the shell's own, so the chats open at its caret.
-  let atMenu = null
+  // The "@" menu's Bot group, plus the separate side-chat source. Chats no longer live
+  // in the "@" menu: the composer's "+ → Reference a chat" opens DS Bot's own searchable
+  // picker, and `ds-bot-chats` stays registered only so drafts saved under it still
+  // restore (see atSources).
   const installAtMenu = () => {
     const fiber = ctx.inject(['inputTriggers'], (scope) => {
       scope.effect(() => {
         const triggers = scope.inputTriggers
-        const controllerOf = (sessionId) => {
-          const binding = ctx.sessions.binding(sessionId)
-          return binding === undefined ? undefined : triggers.sessionOf(binding.ctx)
-        }
-        const launched = sessionId => controllerOf(sessionId)?.launcher.getSnapshot() === CHATS_SOURCE
         const offs = [
-          ...atSources({ roster, sessions: ctx.sessions, launched, iconFor: menuIcons(roster) }).map(source => triggers.registerSource(source)),
+          ...atSources({ roster, iconFor: menuIcons(roster) }).map(source => triggers.registerSource(source)),
           triggers.registerSource(sideSource({ roster, actions })),
         ]
-        atMenu = { controllerOf }
         return () => {
-          atMenu = null
           for (const off of offs) off()
         }
       }, 'ds-bot: @ menu')
     })
     return () => fiber.dispose()
-  }
-  actions.canReferenceChat = () => atMenu !== null
-  actions.referenceChat = (sessionId, span) => {
-    const controller = atMenu?.controllerOf(sessionId)
-    if (controller === undefined || span === undefined) return
-    controller.toggleSource(CHATS_SOURCE, { trigger: '@', query: '', quoted: false, position: 'inline', span })
   }
 
   // The panel's yield flag and the drawer's flag follow the frame: opening (or

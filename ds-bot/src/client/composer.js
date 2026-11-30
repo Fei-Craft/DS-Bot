@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChatsIcon, ClockIcon, GoalIcon, MicIcon, MoveIcon, PaperclipIcon, PeopleIcon, PlusIcon, WaveIcon } from './icons.js'
+import { sessionMention } from './at-menu.js'
 import { canSetGoal } from './goal.js'
 import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
@@ -300,7 +301,7 @@ export function menuIcons(roster) {
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, actions }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, useWork, useUi, actions }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
   const bgInfo = useWork?.(work => work.canBackground?.[sessionId])
@@ -308,6 +309,70 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
   const [shown, leaving] = useLinger(open, 120)
   const button = useRef(null)
   const menu = useRef(null)
+  // The caret captured when the chat picker opened, so the mention lands where the
+  // user was typing rather than at the end of the draft.
+  const insertion = useRef(undefined)
+  // A pick in the reference palette comes back here: the composing Session is the one
+  // that holds the draft and the caret, so it does the insert. The palette is owned by
+  // the conversation, not the Session id: a background switch rekeys the composer while
+  // the picker is open, and a stable owner keeps the pick from being dropped.
+  const chat = chatOfSession(roster, sessionId)
+  const owner = chat?.id ?? sessionId
+  // One composer exists per part, and every part of a chat shares the same owner id, so
+  // owner alone would let a backgrounded older part answer the picker and the returning
+  // chat reference too (double insert, stolen focus). Only the chat's current part acts.
+  const partCurrent = chat === undefined || chat.part === sessionId
+  const chatRef = useUi?.(state => (partCurrent && state.chatRef && state.chatRef.owner === owner ? state.chatRef : null))
+  // The picker's search field takes focus; when it closes, the caret goes back to this
+  // draft, so typing after Escape (or right after a pick) still edits the message.
+  const pickerOpen = useUi?.(state => Boolean(partCurrent && state.palette && state.palette.mode === 'reference' && state.palette.owner === owner))
+  const pickerWasOpen = useRef(false)
+  useEffect(() => {
+    const was = pickerWasOpen.current
+    pickerWasOpen.current = pickerOpen === true
+    if (!was || pickerOpen) return
+    // A pick inserts through the effect below and clears `chatRef`; if none came back,
+    // the caret captured for the picker is stale — drop it so a later pick isn't aimed
+    // at an old offset.
+    if (!chatRef) insertion.current = undefined
+    if (typeof document === 'undefined') return
+    // Focus already moved somewhere real (another chat, another field): leave it.
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    // The input's own focus restores the caret the draft last held; a bare DOM focus on
+    // the editable would land the caret at the start of the draft, so that is only the
+    // fallback for hosts whose InputActions exposes no focus().
+    if (typeof inputActions?.focus === 'function') { inputActions.focus(); return }
+    // The desktop build bans DSH's private `[role="textbox"]` selector
+    // (scripts/check-desktop-selectors.mjs), so the fallback goes through the
+    // `[data-bt-*]` bridge contract, like the quote effect in ComposerVoice does.
+    syncHostAncestors(button.current)
+    const box = button.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-bt-composer-input]')
+      ?? document.querySelector('[data-bt-composer] [data-bt-composer-input]')
+    if (box && typeof box.focus === 'function') {
+      box.focus()
+      if (typeof box.value === 'string' && typeof box.setSelectionRange === 'function') {
+        const end = box.value.length
+        box.setSelectionRange(end, end)
+      } else if (typeof HTMLElement !== 'undefined' && box instanceof HTMLElement) {
+        const selection = window.getSelection?.()
+        if (selection && !box.contains(selection.anchorNode)) selection.collapseToEnd()
+      }
+    }
+  }, [pickerOpen])
+  useEffect(() => {
+    if (!chatRef || typeof inputActions?.insertText !== 'function') return
+    actions.clearChatReference(chatRef.token)
+    const text = sessionMention(chatRef.target, chatRef.label)
+    const from = insertion.current
+    insertion.current = undefined
+    if (from !== undefined && inputActions.insertText(text, from)) return
+    // The draft moved while the picker was open (a steer, another insert): take the
+    // caret again instead of dropping the reference.
+    const fresh = inputActions.captureInsertion?.()
+    if (fresh !== undefined && inputActions.insertText(text, fresh)) return
+    actions.reportError(new Error(t('Could not insert a chat reference')), 'composer')
+  }, [chatRef?.token])
   const tick = useViewport(Boolean(shown))
   // The selector runs on every input change, so inputNow stays live for the key
   // handler while `ready` re-renders only when steerability flips.
@@ -385,13 +450,26 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, use
     setOpen(null)
     actions.openSettings('schedules', target)
   }
-  // The chats open in the shell's "@" menu at the caret, so the pick lands where the
-  // user was typing.
+  // DS Bot's own shell (which passes useUi) opens its searchable picker at the caret —
+  // a self-contained dialog, not the shell's "@" menu, so a typed "@" stays about the
+  // team and this works after text the trigger would not follow. The desktop app's own
+  // frontend mounts ComposerPlus without useUi and keeps its `reference-chat` event
+  // contract; a host that supplies actions.referenceChat also takes that original path.
   const reference = () => {
     setOpen(null)
-    actions.referenceChat(sessionId, inputActions?.captureInsertion?.())
+    const from = inputActions?.captureInsertion?.()
+    if (typeof actions.referenceChat === 'function' || !useUi) {
+      actions.referenceChat?.(sessionId, from)
+      return
+    }
+    insertion.current = from
+    actions.openPalette({ mode: 'reference', owner })
   }
-  const canReference = typeof inputActions?.captureInsertion === 'function' && actions.canReferenceChat()
+  // Both gates must stay symmetric with `reference()` above: a mount that can neither
+  // open the palette (no useUi) nor dispatch reference-chat shows no dead menu item.
+  const canReference = typeof actions.canReferenceChat === 'function'
+    ? (Boolean(actions.canReferenceChat(sessionId)) && typeof inputActions?.captureInsertion === 'function')
+    : (Boolean(useUi) && typeof inputActions?.captureInsertion === 'function' && typeof inputActions?.insertText === 'function')
   const room = roster.roomsById?.[sessionId]
   const goal = () => {
     setOpen(null)
