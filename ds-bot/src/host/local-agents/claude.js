@@ -1,8 +1,8 @@
 // The Claude Code engine: one process per session, stream-json both ways.
 // stdin takes user/control JSON messages; stdout streams the assistant's
 // events until a `result` ends the turn.
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { cleanEnv, findEngineExecutable, spawnAgent, terminateChild } from './discover.js'
 import { isMetaToolCall } from './engines.js'
@@ -23,6 +23,181 @@ const DEFAULT_RESULT_FALLBACK_MS = 60_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
+// Claude Code keeps a user's custom model list in settings.json under
+// `modelPicker.options` (an official setting — claude.exe validates it with
+// "Invalid modelPicker row" / "map it with behavesAs"). Each row is
+// `{ model, label?, description? }`, and `model` is the string `--model` takes.
+// Reading it lets the Bot model picker offer the same entries the CLI shows
+// instead of a hardcoded four, while a missing or broken file falls back to it.
+const CLAUDE_CONFIG_ENV = 'CLAUDE_CONFIG_DIR'
+
+function claudeConfigDir(engine) {
+  const env = engine?.env !== null && typeof engine?.env === 'object' ? engine.env : {}
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === CLAUDE_CONFIG_ENV.toLowerCase()) {
+      const value = env[key]
+      if (typeof value === 'string' && value.trim() !== '') return value
+    }
+  }
+  if (typeof engine?.profileDir === 'string' && engine.profileDir.trim() !== '') return engine.profileDir
+  const fromProcess = process.env[CLAUDE_CONFIG_ENV]
+  if (typeof fromProcess === 'string' && fromProcess.trim() !== '') return fromProcess
+  const dirs = Array.isArray(engine?.defaultConfigDir) && engine.defaultConfigDir.length > 0
+    ? engine.defaultConfigDir
+    : ['.claude']
+  return join(homedir(), ...dirs)
+}
+
+// Everything the picker and the thinking-level bridge read comes from one file;
+// parse it once and let both readers share the result. A missing directory, a
+// missing file or bad JSON all yield `undefined`, never an exception.
+function readClaudeSettings(engine) {
+  let dir
+  try {
+    dir = claudeConfigDir(engine)
+  } catch {
+    return undefined
+  }
+  if (!dir) return undefined
+  let raw
+  try {
+    raw = readFileSync(join(dir, 'settings.json'), 'utf8')
+  } catch {
+    return undefined
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
+
+// Reads `modelPicker.options` from the engine's settings.json into the
+// `{ id, name }` rows the adapter's catalog expects. Any failure (no directory,
+// no file, bad JSON, wrong shape) yields `[]` so callers fall back to defaults.
+export function readClaudeModelPicker(engine, settings = readClaudeSettings(engine)) {
+  const options = settings?.modelPicker?.options
+  if (!Array.isArray(options)) return []
+  const rows = []
+  const seen = new Set()
+  for (const option of options) {
+    if (option === null || typeof option !== 'object' || Array.isArray(option)) continue
+    const model = safeCliModel(option.model)
+    if (model === undefined || seen.has(model)) continue
+    // `default` is the CLI's own stop and listModels prepends its row: a picker
+    // that only re-labels it must not wipe the built-in fallback models.
+    if (model === 'default') continue
+    const label = typeof option.label === 'string' ? option.label.trim() : ''
+    const name = label !== ''
+      ? label
+      : (typeof option.name === 'string' && option.name.trim() !== '' ? option.name.trim() : model)
+    seen.add(model)
+    rows.push({ id: model, name })
+  }
+  return rows
+}
+
+// The thinking levels a model takes. `CLAUDE_CODE_MODEL_CAPABILITIES` is an
+// official Claude Code setting: a `model=flag[,flag...]` list joined by `;`.
+// `effort` means the model has thinking levels at all (low/medium/high), and
+// `xhigh_effort` / `max_effort` add those two higher stops. A model absent from
+// the list takes no effort, so it gets no thinking-level bar.
+const BASE_EFFORT_LEVELS = ['low', 'medium', 'high']
+const CLI_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+
+// The CLI's `--effort` takes a fixed set of stops; anything else is dropped
+// rather than handed to the process. The adapter reuses this when it compares
+// a stored effort with a newly requested one, so `High` and `high` read as the
+// same level instead of reopening a process that runs the same stop anyway.
+export function normalizeCliEffort(effort) {
+  if (typeof effort !== 'string') return undefined
+  const level = effort.trim().toLowerCase()
+  return CLI_EFFORT_LEVELS.has(level) ? level : undefined
+}
+
+// A model id rides in `argv`, so a value that starts with `-` or carries
+// whitespace or control characters could smuggle extra CLI options into the
+// child process (notably through a Windows `.cmd` shim). No real model id
+// looks like that: such values are dropped before they reach a flag.
+const UNSAFE_MODEL_PATTERN = /^-|[\s\x00-\x1f\x7f]/
+
+export function safeCliModel(model) {
+  if (typeof model !== 'string') return undefined
+  const id = model.trim()
+  return id !== '' && !UNSAFE_MODEL_PATTERN.test(id) ? id : undefined
+}
+
+function effortLevelsForFlags(flags) {
+  const set = new Set(flags)
+  if (!set.has('effort') && !set.has('xhigh_effort') && !set.has('max_effort')) return []
+  const levels = [...BASE_EFFORT_LEVELS]
+  if (set.has('xhigh_effort')) levels.push('xhigh')
+  if (set.has('max_effort')) levels.push('max')
+  return levels
+}
+
+// The child process inherits `engine.env` and `process.env`, so a capability
+// list configured through either must resolve the same as one set under `env`
+// in settings.json. `engine.env` wins over `settings.env`, which wins over
+// `process.env` — the same precedence the spawn itself uses.
+function claudeCapabilitySpec(engine, settings) {
+  return findEnvValue(engine?.env, 'CLAUDE_CODE_MODEL_CAPABILITIES')
+    ?? findEnvValue(settings?.env, 'CLAUDE_CODE_MODEL_CAPABILITIES')
+    ?? findEnvValue(process.env, 'CLAUDE_CODE_MODEL_CAPABILITIES')
+}
+
+function findEnvValue(env, name) {
+  if (env === null || typeof env !== 'object') return undefined
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === name.toLowerCase()) {
+      const value = env[key]
+      if (typeof value === 'string' && value.trim() !== '') return value
+    }
+  }
+  return undefined
+}
+
+// Reads `CLAUDE_CODE_MODEL_CAPABILITIES` into a Map from model id to the
+// ordered effort levels it accepts. Both the exact model string and its
+// bracket-free form (`group/smart-split[1m]` -> `group/smart-split`) are keys,
+// because the picker and the capability list spell context variants differently.
+export function readClaudeModelCapabilities(engine, settings = readClaudeSettings(engine)) {
+  const spec = claudeCapabilitySpec(engine, settings)
+  const map = new Map()
+  if (typeof spec !== 'string') return map
+  for (const entry of spec.split(';')) {
+    const row = entry.trim()
+    const eq = row.lastIndexOf('=')
+    if (eq <= 0) continue
+    const model = row.slice(0, eq).trim()
+    if (model === '') continue
+    const levels = effortLevelsForFlags(row.slice(eq + 1).split(',').map(flag => flag.trim()).filter(flag => flag !== ''))
+    if (levels.length === 0) continue
+    map.set(model, levels)
+    const lower = model.toLowerCase()
+    if (lower !== model && !map.has(lower)) map.set(lower, levels)
+    const bare = model.replace(/(\[[^\]]*\])+\s*$/, '').trim()
+    if (bare !== model && !map.has(bare)) map.set(bare, levels)
+    const bareLower = bare.toLowerCase()
+    if (bareLower !== bare && !map.has(bareLower)) map.set(bareLower, levels)
+  }
+  return map
+}
+
+function reasoningFor(model, capabilities) {
+  if (model === undefined || model === null) return undefined
+  const key = String(model)
+  const bare = key.replace(/(\[[^\]]*\])+\s*$/, '').trim()
+  // Provider prefixes can differ in case between the picker and the capability
+  // list (`zcode/GLM-5.3-Flash[1m]` vs `zcode/glm-5.3-flash`), so every form is
+  // tried in both spellings before the model reads as level-less.
+  const levels = capabilities.get(key)
+    ?? capabilities.get(bare)
+    ?? capabilities.get(key.toLowerCase())
+    ?? capabilities.get(bare.toLowerCase())
+  if (!Array.isArray(levels) || levels.length === 0) return undefined
+  return { efforts: levels.map(level => ({ id: level, name: level })) }
+}
 
 export class ClaudeEngine {
   constructor(route, engine, {
@@ -40,19 +215,20 @@ export class ClaudeEngine {
     this.noPromptFile = false
     this.noPartialMessages = false
     this.noHookEvents = false
+    this.noEffort = false
     this.forkSupported = undefined
     this.sessions = new Map()
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, effort }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
-    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model })
+    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, effort })
   }
 
   prompt(session, blocks) {
@@ -88,7 +264,24 @@ export class ClaudeEngine {
   }
 
   async listModels() {
-    return ['default', 'opus', 'sonnet', 'haiku'].map(id => ({ id, name: id === 'default' ? 'CLI default' : id }))
+    // One read serves both readers: two `readFileSync`+`JSON.parse` passes over
+    // the same file would contradict readClaudeSettings' parse-once contract.
+    const settings = readClaudeSettings(this.engine)
+    const capabilities = readClaudeModelCapabilities(this.engine, settings)
+    const withEfforts = model => {
+      const reasoning = reasoningFor(model.id, capabilities)
+      return reasoning === undefined ? model : { ...model, reasoning }
+    }
+    // The picker no longer emits `default` (see readClaudeModelPicker), so a
+    // picker whose rows all collapsed to it falls back to the built-ins here.
+    const rows = readClaudeModelPicker(this.engine, settings)
+    if (rows.length > 0) {
+      return [
+        { id: 'default', name: 'CLI default' },
+        ...rows.map(withEfforts),
+      ]
+    }
+    return ['default', 'opus', 'sonnet', 'haiku'].map(id => withEfforts({ id, name: id === 'default' ? 'CLI default' : id }))
   }
 
   async close() {
@@ -139,7 +332,7 @@ class ClaudeSession {
     try { this.child?.stdin.write(`${JSON.stringify(message)}\n`) } catch { this.dead = true }
   }
 
-  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model }) {
+  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, effort }) {
     if (this.child !== undefined) return this
     const bin = findEngineExecutable(this.engine.engine, name => this.engine.findExecutable(name))
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.engine.name} is not installed`), { code: 'NO_ADAPTER' })
@@ -190,7 +383,17 @@ class ClaudeSession {
       }
     }
     if (mode !== undefined) args.push('--permission-mode', mode)
-    if (model !== undefined && model !== 'default') args.push('--model', model)
+    // A model id that could smuggle CLI options never reaches the process.
+    const safeModel = safeCliModel(model)
+    if (safeModel !== undefined && safeModel !== 'default') args.push('--model', safeModel)
+    // A thinking level the user picked for this Bot rides on the process too:
+    // Claude Code fixes `--effort` for the whole session, like `--model`.
+    const effortLevel = normalizeCliEffort(effort)
+    if (effortLevel !== undefined && this.engine.noEffort !== true) {
+      args.push('--effort', effortLevel)
+      this.usedEffort = true
+      this.effort = effortLevel
+    }
     // Print mode has no one to ask: without a prompt tool a call that needs
     // permission is refused outright. `stdio` sends it here as a
     // control_request, which becomes the Bot's approval card.
@@ -241,6 +444,13 @@ class ClaudeSession {
       if (this.usedForkSession === true && /unknown option.*fork-session|unrecognized option.*fork-session/i.test(stderr)) {
         this.engine.forkSupported = false
         this.forkUnsupported = true
+      }
+      if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort/i.test(stderr)) {
+        this.engine.noEffort = true
+        this.effortUnsupported = true
+        // The adapter's retry gate keys off `cliFlagUnsupported`: without it the
+        // first turn dies as LOCAL_AGENT_EXIT instead of restarting without the flag.
+        this.cliFlagUnsupported = true
       }
       // Claude Code deletes old conversations; resuming one that is gone exits
       // before init with this line on stderr.
