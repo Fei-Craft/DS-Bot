@@ -533,7 +533,12 @@ export function install(rt) {
           chainState.phase = 'manual'
           chainState.terminal = { outcome: 'manual', reviewed: true, reasonCode: code }
           entry.review = { ...entry.review, status: 'manual', reason: copyFor(code), reasonCode: code }
-          auditFinal({ decision: 'manual', reasonCode: code })
+          auditFinal({
+            decision: 'manual', reasonCode: code,
+            riskLevel: chainState.firstDecision?.riskLevel,
+            authorization: chainState.firstDecision?.authorization,
+            grant: { grantor: grant.grantor, role: grant.role, scope: grant.scope },
+          })
           chainState.finish(chainState.terminal)
           if (pending.has(id)) changed(entry)
         }
