@@ -35587,6 +35587,10 @@ html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:
 .bt-voice-ring-2{inset:14px;background:none;box-shadow:inset 0 0 0 1px var(--bt-line-2);transform:scale(calc(.94 + var(--bt-level,0) * .3));opacity:.8}
 .bt-voice-stage[data-phase=thinking] .bt-voice-ring{animation:bt-voice-breathe 1.6s ease-in-out infinite}
 .bt-voice-stage[data-phase=speaking] .bt-voice-ring{animation:bt-voice-speak .9s ease-in-out infinite}
+/* Floating card: the orb shrinks to 120px, so the rings must keep a rim outside the 76px mark or --bt-level reads as nothing. */
+.bt-voice-pane[data-floating]{max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px)}
+.bt-voice-pane[data-floating] .bt-voice-ring{inset:16px}
+.bt-voice-pane[data-floating] .bt-voice-ring-2{inset:6px}
 @keyframes bt-voice-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
 @keyframes bt-voice-speak{0%,100%{transform:scale(1.04)}30%{transform:scale(1.2)}60%{transform:scale(1.1)}}
 .bt-voice-orb>.bt-mark{position:relative}
@@ -78518,12 +78522,12 @@ var VOICE_LABELS = {
 };
 var CAPTURE_NOTES = { blocked: "Microphone access is blocked", unavailable: "Voice chat is not available in this browser", "too-long": "That was too long to recognize", service: "Couldn't reach the speech service" };
 var PANE_GAP = 16;
+var PANE_EDGE = 8;
 var PANE_MAX_WIDTH = "min(420px, calc(100vw - 32px))";
 var PANE_BASE = {
   position: "fixed",
   zIndex: 60,
   width: PANE_MAX_WIDTH,
-  maxHeight: "calc(100vh - 32px)",
   display: "flex",
   flexDirection: "column",
   alignItems: "stretch",
@@ -78531,10 +78535,21 @@ var PANE_BASE = {
   borderRadius: 20,
   border: "0.5px solid var(--bt-line)",
   background: "var(--bt-card)",
+  color: "var(--bt-ink)",
+  fontFamily: "var(--bt-font)",
   boxShadow: "var(--bt-dialog-shadow)",
-  overflow: "hidden"
+  overflow: "hidden",
+  pointerEvents: "auto",
+  // A touch drag must not become a scroll gesture (that cancels the pointer),
+  // and a mouse drag must not select the card's text.
+  touchAction: "none",
+  userSelect: "none"
 };
 var paneAnchored = { left: "auto", top: "auto", right: `${PANE_GAP}px`, bottom: `${PANE_GAP}px` };
+var clampPos = (left, top, width, height) => ({
+  left: Math.round(Math.min(Math.max(PANE_EDGE, left), Math.max(PANE_EDGE, window.innerWidth - width - PANE_EDGE))),
+  top: Math.round(Math.min(Math.max(PANE_EDGE, top), Math.max(PANE_EDGE, window.innerHeight - height - PANE_EDGE)))
+});
 var readSavedPos = () => {
   try {
     const saved = JSON.parse(window.localStorage.getItem("bt.voice.pos") || "null");
@@ -78637,7 +78652,7 @@ function useMicLevel(enabled, targetRef) {
     };
   }, [enabled]);
 }
-function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessionStatus }) {
+function VoiceMode({ sessionId, roster, actions, useSessions, useSessionStatus }) {
   const bot = roster.byId[sessionId];
   const room2 = roster.roomsById[sessionId];
   const name = bot?.name ?? room2?.name ?? t("Bot");
@@ -78679,14 +78694,21 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     actions.closeVoice();
   };
   useEscape(close);
+  (0, import_react93.useLayoutEffect)(() => {
+    const node = paneRef.current;
+    if (!node) return void 0;
+    const clamp4 = () => setPos((current2) => current2 ? clampPos(current2.left, current2.top, node.offsetWidth, node.offsetHeight) : current2);
+    clamp4();
+    window.addEventListener("resize", clamp4);
+    return () => window.removeEventListener("resize", clamp4);
+  }, []);
   const startDrag = (event) => {
     if (event.button !== 0) return;
     if (event.target?.closest?.("button,a,input,textarea,select")) return;
     const node = paneRef.current;
     if (!node) return;
     const rect = node.getBoundingClientRect();
-    drag.current = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, moved: false };
-    node.dataset.dragging = "true";
+    drag.current = { pointerId: event.pointerId, dx: event.clientX - rect.left, dy: event.clientY - rect.top, ox: event.clientX, oy: event.clientY, moved: false, left: rect.left, top: rect.top };
     try {
       node.setPointerCapture(event.pointerId);
     } catch {
@@ -78695,30 +78717,23 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const moveDrag = (event) => {
     const state = drag.current;
     const node = paneRef.current;
-    if (!state || !node) return;
+    if (!state || !node || event.pointerId !== state.pointerId) return;
+    if (!state.moved && Math.hypot(event.clientX - state.ox, event.clientY - state.oy) < 4) return;
     state.moved = true;
-    const w = node.offsetWidth;
-    const h97 = node.offsetHeight;
-    const left = Math.min(Math.max(8, event.clientX - state.dx), Math.max(8, window.innerWidth - w - 8));
-    const top = Math.min(Math.max(8, event.clientY - state.dy), Math.max(8, window.innerHeight - h97 - 8));
-    setPos({ left: Math.round(left), top: Math.round(top) });
+    const next = clampPos(event.clientX - state.dx, event.clientY - state.dy, node.offsetWidth, node.offsetHeight);
+    state.left = next.left;
+    state.top = next.top;
+    setPos(next);
   };
-  const endDrag = () => {
+  const endDrag = (event) => {
     const state = drag.current;
-    const node = paneRef.current;
-    if (!state) return;
+    if (!state || event.pointerId !== state.pointerId) return;
     drag.current = null;
-    if (node) delete node.dataset.dragging;
     if (!state.moved) return;
-    setPos((current2) => {
-      if (current2) {
-        try {
-          window.localStorage.setItem("bt.voice.pos", JSON.stringify(current2));
-        } catch {
-        }
-      }
-      return current2;
-    });
+    try {
+      window.localStorage.setItem("bt.voice.pos", JSON.stringify({ left: state.left, top: state.top }));
+    } catch {
+    }
   };
   const submit = (text) => {
     setHeard(text);
@@ -78974,13 +78989,14 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     "div",
     {
       ref: paneRef,
-      className: "bt-pane bt-voice-pane",
+      className: "bt-voice-pane",
       style: paneStyle,
       "data-floating": "",
       onPointerDown: startDrag,
       onPointerMove: moveDrag,
       onPointerUp: endDrag,
-      onPointerCancel: endDrag
+      onPointerCancel: endDrag,
+      onLostPointerCapture: endDrag
     },
     (0, import_react93.createElement)(
       "div",
@@ -81778,7 +81794,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: ui.voice,
       onDismiss: () => actions.closeVoice?.(),
       actions
-    }, (0, import_react_dom18.createPortal)((0, import_react99.createElement)(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
+    }, (0, import_react_dom18.createPortal)((0, import_react99.createElement)(VoiceMode, { key: ui.voice, sessionId: ui.voice, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
     menu ? (0, import_react99.createElement)(OverlayBoundary, {
       name: "menu",
       active: !menuLeaving,

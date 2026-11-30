@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { stripHeader } from './text.js'
 import { MicIcon, CloseIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
@@ -26,13 +26,15 @@ const CAPTURE_NOTES = { blocked: 'Microphone access is blocked', unavailable: 'V
 // anywhere inside the viewport, and remembers where it was left. The geometry
 // lives here rather than in styles.js because a moved pane needs inline
 // coordinates anyway, and one module owning it keeps the two from drifting.
+// The card is not a .bt-pane: that class couples it to the Windows titlebar's
+// drag band and to the sidebar rewriting style.left of every pane it finds.
 const PANE_GAP = 16
+const PANE_EDGE = 8
 const PANE_MAX_WIDTH = 'min(420px, calc(100vw - 32px))'
 const PANE_BASE = {
   position: 'fixed',
   zIndex: 60,
   width: PANE_MAX_WIDTH,
-  maxHeight: 'calc(100vh - 32px)',
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'stretch',
@@ -40,10 +42,23 @@ const PANE_BASE = {
   borderRadius: 20,
   border: '0.5px solid var(--bt-line)',
   background: 'var(--bt-card)',
+  color: 'var(--bt-ink)',
+  fontFamily: 'var(--bt-font)',
   boxShadow: 'var(--bt-dialog-shadow)',
   overflow: 'hidden',
+  pointerEvents: 'auto',
+  // A touch drag must not become a scroll gesture (that cancels the pointer),
+  // and a mouse drag must not select the card's text.
+  touchAction: 'none',
+  userSelect: 'none',
 }
 const paneAnchored = { left: 'auto', top: 'auto', right: `${PANE_GAP}px`, bottom: `${PANE_GAP}px` }
+// The card stays inside the viewport: while dragging, and again on mount and
+// resize — a position saved on a bigger screen must not come back off-screen.
+const clampPos = (left, top, width, height) => ({
+  left: Math.round(Math.min(Math.max(PANE_EDGE, left), Math.max(PANE_EDGE, window.innerWidth - width - PANE_EDGE))),
+  top: Math.round(Math.min(Math.max(PANE_EDGE, top), Math.max(PANE_EDGE, window.innerHeight - height - PANE_EDGE))),
+})
 const readSavedPos = () => {
   try {
     const saved = JSON.parse(window.localStorage.getItem('bt.voice.pos') || 'null')
@@ -147,7 +162,7 @@ function useMicLevel(enabled, targetRef) {
   }, [enabled])
 }
 
-export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessionStatus }) {
+export function VoiceMode({ sessionId, roster, actions, useSessions, useSessionStatus }) {
   const bot = roster.byId[sessionId]
   const room = roster.roomsById[sessionId]
   const name = bot?.name ?? room?.name ?? t('Bot')
@@ -196,42 +211,46 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   }
   const close = () => { turn.current += 1; transcribeCtl.current?.abort(); stopSpeech(); actions.closeVoice() }
   useEscape(close)
+  // A saved position belongs to the viewport it was saved in. After a smaller
+  // window, a different monitor or a resize it can sit entirely off-screen
+  // with no way back, so it is re-clamped on mount and on every resize.
+  useLayoutEffect(() => {
+    const node = paneRef.current
+    if (!node) return undefined
+    const clamp = () => setPos(current => (current ? clampPos(current.left, current.top, node.offsetWidth, node.offsetHeight) : current))
+    clamp()
+    window.addEventListener('resize', clamp)
+    return () => window.removeEventListener('resize', clamp)
+  }, [])
   // Drag by the card's own surface: controls keep their own pointer handling,
-  // and the card stays inside the viewport on both axes.
+  // the pointer that started the drag is the only one that moves it, and a few
+  // pixels of slop do not count as a move.
   const startDrag = (event) => {
     if (event.button !== 0) return
     if (event.target?.closest?.('button,a,input,textarea,select')) return
     const node = paneRef.current
     if (!node) return
     const rect = node.getBoundingClientRect()
-    drag.current = { dx: event.clientX - rect.left, dy: event.clientY - rect.top, moved: false }
-    node.dataset.dragging = 'true'
+    drag.current = { pointerId: event.pointerId, dx: event.clientX - rect.left, dy: event.clientY - rect.top, ox: event.clientX, oy: event.clientY, moved: false, left: rect.left, top: rect.top }
     try { node.setPointerCapture(event.pointerId) } catch {}
   }
   const moveDrag = (event) => {
     const state = drag.current
     const node = paneRef.current
-    if (!state || !node) return
+    if (!state || !node || event.pointerId !== state.pointerId) return
+    if (!state.moved && Math.hypot(event.clientX - state.ox, event.clientY - state.oy) < 4) return
     state.moved = true
-    const w = node.offsetWidth
-    const h = node.offsetHeight
-    const left = Math.min(Math.max(8, event.clientX - state.dx), Math.max(8, window.innerWidth - w - 8))
-    const top = Math.min(Math.max(8, event.clientY - state.dy), Math.max(8, window.innerHeight - h - 8))
-    setPos({ left: Math.round(left), top: Math.round(top) })
+    const next = clampPos(event.clientX - state.dx, event.clientY - state.dy, node.offsetWidth, node.offsetHeight)
+    state.left = next.left
+    state.top = next.top
+    setPos(next)
   }
-  const endDrag = () => {
+  const endDrag = (event) => {
     const state = drag.current
-    const node = paneRef.current
-    if (!state) return
+    if (!state || event.pointerId !== state.pointerId) return
     drag.current = null
-    if (node) delete node.dataset.dragging
     if (!state.moved) return
-    setPos(current => {
-      if (current) {
-        try { window.localStorage.setItem('bt.voice.pos', JSON.stringify(current)) } catch {}
-      }
-      return current
-    })
+    try { window.localStorage.setItem('bt.voice.pos', JSON.stringify({ left: state.left, top: state.top })) } catch {}
   }
   const submit = (text) => {
     setHeard(text)
@@ -453,13 +472,14 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const paneStyle = { ...PANE_BASE, ...(pos ? { left: `${pos.left}px`, top: `${pos.top}px`, right: 'auto', bottom: 'auto' } : paneAnchored) }
   return h('div', {
     ref: paneRef,
-    className: 'bt-pane bt-voice-pane',
+    className: 'bt-voice-pane',
     style: paneStyle,
     'data-floating': '',
     onPointerDown: startDrag,
     onPointerMove: moveDrag,
     onPointerUp: endDrag,
     onPointerCancel: endDrag,
+    onLostPointerCapture: endDrag,
   },
     h('div', { className: 'bt-voice-stage', role: 'dialog', 'aria-label': t('Voice chat with {name}', { name }), 'data-phase': phase === 'transcribing' ? 'thinking' : phase, style: { padding: '18px 18px 6px' } },
       h('div', { ref: orbRef, className: 'bt-voice-orb', style: { width: 120, height: 120, marginBottom: 4 } },

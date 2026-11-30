@@ -1122,6 +1122,10 @@ html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:
 .bt-voice-ring-2{inset:14px;background:none;box-shadow:inset 0 0 0 1px var(--bt-line-2);transform:scale(calc(.94 + var(--bt-level,0) * .3));opacity:.8}
 .bt-voice-stage[data-phase=thinking] .bt-voice-ring{animation:bt-voice-breathe 1.6s ease-in-out infinite}
 .bt-voice-stage[data-phase=speaking] .bt-voice-ring{animation:bt-voice-speak .9s ease-in-out infinite}
+/* Floating card: the orb shrinks to 120px, so the rings must keep a rim outside the 76px mark or --bt-level reads as nothing. */
+.bt-voice-pane[data-floating]{max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px)}
+.bt-voice-pane[data-floating] .bt-voice-ring{inset:16px}
+.bt-voice-pane[data-floating] .bt-voice-ring-2{inset:6px}
 @keyframes bt-voice-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
 @keyframes bt-voice-speak{0%,100%{transform:scale(1.04)}30%{transform:scale(1.2)}60%{transform:scale(1.1)}}
 .bt-voice-orb>.bt-mark{position:relative}
