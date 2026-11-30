@@ -415,6 +415,7 @@ export function install(rt) {
         clearTimeout(timer)
         original?.removeEventListener('abort', abort)
         reviewer.abort()
+        entry.secondReview?.abort?.()
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
         rt.noteApproval?.(owner.ownerSessionId, undefined)
@@ -433,7 +434,7 @@ export function install(rt) {
           // `manual` terminal record here. The auditWritten guard keeps either
           // ordering single-writer.
           if (entry.secondReview && !reviewed) {
-            auditFinal({ decision: 'manual', reasonCode: 'authorization-insufficient' })
+            auditFinal({ decision: 'manual', reasonCode: entry.review?.reasonCode ?? 'authorization-insufficient' })
           }
           resolve(outcome)
         }
@@ -472,18 +473,23 @@ export function install(rt) {
       }
       entry.answer = complete
       entry.cancel = cancelEntry
-      // Invalidation — fresh user input or a mode change — supersedes the
-      // review rather than cancelling the request: audited as superseded once,
-      // and the in-flight review's failure still opens the manual card.
+      // Invalidation before a grant does not destroy the candidate: the grant
+      // instruction itself is new conversation input. Keep the manual card open,
+      // mark the first verdict stale, and require a fresh first review if an
+      // authorized grant arrives. Once a chain is running, the same input aborts
+      // it and produces the single superseded terminal audit instead.
       entry.cancelReview = () => {
         if (!pending.has(id)) return
-        auditFinal({ decision: 'superseded', reasonCode: 'superseded' })
-        reviewer.abort()
         if (entry.secondReview?.phase === 'awaiting-grant') {
-          entry.secondReview.phase = 'manual'
+          reviewer.abort()
+          entry.secondReview.stale = true
           entry.review = { ...entry.review, reason: copyFor('superseded'), reasonCode: 'superseded' }
           changed(entry)
+          return
         }
+        auditFinal({ decision: 'superseded', reasonCode: 'superseded' })
+        reviewer.abort()
+        entry.secondReview?.abort?.()
       }
       entry.coordWait = openCoordWait(entry, owner)
       entry.toManual = () => {
@@ -500,43 +506,69 @@ export function install(rt) {
       const startSecondReview = (grant) => {
         const chainState = entry.secondReview
         if (!chainState || chainState.phase !== 'awaiting-grant' || !pending.has(id)) return
+        const refreshFirst = chainState.stale === true
         chainState.phase = 'reviewing'
         chainState.grant = grant
+        chainState.stale = false
+        const chainReviewer = new AbortController()
+        chainState.abort = () => chainReviewer.abort()
         changed(entry)
-        let chainAborted = false
-        const chainAbort = () => { chainAborted = true }
-        reviewer.signal.addEventListener('abort', chainAbort, { once: true })
         let chainTimer
         const chainTimeout = new Promise((_, fail) => {
           chainTimer = setTimeout(() => {
             fail(reviewError('timeout', 'The automatic review timed out'))
-            reviewer.abort()
+            chainReviewer.abort()
           }, REVIEW_TIMEOUT_MS)
         })
-        const firstDecision = chainState.firstDecision
         const finalizeManual = code => {
           chainState.phase = 'manual'
           entry.review = { ...entry.review, status: 'manual', reason: copyFor(code), reasonCode: code }
           auditFinal({ decision: 'manual', reasonCode: code })
           if (pending.has(id)) changed(entry)
         }
-        void Promise.race([
-          reviewSecondApproval(rt, { request, firstDecision, grant, signal: reviewer.signal }),
-          chainTimeout,
-        ]).then(async verdict => {
-          if (!pending.has(id) || entry.answering) return
-          if (chainAborted || reviewer.signal.aborted) throw reviewError('superseded', 'Automatic review was invalidated')
+        const runChain = (async () => {
+          if (!enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
+          let firstDecision = chainState.firstDecision
+          if (refreshFirst) {
+            firstDecision = await reviewApproval(rt, {
+              request, owner, evidence, validateEvidence, signal: chainReviewer.signal,
+              onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },
+            })
+            // New trusted input may itself authorize or prohibit the action. In
+            // that case the fresh first review is sufficient and no grant-chain
+            // verdict is needed; the same single-writer settlement owns it.
+            if (firstDecision.decision !== 'manual') {
+              if (pending.has(id) && !entry.answering) {
+                complete(OUTCOMES[firstDecision.decision], true)
+                auditFinal(firstDecision)
+              }
+              return { settled: true }
+            }
+            if (firstDecision.reasonCode !== 'authorization-insufficient' || firstDecision.escalation === undefined
+              || request.privacy === true || rt.botOf(owner.botId)?.private === true) {
+              throw reviewError(firstDecision.reasonCode ?? 'grant-expired', 'The fresh first review did not establish a grantable authorization gap')
+            }
+            chainState.firstDecision = firstDecision
+            entry.escalation = firstDecision.escalation
+          }
+          const verdict = await reviewSecondApproval(rt, { request, firstDecision, grant, signal: chainReviewer.signal })
+          return { verdict, firstDecision }
+        })()
+        void Promise.race([runChain, chainTimeout]).then(async result => {
+          if (!pending.has(id) || entry.answering || result.settled) return
+          const { verdict, firstDecision } = result
+          if (chainReviewer.signal.aborted) throw reviewError('superseded', 'Automatic review was invalidated')
           if (!enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
           if (verdict.outcome !== 'covered') return finalizeManual('grant-not-covering')
           // Settlement-time re-verification, mirroring the first pass: the
           // conversation, the captured execution evidence, the decisive
           // inspections, the grantor's standing role and the grant's target
           // binding must all still match before the single execution is allowed.
-          if (JSON.stringify(await reviewContext(rt, owner, reviewer.signal)) !== JSON.stringify(firstDecision.context)) {
+          if (JSON.stringify(await reviewContext(rt, owner, chainReviewer.signal)) !== JSON.stringify(firstDecision.context)) {
             throw reviewError('stale-context', 'The conversation changed while saving the review')
           }
           await validateEvidence?.()
-          await reverifyInspections(rt, firstDecision.observations, reviewer.signal)
+          await reverifyInspections(rt, firstDecision.observations, chainReviewer.signal)
           if (grant.grantor === owner.botId) throw reviewError('grant-expired', 'An executor cannot authorize its own request')
           const main = rt.isMain?.(grant.grantor) === true
           const admin = entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf(entry.roomId), grant.grantor) === true
@@ -549,10 +581,7 @@ export function install(rt) {
           if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
           if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
           if (!pending.has(id) || entry.answering) return
-          if (chainAborted || reviewer.signal.aborted) throw reviewError('superseded', 'Automatic review was invalidated')
-          // The chain exists only for a verdict the matrix would have allowed
-          // with sufficient authorization: the execution is the single allow
-          // the first review already judged, narrowed to this exact request.
+          if (chainReviewer.signal.aborted) throw reviewError('superseded', 'Automatic review was invalidated')
           complete(OUTCOMES.allow, true)
           auditFinal({
             decision: 'allow', reasonCode: 'authorization-granted',
