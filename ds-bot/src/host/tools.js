@@ -2594,6 +2594,11 @@ export function install(rt) {
     calledInPosts.delete(id)
     keptUp.delete(id)
   })
+  rt.onSessionReleased?.((id) => {
+    unscope(id)
+    calledInPosts.delete(id)
+    keptUp.delete(id)
+  })
 
   rt.teamTools.push(defineTool({
     name: 'list_capabilities',
