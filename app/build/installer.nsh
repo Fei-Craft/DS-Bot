@@ -171,3 +171,14 @@
     FunctionEnd
   !endif
 !macroend
+
+; electron-builder opens .onInit with SetOutPath $INSTDIR. InstallDir gives that a
+; value, so remove the folder it creates when nothing is installed there.
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    !ifdef allowToChangeInstallationDirectory
+      SetOutPath "$TEMP"
+      RMDir "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+    !endif
+  !endif
+!macroend
