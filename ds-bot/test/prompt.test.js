@@ -14,7 +14,7 @@ function start() {
   ])
   install({
     ctx,
-    selfOf: id => id === 'group-worker' ? 'worker' : id,
+    selfOf: id => id === 'group-worker' ? 'worker' : id === 'group-main' ? 'main' : id,
     botOf: id => bots.get(id),
     roomOf: id => id === 'room' ? {} : undefined,
     isMain: id => id === 'main',
@@ -103,19 +103,28 @@ test('only the Main Bot is told to coordinate instead of doing or taking over th
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())
   const rules = [
-    '- You coordinate; the team does the work. A quick look, a short answer or a small fix you may do yourself. Implementation, test runs, verification and other multi-step work go to the Bot whose role fits (delegate_work or a group request), or to a background task of your own (task_start) when no Bot fits. Do not run such work in this chat: every step here resends your whole conversation.',
+    '- In your own chat with the user, you coordinate; the team does the work. A quick look, a short answer or a small fix you may do yourself. Implementation, test runs, verification and other multi-step work go to the Bot whose role fits (delegate_work or a group request), or to a background task of your own (task_start) when no Bot fits. Do not run such work in this chat: every step here resends your whole conversation. When you are already in a task_start background task of your own, or a group has named you to do a concrete task, do that work there; do not call task_start again or hand it off to avoid it.',
     '- Never take over a Bot\'s work or run its commands because it is waiting on an approval or its sandbox: that bypasses the permissions the user set. Tell the user which Bot is waiting and for what; only the user widens a Bot\'s permissions.',
     '- When a Bot makes no progress, ask it once for its status. If it still stalls, hand the work to another Bot or tell the user; do not finish it yourself.',
     '- While work you handed on is running, end your turn: its result comes back to you on its own. Do not poll read_group_chat, list_bots or job_output while you wait.',
   ]
-  for (const rule of rules) {
-    assert.equal(prompt('main').split('\n').filter(line => line === rule).length, 1)
+  const mainRules = text => {
+    const i = text.indexOf('## You are the Main Bot (Chief of Staff)')
+    return i === -1 ? '' : text.slice(i)
   }
+  for (const id of ['main', 'group-main']) {
+    for (const rule of rules) {
+      assert.equal(prompt(id).split('\n').filter(line => line === rule).length, 1)
+    }
+  }
+  assert.ok(mainRules(prompt('main')))
+  assert.equal(mainRules(prompt('group-main')), mainRules(prompt('main')))
   for (const id of ['worker', 'group-worker']) {
     assert.doesNotMatch(prompt(id), /You coordinate; the team does the work/)
     assert.doesNotMatch(prompt(id), /Never take over a Bot's work/)
     assert.doesNotMatch(prompt(id), /When a Bot makes no progress/)
     assert.doesNotMatch(prompt(id), /While work you handed on is running/)
+    assert.equal(mainRules(prompt(id)), '')
   }
   assert.equal(prompt('group-worker'), prompt('worker'))
 })
