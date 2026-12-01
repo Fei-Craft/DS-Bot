@@ -4,6 +4,21 @@
   StrCpy $isForceCurrentInstall "1"
 !macroend
 
+!ifndef BUILD_UNINSTALLER
+  !ifdef allowToChangeInstallationDirectory
+    ; electron-builder inserts this page after the install-mode page, which
+    ; would otherwise consume SHOW and LEAVE hooks set at the top of the script.
+    !include MUI2.nsh
+    !macroundef MUI_PAGE_DIRECTORY
+    !macro MUI_PAGE_DIRECTORY
+      !define MUI_PAGE_CUSTOMFUNCTION_SHOW dsbShowDesktopShortcut
+      !define MUI_PAGE_CUSTOMFUNCTION_LEAVE dsbReadDesktopShortcut
+      !insertmacro MUI_PAGE_INIT
+      !insertmacro MUI_PAGEDECLARATION_DIRECTORY
+    !macroend
+  !endif
+!endif
+
 !define DSB_ROLLBACK "$LOCALAPPDATA\dsbot-updater\rollback"
 !define DSB_ROLLBACK_STAGING "$LOCALAPPDATA\dsbot-updater\rollback-staging"
 !define DSB_LEGACY_EXECUTABLE "DeepSeek Bot.exe"
@@ -67,14 +82,10 @@
     !define /redef isNoDesktopShortcut '$dsbNoDesktopShortcut == "true"'
   !endif
   !ifdef LANG_SIMPCHINESE
-    LangString dsbShortcutTitle ${LANG_SIMPCHINESE} "安装选项"
-    LangString dsbShortcutPrompt ${LANG_SIMPCHINESE} "选择是否在桌面上创建快捷方式。"
     LangString dsbDesktopShortcut ${LANG_SIMPCHINESE} "创建桌面快捷方式(&D)"
     LangString dsbInstDirNotWritable ${LANG_SIMPCHINESE} "无法写入「$dsbCheckTarget」。请换一个位置。"
   !endif
   !ifdef LANG_ENGLISH
-    LangString dsbShortcutTitle ${LANG_ENGLISH} "Installation options"
-    LangString dsbShortcutPrompt ${LANG_ENGLISH} "Choose whether to add a shortcut to your desktop."
     LangString dsbDesktopShortcut ${LANG_ENGLISH} "Create a &desktop shortcut"
     LangString dsbInstDirNotWritable ${LANG_ENGLISH} "Cannot write to $dsbCheckTarget. Choose another location."
   !endif
@@ -115,35 +126,41 @@
 
     Var /GLOBAL dsbNoDesktopShortcut
     Var /GLOBAL dsbShortcutCheckbox
-    Page custom dsbShortcutPage
 
-    Function dsbShortcutPage
-      ${If} ${isUpdated}
-      ${OrIf} ${isNoDesktopShortcut}
-        Abort
+    Function dsbShowDesktopShortcut
+      ${StdUtils.TestParameter} $0 "no-desktop-shortcut"
+      ${If} $0 == "true"
+        Return
       ${EndIf}
-      !insertmacro MUI_HEADER_TEXT "$(dsbShortcutTitle)" "$(dsbShortcutPrompt)"
-      nsDialogs::Create 1018
-      Pop $0
-      ${If} $0 == error
-        Abort
-      ${EndIf}
-      ${NSD_CreateCheckbox} 0 0 100% 14u "$(dsbDesktopShortcut)"
-      Pop $dsbShortcutCheckbox
+
+      ; Use the free half-row beside the disk-space labels on the native page.
+      ; Map the position and size from dialog units using the page's own font.
+      StrCpy $0 $mui.DirectoryPage
+      System::Call '*(i 150, i 114, i 150, i 14) p.r1'
+      System::Call 'user32::MapDialogRect(p r0, p r1)'
+      System::Call '*$1(i .r2, i .r3, i .r4, i .r5)'
+      System::Free $1
+      StrCpy $6 "$(dsbDesktopShortcut)"
+      !define DSB_CHECKBOX_STYLE ${WS_CHILD}|${WS_VISIBLE}|${WS_TABSTOP}|${BS_AUTOCHECKBOX}
+      System::Call 'user32::CreateWindowEx(i 0, t "BUTTON", t r6, i ${DSB_CHECKBOX_STYLE}, \
+          i r2, i r3, i r4, i r5, p r0, p 0, p 0, p 0) p.r1'
+      StrCpy $dsbShortcutCheckbox $1
+      SendMessage $mui.DirectoryPage.Directory ${WM_GETFONT} 0 0 $0
+      SendMessage $dsbShortcutCheckbox ${WM_SETFONT} $0 1
       ${If} $dsbNoDesktopShortcut != "true"
         ${NSD_Check} $dsbShortcutCheckbox
       ${EndIf}
-      ${NSD_OnClick} $dsbShortcutCheckbox dsbShortcutChanged
-      nsDialogs::Show
     FunctionEnd
 
-    Function dsbShortcutChanged
-      Pop $0
-      ${NSD_GetState} $dsbShortcutCheckbox $0
-      ${If} $0 == ${BST_CHECKED}
-        StrCpy $dsbNoDesktopShortcut "false"
-      ${Else}
-        StrCpy $dsbNoDesktopShortcut "true"
+    Function dsbReadDesktopShortcut
+      ${If} $dsbShortcutCheckbox != ""
+      ${AndIf} $dsbShortcutCheckbox != 0
+        ${NSD_GetState} $dsbShortcutCheckbox $0
+        ${If} $0 == ${BST_CHECKED}
+          StrCpy $dsbNoDesktopShortcut "false"
+        ${Else}
+          StrCpy $dsbNoDesktopShortcut "true"
+        ${EndIf}
       ${EndIf}
     FunctionEnd
 
