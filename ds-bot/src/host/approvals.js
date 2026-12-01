@@ -907,25 +907,39 @@ export function install(rt) {
       return false
     }
   }
+  // Active session owner only: selfOf also matches archived pastOwners.
+  function callerGrantContext(sessionId) {
+    const group = rt.groupOwners?.get(sessionId)
+    if (group !== undefined) return { callerId: group.botId, roomId: group.roomId }
+    const task = rt.taskOwners?.get(sessionId)
+    if (task !== undefined) return { callerId: task.botId, roomId: task.roomId }
+    const chatBot = rt.chatOwners?.get(sessionId)
+    if (chatBot !== undefined) return { callerId: chatBot, roomId: undefined }
+    return undefined
+  }
+
   // The host's only entry into the grant chain. Identity comes exclusively
   // from the calling Agent's Session through the ownership index — never from
   // arguments, message text or tool results. A grant is accepted exactly once
   // per pending request, only for a first-level authorization-insufficient
   // sandbox escalation, never for the caller's own execution.
   function authorizePendingEscalation(callerSessionId, { approvalId, scope } = {}) {
-    const callerId = rt.selfOf?.(callerSessionId)
-    if (callerId === undefined) {
+    const context = callerGrantContext(callerSessionId)
+    if (context === undefined) {
       return { ok: false, error: 'Only a Bot on the team can authorize a pending escalation.' }
     }
+    const { callerId, roomId: callerRoomId } = context
     const main = rt.isMain?.(callerId) === true
     const adminOf = entry => entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf?.(entry.roomId), callerId) === true
     const visibleToCaller = entry => entry !== undefined && entry.botId !== callerId
       && rt.botOf(entry.botId)?.private !== true
-      && (main || adminOf(entry))
+      && (callerRoomId !== undefined
+        ? entry.roomId === callerRoomId && (main || adminOf(entry))
+        : main)
     if (approvalId === undefined) {
-      // Discovery follows the same authority as the grant itself: Main Bots see
-      // eligible public requests, group administrators only their own room, and
-      // other Bots cannot enumerate approval ids or reasons.
+      // Discovery follows the same authority as the grant itself: a group
+      // session or group task sees only that room, an own-chat Main sees
+      // eligible public requests, and other own-chat callers cannot enumerate.
       const rows = [...pending.values()].filter(entry =>
         entry.secondReview?.phase === 'awaiting-grant' && visibleToCaller(entry))
       if (rows.length === 0) return { ok: false, error: 'No pending escalation is waiting for your grant right now.' }

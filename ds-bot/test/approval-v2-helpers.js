@@ -125,9 +125,12 @@ export function setupV2(t, options = {}) {
   const mainBotIds = options.mainBotIds ?? ['m']
   for (const room of Object.values(rooms)) room.admin ??= 'a'
   const rt = {
-    state: { prefs: options.prefs ?? {} }, chatOwners: new Map([['b', 'b']]), groupOwners: new Map([['g', { botId: 'b', roomId: 'r' }], ['g2', { botId: 'b', roomId: 'r2' }]]),
+    state: { prefs: options.prefs ?? {} },
+    chatOwners: new Map([['b', 'b'], ['m', 'm'], ['p', 'p'], ['a-chat', 'a']]),
+    groupOwners: new Map([['g', { botId: 'b', roomId: 'r' }], ['g2', { botId: 'b', roomId: 'r2' }], ['a', { botId: 'a', roomId: 'r' }], ['a2', { botId: 'a', roomId: 'r2' }]]),
+    taskOwners: new Map(), pastOwners: new Map(),
     botOf: id => bots[id], roomOf: id => rooms[id], resolveAgent: async id => agents[id],
-    selfOf: id => rt.chatOwners.get(id) ?? rt.groupOwners.get(id)?.botId ?? bots[id]?.id,
+    selfOf: id => rt.chatOwners.get(id) ?? rt.groupOwners.get(id)?.botId ?? rt.taskOwners.get(id)?.botId ?? rt.pastOwners.get(id)?.botId ?? bots[id]?.id,
     isMain: id => mainBotIds.includes(id),
     isAdminOf: (room, id) => room?.admin === id,
     sessionOfRoom: room => room?.sessionId ?? room?.id,
