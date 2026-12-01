@@ -1538,6 +1538,8 @@ export const FR = {
   "Group chat": "Discussion de groupe",
   "Own chat": "Discussion privée",
   "Side chat": "Discussion parallèle",
+  "Side chats: {count}": "Discussions parallèles : {count}",
+  "{count} answering": "Réponses en cours : {count}",
   "New browser tab": "Nouvel onglet de navigateur",
   "Terminal": "Terminal",
   "Files": "Fichiers",

@@ -1,7 +1,8 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon, SideIcon } from './icons.js'
+import { sideChatsOf, sideChatSummary } from './side-model.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -14,6 +15,24 @@ import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
 // Conversation header
+
+function sideChatButton(roster, bot, sessionId, expanded, actions) {
+  const { count, answering, target } = sideChatSummary(sideChatsOf(roster, bot.id))
+  if (!target || typeof actions.openSideChat !== 'function') return null
+  const total = t('Side chats: {count}', { count })
+  const status = answering > 0 ? t('{count} answering', { count: answering }) : null
+  const label = status ? `${total} · ${status}` : total
+  return h('button', {
+    type: 'button', className: 'bt-soft bt-soft-sm bt-head-side', 'aria-label': label, title: label, 'aria-expanded': expanded,
+    onClick: () => {
+      if (expanded && !actions.isPanelFolded?.('side')) actions.closePanel()
+      else actions.openSideChat(sessionId, target)
+    },
+  }, h(SideIcon), h('span', { className: 'bt-head-side-count', 'aria-hidden': true }, count),
+  h('span', { className: 'bt-head-side-label', 'aria-hidden': true }, total),
+  status ? h('span', { className: 'bt-head-side-status', 'aria-hidden': true },
+    h('span', { className: 'bt-head-side-dot' }), h('span', { className: 'bt-head-side-status-text' }, status)) : null)
+}
 
 // The pill's tail: a → that springs in on hover, flipping to ← while details are open.
 const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M-7 0H7M2 -5L7 0L2 5' }))
@@ -124,6 +143,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const goalShown = room !== undefined && !away && goal !== undefined
   const subjectId = bot?.id ?? room?.id ?? sessionId
   const detailsOpen = useUi(state => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
+  const sideOpen = useUi(state => state.view === 'side') && detailsOpen
+  const sideButton = bot && !room && !away ? sideChatButton(roster, bot, sessionId, sideOpen, actions) : null
   const name = bot?.name ?? room?.name ?? ''
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []
@@ -214,7 +235,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       h('span', null, activeTasks.length))
     : null
   const headRef = useRef(null)
-  return h('div', { ref: headRef, className: 'bt-head' },
+  return h('div', { ref: headRef, className: 'bt-head', 'data-side-chats': sideButton !== null || undefined },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
     !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
@@ -224,6 +245,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onClick: () => actions.openGroupSearch(room.id),
       }, h(SearchIcon))
       : null,
+    sideButton,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
 }

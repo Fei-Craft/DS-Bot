@@ -1538,6 +1538,8 @@ export const JA = {
   "Group chat": "グループチャット",
   "Own chat": "個別チャット",
   "Side chat": "サイドチャット",
+  "Side chats: {count}": "サイドチャット {count} 件",
+  "{count} answering": "{count} 件回答中",
   "New browser tab": "新しいブラウザタブ",
   "Terminal": "ターミナル",
   "Files": "ファイル",

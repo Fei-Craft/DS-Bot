@@ -210,6 +210,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // A side chat on the panel's own view, opened from the strip, the `···`
     // menus or `/side`. Closing the panel keeps the chats; only a tab's × deletes.
     openSideChat,
+    isPanelFolded: panelFolded,
     // The roster is pulled before the panel opens on a new chat: a view on a chat
     // the roster does not hold yet folds back into details.
     newSideChat: async (sessionId) => {

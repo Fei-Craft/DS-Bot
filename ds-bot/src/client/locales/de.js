@@ -1564,6 +1564,8 @@ export const DE = {
   'Group chat': 'Gruppenchat',
   'Own chat': 'Einzelchat',
   'Side chat': 'Nebenchat',
+  'Side chats: {count}': 'Nebenchats: {count}',
+  '{count} answering': '{count} mit laufender Antwort',
   'New browser tab': 'Neuer Browser-Tab',
   Terminal: 'Terminal',
   Files: 'Dateien',

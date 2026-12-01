@@ -1564,6 +1564,8 @@ export const KO = {
   'Group chat': '그룹 채팅',
   'Own chat': '개인 대화',
   'Side chat': '사이드 채팅',
+  'Side chats: {count}': '사이드 채팅 {count}개',
+  '{count} answering': '{count}개 답변 중',
   'New browser tab': '새 브라우저 탭',
   Terminal: '터미널',
   Files: '파일 트리',

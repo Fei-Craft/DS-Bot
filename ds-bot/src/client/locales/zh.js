@@ -1630,6 +1630,8 @@ export const ZH = {
   'Group chat': '群聊',
   'Own chat': '单聊',
   'Side chat': '侧边对话',
+  'Side chats: {count}': '侧边对话 {count}',
+  '{count} answering': '{count} 条正在回答',
   'New browser tab': '新建浏览器页',
   Terminal: '终端',
   Files: '文件树',

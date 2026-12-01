@@ -1686,6 +1686,8 @@ var init_zh = __esm({
       "Group chat": "群聊",
       "Own chat": "单聊",
       "Side chat": "侧边对话",
+      "Side chats: {count}": "侧边对话 {count}",
+      "{count} answering": "{count} 条正在回答",
       "New browser tab": "新建浏览器页",
       Terminal: "终端",
       Files: "文件树",
@@ -5013,6 +5015,8 @@ var init_ja = __esm({
       "Group chat": "グループチャット",
       "Own chat": "個別チャット",
       "Side chat": "サイドチャット",
+      "Side chats: {count}": "サイドチャット {count} 件",
+      "{count} answering": "{count} 件回答中",
       "New browser tab": "新しいブラウザタブ",
       "Terminal": "ターミナル",
       "Files": "ファイル",
@@ -8950,6 +8954,8 @@ var init_ko = __esm({
       "Group chat": "그룹 채팅",
       "Own chat": "개인 대화",
       "Side chat": "사이드 채팅",
+      "Side chats: {count}": "사이드 채팅 {count}개",
+      "{count} answering": "{count}개 답변 중",
       "New browser tab": "새 브라우저 탭",
       Terminal: "터미널",
       Files: "파일 트리",
@@ -12895,6 +12901,8 @@ var init_es = __esm({
       "Group chat": "Chat grupal",
       "Own chat": "Chat individual",
       "Side chat": "Chat lateral",
+      "Side chats: {count}": "Chats laterales: {count}",
+      "{count} answering": "{count} con respuesta en curso",
       "New browser tab": "Nueva pestaña del navegador",
       Terminal: "Terminal",
       Files: "Archivos",
@@ -16803,6 +16811,8 @@ var init_fr = __esm({
       "Group chat": "Discussion de groupe",
       "Own chat": "Discussion privée",
       "Side chat": "Discussion parallèle",
+      "Side chats: {count}": "Discussions parallèles : {count}",
+      "{count} answering": "Réponses en cours : {count}",
       "New browser tab": "Nouvel onglet de navigateur",
       "Terminal": "Terminal",
       "Files": "Fichiers",
@@ -20740,6 +20750,8 @@ var init_de = __esm({
       "Group chat": "Gruppenchat",
       "Own chat": "Einzelchat",
       "Side chat": "Nebenchat",
+      "Side chats: {count}": "Nebenchats: {count}",
+      "{count} answering": "{count} mit laufender Antwort",
       "New browser tab": "Neuer Browser-Tab",
       Terminal: "Terminal",
       Files: "Dateien",
@@ -31848,6 +31860,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     // A side chat on the panel's own view, opened from the strip, the `···`
     // menus or `/side`. Closing the panel keeps the chats; only a tab's × deletes.
     openSideChat,
+    isPanelFolded: panelFolded,
     // The roster is pulled before the panel opens on a new chat: a view on a chat
     // the roster does not hold yet folds back into details.
     newSideChat: async (sessionId) => {
@@ -35818,6 +35831,21 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-palette-empty-hint{font-size:13px;line-height:16px;color:var(--bt-ink-3)}
 .bt-head-search{flex:none;margin-left:2px;pointer-events:auto}
 .bt-head-search svg{width:16px;height:16px}
+.bt-head[data-side-chats]{container:bt-side-header / inline-size}
+.bt-head[data-side-chats]>.bt-pill,.bt-head[data-side-chats]>.bt-island{max-width:calc(100% - 408px)}
+.bt-head-side{position:absolute;inset-inline-end:12px;top:6px;max-width:184px;gap:4px;padding-inline:8px;pointer-events:auto;white-space:nowrap;-webkit-app-region:no-drag;app-region:no-drag}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .dsb-head .bt-head-side{top:28px}
+.bt-head-side>svg{width:16px;height:16px;flex:none}
+.bt-head-side-count{display:none;font-variant-numeric:tabular-nums}
+.bt-head-side-status{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.bt-head-side-label,.bt-head-side-status-text{overflow:hidden;text-overflow:ellipsis}
+.bt-head-side-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-green);flex:none}
+@container bt-side-header (max-width:659px){
+  .bt-head[data-side-chats]>.bt-pill,.bt-head[data-side-chats]>.bt-island{max-width:calc(100% - 144px)}
+  .bt-head-side{max-width:56px;padding-inline:6px}
+  .bt-head-side-count{display:inline}
+  .bt-head-side-label,.bt-head-side-status-text{display:none}
+}
 .bt-gs-body{position:relative;flex:1;min-height:220px;max-height:min(420px,54vh);overflow-y:auto;padding:6px 8px;box-sizing:border-box}
 .bt-gs-row{display:flex;flex-direction:column;gap:3px;width:100%;padding:9px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
 .bt-gs-row:hover,.bt-gs-row:focus-visible{background:var(--bt-hover)}
@@ -77449,9 +77477,187 @@ function installFrameWatch(frame3) {
   };
 }
 
+// src/client/side-model.js
+var SIDE_SOURCE = "ds-bot-side";
+var SIDE_TOKEN = "/side ";
+var GROUP_REFUSAL = "Side chat is only available in a Bot's private chat.";
+var ATTACHMENT_REFUSAL = "/side does not take attachments.";
+var EMPTY_REFUSAL = "Write a question after /side.";
+var LOADING_REFUSAL = "DS Bot is still loading this chat.";
+function sideSurface(roster, sessionId) {
+  if (!roster?.ready) return "unknown";
+  if (roster.roomsById?.[sessionId]) return "group";
+  if (roster.byId?.[sessionId]) return "bot";
+  return "other";
+}
+function sideChatsOf(roster, botId) {
+  const chats = roster?.sideChats?.[botId];
+  return Array.isArray(chats) ? chats : [];
+}
+function sideChatAnswering(chat) {
+  return Array.isArray(chat?.entries) && chat.entries.some((entry) => entry?.status === "answering");
+}
+function sideChatSummary(chats) {
+  let answering = 0;
+  let latest = null;
+  let latestAnswering = null;
+  for (const chat of chats) {
+    const newerThan = (other) => !other || (chat.updatedAt ?? 0) > (other.updatedAt ?? 0);
+    if (newerThan(latest)) latest = chat;
+    if (!sideChatAnswering(chat)) continue;
+    answering += 1;
+    if (newerThan(latestAnswering)) latestAnswering = chat;
+  }
+  return { count: chats.length, answering, target: latestAnswering?.id ?? latest?.id };
+}
+function parseSideLine(line) {
+  const trimmed2 = String(line ?? "").trim();
+  if (!trimmed2.startsWith("/")) return null;
+  const gap = trimmed2.search(/\s/);
+  const token = gap === -1 ? trimmed2 : trimmed2.slice(0, gap);
+  if (token !== "/side") return null;
+  const args = gap === -1 ? "" : trimmed2.slice(gap + 1);
+  return { args, bare: args.trim() === "" };
+}
+function sideQueryMatches(query) {
+  const head = String(query ?? "").trim().toLowerCase().split(/\s/, 1)[0] ?? "";
+  return head === "" || "side".startsWith(head);
+}
+function matchSideSpace(roster, sessionId, token) {
+  if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
+  return { claim: true };
+}
+function matchSideClaim(roster, sessionId, token) {
+  if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
+  return true;
+}
+function liveRoster(roster) {
+  if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
+  return void 0;
+}
+function readRoster(roster) {
+  const live = liveRoster(roster);
+  return live ? live.getSnapshot() : roster;
+}
+function abortError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason;
+  return new Error("slash adjudication aborted");
+}
+function whenRosterReady(roster, signal) {
+  const current2 = readRoster(roster);
+  if (current2?.ready) return Promise.resolve(current2);
+  const live = liveRoster(roster);
+  if (!live) return Promise.reject(new Error(t(LOADING_REFUSAL)));
+  return new Promise((resolve2, reject) => {
+    if (signal?.aborted) {
+      reject(abortError(signal));
+      return;
+    }
+    let gate = true;
+    let off = () => {
+    };
+    const stop = () => {
+      off();
+      off = () => {
+      };
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = () => {
+      const next = live.getSnapshot();
+      if (!next?.ready) return;
+      stop();
+      resolve2(next);
+    };
+    const onAbort = () => {
+      stop();
+      reject(abortError(signal));
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    off = live.subscribe(() => {
+      if (!gate) finish();
+    });
+    gate = false;
+    finish();
+  });
+}
+async function matchSideEnter(roster, sessionId, line, envelope2, signal) {
+  const parsed = parseSideLine(line);
+  if (!parsed) return void 0;
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
+  const surface = sideSurface(snap, sessionId);
+  if (surface === "other") return void 0;
+  if (surface === "group") throw new Error(t(GROUP_REFUSAL));
+  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL));
+  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (parsed.bare) throw new Error(t(EMPTY_REFUSAL));
+  return { claim: true };
+}
+async function submitSide({ call: call2, roster, sessionId, args, attachments, open }) {
+  const text = String(args ?? "").trim();
+  if (sideSurface(roster, sessionId) === "group") throw new Error(t(GROUP_REFUSAL));
+  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (text === "") throw new Error(t(EMPTY_REFUSAL));
+  const value = await call2("side-ask", { sessionId, recent: true, text });
+  open?.(value?.chatId);
+  return { kind: "success" };
+}
+var panelHasStrip = (canBrowse, tabCount, sideCount, hasTask = false, workspaceCount = 0) => canBrowse === true && tabCount > 0 || sideCount > 0 || hasTask === true || workspaceCount > 0;
+function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles }) {
+  const keys = [];
+  if (canBrowse === true) keys.push("new-tab");
+  if (canSide === true) keys.push("side");
+  const tail = [];
+  if (canTerminal === true) tail.push("terminal");
+  if (canFiles === true) tail.push("files");
+  if (keys.length > 0 && tail.length > 0) keys.push("sep");
+  return [...keys, ...tail];
+}
+function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) {
+  const keys = [];
+  if (bot === true && canBrowse === true) keys.push("browser");
+  if (bot === true) keys.push("side");
+  const tail = [];
+  if (bot === true || room2 === true) {
+    if (canTerminal === true) tail.push("terminal");
+    if (canFiles === true) tail.push("files");
+  }
+  if (keys.length > 0 && tail.length > 0) keys.push("sep");
+  return [...keys, ...tail];
+}
+
 // src/client/header.js
 var import_react88 = require("react");
 var import_react_dom15 = require("react-dom");
+function sideChatButton(roster, bot, sessionId, expanded, actions) {
+  const { count, answering, target } = sideChatSummary(sideChatsOf(roster, bot.id));
+  if (!target || typeof actions.openSideChat !== "function") return null;
+  const total = t("Side chats: {count}", { count });
+  const status = answering > 0 ? t("{count} answering", { count: answering }) : null;
+  const label = status ? `${total} · ${status}` : total;
+  return (0, import_react88.createElement)(
+    "button",
+    {
+      type: "button",
+      className: "bt-soft bt-soft-sm bt-head-side",
+      "aria-label": label,
+      title: label,
+      "aria-expanded": expanded,
+      onClick: () => {
+        if (expanded && !actions.isPanelFolded?.("side")) actions.closePanel();
+        else actions.openSideChat(sessionId, target);
+      }
+    },
+    (0, import_react88.createElement)(SideIcon),
+    (0, import_react88.createElement)("span", { className: "bt-head-side-count", "aria-hidden": true }, count),
+    (0, import_react88.createElement)("span", { className: "bt-head-side-label", "aria-hidden": true }, total),
+    status ? (0, import_react88.createElement)(
+      "span",
+      { className: "bt-head-side-status", "aria-hidden": true },
+      (0, import_react88.createElement)("span", { className: "bt-head-side-dot" }),
+      (0, import_react88.createElement)("span", { className: "bt-head-side-status-text" }, status)
+    ) : null
+  );
+}
 var GoArrow = () => (0, import_react88.createElement)("svg", { width: 14, height: 14, viewBox: "-12 -12 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react88.createElement)("path", { d: "M-7 0H7M2 -5L7 0L2 5" }));
 var MEMORY_NOTICE_MS = 3200;
 var noNews = (select) => select({});
@@ -77538,6 +77744,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const goalShown = room2 !== void 0 && !away && goal !== void 0;
   const subjectId = bot?.id ?? room2?.id ?? sessionId;
   const detailsOpen = useUi((state) => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId));
+  const sideOpen = useUi((state) => state.view === "side") && detailsOpen;
+  const sideButton = bot && !room2 && !away ? sideChatButton(roster, bot, sessionId, sideOpen, actions) : null;
   const name = bot?.name ?? room2?.name ?? "";
   const useNews = useMemoryNews ?? noNews;
   const memoryIds = bot ? [bot.id] : room2 ? [room2.id, ...room2.members] : [];
@@ -77624,7 +77832,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const headRef = (0, import_react88.useRef)(null);
   return (0, import_react88.createElement)(
     "div",
-    { ref: headRef, className: "bt-head" },
+    { ref: headRef, className: "bt-head", "data-side-chats": sideButton !== null || void 0 },
     showIsland ? (0, import_react88.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
     !away && PendingLearning2 ? (0, import_react88.createElement)(PendingLearning2, { key: sessionId, sessionId, useRoster, actions }) : null,
     (0, import_react88.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
@@ -77635,6 +77843,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       title: t("Search this group"),
       onClick: () => actions.openGroupSearch(room2.id)
     }, (0, import_react88.createElement)(SearchIcon)) : null,
+    sideButton,
     (0, import_react88.createElement)(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     (0, import_react88.createElement)(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive: useLive2, useWork, actions })
   );
@@ -78812,138 +79021,6 @@ function atSources({ roster, sessions, launched, iconFor }) {
   return [bots, chats];
 }
 
-// src/client/side-model.js
-var SIDE_SOURCE = "ds-bot-side";
-var SIDE_TOKEN = "/side ";
-var GROUP_REFUSAL = "Side chat is only available in a Bot's private chat.";
-var ATTACHMENT_REFUSAL = "/side does not take attachments.";
-var EMPTY_REFUSAL = "Write a question after /side.";
-var LOADING_REFUSAL = "DS Bot is still loading this chat.";
-function sideSurface(roster, sessionId) {
-  if (!roster?.ready) return "unknown";
-  if (roster.roomsById?.[sessionId]) return "group";
-  if (roster.byId?.[sessionId]) return "bot";
-  return "other";
-}
-function sideChatsOf(roster, botId) {
-  const chats = roster?.sideChats?.[botId];
-  return Array.isArray(chats) ? chats : [];
-}
-function parseSideLine(line) {
-  const trimmed2 = String(line ?? "").trim();
-  if (!trimmed2.startsWith("/")) return null;
-  const gap = trimmed2.search(/\s/);
-  const token = gap === -1 ? trimmed2 : trimmed2.slice(0, gap);
-  if (token !== "/side") return null;
-  const args = gap === -1 ? "" : trimmed2.slice(gap + 1);
-  return { args, bare: args.trim() === "" };
-}
-function sideQueryMatches(query) {
-  const head = String(query ?? "").trim().toLowerCase().split(/\s/, 1)[0] ?? "";
-  return head === "" || "side".startsWith(head);
-}
-function matchSideSpace(roster, sessionId, token) {
-  if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
-  return { claim: true };
-}
-function matchSideClaim(roster, sessionId, token) {
-  if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
-  return true;
-}
-function liveRoster(roster) {
-  if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
-  return void 0;
-}
-function readRoster(roster) {
-  const live = liveRoster(roster);
-  return live ? live.getSnapshot() : roster;
-}
-function abortError(signal) {
-  if (signal?.reason instanceof Error) return signal.reason;
-  return new Error("slash adjudication aborted");
-}
-function whenRosterReady(roster, signal) {
-  const current2 = readRoster(roster);
-  if (current2?.ready) return Promise.resolve(current2);
-  const live = liveRoster(roster);
-  if (!live) return Promise.reject(new Error(t(LOADING_REFUSAL)));
-  return new Promise((resolve2, reject) => {
-    if (signal?.aborted) {
-      reject(abortError(signal));
-      return;
-    }
-    let gate = true;
-    let off = () => {
-    };
-    const stop = () => {
-      off();
-      off = () => {
-      };
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const finish = () => {
-      const next = live.getSnapshot();
-      if (!next?.ready) return;
-      stop();
-      resolve2(next);
-    };
-    const onAbort = () => {
-      stop();
-      reject(abortError(signal));
-    };
-    if (signal) signal.addEventListener("abort", onAbort, { once: true });
-    off = live.subscribe(() => {
-      if (!gate) finish();
-    });
-    gate = false;
-    finish();
-  });
-}
-async function matchSideEnter(roster, sessionId, line, envelope2, signal) {
-  const parsed = parseSideLine(line);
-  if (!parsed) return void 0;
-  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
-  const surface = sideSurface(snap, sessionId);
-  if (surface === "other") return void 0;
-  if (surface === "group") throw new Error(t(GROUP_REFUSAL));
-  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL));
-  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL));
-  if (parsed.bare) throw new Error(t(EMPTY_REFUSAL));
-  return { claim: true };
-}
-async function submitSide({ call: call2, roster, sessionId, args, attachments, open }) {
-  const text = String(args ?? "").trim();
-  if (sideSurface(roster, sessionId) === "group") throw new Error(t(GROUP_REFUSAL));
-  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL));
-  if (text === "") throw new Error(t(EMPTY_REFUSAL));
-  const value = await call2("side-ask", { sessionId, recent: true, text });
-  open?.(value?.chatId);
-  return { kind: "success" };
-}
-var panelHasStrip = (canBrowse, tabCount, sideCount, hasTask = false, workspaceCount = 0) => canBrowse === true && tabCount > 0 || sideCount > 0 || hasTask === true || workspaceCount > 0;
-function stripMenuKeys({ canBrowse, canSide = true, canTerminal, canFiles }) {
-  const keys = [];
-  if (canBrowse === true) keys.push("new-tab");
-  if (canSide === true) keys.push("side");
-  const tail = [];
-  if (canTerminal === true) tail.push("terminal");
-  if (canFiles === true) tail.push("files");
-  if (keys.length > 0 && tail.length > 0) keys.push("sep");
-  return [...keys, ...tail];
-}
-function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) {
-  const keys = [];
-  if (bot === true && canBrowse === true) keys.push("browser");
-  if (bot === true) keys.push("side");
-  const tail = [];
-  if (bot === true || room2 === true) {
-    if (canTerminal === true) tail.push("terminal");
-    if (canFiles === true) tail.push("files");
-  }
-  if (keys.length > 0 && tail.length > 0) keys.push("sep");
-  return [...keys, ...tail];
-}
-
 // src/client/side-chat.js
 var import_react90 = require("react");
 function SideEntry({ chatId, sessionId, entry, actions }) {
@@ -78986,7 +79063,7 @@ function SideChatView({ subject, chat, roster, actions }) {
   const [draft, setDraft] = (0, import_react90.useState)("");
   const [fail2, setFail] = (0, import_react90.useState)(null);
   const entries2 = Array.isArray(chat?.entries) ? chat.entries : [];
-  const busy = entries2.some((entry) => entry?.status === "answering");
+  const busy = sideChatAnswering(chat);
   const last = entries2.at(-1);
   (0, import_react90.useEffect)(() => {
     const node = scroll.current;

@@ -9,7 +9,7 @@ import { failureText } from './btw.js'
 import { ArrowUpIcon } from './icons.js'
 import { sendsOnEnter } from './enter-key.js'
 import {
-  SIDE_SOURCE, SIDE_TOKEN, matchSideClaim, matchSideEnter, matchSideSpace, sideQueryMatches, sideSurface, submitSide,
+  SIDE_SOURCE, SIDE_TOKEN, matchSideClaim, matchSideEnter, matchSideSpace, sideChatAnswering, sideQueryMatches, sideSurface, submitSide,
 } from './side-model.js'
 
 function SideEntry({ chatId, sessionId, entry, actions }) {
@@ -41,7 +41,7 @@ export function SideChatView({ subject, chat, roster, actions }) {
   const [draft, setDraft] = useState('')
   const [fail, setFail] = useState(null)
   const entries = Array.isArray(chat?.entries) ? chat.entries : []
-  const busy = entries.some(entry => entry?.status === 'answering')
+  const busy = sideChatAnswering(chat)
   const last = entries.at(-1)
   useEffect(() => {
     const node = scroll.current

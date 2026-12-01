@@ -25,6 +25,24 @@ export function sideChatsOf(roster, botId) {
   return Array.isArray(chats) ? chats : []
 }
 
+export function sideChatAnswering(chat) {
+  return Array.isArray(chat?.entries) && chat.entries.some(entry => entry?.status === 'answering')
+}
+
+export function sideChatSummary(chats) {
+  let answering = 0
+  let latest = null
+  let latestAnswering = null
+  for (const chat of chats) {
+    const newerThan = other => !other || (chat.updatedAt ?? 0) > (other.updatedAt ?? 0)
+    if (newerThan(latest)) latest = chat
+    if (!sideChatAnswering(chat)) continue
+    answering += 1
+    if (newerThan(latestAnswering)) latestAnswering = chat
+  }
+  return { count: chats.length, answering, target: latestAnswering?.id ?? latest?.id }
+}
+
 // The leading token, or null when the line is not a `/side` command.
 // `/sidechat` is ordinary text. The match is case-sensitive.
 export function parseSideLine(line) {
