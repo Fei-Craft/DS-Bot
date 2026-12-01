@@ -179,6 +179,7 @@
     !ifdef allowToChangeInstallationDirectory
       SetOutPath "$TEMP"
       RMDir "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+      ClearErrors
     !endif
   !endif
 !macroend
