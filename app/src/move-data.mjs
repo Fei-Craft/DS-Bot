@@ -2,6 +2,7 @@
 // one and takes its name only once it is whole, so a copy that stopped or failed leaves nothing
 // that looks like data. The old folder stays as it was.
 import { basename, dirname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { copyTree, disk, real, within } from './copy-tree.mjs'
 
 export { copyReason } from './copy-tree.mjs'
@@ -14,6 +15,7 @@ const { mkdir, rename, rm, rmdir, writeFile } = disk.promises
 const LEFT_BEHIND = [/^bot[\\/]state\.lock$/u, /^\.import(-check)?-\d+$/u]
 // Marks a staging folder as this app's, so that only those are removed.
 const MARK = '.ds-bot-moving'
+const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 /** The folder that an update or uninstall replaces: on macOS the whole .app bundle. */
 export function installFolder(exe, platform = process.platform) {
@@ -43,8 +45,21 @@ export function moveProblem(places) {
 
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
+// Windows can refuse to rename the whole folder while an indexer or scanner reads a file in it.
+async function renameStage(stage, to, signal) {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
+    try {
+      return await rename(stage, to)
+    } catch (error) {
+      if (process.platform !== 'win32' || !RENAME_BUSY.has(error.code) || attempt >= 6) throw error
+      await delay(100 * (attempt + 1), undefined, { signal })
+    }
+  }
+}
+
 /**
- * Copy the data in `from` to `to`, an empty or new folder. The signal stops it between files.
+ * Copy the data in `from` to `to`, an empty or new folder. The signal stops it between files or rename attempts.
  * @param {string} from @param {string} to @param {AbortSignal} [signal]
  */
 export async function copyData(from, to, signal) {
@@ -63,7 +78,7 @@ export async function copyData(from, to, signal) {
     await copyTree(from, stage, { as: to, leave: path => LEFT_BEHIND.some(pattern => pattern.test(path)), signal })
     signal?.throwIfAborted()
     if (existsSync(to)) await rmdir(to)
-    await rename(stage, to)
+    await renameStage(stage, to, signal)
   } catch (error) {
     await rm(stage, { recursive: true, force: true, maxRetries: 5 })
     throw error

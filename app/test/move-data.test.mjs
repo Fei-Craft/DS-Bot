@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse } from 'node:path'
 import { test } from 'node:test'
@@ -92,6 +92,51 @@ test('a copy that is stopped or fails leaves no new folder and no staging folder
   assert.equal(existsSync(to), false)
   assert.deepEqual(readdirSync(root).filter(name => name.includes('.moving-')), [])
 })
+
+for (const reader of ['released', 'still open', 'open at cancellation']) {
+  test(`a staged file is held open on Windows: ${reader}`, { skip: process.platform !== 'win32', timeout: 5000 }, async (t) => {
+    const { root, from } = setup(t)
+    const to = join(root, 'moved')
+    mkdirSync(to)
+    const controller = new AbortController()
+    let fd
+    const close = () => {
+      if (fd !== undefined) closeSync(fd)
+      fd = undefined
+    }
+    // The first copy checkpoint runs after the marker exists, before the directory can be renamed.
+    t.mock.method(controller.signal, 'throwIfAborted', () => {
+      const stage = readdirSync(root).find(name => name.startsWith('.moved.moving-'))
+      fd = openSync(join(root, stage, '.ds-bot-moving'), 'r')
+    }, { times: 1 })
+    let release
+    const watch = setInterval(() => {
+      if (existsSync(to)) return
+      clearInterval(watch)
+      // rmdir has succeeded. Keep the reader through the first rename.
+      if (reader === 'released') release = setTimeout(close, 1500)
+      if (reader === 'open at cancellation') release = setTimeout(() => controller.abort(), 50)
+    }, 10)
+    try {
+      const copying = copyData(from, to, controller.signal)
+      if (reader === 'released') {
+        await copying
+        assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.jsonl'), 'utf8'), 'chat')
+        assert.equal(existsSync(join(to, '.ds-bot-moving')), false)
+      } else {
+        const error = reader === 'still open' ? { code: 'EPERM', syscall: 'rename' } : { name: 'AbortError' }
+        await assert.rejects(copying, error)
+        assert.equal(existsSync(to), false)
+      }
+      assert.deepEqual(readdirSync(root).filter(name => name.includes('.moving-')), [])
+      assert.equal(readFileSync(join(from, 'sessions', 'g', 's1', 'log.jsonl'), 'utf8'), 'chat')
+    } finally {
+      clearInterval(watch)
+      clearTimeout(release)
+      close()
+    }
+  })
+}
 
 test('only the staging folders of an earlier move go before the next copy', async (t) => {
   const { root, from } = setup(t)
