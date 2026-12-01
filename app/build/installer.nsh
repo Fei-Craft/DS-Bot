@@ -60,6 +60,11 @@
 ; hook; a LangString for a language the build does not load would create a
 ; phantom language table (makensis warning 6040, treated as error).
 !macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    ; NSIS uses the last component of InstallDir when Browse returns, before
+    ; validating the field. initMultiUser still supplies the initial location.
+    InstallDir "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+  !endif
   !ifdef LANG_SIMPCHINESE
     LangString dsbInstDirNotWritable ${LANG_SIMPCHINESE} "无法写入「$dsbCheckTarget」。请换一个位置。"
   !endif
