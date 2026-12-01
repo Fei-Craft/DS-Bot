@@ -77,6 +77,10 @@ test('data can move into a folder directly under a Windows drive root', { skip: 
   t.after(() => { rmSync(to, { recursive: true, force: true, maxRetries: 5 }) })
   await copyData(from, to)
   assert.equal(readFileSync(join(to, 'bot', 'state.json'), 'utf8'), '{"bots":{"a":{}}}')
+  // The same folder while it is not there yet.
+  rmSync(to, { recursive: true })
+  await copyData(from, to)
+  assert.equal(readFileSync(join(to, 'bot', 'state.json'), 'utf8'), '{"bots":{"a":{}}}')
 })
 
 test('a new data folder can have an existing or missing parent', async (t) => {
