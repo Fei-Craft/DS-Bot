@@ -135,7 +135,7 @@ export function SidebarRailPreview({ columnRef }) {
   }, [shown, columnRef])
 
   if (!shown) return null
-  const { name, detail, engine, text, tone, tasks, labelled } = JSON.parse(shown.data)
+  const { name, detail, engine, text, tone, labelled } = JSON.parse(shown.data)
   const h = React.createElement
   return ReactDOM.createPortal(h('div', {
     ref: card, id, role: 'tooltip', className: 'bt-rail-preview', 'data-tone': tone,
@@ -146,8 +146,7 @@ export function SidebarRailPreview({ columnRef }) {
     h('strong', { 'aria-hidden': true }, name),
     engine ? h(AgentBadge, { engine }) : null),
   detail ? h('div', { className: 'bt-rail-preview-detail' }, detail) : null,
-  text ? h('div', { className: 'bt-rail-preview-text', 'aria-hidden': labelled || undefined }, text) : null,
-  tasks ? h('div', { className: 'bt-rail-preview-detail', 'aria-hidden': true }, tasks) : null), document.body)
+  text ? h('div', { className: 'bt-rail-preview-text', 'aria-hidden': labelled || undefined }, text) : null), document.body)
 }
 
 export const SIDEBAR_RAIL_PREVIEW_CSS = `
