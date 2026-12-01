@@ -1117,6 +1117,7 @@ const SessionToolRow = memo(function SessionToolRow({
     hooks: toolHooks,
     subagentCatalog,
     onOpenSubagent,
+    useWork,
     registry,
     fallback: renderToolFallback,
   })

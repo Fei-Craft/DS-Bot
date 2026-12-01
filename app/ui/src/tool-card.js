@@ -201,7 +201,7 @@ export function McpToolWait({ block, sessionId, useWork = NO_WORK }) {
     setWasHeld(held)
     if (!held) setResumedAt(Date.now())
   }
-  const pending = block.phase === 'start' && Number.isFinite(block.time)
+  const pending = phaseOf(block) === 'start' && Number.isFinite(block.time)
   const start = pending ? Math.max(block.time, resumedAt) : null
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -228,7 +228,7 @@ export function McpToolWait({ block, sessionId, useWork = NO_WORK }) {
 
 function ToolCallBranch({
   block, cwd, openFile, loadImage, registry, fallback,
-  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
 }) {
   const callId = block?.callId ?? ''
   const toolName = block?.name || block?.call?.name || ''
@@ -270,7 +270,7 @@ function ToolCallBranch({
     'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
     'data-bt-call-id': callId || undefined,
   }
-  const notice = isMcpToolCall(block) ? h(McpToolWait, { block }) : null
+  const notice = isMcpToolCall(block) ? h(McpToolWait, { block, sessionId, useWork }) : null
   if (subCalls.length === 0) return h('div', anchor, card, notice)
   return h('div', anchor,
     card,
@@ -293,6 +293,7 @@ function ToolCallBranch({
         hooks,
         subagentCatalog,
         onOpenSubagent,
+        useWork,
       }))))
 }
 
@@ -302,12 +303,12 @@ function ToolCallBranch({
  */
 export function ToolCallCard({
   entry, block, cwd, openFile, loadImage, registry = defaultSlots, fallback,
-  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
 }) {
   const target = block ?? entry?.block
   if (!target) return null
   return h(ToolCallBranch, {
     block: target, cwd, openFile, loadImage, registry, fallback,
-    sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+    sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
   })
 }

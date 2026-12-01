@@ -313,6 +313,27 @@ test('a pending MCP call is not timed while its approval waits, and the clock re
   } finally { settled.unmount() }
 })
 
+test('Classic tool cards hold the MCP wait notice while the call, or a PTC sub-call, waits for approval (#2407)', () => {
+  const h = createHarness()
+  const { createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  const now = 1_000_000
+  h.sandbox.Date = { now: () => now }
+  const call = { ...h.makeBlock('mcp__github__issue_write', {}, { phase: 'start', callId: 'mcp-1' }), time: now - 130_000 }
+  const script = { ...h.makeBlock('run_code', {}, { phase: 'start', callId: 'ptc-1' }), time: now - 130_000, subCalls: [{ ...call, callId: 'mcp-2' }] }
+  const approval = { id: 'a1', sessionId: 's1', tool: 'mcp__github__issue_write', at: now - 130_000 }
+  const draw = (block, approvals) => {
+    const card = h.mount(ToolCallCard, { registry, entry: { block }, sessionId: 's1', useWork: select => select({ approvals }) })
+    try { return h.textOf(card.render()) } finally { card.unmount() }
+  }
+  for (const block of [call, script]) {
+    assert.match(draw(block, []), /Still waiting for a result/)
+    assert.doesNotMatch(draw(block, [approval]), /Still waiting for a result/, `${block.name}: the approval gate is not the service`)
+    // A subagent's approval for the same tool belongs to the subagent's own transcript.
+    assert.match(draw(block, [{ ...approval, sessionId: 'sub-1', ownerSessionId: 's1' }]), /Still waiting for a result/)
+  }
+})
+
 test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
   const h = createHarness()
   const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard, parseOfficeCliCommand, officePreviewTarget } = h.exports

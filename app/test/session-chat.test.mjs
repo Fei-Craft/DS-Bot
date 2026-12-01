@@ -2175,6 +2175,48 @@ test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces int
   }
 })
 
+test('SessionTranscript holds the MCP wait notice during approval in both Classic and Bot DM modes (#2407)', () => {
+  const T0 = Date.now() - 200_000
+  const snapshot = {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 3,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'update the issue' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 2, time: T0 + 100, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'tool/call', seq: 3, time: T0 + 200, data: { turn: 1, step: 1, callId: 'mcp-write', name: 'mcp__github__issue_write', arguments: '{}' } } },
+    ],
+  }
+  const { log } = applyFrame(emptyLog(), snapshot)
+  const bot = { id: 'b1', name: 'Chief', color: 'blue' }
+  const roster = { bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, prefs: { layout: 'flat' }, exchangeTurns: {} }
+  const approval = { id: 'a1', sessionId: 's1', tool: 'mcp__github__issue_write', at: T0 + 200 }
+  // The notice schedules its per-second refresh; this test only reads the first render.
+  const timers = { setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, setInterval: sandbox.setInterval, clearInterval: sandbox.clearInterval }
+  Object.assign(sandbox, { setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {} })
+  try {
+    for (const classic of [true, false]) {
+      for (const [approvals, waiting] of [[[], true], [[approval], false]]) {
+        const inst = mount(SessionTranscript, {
+          log, sessionId: 's1', bot: classic ? undefined : bot, roster, actions: {}, classic,
+          useWork: select => select({ approvals }),
+        })
+        try {
+          const rendered = textOf(inst.render())
+          const mode = classic ? 'Classic' : 'Bot DM'
+          if (waiting) assert.match(rendered, /Still waiting for a result/, `${mode}: a call past two minutes warns`)
+          else assert.doesNotMatch(rendered, /Still waiting for a result/, `${mode}: a call held at approval does not warn`)
+        } finally {
+          inst.unmount()
+        }
+      }
+    }
+  } finally {
+    Object.assign(sandbox, timers)
+  }
+})
+
 test('SessionTranscript Bot DM with a numeric visit and a tool row still renders', () => {
   const T0 = 1_700_000_000_000
   const snapshot = {
