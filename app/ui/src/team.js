@@ -7,6 +7,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
+import { isHtmlFile, isMediaFile } from '../../../ds-bot/src/client/chat-file.js'
 import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
@@ -815,6 +816,13 @@ export function createTeam() {
       }
       const fileRoot = typeof path?.root === 'string' && path.root !== '' ? path.root : null
       const fileLine = Number.isInteger(path?.line) && path.line > 0 ? path.line : null
+      const nativeAction = globalThis.window?.dsBotApp?.chatFileAction
+      const presented = Number.isInteger(path?.seq) && Number.isInteger(path?.index)
+      const nativeTarget = { path: target, sessionId: fileSessionId, ...(presented ? { seq: path.seq, index: path.index } : {}) }
+      if (nativeAction && fileSessionId && path?.fromChat === true && fileLine === null) {
+        const action = isHtmlFile(target) ? 'browser' : isMediaFile(target) ? 'open' : null
+        if (action) return nativeAction(action, nativeTarget).catch(error => actions.reportError(error, 'chat-file'))
+      }
       const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
       const currentPanel = ui.getSnapshot().rightPanel
       const existingEntries = Object.values(currentPanel?.previews ?? {})

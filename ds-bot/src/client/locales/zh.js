@@ -3217,6 +3217,7 @@ const HOST_ZH = {
   'No models available.': '当前没有可用模型。',
   'Open a page beside your session. Enter an address above to get started.': '在会话旁打开网页。在上方输入网址开始浏览。',
   'Open in default app': '用默认应用打开',
+  'Open in default browser': '用默认浏览器打开',
   'Path copied': '已复制路径',
   'Relative path copied': '已复制相对路径',
   'Saved': '已保存',

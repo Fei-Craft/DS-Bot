@@ -26,6 +26,7 @@ const entryCode = `
   export { parseFileTarget, parseLocalFileHref, isInlineCodeFilePath, extractUserFileRefs, extractProseFileRefs, matchFileMention } from './ui/src/file-references.js'
   export { UserMessageText, tokenizeUserText, copyableUserText } from './ui/src/user-text.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
+  export { ChatFileMenu } from './ui/src/chat-file-menu.js'
   export { adaptRoomItem } from './ui/src/chat-transcript.js'
   export { buildSessionRows } from './ui/src/session-transcript.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback.js'
@@ -119,6 +120,7 @@ const sandbox = {
   TextEncoder,
   AbortController,
   URL,
+  URLSearchParams,
   Blob,
   setTimeout,
   clearTimeout,
@@ -160,6 +162,7 @@ const {
   UserMessageText,
   copyableUserText,
   SessionTranscript,
+  ChatFileMenu,
   adaptRoomItem,
   buildSessionRows,
   feedbackErrorMessage,
@@ -201,6 +204,50 @@ const reactProps = (el) => {
 }
 const clickEl = el => reactProps(el).onClick?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el })
 const submitForm = el => reactProps(el).onSubmit?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el })
+
+test('delivered HTML and its inline link open the same file from the chat and share the browser menu', async () => {
+  const path = '/other folder/小森林.html'
+  const bot = { id: 'b1', name: 'Chief' }
+  const roster = { bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, prefs: {} }
+  const log = {
+    header: { cwd: '/repo' },
+    events: [
+      { seq: 1, time: 1000, type: 'deliverables/presented', data: { turn: 1, files: [{ path, description: 'Listen' }] } },
+      { seq: 2, time: 1100, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '[试听](file:///other%20folder/小森林.html)' }] } } },
+    ],
+    writing: null,
+  }
+  const opened = []
+  const launched = []
+  const actions = { openFile: target => opened.push(target), reportError: error => { throw error } }
+  const previous = window.dsBotApp
+  window.dsBotApp = { chatFileAction: async (action, target) => { launched.push([action, target]) } }
+  const view = mountDom(React.createElement(React.Fragment, null,
+    React.createElement(SessionTranscript, { log, sessionId: 's1', bot, roster, actions }),
+    React.createElement(ChatFileMenu, { actions }),
+  ))
+  try {
+    const card = view.host.querySelector('.dsb-deliverable')
+    const cardOpen = card.querySelector('.dsb-deliverable-link')
+    const chip = view.host.querySelector('.dsb-file-ref')
+    const target = { path, sessionId: 's1', seq: 1, index: 0 }
+    assert.ok(cardOpen.querySelector('.dsb-deliverable-desc'), 'the description is part of the opening control')
+    assert.equal(isInlineCodeFilePath('track.mp3')?.path, 'track.mp3')
+    for (const [button, region] of [[cardOpen, card], [chip, chip]]) {
+      await React.act(async () => { clickEl(button) })
+      const event = new Event('contextmenu')
+      await React.act(async () => { region.dispatchEvent(event) })
+      assert.equal(event.defaultPrevented, true)
+      const item = findBtn(document.body.querySelector('[role="menu"]'), el => el.textContent === 'Open in default browser')
+      await React.act(async () => { clickEl(item) })
+    }
+    assert.deepEqual(plain(opened), Array(2).fill({ ...target, fromChat: true }))
+    assert.deepEqual(plain(launched), Array(2).fill(['browser', target]))
+  } finally {
+    view.unmount()
+    window.dsBotApp = previous
+  }
+})
 
 test('expanding a desktop group post links an attachment-only mention under the Bot’s current name', async () => {
   const chief = { id: 'chief', name: 'Chief' }

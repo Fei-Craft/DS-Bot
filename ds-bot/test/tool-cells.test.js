@@ -1403,7 +1403,7 @@ test('a group reply shows presented file cards, preserves avatar on files-only m
   const card2 = find(out2, node => node.type === 'button' && String(node.props?.className).includes('bt-pfile'))
   card2.props.onClick()
   await Promise.resolve()
-  assert.deepEqual(JSON.parse(JSON.stringify(desktopOpened)), [{ path: '/work/only.pdf', sessionId: 'member-s1' }])
+  assert.deepEqual(JSON.parse(JSON.stringify(desktopOpened)), [{ path: '/work/only.pdf', sessionId: 'member-s1', seq: 3, index: 0, fromChat: true }])
 
   // Failed open with no download locator reports a user-visible notice instead of silently swallowing.
   const out3 = show(call('group_relay', 'direct', { content: { replies: [{ botId: 'writer', text: 'See file', presented: [{ path: '/work/missing.pdf' }] }] } }), {

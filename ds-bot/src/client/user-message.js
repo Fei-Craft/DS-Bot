@@ -8,6 +8,7 @@ import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
 import { useSessionMentions } from './session-mentions.js'
 import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { call } from './api.js'
+import { chatFileAttributes } from './chat-file.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, ImageIcon } from './icons.js'
 import { dateLocale, t } from './i18n.js'
@@ -327,7 +328,7 @@ async function savePresentedFile(target) {
 // The files a Bot presented in a group, as cards like the files the user sends (#975).
 // A card opens its file in the side panel when an opener is available; on web or when
 // opening fails and a presented locator exists, it falls back to downloading the bytes.
-export function PresentedFiles({ files, openFile, actions }) {
+export function PresentedFiles({ files, openFile, actions, sessionId }) {
   if (!files?.length) return null
   return h('div', { className: 'bt-pfiles' }, files.map((file) => {
     const name = file.name || presentedFileName(file.path)
@@ -346,20 +347,19 @@ export function PresentedFiles({ files, openFile, actions }) {
       : null
     const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
     if (!canOpen && target === null) return h('span', { key: file.path, className: 'bt-ufile', title: file.path }, body)
+    const reference = { path: file.path, sessionId: file.sessionId ?? sessionId, ...target }
     const open = () => {
       const fallback = target !== null ? () => savePresentedFile(target) : undefined
-      const attempt = typeof openFile === 'function'
-        ? Promise.resolve().then(() => openFile(file.path))
-        : typeof actions?.openFile === 'function'
-          ? Promise.resolve().then(() => actions.openFile(file.sessionId
-            ? { path: file.path, sessionId: file.sessionId, ...(fallback ? { onUnavailable: fallback } : {}) }
-            : (fallback ? { path: file.path, onUnavailable: fallback } : file.path)))
+      const attempt = typeof actions?.openFile === 'function'
+        ? Promise.resolve().then(() => actions.openFile({ ...reference, fromChat: true, onUnavailable: fallback }))
+        : typeof openFile === 'function'
+          ? Promise.resolve().then(() => openFile(file.path))
           : savePresentedFile(target)
       void attempt
         .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
         .catch(() => { actions?.notice?.(t('Could not save this file')) })
     }
-    return h('button', { key: file.path, type: 'button', className: 'bt-ufile bt-pfile', title: file.path, 'aria-label': t('Open {name}', { name }), onClick: open }, body)
+    return h('button', { key: file.path, type: 'button', className: 'bt-ufile bt-pfile', title: file.path, 'aria-label': t('Open {name}', { name }), ...chatFileAttributes(reference), onClick: open }, body)
   }))
 }
 

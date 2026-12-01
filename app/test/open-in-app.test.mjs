@@ -6,6 +6,15 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { buildLaunchSpec, detectInstalledApps, openInExternalApp, OpenInAppStore, withinRoot } from '../src/open-in-app.mjs'
 
+test('default browser launch preserves spaces, URL punctuation and Unicode in local pages', () => {
+  const win = buildLaunchSpec({ kind: 'browser-exe', target: 'C:\\Browser\\browser.exe' }, 'C:\\work\\试听 #1.html', { platform: 'win32' })
+  assert.deepEqual(win.args, ['file:///C:/work/%E8%AF%95%E5%90%AC%20%231.html'])
+  const mac = buildLaunchSpec({ kind: 'mac-bundle', target: '/Applications/Browser.app' }, '/work/试听 #1.html', { platform: 'darwin' })
+  assert.deepEqual(mac.args, ['-a', '/Applications/Browser.app', '/work/试听 #1.html'])
+  assert.equal(win.options.shell, false)
+  assert.equal(mac.options.shell, false)
+})
+
 test('detectInstalledApps detects macOS bundles/CLI, Windows programs/JetBrains/wt.exe, and Linux PATH binaries', () => {
   // 1. macOS
   const macPaths = new Set([

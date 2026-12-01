@@ -379,5 +379,5 @@ export const dialog = {
 
 export const shell = {
   openExternal: async (url) => { state.opened = (state.opened ?? []).concat(url) },
-  openPath: async () => '',
+  openPath: async (path) => { state.openedPaths = (state.openedPaths ?? []).concat(path); return '' },
 }

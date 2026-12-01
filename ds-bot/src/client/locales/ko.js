@@ -2976,6 +2976,7 @@ export const KO = {
   "No models available.": "사용 가능한 모델이 없습니다.",
   "Open a page beside your session. Enter an address above to get started.": "세션 옆에 웹페이지를 엽니다. 시작하려면 위에 주소를 입력하세요.",
   "Open in default app": "기본 앱으로 열기",
+  'Open in default browser': '기본 브라우저에서 열기',
   "Path copied": "경로를 복사했습니다",
   "Relative path copied": "상대 경로를 복사했습니다",
   "Saved": "저장됨",

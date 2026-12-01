@@ -3,6 +3,7 @@
 // references, and optional `:line` / `#Lline` suffixes without creating false positives on
 // plain words, URLs, MIME types, JS property accesses, or fenced code blocks.
 import { createElement as h } from 'react'
+import { chatFileAttributes } from '../../../ds-bot/src/client/chat-file.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { FileIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
 
@@ -25,6 +26,7 @@ const BARE_FILE_EXTS = new Set([
   'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd',
   'sql', 'graphql', 'gql', 'prisma', 'proto', 'tf', 'hcl', 'nix', 'vue', 'svelte', 'astro',
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt',
+  'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac', 'mp4', 'm4v', 'webm', 'mov',
   'dockerfile', 'makefile', 'gitignore', 'npmrc', 'nvmrc', 'editorconfig',
 ])
 
@@ -522,7 +524,12 @@ export function FileRefChip({ target, label, title, onOpenFile, onRevealFolder, 
       else if (typeof onOpenFile === 'function') onOpenFile({ path: target.path, isDir: true })
       return
     }
-    onOpenFile?.({ path: target.path, ...(target.line ? { line: target.line } : {}) })
+    onOpenFile?.({
+      path: target.path,
+      ...(target.sessionId ? { sessionId: target.sessionId, fromChat: true } : {}),
+      ...(Number.isInteger(target.seq) && Number.isInteger(target.index) ? { seq: target.seq, index: target.index } : {}),
+      ...(target.line ? { line: target.line } : {}),
+    })
   }
   const ariaLabel = isDir
     ? t('Reveal folder {path}', { path: target.path })
@@ -532,6 +539,7 @@ export function FileRefChip({ target, label, title, onOpenFile, onRevealFolder, 
     className: `dsb-file-ref${isDir ? ' is-dir' : ''}${className ? ` ${className}` : ''}`,
     title: fullTitle,
     'aria-label': ariaLabel,
+    ...chatFileAttributes(target),
     'data-file-ref': target.path,
     'data-file-line': target.line ?? undefined,
     'data-file-dir': isDir ? '' : undefined,

@@ -909,6 +909,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'shared-appearance.js': 'export const readAppearance = () => ({})',
     'mode.js': 'export const paintMode = () => {}',
     'chat.js': 'export const Chat = () => null',
+    'chat-file-menu.js': 'export const ChatFileMenu = () => null',
     'classic-sidebar.js': 'export const AgentEmptyHero = () => null; export const ClassicHeader = () => null; export const ClassicSidebar = (props) => ({ type: "classic-sidebar", props })',
     'engine-settings-bridge.js': 'export const useDshSettingsBridge = () => ({})',
     'locale.js': 'export const getAppLocale = () => ({ subscribe: () => () => {} })',
