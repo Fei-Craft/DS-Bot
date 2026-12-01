@@ -11,6 +11,7 @@
 ; The old uninstaller may remove $INSTDIR before the new payload is extracted.
 ; Publish the fallback outside $INSTDIR and $PLUGINSDIR before that can happen.
 !macro customInit
+  ${StdUtils.TestParameter} $dsbNoDesktopShortcut "no-desktop-shortcut"
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
     StrCpy $R8 "${APP_EXECUTABLE_FILENAME}"
@@ -60,10 +61,21 @@
 ; hook; a LangString for a language the build does not load would create a
 ; phantom language table (makensis warning 6040, treated as error).
 !macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    ; Let the builder create and maintain both links normally, with the
+    ; wizard choice feeding the same gate as --no-desktop-shortcut.
+    !define /redef isNoDesktopShortcut '$dsbNoDesktopShortcut == "true"'
+  !endif
   !ifdef LANG_SIMPCHINESE
+    LangString dsbShortcutTitle ${LANG_SIMPCHINESE} "安装选项"
+    LangString dsbShortcutPrompt ${LANG_SIMPCHINESE} "选择是否在桌面上创建快捷方式。"
+    LangString dsbDesktopShortcut ${LANG_SIMPCHINESE} "创建桌面快捷方式(&D)"
     LangString dsbInstDirNotWritable ${LANG_SIMPCHINESE} "无法写入「$dsbCheckTarget」。请换一个位置。"
   !endif
   !ifdef LANG_ENGLISH
+    LangString dsbShortcutTitle ${LANG_ENGLISH} "Installation options"
+    LangString dsbShortcutPrompt ${LANG_ENGLISH} "Choose whether to add a shortcut to your desktop."
+    LangString dsbDesktopShortcut ${LANG_ENGLISH} "Create a &desktop shortcut"
     LangString dsbInstDirNotWritable ${LANG_ENGLISH} "Cannot write to $dsbCheckTarget. Choose another location."
   !endif
 !macroend
@@ -100,6 +112,40 @@
     FunctionEnd
 
     Page custom dsbCheckInstDir
+
+    Var /GLOBAL dsbNoDesktopShortcut
+    Var /GLOBAL dsbShortcutCheckbox
+    Page custom dsbShortcutPage
+
+    Function dsbShortcutPage
+      ${If} ${isUpdated}
+      ${OrIf} ${isNoDesktopShortcut}
+        Abort
+      ${EndIf}
+      !insertmacro MUI_HEADER_TEXT "$(dsbShortcutTitle)" "$(dsbShortcutPrompt)"
+      nsDialogs::Create 1018
+      Pop $0
+      ${If} $0 == error
+        Abort
+      ${EndIf}
+      ${NSD_CreateCheckbox} 0 0 100% 14u "$(dsbDesktopShortcut)"
+      Pop $dsbShortcutCheckbox
+      ${If} $dsbNoDesktopShortcut != "true"
+        ${NSD_Check} $dsbShortcutCheckbox
+      ${EndIf}
+      ${NSD_OnClick} $dsbShortcutCheckbox dsbShortcutChanged
+      nsDialogs::Show
+    FunctionEnd
+
+    Function dsbShortcutChanged
+      Pop $0
+      ${NSD_GetState} $dsbShortcutCheckbox $0
+      ${If} $0 == ${BST_CHECKED}
+        StrCpy $dsbNoDesktopShortcut "false"
+      ${Else}
+        StrCpy $dsbNoDesktopShortcut "true"
+      ${EndIf}
+    FunctionEnd
 
     Function dsbCheckInstDir
       ${if} ${isUpdated}
