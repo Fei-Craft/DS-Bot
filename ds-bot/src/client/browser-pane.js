@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { STORAGE } from './storage.js'
 import { MIN_CHAT } from './frame-layout.js'
-import { chatRoom } from './frame-watch.js'
+import { chatRoom } from './chat-room.js'
 import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useLinger, useMorph } from './motion.js'
 import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
@@ -21,7 +21,7 @@ import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionC
 import { t } from './i18n.js'
 import { rectsOverlap } from './browser-overlap.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
-import { ESCAPE_PRIORITY, topEscapePriority, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, topEscapePriority, useEscape, useInert } from './overlay-hooks.js'
 
 export { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost }
 
@@ -300,12 +300,16 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
       box.removeEventListener?.('wheel', onWheel)
     }
   }, [])
-  const items = stripMenuKeys({
+  const baseItems = stripMenuKeys({
     canBrowse,
     canSide: Boolean(bot),
     canTerminal: actions.canOpenTerminal?.() === true,
     canFiles: actions.canOpenFiles?.() === true,
   }).map(key => menuItemFor(key, actions, key === 'browser' || key === 'new-tab' ? browserId : subject))
+  const extraItems = Array.isArray(workspace?.menuItems) ? workspace.menuItems.filter(Boolean) : []
+  const items = extraItems.length > 0
+    ? (baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems)
+    : baseItems
   // `data-window-drag` is the shell's window drag-row mark on macOS: base.css turns it
   // into the drag geometry, and the shell's watcher re-collects that geometry while the
   // panel slides in. The rule in styles.js declares the same row for a shell without it.
@@ -648,7 +652,7 @@ export function BrowserView({ bot, ownerId, tabId, leaving, landed, actions, use
  * `id` is the Session id the panel follows and `side` the open chat's id. Without the
  * Desktop bridge the browser view never shows; side chats need no bridge.
  */
-export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace }) {
+export function BotPanel({ pane, leaving, covered, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace }) {
   const bot = roster.byId[pane.id]
   const roomSubject = roster.roomsById?.[pane.id]
   const subjectId = bot?.id ?? roomSubject?.id ?? pane.id
@@ -674,6 +678,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const page = useBrowserPages(pages => (active ? pages[active] : null) ?? EMPTY_PAGE)
   const hold = useBrowserHolds?.(map => bot ? map[bot.id] ?? null : null) ?? null
   const root = useRef(null)
+  useInert(root, covered)
   // The Bot's mark flying between the drawer and the strip, and the note a switch leaves
   // for the commit that follows it (what to fly, from where).
   const [flight] = useState(() => createFlight({ shape: SPRING_SHAPE }))
@@ -912,7 +917,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
         : view === 'task' && taskEntry ? taskEntry.title
           : view === 'workspace' ? (activeWsTab?.label || t('Workspace'))
             : t('Conversation details'),
-    'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, 'data-settling': settling || undefined,
+    'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
@@ -948,9 +953,9 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
 
 export const BROWSER_CSS = `
 .bt-panel{--bt-panel-view-fade:${SPRING_SHAPE.duration}ms}
-.bt-ptabs{position:relative;display:flex;align-items:center;height:44px;flex:none;border-bottom:.5px solid var(--bt-line);padding:0 6px;gap:0;animation:bt-strip-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-ptabs{position:relative;display:flex;align-items:center;height:52px;box-sizing:border-box;flex:none;border-bottom:.5px solid var(--bt-line);padding:0 8px;gap:2px;animation:bt-strip-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 @keyframes bt-strip-in{from{height:0;opacity:0}}
-.bt-ptabs-in{position:relative;display:flex;align-items:center;gap:2px;flex:0 1 auto;min-width:0;height:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:4px 2px 4px 0;scroll-padding-left:48px}
+.bt-ptabs-in{position:relative;display:flex;align-items:center;gap:2px;flex:0 1 auto;min-width:0;height:100%;box-sizing:border-box;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:10px 2px 10px 0;scroll-padding-left:48px}
 .bt-ptabs-in[data-overflow-right]{mask-image:linear-gradient(to right,#000,#000 calc(100% - 14px),transparent)}
 .bt-ptabs-in>.bt-ptab-bot{position:sticky;left:0;z-index:2;background:var(--bt-main);box-shadow:-4px 0 0 6px var(--bt-main),6px 0 8px -2px var(--bt-main)}
 .bt-ptabs-in>.bt-ptab-bot[aria-selected=true]{background:color-mix(in srgb,var(--bt-ink) 6%,var(--bt-main));box-shadow:-4px 0 0 6px var(--bt-main),6px 0 8px -2px var(--bt-main)}
@@ -978,7 +983,7 @@ export const BROWSER_CSS = `
 .bt-ptab-new:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ptab-new:active{transform:scale(.94)}
 .bt-ptab-new svg{width:15px;height:15px}
-.bt-ptab-ind{position:absolute;top:4px;bottom:4px;border-radius:8px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
+.bt-ptab-ind{position:absolute;top:50%;height:var(--bt-ptab-h,32px);transform:translateY(-50%);border-radius:8px;background:var(--bt-hover);opacity:0;pointer-events:none;z-index:0;transition:opacity .15s ease}
 .bt-ptab-close{flex:none;margin-left:auto}
 .bt-panel-ghost{position:absolute;right:0;overflow:hidden;pointer-events:none;z-index:2}
 .bt-panel-ghost>.bt-panel-view{position:absolute;inset:0}
@@ -1185,7 +1190,7 @@ export const BROWSER_CSS = `
 /* Touch: the hidden-but-tappable tab and card close buttons stay visible at a
    finger-sized target instead. */
 @media (hover:none){
-  .bt-ptabs{height:52px}
+  .bt-ptabs{height:52px;--bt-ptab-h:44px}
   .bt-ptab-wrap,.bt-ptab{height:44px}
   .bt-ptab-x,.bt-bcard-x{opacity:1;pointer-events:auto;width:44px;height:44px}
   .bt-ptab-close{width:44px;height:44px}

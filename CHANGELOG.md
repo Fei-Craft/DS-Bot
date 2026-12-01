@@ -4,6 +4,55 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+
+## [0.4.3] - 2026-11-29
+
+### Added
+
+- **Redesigned Settings → Models with per-provider editing**: click any provider to manage its API key, endpoint, full model fields (display name, id, context-window presets and custom values, max output, image input, reasoning levels), model order, and retry policy, with a single sticky Save bar and live Bot reassignment confirmation. ([#2569](https://github.com/Fei-Craft/DS-Bot/pull/2569))
+- **Settings parity & reorganized layout**: promoted **Account** to the top of Settings with exact balance formatting and sign-in link copy; unified **Tools → Web search** with credential management; folded technical engine parameters and the live **Plugin list** into a default-collapsed **Plugins → Advanced → Engine diagnostics** section; refined Classic **Subagents** model selection and conflict handling; enforced read-only window controls across Settings. ([#2491](https://github.com/Fei-Craft/DS-Bot/pull/2491), [#2494](https://github.com/Fei-Craft/DS-Bot/pull/2494), [#2495](https://github.com/Fei-Craft/DS-Bot/pull/2495), [#2502](https://github.com/Fei-Craft/DS-Bot/pull/2502), [#2504](https://github.com/Fei-Craft/DS-Bot/pull/2504), [#2575](https://github.com/Fei-Craft/DS-Bot/pull/2575))
+- **Upgraded Workspace Right Panel**: added workspace file search, multi-tab previews, virtualized large code viewing, closable plugin tabs, interactive terminal shell picker / inline tab rename / server scrollback clear / Appearance font-size sync, **Open in App** for local editors and terminals, native file drag-out, image copy/save, Excel formula/unsupported-element hints, and categorized Office conversion errors. ([#2442](https://github.com/Fei-Craft/DS-Bot/pull/2442), [#2445](https://github.com/Fei-Craft/DS-Bot/pull/2445), [#2501](https://github.com/Fei-Craft/DS-Bot/pull/2501))
+- **Desktop system proxy settings**: configure HTTP, SOCKS, or PAC proxy rules and bypass lists directly in Settings → General → Network. ([#2473](https://github.com/Fei-Craft/DS-Bot/pull/2473))
+- **Risk-driven automatic approval V2**: expanded shell/project risk analysis, sensitive header/credential redaction, and safe automatic approval handling. ([#2385](https://github.com/Fei-Craft/DS-Bot/pull/2385))
+- **Android in-app file preview**: preview Markdown, HTML, and Word (`.docx`) files directly inside the mobile app with hardened archive parsing and clear error reporting. ([#2510](https://github.com/Fei-Craft/DS-Bot/pull/2510))
+- **Grok CLI & local CLI context stats**: added Grok CLI thinking effort, scheduler bridging, and tool activity reporting; persisted local CLI context windows with run-stats overlay. ([#2395](https://github.com/Fei-Craft/DS-Bot/pull/2395), [#2095](https://github.com/Fei-Craft/DS-Bot/pull/2095))
+
+### Changed
+
+- **Conversation & composer parity**: added eager attachment upload with per-item progress/retry and lightbox zoom, configurable **Enter while running** (`Queue` default / `Steer`, `Cmd/Ctrl+Enter` opposite), Bot `/` skill and `@file` menus, syntax-highlighted Read/Diff cards with Myers hunk folding and ANSI output rendering, click-to-preview file links, CJK punctuation-flanking bold parity, LaTeX copy restore for math, Markdown thinking blocks, single-owner Bot DM foreground approvals, and rollover-safe reaction continuity. ([#2542](https://github.com/Fei-Craft/DS-Bot/pull/2542), [#2543](https://github.com/Fei-Craft/DS-Bot/pull/2543), [#2544](https://github.com/Fei-Craft/DS-Bot/pull/2544), [#2545](https://github.com/Fei-Craft/DS-Bot/pull/2545))
+- **Startup, streaming, and long-session performance**: nearly halved first-load bundle size via lazy locales/settings/terminal, linearized streaming Markdown rendering and batched frame updates, added resumable feed cursors, optimized long-session scrolling and image caches, unified shortcuts across desktop and plugin, and removed desktop reliance on private DSH DOM selectors. ([#2440](https://github.com/Fei-Craft/DS-Bot/pull/2440), [#2443](https://github.com/Fei-Craft/DS-Bot/pull/2443), [#2447](https://github.com/Fei-Craft/DS-Bot/pull/2447), [#2448](https://github.com/Fei-Craft/DS-Bot/pull/2448), [#2451](https://github.com/Fei-Craft/DS-Bot/pull/2451), [#2452](https://github.com/Fei-Craft/DS-Bot/pull/2452), [#2475](https://github.com/Fei-Craft/DS-Bot/pull/2475), [#2481](https://github.com/Fei-Craft/DS-Bot/pull/2481), [#2483](https://github.com/Fei-Craft/DS-Bot/pull/2483), [#2527](https://github.com/Fei-Craft/DS-Bot/pull/2527), [#2541](https://github.com/Fei-Craft/DS-Bot/pull/2541))
+- **Anchored permission picker & window polish**: replaced the 2×2 permission box with an anchored menu picker, synchronized system language and restored window bounds across launches, and improved new-chat dropdown motion and Windows right-panel caption spacing. ([#2446](https://github.com/Fei-Craft/DS-Bot/pull/2446), [#2496](https://github.com/Fei-Craft/DS-Bot/pull/2496), [#2498](https://github.com/Fei-Craft/DS-Bot/pull/2498), [#2499](https://github.com/Fei-Craft/DS-Bot/pull/2499))
+
+### Fixed
+
+- **macOS launch & Dock behavior**: fixed blank startup after macOS upgrades and prevented the Computer Use overlay panel from hiding the macOS Dock icon. ([#2440](https://github.com/Fei-Craft/DS-Bot/pull/2440), [#2512](https://github.com/Fei-Craft/DS-Bot/pull/2512))
+- **Session, CLI, and context stability**: deferred idle tool-result pruning outside active turns, fixed Claude Code / ACP turn hangs and read-only mode enforcement, fixed handoff settlement/archiving races, and improved scheduled turn transport retry. ([#2522](https://github.com/Fei-Craft/DS-Bot/pull/2522), [#2532](https://github.com/Fei-Craft/DS-Bot/pull/2532), [#2533](https://github.com/Fei-Craft/DS-Bot/pull/2533), [#2536](https://github.com/Fei-Craft/DS-Bot/pull/2536), [#2537](https://github.com/Fei-Craft/DS-Bot/pull/2537), [#2539](https://github.com/Fei-Craft/DS-Bot/pull/2539), [#2558](https://github.com/Fei-Craft/DS-Bot/pull/2558))
+- **Connectors, updates, and desktop fixes**: fixed Windows silent-update recovery, Gmail sign-in diagnostics, Feishu reply origin attribution, desktop local/workspace Markdown image rendering, background-picture CSP handling, command-palette message jumps, escaped currency in Markdown math, and privacy substring guard false positives. ([#2517](https://github.com/Fei-Craft/DS-Bot/pull/2517), [#2519](https://github.com/Fei-Craft/DS-Bot/pull/2519), [#2521](https://github.com/Fei-Craft/DS-Bot/pull/2521), [#2525](https://github.com/Fei-Craft/DS-Bot/pull/2525), [#2526](https://github.com/Fei-Craft/DS-Bot/pull/2526), [#2529](https://github.com/Fei-Craft/DS-Bot/pull/2529), [#2538](https://github.com/Fei-Craft/DS-Bot/pull/2538), [#2540](https://github.com/Fei-Craft/DS-Bot/pull/2540))
+
+## [0.4.2] - 2026-11-28
+
+### Added
+
+- **macOS in-place auto-update**: macOS desktop builds can now download, SHA-256 verify, and atomically replace `DS Bot.app` in place without manually re-downloading the DMG. ([#2392](https://github.com/Fei-Craft/DS-Bot/pull/2392))
+- **Auto web-fetch with isolated browser fallback**: added an automatic web-fetch provider that falls back from direct HTTP fetch to an isolated, SSRF-guarded browser render for JS-heavy and anti-bot pages. ([#2421](https://github.com/Fei-Craft/DS-Bot/pull/2421))
+- **Visible pause guards for runaway loops and retries**: Bots now pause visibly with a clear resume option instead of burning tokens on stuck tool loops or repeated retries. ([#2424](https://github.com/Fei-Craft/DS-Bot/pull/2424))
+
+### Changed
+
+- **Smooth Bot sidebar collapse & expand motion**: switched the Bot sidebar collapse and expand animation to critically damped motion without layout jitter. ([#2431](https://github.com/Fei-Craft/DS-Bot/pull/2431))
+- **Browser plugin catalog cleanup**: removed Ego Lite from the built-in browser plugin catalog while preserving safe switch and uninstall paths for existing installations. ([#2398](https://github.com/Fei-Craft/DS-Bot/pull/2398))
+
+### Fixed
+
+- **ChatGPT subscription prompt cache hit rate**: kept system prompts inline as `developer` messages in the cached `input` prefix, forwarded session affinity headers (`session-id` / `x-client-request-id`), populated `prompt_cache_options`, and preserved `reasoning.encrypted_content` across multi-step tool calls. ([#2408](https://github.com/Fei-Craft/DS-Bot/pull/2408))
+- **ChatGPT subscription reasoning effort**: exposed and preserved selectable reasoning effort levels for ChatGPT-plan models in Bot settings and the model switcher. ([#2399](https://github.com/Fei-Craft/DS-Bot/pull/2399))
+- **Desktop scheduled tasks entry & one-click enablement**: fixed clicking Scheduled Tasks in the desktop app account menu failing to open and enabled one-click schedule setup on DSH 0.2.2. ([#2439](https://github.com/Fei-Craft/DS-Bot/pull/2439))
+- **Composer input locks & focus stealing**: fixed unexpected focus stealing and states that prevented typing in chat sessions. ([#2422](https://github.com/Fei-Craft/DS-Bot/pull/2422))
+- **Narrow settings & UI overflow fixes**: stacked narrow input and picker rows instead of squeezing labels, fixed narrow switch-row clipping, and resolved missing `border-box` width overflows across settings and detail panels. ([#2420](https://github.com/Fei-Craft/DS-Bot/pull/2420), [#2426](https://github.com/Fei-Craft/DS-Bot/pull/2426))
+- **Window dragging with modals open**: kept the top window drag strip responsive while modals and overlays are open. ([#2423](https://github.com/Fei-Craft/DS-Bot/pull/2423))
+- **External browser plugin sidebar status**: distinguished external browser plugins from the built-in sidebar browser panel so controls and indicators stay accurate. ([#2393](https://github.com/Fei-Craft/DS-Bot/pull/2393))
+- **DSH plugin startup & SQLite shutdown stability**: fixed an `uiSession.sessionStatus` inject crash in DSH plugin host mode and prevented chat-index and usage SQLite handles from reopening or leaking during shutdown while flushing active metered usage. ([#2403](https://github.com/Fei-Craft/DS-Bot/pull/2403), [#2411](https://github.com/Fei-Craft/DS-Bot/pull/2411))
+
 ## [0.4.1] - 2026-11-27
 
 ### Changed

@@ -102,10 +102,12 @@ Model Bots use DSH's model service and agent loop. Local-agent Bots delegate mod
 
 Model providers are set up in DS Bot's **Settings → Models** (or the Main Bot's setup card). The dsh `llm-pi-ai` plugin keeps provider settings in `cordis.patch.yml` and API credentials in `.credentials.yaml` when not supplied externally. Every Bot runs on one model of its own, from the models DSH serves. A new team's first Main Bot starts on a model card when more than one provider is ready or none is configured yet, and greets the user once a usable model is connected. **Settings → General → New Bots** can set a team default model for newly created Bots: the Create Bot form starts on that team default model when it is served and usable (otherwise the DSH default model, or the first usable model), and a Main Bot's `create_bot` without a named model uses the team default model before falling back to the creator's own model. The Bot's details panel and settings (or a Main Bot's `update_bot`) change a Bot's model; a Bot whose model is no longer served falls back to its last working model or shows the card again. A team saved by an older version keeps the model each Bot last ran on.
 
-**ChatGPT plan (standalone desktop app only)**: in **Models → Providers**, open **OpenAI** or select it under **Add a provider → Known provider**. Choose **Sign in with ChatGPT** and complete sign-in in your browser. If prompted, choose **Enable plan usage** to load the models available through your account, then select one under your Bot's **Model** setting. Use the **ChatGPT (plan)** provider row to refresh models or sign out. The app encrypts the ChatGPT credentials with OS-backed secure storage, separately from OpenAI API keys.
+Each provider in **Models → Providers** opens its own page: the API key (the stored key shows only its masked preview; Remove takes effect on Save), the endpoint, the protocol and name of a custom route, its models and its retry policy. Models can be added by id or picked from what the endpoint lists, dragged (or moved with the arrow keys) into order, and opened to edit the display name, id, context window, max output (`128K` and `1M` work), image input and reasoning levels with the value each level sends. A catalog route keeps following its catalog until its list is edited: a field edit is stored as that model's override. **Restore** returns to the default list. One **Save** writes only what changed; when it would take a model from a Bot, the bar names the model the Bot moves to and asks again. **Add a provider** offers DSH's known providers and a **Custom API** for any OpenAI, Anthropic or Gemini compatible endpoint.
+
+**ChatGPT plan (standalone desktop app only)**: in **Models → Providers**, open **OpenAI** or select it under **Add a provider**. Choose **Sign in with ChatGPT** and complete sign-in in your browser. If prompted, choose **Enable plan usage** to load the models available through your account, then select one under your Bot's **Model** setting. Open the **ChatGPT (plan)** provider to refresh models or sign out. The app encrypts the ChatGPT credentials with OS-backed secure storage, separately from OpenAI API keys.
 
 - Give every model a `contextWindow`. DS Bot takes its lines from it: the usable window is the window minus the reply reserve (`maxTokens`), the hard line is 95% of that, and the check line is `checkRatio` of it (further capped only if you explicitly set `checkTokens`). A model without `contextWindow` gets the adapter's default (262,144 tokens for `llm-pi-ai`), which may be wrong for that model; a model that reports no window at all counts as 500,000.
-- To send images, the provider needs `defaultInput: [ text, image ]`.
+- To send images, turn on **Images** for the model (or give the provider `defaultInput: [ text, image ]`).
 - Keep API keys out of the repository. Use dsh's own key storage or environment variables.
 
 ## DeepSeek services
@@ -165,10 +167,19 @@ Each result starts with a `Search backend: …` line that names the path it took
   name: '@deepseek-ai/dsh-web'
   config:
     searchProvider: deepseek-official
-    fetchProvider: http
+    fetchProvider: auto
 ```
 
 Another plugin can also set the search provider while dsh runs, after the profile patch. When you turn such a plugin off, check this setting again.
+
+## Web fetch
+
+The package also includes `ds-bot/web-fetch`. It registers the fetch provider `auto`, and `cordis.patch.yml` makes it the default (`fetchProvider: auto`). Each `web_fetch` runs in two stages:
+
+1. Direct HTTP(S) retrieval with browser-compatible headers, HTTP and HTML `<meta charset>` decoding, and safe cross-origin redirect following (public origins cannot redirect to loopback, private, or link-local addresses).
+2. Automatic fallback to an isolated, ephemeral browser fetch when direct HTTP is blocked by WAF/anti-bot status codes (`403`/`406`/`429`/`503`/`52x`), hits a bot challenge or empty JavaScript SPA shell, or fails on transport (for example when the OS system proxy is not in environment variables). In the desktop app this uses an ephemeral non-persistent Electron window; outside the desktop app it uses headless Chromium via `playwright-core` when a local Chromium/Chrome/Edge binary is present. User and Bot profiles/cookies are never touched, and CAPTCHAs are never solved or bypassed.
+
+To switch back to DSH's plain HTTP fetcher or DeepSeek Fetch API, choose another provider in **Settings → Plugins → Web search and fetch** or set `fetchProvider: http` in `cordis.patch.yml`. If you disable `web-fetch-auto`, set `fetchProvider: http` on the `web` row as well (the desktop app reconciles this automatically on the next launch).
 
 ## Bot browser
 

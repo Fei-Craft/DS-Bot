@@ -6,10 +6,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { openTurnAt } from './btw.js'
 import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isSilentTurnText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
+import { cleanLocalTarget } from './local-targets.js'
+import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
+import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
 import { addressOf } from './session-follow.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
@@ -123,16 +127,21 @@ const presentedFileRefs = value => presentedFiles(value).map(file => ({
   ...(Number.isInteger(file.index) ? { index: file.index } : {}),
 }))
 
+const roomMessageId = (roomSeq, exchangeId) => Number.isInteger(roomSeq)
+  ? { messageId: `line:${roomSeq}` }
+  : typeof exchangeId === 'string' && exchangeId !== '' ? { messageId: `post:${exchangeId}` } : {}
+
 // One reply of a round as an item: a member's message, the user's message that came in
 // while the round ran, or an event of the round. `id` names it the same while the round
 // runs and once its result is logged, so a client can swap the one for the other.
 function replyItem(reply, id, extra = {}) {
   const who = { ...(reply.botId ? { botId: reply.botId } : {}), ...(reply.name ? { name: reply.name } : {}), ...(reply.color ? { color: reply.color } : {}) }
   const time = Number.isFinite(reply.time) ? reply.time : null
-  if (reply.kind === 'user') return { id, kind: 'user', text: String(reply.text ?? ''), time, ...extra }
+  const mentions = reply.mentionRefs === undefined ? {} : { mentionRefs: reply.mentionRefs }
+  if (reply.kind === 'user') return { id, kind: 'user', text: String(reply.text ?? ''), time, ...mentions, ...extra }
   if (reply.kind === undefined) {
     const files = presentedFileRefs(reply.presented)
-    return { id, kind: 'bot', ...who, text: String(reply.text ?? ''), time, ...(Number.isFinite(reply.duration) ? { duration: reply.duration } : {}), ...(reply.changes ? { changes: reply.changes } : {}), ...(files.length > 0 ? { files } : {}), ...extra }
+    return { id, kind: 'bot', ...who, text: String(reply.text ?? ''), time, ...mentions, ...roomMessageId(reply.roomSeq), ...(Number.isFinite(reply.duration) ? { duration: reply.duration } : {}), ...(reply.claims ? { claims: reply.claims } : {}), ...(reply.changes ? { changes: reply.changes } : {}), ...(files.length > 0 ? { files } : {}), ...extra }
   }
   if (!ROUND_EVENTS.has(reply.kind)) return undefined
   return {
@@ -147,14 +156,20 @@ function replyItem(reply, id, extra = {}) {
 // user's messages, Bots' posts from outside the group, and one group_relay call per
 // round. A round's result names where its rows are in the group's book of the ledger
 // (`rowsOf` reads them); one from before the ledger lists the replies itself.
-export function roomItems(events, rowsOf = () => []) {
+export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = () => undefined) {
   const items = []
   const relays = new Map()
+  let turn = seedTurn
   for (const event of events) {
     const seq = event.seq
+    if (event.type === 'turn/start' && Number.isInteger(event.data?.turn)) turn = event.data.turn
+    const eventTurn = event.data?.turn ?? turn
+    const anchor = Number.isInteger(eventTurn) ? { turn: eventTurn } : {}
     if (event.type === 'user/message') {
       const source = event.data?.source
       const content = Array.isArray(event.data?.content) ? event.data.content : []
+      const mentionRefs = mentionRefsOf(seq)
+      const mentions = mentionRefs === undefined ? {} : { mentionRefs }
       if (source?.kind === 'user') {
         const imageBlocks = content.filter(block => block?.type === 'image' && block.attachment !== undefined)
         const imageRefs = imageBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, mime: mediaOf(block.attachment), name: block.attachment.name }))
@@ -162,9 +177,11 @@ export function roomItems(events, rowsOf = () => []) {
         const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
         items.push({
           id: `${seq}`, kind: 'user', text: textOf(content),
+          ...mentions,
           ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
           ...(fileBlocks.length > 0 ? { fileRefs } : {}),
           time: event.time ?? null,
+          ...anchor,
         })
       } else if (source?.kind === 'schedule') {
         items.push({ id: `${seq}`, kind: 'event', event: 'schedule', text: reminderText(textOf(content)), time: event.time ?? null })
@@ -177,8 +194,18 @@ export function roomItems(events, rowsOf = () => []) {
         items.push({
           id: `${seq}`, kind: 'bot', botId: source.senderSessionId ?? null, name: source.senderName ?? null,
           text: textOf(content).replace(POST_HEADER, ''), time: event.time ?? null,
-          ...(file ? { whole: { length: source.length, file } } : {}),
+          ...mentions,
+          ...roomMessageId(undefined, source.exchangeId),
+          ...(source.claims ? { claims: source.claims } : {}),
+          ...(source.changes ? { changes: source.changes } : {}),
+          ...(file ? {
+            whole: {
+              length: source.length, file,
+              ...(source.wholePostMentionRefs === undefined ? {} : { mentionRefs: source.wholePostMentionRefs }),
+            },
+          } : {}),
           ...(files.length > 0 ? { files } : {}),
+          ...anchor,
         })
       }
       continue
@@ -199,7 +226,7 @@ export function roomItems(events, rowsOf = () => []) {
     if (!Array.isArray(replies)) continue
     relays.delete(callId)
     replies.forEach((reply, index) => {
-      const item = replyItem(reply ?? {}, `${callId ?? seq}:${index}`)
+      const item = replyItem(reply ?? {}, `${callId ?? seq}:${index}`, anchor)
       if (item !== undefined) items.push(item)
     })
   }
@@ -255,7 +282,8 @@ export function install(rt) {
     const base = { roomId: room.id, title: room.name }
     if (line.kind === undefined) {
       const summary = line.text || (Array.isArray(line.presented) ? line.presented.map(file => presentedFileName(file.path)).join(', ') : '')
-      botNotice(line.botId, { kind: 'group', ...base, text: summary })
+      const anchor = line.session === true ? roomMessageId(undefined, line.exchangeId) : roomMessageId(line.seq)
+      botNotice(line.botId, { kind: 'group', ...base, text: summary, ...anchor })
     }
     else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', ...base, text: '' })
   }
@@ -377,6 +405,7 @@ export function install(rt) {
     const room = rt.roomOf(String(body.roomId ?? ''))
     if (room === undefined) throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
     const cursor = body.cursor ?? undefined
+    const after = cursor === undefined && body.after && typeof body.after === 'object' ? body.after : null
     const parts = rt.partsOf(undefined, room.id)
     const index = Number.isInteger(cursor?.part) ? cursor.part : parts.length - 1
     if (index < 0 || index >= parts.length) return { roomId: room.id, items: [], cursor: null, running: false, speaking: null }
@@ -385,36 +414,158 @@ export function install(rt) {
       if (index === parts.length - 1) throw error
       return undefined
     })
+    const running = [...rt.roomProgress.entries()].filter(([, round]) => round.roomId === room.id)
+    const speaking = running.map(([, round]) => round.slots?.find(slot => slot.status === 'speaking')?.id ?? round.speaking).find(Boolean) ?? null
+    const currentSeq = agent && Number.isInteger(Number(agent.session.seq)) ? Number(agent.session.seq) - 1 : -1
+    const turnAt = events => openTurnAt(ctx.get?.('sessionProjections'), agent?.session, events[0]?.seq)
+    const currentRoomSeq = Number.isInteger(room.seq) ? room.seq : 0
+
+    const collectOpenCounts = (entries) => {
+      const counts = {}
+      for (const [callId, round] of entries) {
+        const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
+        counts[callId] = said.length
+      }
+      return counts
+    }
+    const stampPartSession = (items) => {
+      for (const item of items) {
+        if (item && typeof item === 'object' && item.sessionId === undefined) item.sessionId = part.sessionId
+      }
+      return items
+    }
+    const makeTip = (openCounts) => ({
+      boot,
+      sessionId: part.sessionId,
+      part: index,
+      seq: currentSeq,
+      roomSeq: currentRoomSeq,
+      openCounts,
+    })
+
+    // Incremental fast path: strictly an optimization (fail-closed to a full page on any doubt).
+    // Invariant: every user-visible group row written to the room ledger goes through `say()`
+    // in `ds-bot/src/host/groups.js`, which increments `room.seq`. Therefore:
+    //   1. When `currentSeq === after.seq && currentRoomSeq === after.roomSeq` and running
+    //      round open counts are unchanged, zero visible rows or session events landed ->
+    //      return an empty delta with zero `sessionController.page()` I/O.
+    //   2. When `currentSeq > after.seq` with no previously open live rounds, fetch only the
+    //      small delta window (provided any `room.seq` bump is covered by a round in the delta).
+    //   3. All other cases (live round appends/cancellations, `room.seq` bumps without matching
+    //      new-round coverage, boot/part/session mismatches, rewinds) fall through to a full page.
+    if (
+      after !== null
+      && body.steps !== true
+      && index === parts.length - 1
+      && after.boot === boot
+      && after.sessionId === part.sessionId
+      && after.part === index
+      && Number.isInteger(after.seq)
+      && after.seq >= 0
+      && currentSeq >= 0
+      && currentSeq >= after.seq
+      && Number.isInteger(after.roomSeq)
+      && currentRoomSeq >= after.roomSeq
+    ) {
+      const prevOpenCounts = after.openCounts && typeof after.openCounts === 'object' ? after.openCounts : {}
+      const nextOpenCounts = collectOpenCounts(running)
+      const prevCallIds = Object.keys(prevOpenCounts)
+      let openCompatible = true
+      for (const callId of prevCallIds) {
+        const prevCount = prevOpenCounts[callId]
+        if (!Number.isInteger(prevCount) || prevCount < 0) { openCompatible = false; break }
+        if (!Object.hasOwn(nextOpenCounts, callId) || nextOpenCounts[callId] < prevCount) {
+          openCompatible = false
+          break
+        }
+      }
+      if (openCompatible && currentSeq === after.seq && currentRoomSeq === after.roomSeq) {
+        const unchanged = running.length === prevCallIds.length
+          && running.every(([callId]) => nextOpenCounts[callId] === prevOpenCounts[callId])
+        if (unchanged) {
+          return {
+            roomId: room.id,
+            items: [],
+            incremental: true,
+            tip: makeTip(nextOpenCounts),
+            running: running.length > 0,
+            speaking,
+          }
+        }
+      } else if (openCompatible && currentSeq > after.seq && prevCallIds.length === 0) {
+        const seqGap = currentSeq - after.seq
+        if (seqGap <= ROOM_PAGE) {
+          const deltaPage = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: part.sessionId },
+            ...(agent ? { throughSeq: currentSeq } : {}),
+            maxMessages: Math.min(ROOM_PAGE, seqGap + 4),
+          }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+          const rawEvents = deltaPage.records.map(record => record.event)
+          const covered = !deltaPage.hasMore || (rawEvents.length > 0 && rawEvents[0].seq <= after.seq + 1)
+          if (covered) {
+            const newEvents = rawEvents.filter(ev => Number.isInteger(ev?.seq) && ev.seq > after.seq)
+            let minNewRoundFrom = Infinity
+            const { items: deltaItems, open: deltaOpen } = roomItems(newEvents, (range) => {
+              if (Number.isInteger(range?.from) && range.from < minNewRoundFrom) minNewRoundFrom = range.from
+              return rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? []
+            }, turnAt(newEvents), seq => rt.sessionMentionRefs?.(part.sessionId, seq))
+            stampPartSession(deltaItems)
+            const splicedCalls = new Set()
+            for (const { callId, at } of deltaOpen.reverse()) {
+              const round = rt.roomProgress.get(callId)
+              if (round === undefined) continue
+              splicedCalls.add(callId)
+              if (Number.isInteger(round.from) && round.from < minNewRoundFrom) minNewRoundFrom = round.from
+              const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
+              const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean))
+              deltaItems.splice(at, 0, ...live)
+            }
+            const roomSeqCovered = currentRoomSeq === after.roomSeq || minNewRoundFrom <= after.roomSeq + 1
+            // If any running round was not opened inside `newEvents`, or a visible `say()` row
+            // landed outside new-round coverage, fall back to a full page.
+            if (roomSeqCovered && running.every(([callId]) => splicedCalls.has(callId))) {
+              return {
+                roomId: room.id,
+                items: deltaItems,
+                incremental: true,
+                tip: makeTip(nextOpenCounts),
+                running: running.length > 0,
+                speaking,
+              }
+            }
+          }
+        }
+      }
+    }
+
     const page = await ctx.sessionController.page({
       address: { kind: 'session', sessionId: part.sessionId },
-      ...(agent ? { throughSeq: Number(agent.session.seq) - 1 } : {}),
+      ...(agent ? { throughSeq: currentSeq } : {}),
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
       maxMessages: ROOM_PAGE,
     }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
     const events = page.records.map(record => record.event)
-    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [])
-    for (const item of items) {
-      if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post' || item.kind === 'user')) item.sessionId = part.sessionId
-    }
+    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [], turnAt(events), seq => rt.sessionMentionRefs?.(part.sessionId, seq))
+    stampPartSession(items)
     if (body.steps === true) await rt.applySteps?.(items, events, part.sessionId, { atTip: !Number.isInteger(cursor?.beforeSeq) && index === parts.length - 1 })
-    const running = [...rt.roomProgress.entries()].filter(([, round]) => round.roomId === room.id)
     // The newest page shows what the running round has said so far, where its call sits.
     if (cursor === undefined) {
       for (const { callId, at } of open.reverse()) {
         const round = rt.roomProgress.get(callId)
         if (round === undefined) continue
         const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
-        const live = said.map((reply, index) => replyItem(reply, `${callId}:${index}`, { live: true })).filter(Boolean)
+        const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean))
         items.splice(at, 0, ...live)
       }
     }
     const more = page.hasMore && events.length > 0
     return {
       roomId: room.id,
+      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)) } : {}),
       items,
       cursor: more ? { part: index, beforeSeq: events[0].seq } : index > 0 ? { part: index - 1 } : null,
       running: running.length > 0,
-      speaking: running.map(([, round]) => round.slots?.find(slot => slot.status === 'speaking')?.id ?? round.speaking).find(Boolean) ?? null,
+      speaking,
     }
   }
 
@@ -784,23 +935,72 @@ export function install(rt) {
     ['.svg', 'image/svg+xml'],
   ])
 
-  async function markdownImage(body) {
+  function isRelayCall(event) {
+    if (event.type !== 'tool/call') return false
+    if (event.data?.name === 'group_relay') return true
+    if (event.data?.name !== 'run_code') return false
+    let args
+    try { args = JSON.parse(event.data.arguments) } catch { return false }
+    // Only the code that returns the relay itself can vouch for its result.
+    return typeof args?.code === 'string'
+      && /^return await tools\.group_relay\(\{(?: roundId: "[\da-f-]+" )?\}\)$/.test(args.code)
+  }
+
+  async function roomHasImageReply(roomId, sessionId, botId, path, memberSession) {
+    if (!memberSession && !rt.partsOf(undefined, roomId).some(part => part.sessionId === sessionId)) return false
+    const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+    const hasImage = item => item.kind === 'bot' && extractLocalMarkdownImages(item.text).some(image => image.path === path)
+    const matches = item => item.botId === botId && hasImage(item)
+    const rowsOf = range => rt.groupRows?.(roomId, range.from, range.to, range.anchor) ?? []
+    const matchingResults = new Set()
+    let beforeSeq
+    do {
+      const page = await ctx.sessionController.page({
+        address: { kind: 'session', sessionId },
+        ...(beforeSeq === undefined ? {} : { beforeSeq }),
+        maxMessages: ROOM_PAGE,
+      }, signal).catch(() => undefined)
+      const records = page?.records ?? []
+      for (const { event } of [...records].reverse()) {
+        if (memberSession) {
+          if (event.type === 'assistant/message' && rt.displayItems(sessionId, [event]).some(hasImage)) return true
+        } else if (isRelayCall(event)) {
+          const callId = event.data.callId
+          if (matchingResults.has(callId)) return true
+          const round = rt.roomProgress.get(callId)
+          if (round?.roomId === roomId) {
+            const rows = Number.isInteger(round.from) ? rowsOf(round) : round.replies ?? []
+            if (rows.some(row => {
+              const item = replyItem(row, '')
+              return item !== undefined && matches(item)
+            })) return true
+          }
+        } else if (event.type === 'tool/result' || event.type === 'user/message') {
+          if (!roomItems([event], rowsOf).items.some(matches)) continue
+          if (event.type === 'user/message') return true
+          const callId = event.data?.message?.toolCallId
+          if (typeof callId === 'string') matchingResults.add(callId)
+        }
+      }
+      if (!page?.hasMore || records.length === 0) return false
+      beforeSeq = records[0].event.seq
+    } while (!signal.aborted)
+    return false
+  }
+
+  async function markdownImage(body, { allowAgentArtifacts = false, trustedAuthorId } = {}) {
     const sessionId = String(body.sessionId ?? '')
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw Object.assign(new Error('No image named'), { code: 'bot/invalid' })
-    const noHash = raw.split('#')[0].split('?')[0]
-    let decoded = noHash
-    try { decoded = decodeURIComponent(noHash) } catch { /* keep raw if malformed % */ }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(decoded) && !/^[a-z]:[\\/]/i.test(decoded) && !/^file:\/\//i.test(decoded)) {
-      throw Object.assign(new Error('Unsupported image scheme'), { code: 'bot/invalid' })
-    }
-    let cleanPath = decoded
-    if (/^file:\/\//i.test(noHash)) {
-      try {
-        cleanPath = fileURLToPath(noHash)
-      } catch {
-        throw Object.assign(new Error('Invalid image URL'), { code: 'bot/invalid' })
-      }
+    let cleanPath
+    try {
+      cleanPath = cleanLocalTarget(raw, {
+        empty: 'No image named',
+        unsupported: 'Unsupported image scheme',
+        invalidFileUrl: 'Invalid image URL',
+      })
+    } catch (error) {
+      throw Object.assign(error, { code: 'bot/invalid' })
     }
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
@@ -808,9 +1008,10 @@ export function install(rt) {
     const botId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
       ?? (room === undefined ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? rt.botOf(sessionId)?.id : undefined)
     if (botId === undefined && room === undefined && rt.agentOf?.(sessionId) === undefined) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
-    const authorId = room !== undefined && typeof body.botId === 'string' && rt.botOf(body.botId) !== undefined
-      && (room.members?.includes(body.botId) || rt.botOf(body.botId)?.private !== true)
-      ? body.botId
+    const requestedAuthorId = trustedAuthorId ?? body.botId
+    const authorId = room !== undefined && typeof requestedAuthorId === 'string' && rt.botOf(requestedAuthorId) !== undefined
+      && (room.members?.includes(requestedAuthorId) || rt.botOf(requestedAuthorId)?.private !== true)
+      ? requestedAuthorId
       : undefined
     const targetSessionId = room !== undefined
       ? (sessionId === room.id && rt.sessionOfRoom(room) !== sessionId && !(room.parts ?? []).some(part => part.sessionId === sessionId)
@@ -823,9 +1024,12 @@ export function install(rt) {
     const baseDir = rt.sessionFolder?.(agent?.session) ?? rt.workDirOf?.({ botId, roomId: room?.id }) ?? rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
     if (!baseDir) throw Object.assign(new Error('Workspace unavailable'), { code: 'bot/not-found' })
     const realBase = await (rt.realBeyond?.(baseDir) ?? rt.real(baseDir))
-    const candidate = resolve(realBase, cleanPath)
+    const baseOpenPath = await rootedAccessPath(cleanPath, baseDir, realBase)
+    let openPath = baseOpenPath
+    let authorizedRoot = realBase
+    const candidate = baseOpenPath ?? resolve(realBase, cleanPath)
     let realPath = await (rt.realBeyond?.(candidate) ?? rt.real(candidate))
-    let allowed = within(realPath, realBase)
+    let allowed = baseOpenPath !== undefined && within(baseOpenPath, realBase) && within(realPath, realBase)
     // When a group member has its own working folder distinct from the group's
     // session folder, check the validated author's folder first for relative paths
     // so a same-named file in the team workspace never shadows the author's image.
@@ -834,24 +1038,82 @@ export function install(rt) {
       if (authorDir) {
         const realAuthorBase = await (rt.realBeyond?.(authorDir) ?? rt.real(authorDir))
         if (realAuthorBase !== realBase) {
-          const authorCandidate = resolve(realAuthorBase, cleanPath)
+          const authorOpenPath = await rootedAccessPath(cleanPath, authorDir, realAuthorBase)
+          const authorCandidate = authorOpenPath ?? resolve(realAuthorBase, cleanPath)
           const realAuthorPath = await (rt.realBeyond?.(authorCandidate) ?? rt.real(authorCandidate))
-          if (within(realAuthorPath, realAuthorBase) && await stat(realAuthorPath).then(info => info.isFile(), () => false)) {
+          if (authorOpenPath !== undefined && within(authorOpenPath, realAuthorBase) && within(realAuthorPath, realAuthorBase)
+            && await stat(realAuthorPath).then(info => info.isFile(), () => false)) {
             realPath = realAuthorPath
+            openPath = authorOpenPath
+            authorizedRoot = realAuthorBase
             allowed = true
           }
         }
       }
     }
     if (!allowed && isAbsolute(cleanPath)) {
-      const extraDirs = [
+      const roomId = room?.id
+      const workDirs = [
         rt.teamFolder?.(),
         rt.defaultTeamFolder?.(),
-        rt.workDirOf?.({ botId, roomId: room?.id }),
-        ...(authorId !== undefined ? [rt.workDirOf?.({ botId: authorId, roomId: room?.id }), rt.workDirOf?.({ botId: authorId })] : []),
+        rt.workDirOf?.({ botId, roomId }),
+        ...(authorId !== undefined ? [
+          rt.workDirOf?.({ botId: authorId, roomId }),
+          rt.workDirOf?.({ botId: authorId }),
+        ] : []),
       ].filter(Boolean)
-      for (const dir of extraDirs) {
-        if (within(realPath, await rt.real(dir))) { allowed = true; break }
+      for (const dir of new Set(workDirs)) {
+        const realDir = await rt.real(dir)
+        const rooted = await rootedAccessPath(cleanPath, dir, realDir)
+        if (rooted !== undefined && within(rooted, realDir) && within(realPath, realDir)) {
+          openPath = rooted
+          authorizedRoot = realDir
+          allowed = true
+          break
+        }
+      }
+      if (!allowed) {
+        const approvedImageRoot = async (dirs) => {
+          for (const dir of dirs ?? []) {
+            const approved = await approvedRealDirectory(dir)
+            const rooted = approved === undefined ? undefined : await rootedAccessPath(cleanPath, approved, approved)
+            if (rooted !== undefined && within(rooted, approved) && within(realPath, approved)) return { approved, rooted }
+          }
+          return undefined
+        }
+        const extraRoomId = roomId ?? groupOwner?.roomId ?? pastOwner?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId
+        const roomGrant = await approvedImageRoot(rt.extraDirsOf({ botId: extraRoomId === undefined ? botId : undefined, roomId: extraRoomId }))
+        if (roomGrant !== undefined) {
+          openPath = roomGrant.rooted
+          authorizedRoot = roomGrant.approved
+          allowed = true
+        }
+        const extraAuthorId = botId ?? requestedAuthorId
+        // Owning a room Session does not prove the Bot linked a particular image.
+        const authorGrant = allowed === true || extraRoomId === undefined || typeof extraAuthorId !== 'string'
+          ? undefined
+          : await approvedImageRoot(rt.extraDirsOf({ botId: extraAuthorId, roomId: extraRoomId }))
+        if (authorGrant !== undefined && (trustedAuthorId === extraAuthorId
+          || await roomHasImageReply(extraRoomId, targetSessionId, extraAuthorId, raw, botId !== undefined))) {
+          openPath = authorGrant.rooted
+          authorizedRoot = authorGrant.approved
+          allowed = true
+        }
+      }
+      if (!allowed && allowAgentArtifacts && rt.engineOfBot(rt.botOf(authorId ?? botId)) === 'local-antigravity') {
+        const rawUserHome = resolve(homedir())
+        const realUserHome = await rt.real(homedir())
+        for (const dir of ['antigravity-cli', 'antigravity']) {
+          const artifactRoot = resolve(rawUserHome, '.gemini', dir, 'brain')
+          const realArtifactRoot = resolve(realUserHome, '.gemini', dir, 'brain')
+          const rooted = await rootedAccessPath(cleanPath, artifactRoot, realArtifactRoot)
+          if (rooted !== undefined && within(rooted, realArtifactRoot) && within(realPath, realArtifactRoot)) {
+            openPath = rooted
+            authorizedRoot = realArtifactRoot
+            allowed = true
+            break
+          }
+        }
       }
       if (!allowed) {
         const partIds = new Set([
@@ -864,19 +1126,56 @@ export function install(rt) {
         for (const partSessionId of partIds) {
           const partAgent = await rt.resolveAgent(partSessionId).catch(() => undefined)
           const partDir = rt.sessionFolder?.(partAgent?.session)
-          if (partDir && within(realPath, await rt.real(partDir))) { allowed = true; break }
+          if (partDir) {
+            const realPartDir = await rt.real(partDir)
+            const rooted = await rootedAccessPath(cleanPath, partDir, realPartDir)
+            if (rooted !== undefined && within(rooted, realPartDir) && within(realPath, realPartDir)) {
+              openPath = rooted
+              authorizedRoot = realPartDir
+              allowed = true
+              break
+            }
+          }
         }
       }
     }
-    if (!allowed || await rt.inData?.(realPath)) {
+    // Same private-Bot and sensitive-directory fences as outbound-files.js: a
+    // shared workspace can still hold a nested folder of a private Bot, and its
+    // images must not reach other readers. In a group chat the image is read on
+    // behalf of every reader, not of its author, so no Bot is `self` there.
+    const self = room !== undefined ? undefined : authorId ?? botId
+    const privateOwnerOf = typeof rt.privateOwnerOf === 'function'
+      ? async (target, base) => rt.privateOwnerOf(target, { self, base })
+      : async () => undefined
+    const privateOwner = (await privateOwnerOf(realPath, realBase))
+      ?? (openPath !== undefined && openPath !== realPath ? await privateOwnerOf(openPath, realBase) : undefined)
+    const realOf = async path => (rt.realBeyond?.(path) ?? rt.real(path))
+    const home = await realOf(homedir()).catch(() => resolve(homedir()))
+    const team = rt.teamFolder?.()
+    const realTeam = team === undefined ? undefined : await realOf(team)
+    const hitsSensitive = async (dir) => {
+      const realDir = await realOf(dir)
+      const workspaceException = realTeam !== undefined && within(realPath, realTeam) && realTeam !== realDir && within(realTeam, realDir)
+      return [resolve(dir), realDir].some(candidate => within(realPath, candidate) && !workspaceException)
+    }
+    let sensitive = false
+    for (const dir of [resolve(home, '.dsh'), resolve(home, '.ds-bot')]) {
+      if (await hitsSensitive(dir)) { sensitive = true; break }
+    }
+    if (!allowed || authorizedRoot === undefined || openPath === undefined || privateOwner !== undefined || sensitive || await rt.inData?.(realPath)) {
       throw Object.assign(new Error('Image outside workspace'), { code: 'bot/forbidden' })
     }
     const mime = MARKDOWN_IMAGE_MIMES.get(extname(realPath).toLowerCase())
     if (mime === undefined) throw Object.assign(new Error('Unsupported image format'), { code: 'bot/invalid' })
-    const info = await stat(realPath).catch(() => undefined)
-    if (info?.isFile() !== true) throw Object.assign(new Error('Image not found'), { code: 'bot/not-found' })
-    if (info.size > MARKDOWN_IMAGE_MAX) throw Object.assign(new Error('Image too large'), { code: 'bot/refused' })
-    const bytes = await readFile(realPath)
+    let bytes
+    try {
+      bytes = await readFileWithinRoot(authorizedRoot, openPath, MARKDOWN_IMAGE_MAX)
+    } catch (error) {
+      if (error?.safeFileReason === 'too-large') throw Object.assign(new Error('Image too large'), { code: 'bot/refused' })
+      if (error?.safeFileReason === 'outside') throw Object.assign(new Error('Image outside workspace'), { code: 'bot/forbidden' })
+      if (error?.safeFileReason === 'changed') throw Object.assign(new Error('Image changed while reading'), { code: 'bot/refused' })
+      throw Object.assign(new Error('Image not found'), { code: 'bot/not-found' })
+    }
     const rev = `${bytes.length}:${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}`
     if (typeof body.knownRev === 'string' && body.knownRev === rev) {
       return { mime, unchanged: true, size: bytes.length, rev }
@@ -889,7 +1188,7 @@ export function install(rt) {
     }
   }
 
-  async function mobileEndpoint(endpoint, body) {
+  async function mobileEndpoint(endpoint, body, options) {
     switch (endpoint) {
       case 'hello': return hello(body)
       case 'notices': return notices(body)
@@ -897,7 +1196,7 @@ export function install(rt) {
       case 'room-chat': return roomChat(body)
       case 'image': return image(body)
       case 'file-download': return fileDownload(body)
-      case 'markdown-image': return markdownImage(body)
+      case 'markdown-image': return markdownImage(body, options)
       case 'usage-summary': return usageSummary(body)
       case 'memory-edit': return rt.memoryEdit({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text, next: body.next })
       case 'memory-add': return rt.memoryAdd({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text })
