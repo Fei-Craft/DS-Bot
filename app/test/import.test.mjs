@@ -665,6 +665,50 @@ describe('a copy that stopped', () => {
     assert.equal(treeHash(from), before)
   })
 
+  async function importWithBusyStage(t, to, onRemove) {
+    const { rm } = disk.promises
+    const busy = Object.assign(new Error('stage in use'), { code: 'EBUSY' })
+    t.mock.method(disk.promises, 'rm', async (path, options) => {
+      if (staged(to).some(name => path === join(to, name))) onRemove(options, busy)
+      return rm(path, options)
+    })
+    const { importTeam: copy } = await import(`../src/import.mjs?cleanup=${encodeURIComponent(t.name)}`)
+    return copy
+  }
+
+  test('stage cleanup retries after cancellation', { skip: process.platform !== 'win32' }, async (t) => {
+    const { to, workspace } = newHome(join(root, 'cancel-cleanup'))
+    const before = treeHash(from)
+    const controller = new AbortController()
+    let attempts = 0
+    const copy = await importWithBusyStage(t, to, (_options, busy) => {
+      if (++attempts === 1) throw busy
+    })
+    await assert.rejects(copy({ from, to, workspace, signal: controller.signal, onProgress: () => controller.abort() }), { name: 'AbortError' })
+    assert.equal(attempts, 2)
+    assert.deepEqual(staged(to), [])
+    assert.equal(treeHash(from), before)
+  })
+
+  test('stage cleanup gives up without masking the import error', { skip: process.platform !== 'win32' }, async (t) => {
+    const { to, workspace } = newHome(join(root, 'failed-cleanup'))
+    const before = treeHash(from)
+    const failure = new Error('rename failed')
+    t.mock.method(disk.promises, 'rename', async () => { throw failure })
+    const attempts = []
+    const copy = await importWithBusyStage(t, to, (options, busy) => {
+      attempts.push(options)
+      throw busy
+    })
+    await assert.rejects(copy({ from, to, workspace }), error => error === failure)
+    assert.equal(attempts.length, 7)
+    for (const options of attempts) assert.equal(Object.hasOwn(options, 'maxRetries'), false)
+    assert.equal(treeHash(from), before)
+    const left = staged(to)
+    assert.equal(left.length, 1)
+    rmSync(join(to, left[0]), { recursive: true, force: true })
+  })
+
   for (const [folder, file, reader] of [
     ['bot', 'memory/session-a.md', 'released'],
     ['sessions/--team--/session-a', 'session.v4.jsonl.zstd', 'released'],

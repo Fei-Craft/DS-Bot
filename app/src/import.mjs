@@ -525,8 +525,8 @@ async function writeModelRows(to, rows) {
  * REGENERABLE folders out of the workspace files, `skipWork` all of them; `onProgress` hears the
  * bytes copied so far as each file is about to be copied.
  * Everything but the keys, the model settings and the workspace files is put together in a
- * folder beside the data and moved in at the end. A copy that stops or fails removes that
- * folder; one that was killed leaves it behind, and the next copy removes it.
+ * folder beside the data and moved in at the end. A stopped or failed copy removes the folder.
+ * If the process is killed or the folder stays in use, the next copy removes it once it is free.
  * @param {{ from: string, to: string, workspace: string, profile?: string, dsh?: string, currentVersion?: string, signal?: AbortSignal,
  *   leaveRegenerable?: boolean, skipWork?: boolean, onProgress?: (bytes: number) => void }} options
  */
@@ -544,7 +544,7 @@ export async function importTeam({ from, to, workspace, profile, dsh, currentVer
     const seen = (size) => { bytes += size; onProgress?.(bytes) }
     return await copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen })
   } finally {
-    await rm(stage, { recursive: true, force: true, maxRetries: 5 }).catch((error) => { console.error(error) })
+    await whileBusy(() => rm(stage, { recursive: true, force: true })).catch((error) => { console.error(error) })
   }
 }
 
