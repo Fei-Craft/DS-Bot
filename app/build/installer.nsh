@@ -26,7 +26,9 @@
 ; The old uninstaller may remove $INSTDIR before the new payload is extracted.
 ; Publish the fallback outside $INSTDIR and $PLUGINSDIR before that can happen.
 !macro customInit
-  ${StdUtils.TestParameter} $dsbNoDesktopShortcut "no-desktop-shortcut"
+  !ifdef allowToChangeInstallationDirectory
+    ${StdUtils.TestParameter} $dsbNoDesktopShortcut "no-desktop-shortcut"
+  !endif
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
     StrCpy $R8 "${APP_EXECUTABLE_FILENAME}"
@@ -79,7 +81,9 @@
   !ifndef BUILD_UNINSTALLER
     ; Let the builder create and maintain both links normally, with the
     ; wizard choice feeding the same gate as --no-desktop-shortcut.
-    !define /redef isNoDesktopShortcut '$dsbNoDesktopShortcut == "true"'
+    !ifdef allowToChangeInstallationDirectory
+      !define /redef isNoDesktopShortcut '$dsbNoDesktopShortcut == "true"'
+    !endif
   !endif
   !ifdef LANG_SIMPCHINESE
     LangString dsbDesktopShortcut ${LANG_SIMPCHINESE} "创建桌面快捷方式(&D)"
