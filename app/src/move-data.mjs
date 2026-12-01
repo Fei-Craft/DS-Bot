@@ -80,7 +80,11 @@ export async function copyData(from, to, signal) {
     if (existsSync(to)) await rmdir(to)
     await renameStage(stage, to, signal)
   } catch (error) {
-    await rm(stage, { recursive: true, force: true, maxRetries: 5 })
+    // A partial removal may have deleted the mark that lets the next move clean up.
+    await rm(stage, { recursive: true, force: true, maxRetries: 5 }).catch(async (failure) => {
+      console.error(failure)
+      await writeFile(join(stage, MARK), '').catch(() => {})
+    })
     throw error
   }
   // Only now: a staging folder cut short before its rename keeps the mark that lets it go.

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse } from 'node:path'
 import { test } from 'node:test'
@@ -135,6 +137,53 @@ for (const reader of ['released', 'still open', 'open at cancellation']) {
       clearTimeout(release)
       close()
     }
+  })
+}
+
+for (const failure of ['rename', 'abort']) {
+  test(`a partial rollback preserves the ${failure} error and marks the staging folder`, async (t) => {
+    const { root, from } = setup(t)
+    const to = join(root, 'new')
+    const sourceFiles = () => files(from).map(path => [path, readFileSync(join(from, path), 'utf8')])
+    const before = sourceFiles()
+    const { rm } = fsp
+    const busy = Object.assign(new Error('staged file in use'), { code: 'EBUSY' })
+    let stage
+    t.mock.method(fsp, 'rm', async (path, options) => {
+      if (!path.startsWith(join(root, '.new.moving-')) || dirname(path) !== root) return rm(path, options)
+      stage = path
+      await rm(join(stage, '.ds-bot-moving'))
+      throw busy
+    })
+    const controller = new AbortController()
+    let checkpoints = 0
+    if (failure === 'rename') {
+      t.mock.method(fsp, 'rename', async () => { throw Object.assign(new Error('rename failed'), { code: 'EXDEV' }) })
+    } else {
+      const check = controller.signal.throwIfAborted.bind(controller.signal)
+      t.mock.method(controller.signal, 'throwIfAborted', () => {
+        if (++checkpoints === 4) controller.abort()
+        check()
+      })
+    }
+    const logged = t.mock.method(console, 'error', () => {})
+    try {
+      syncBuiltinESMExports()
+      const { copyData: copy } = await import(`../src/move-data.mjs?rollback-${failure}`)
+      await assert.rejects(copy(from, to, controller.signal), failure === 'rename' ? { code: 'EXDEV' } : { name: 'AbortError' })
+      assert.deepEqual(logged.mock.calls.map(call => call.arguments), [[busy]])
+      assert.equal(existsSync(join(stage, '.ds-bot-moving')), true)
+      assert.equal(existsSync(to), false)
+    } finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+    if (failure === 'rename') {
+      await copyData(from, to)
+      assert.deepEqual(readdirSync(root).sort(), ['data', 'new'])
+      assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.jsonl'), 'utf8'), 'chat')
+    }
+    assert.deepEqual(sourceFiles(), before)
   })
 }
 
