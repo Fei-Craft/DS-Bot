@@ -7,7 +7,7 @@ import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { dump, load } from 'js-yaml'
 import { parse } from 'yaml'
-import { copyTree, disk, renameStage, within } from './copy-tree.mjs'
+import { copyTree, disk, renameStage, whileBusy, within } from './copy-tree.mjs'
 
 export { within }
 
@@ -361,7 +361,7 @@ async function moveSessionDirs(stage, to, sessions, signal) {
     await mkdir(join(to, 'sessions', group), { recursive: true })
     // A copy that stopped can have moved the Session in already.
     const target = join(to, 'sessions', group, id)
-    await rm(target, { recursive: true, force: true, maxRetries: 5 })
+    await whileBusy(() => rm(target, { recursive: true, force: true }), signal)
     await renameStage(join(stage, 'sessions', group, id), target, signal)
   }
 }
@@ -601,7 +601,8 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   signal?.throwIfAborted()
   await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
   // Until this rename the data has no Bot team, so a copy that stopped can run again.
-  await rm(join(to, 'bot'), { recursive: true, force: true, maxRetries: 5 })
-  await renameStage(join(stage, 'bot'), join(to, 'bot'), signal)
+  const target = join(to, 'bot')
+  await whileBusy(() => rm(target, { recursive: true, force: true }), signal)
+  await renameStage(join(stage, 'bot'), target, signal)
   return summary
 }

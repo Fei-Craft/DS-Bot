@@ -619,6 +619,52 @@ describe('a copy that stopped', () => {
     assert.equal(Object.keys(readJson(join(to, 'bot', 'state.json')).bots).length, 0)
   })
 
+  async function importWithBusyTarget(t, folder, onRemove, signal) {
+    const { to, workspace } = newHome(mkdtempSync(join(root, 'busy-')))
+    const target = join(to, folder)
+    const busy = Object.assign(new Error('destination in use'), { code: 'EBUSY' })
+    const { rm } = disk.promises
+    let attempts = 0
+    t.mock.method(disk.promises, 'rm', async (path, options) => {
+      if (path === target) onRemove(++attempts, busy)
+      return rm(path, options)
+    })
+    const { importTeam: copy } = await import(`../src/import.mjs?busy=${encodeURIComponent(t.name)}`)
+    return { copy: () => copy({ from, to, workspace, signal }), to, busy, attempts: () => attempts }
+  }
+
+  for (const folder of ['bot', 'sessions/--team--/session-a']) {
+    test(`a busy import target is released before retry: ${folder}`, { skip: process.platform !== 'win32' }, async (t) => {
+      const target = await importWithBusyTarget(t, folder, (attempt, busy) => {
+        if (attempt === 1) throw busy
+      })
+      assert.equal((await target.copy()).sessions, 6)
+      assert.equal(target.attempts(), 2)
+    })
+  }
+
+  test('a busy import target returns the original error after seven attempts', { skip: process.platform !== 'win32' }, async (t) => {
+    const before = treeHash(from)
+    const target = await importWithBusyTarget(t, 'bot', (_attempt, busy) => { throw busy })
+    await assert.rejects(target.copy(), error => error === target.busy)
+    assert.equal(target.attempts(), 7)
+    assert.deepEqual(staged(target.to), [])
+    assert.equal(treeHash(from), before)
+  })
+
+  test('a busy import target can be cancelled during the retry delay', { skip: process.platform !== 'win32' }, async (t) => {
+    const before = treeHash(from)
+    const controller = new AbortController()
+    const target = await importWithBusyTarget(t, 'bot', (_attempt, busy) => {
+      setImmediate(() => controller.abort())
+      throw busy
+    }, controller.signal)
+    await assert.rejects(target.copy(), { name: 'AbortError' })
+    assert.equal(target.attempts(), 1)
+    assert.deepEqual(staged(target.to), [])
+    assert.equal(treeHash(from), before)
+  })
+
   for (const [folder, file, reader] of [
     ['bot', 'memory/session-a.md', 'released'],
     ['sessions/--team--/session-a', 'session.v4.jsonl.zstd', 'released'],

@@ -8,21 +8,23 @@ import { setTimeout as delay } from 'node:timers/promises'
 // readdir, which still goes through Electron; plain Node has only fs.
 export const disk = process.getBuiltinModule('original-fs') ?? process.getBuiltinModule('node:fs')
 const { existsSync, realpathSync } = disk
-const { cp, lstat, readlink, realpath, rename, stat, symlink } = disk.promises
-const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const { cp, lstat, readlink, realpath, stat, symlink } = disk.promises
+const BUSY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
-// Windows can refuse to rename the whole folder while an indexer or scanner reads a file in it.
-export async function renameStage(stage, to, signal) {
+// Windows can refuse to remove or rename a folder while an indexer or scanner reads a file in it.
+export async function whileBusy(run, signal) {
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted()
     try {
-      return await rename(stage, to)
+      return await run()
     } catch (error) {
-      if (process.platform !== 'win32' || !RENAME_BUSY.has(error.code) || attempt >= 6) throw error
+      if (process.platform !== 'win32' || !BUSY_CODES.has(error.code) || attempt >= 6) throw error
       await delay(100 * (attempt + 1), undefined, { signal })
     }
   }
 }
+
+export const renameStage = (stage, to, signal) => whileBusy(() => disk.promises.rename(stage, to), signal)
 
 export const within = (inner, outer) => {
   const path = relative(resolve(outer), resolve(inner))
