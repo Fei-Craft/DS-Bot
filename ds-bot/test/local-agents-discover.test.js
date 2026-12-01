@@ -254,3 +254,24 @@ test('cleanEnv strips DEEPSEEK_ variables along with agent tokens', () => {
     else process.env.DSB_KEEP_CHECK = prev.DSB_KEEP_CHECK
   }
 })
+
+test('Windows lookup finds the shim when a spec names tool.exe', () => {
+  // npm and pnpm install launchers as `tool.cmd`. A custom agent saved as
+  // `codebuddy.exe` still means that launcher, not a missing tool.
+  const shim = 'C:\\npm\\codebuddy.cmd'
+  const env = { Path: 'C:\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+  const find = name => findExecutable(name, { platform: 'win32', env, isFile: path => path === shim })
+  assert.equal(find('codebuddy.exe'), shim)
+  assert.equal(findEngineExecutable({ command: 'codebuddy.exe' }, find), shim)
+  assert.equal(findEngineExecutable({ commands: ['codebuddy.exe', 'codebuddy'] }, find), shim)
+})
+
+test('Windows lookup prefers a real executable and still reports a missing tool', () => {
+  const shim = 'C:\\npm\\codebuddy.cmd'
+  const exe = 'C:\\npm\\other.exe'
+  const env = { Path: 'C:\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+  const find = name => findExecutable(name, { platform: 'win32', env, isFile: path => path === shim || path === exe })
+  assert.equal(find('other.exe'), exe)
+  assert.equal(find('missing.exe'), undefined)
+  assert.equal(findExecutable('missing.exe', { platform: 'darwin', env, isFile: () => false }), undefined)
+})

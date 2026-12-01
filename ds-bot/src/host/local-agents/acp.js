@@ -167,6 +167,12 @@ export class AcpEngine {
     }
   }
 
+  // The environment the CLI starts in. A driver may narrow it (a host-specific
+  // build switch, say); the default drops what the host must not leak.
+  spawnEnv(probe = false) {
+    return (probe ? probeEnv : cleanEnv)(this.engine.env ?? {})
+  }
+
   async startPeer({ probe = false } = {}) {
     const bin = findEngineExecutable(this.engine, name => this.findExecutable(name))
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
@@ -174,7 +180,7 @@ export class AcpEngine {
     const spawnCwd = this.engine.spawnCwd && existsSync(this.engine.spawnCwd) ? this.engine.spawnCwd : undefined
     const child = spawnAgent(bin, this.engine.args ?? [], {
       ...(spawnCwd !== undefined ? { cwd: spawnCwd } : {}),
-      env: (probe ? probeEnv : cleanEnv)(this.engine.env ?? {}),
+      env: this.spawnEnv(probe),
       stdio: ['pipe', 'pipe', 'inherit'],
       windowsHide: true,
     })
