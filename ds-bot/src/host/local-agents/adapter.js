@@ -15,6 +15,7 @@ import { buildCompactDigest, buildReplayPack } from '../context-pack.js'
 import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
+import { normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, localTeamCall, signInFor, sortEfforts } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp } from './mcp.js'
@@ -51,6 +52,8 @@ const ACTIVE_TOOL_CLOSE_MS = 60 * 60_000
 // Brief coalescing window to batch parallel MCP tools/call requests from one CLI step.
 const CALL_BATCH_WINDOW_MS = 8
 const MEMORY_CONTEXT_KINDS = new Set([OWN_MEMORY_SOURCE, GROUP_MEMORY_SOURCE, MEMORY_UPDATE_SOURCE, MEMORY_RECALL_SOURCE])
+const isDshOnlyContext = kind => kind === 'skill-catalog' || kind === 'runtime-context'
+const keepCliMessage = message => !isDshOnlyContext(message.source?.kind)
 const toolSignature = tools => (tools ?? []).map(tool => tool.name).sort().join('\0')
 // A local CLI may have already performed actions before its request fails.
 const LOCAL_RETRY_POLICY = resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, 'local-agent')
@@ -129,7 +132,7 @@ function titleChunk(text) {
 
 // A compaction request neither: a deterministic digest of the newest messages.
 function digestChunks(messages) {
-  const text = buildCompactDigest(messages)
+  const text = buildCompactDigest(messages?.filter(keepCliMessage))
   return [
     { type: 'block-start', index: 0, blockType: 'text' },
     { type: 'text-delta', index: 0, text },
@@ -560,7 +563,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     const engine = spec.kind === 'codex'
       ? this.deps.spawnEngine(spec.kind, route, Object.keys(secrets).length === 0 ? spec : { ...spec, env: { ...spec.env, ...secrets } })
       : this.engine(route)
-    const pendingContext = Array.isArray(record?.pendingContext) ? record.pendingContext.map(entry => ({ ...entry })) : []
+    const pendingContext = Array.isArray(record?.pendingContext)
+      ? record.pendingContext.filter(entry => !isDshOnlyContext(entry.kind ?? entry.key)).map(entry => ({ ...entry }))
+      : []
     if (carriedContext !== undefined) {
       const seenIds = new Set(pendingContext.map(entry => entry.id).filter(Boolean))
       for (const entry of carriedContext) {
@@ -1133,7 +1138,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const handed = queuedDelivery?.id ?? live.handed
     const at = handed === undefined ? -1 : messages.findIndex(message => message.id === handed)
     const fresh = at === -1
-    const delta = fresh ? [] : messages.slice(at + 1)
+    // The persisted handoff cursor can point at a filtered message from an older host.
+    const delta = fresh ? [] : messages.slice(at + 1).filter(keepCliMessage)
 
     // Results of the calls the last step emitted answer the suspended CLI calls.
     // A user message never resolves an approve_agent_action pending: only that
@@ -1156,7 +1162,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
       settled.push({ name: orphaned.name, text, isError: message.isError === true })
     }
-    // Runtime/time context snapshots, memory context messages, and silent Bot notices
+    // Time snapshots, memory context messages, and silent Bot notices
     // are context, not input: keep the latest snapshot per source, fold them into the
     // next real prompt or settled continuation, never start a standalone CLI turn on
     // their own, and never hijack an open ask_user / bridged MCP call.
@@ -1360,7 +1366,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       contextText = flushedContext.map(entry => entry.text).join('\n')
     }
     let promptBlocks = needsReplay
-      ? await renderReplay(messages, system, resolveImage, {
+      ? await renderReplay(messages.filter(keepCliMessage), system, resolveImage, {
           preserve: remaining,
           freshMemory,
           memoryNote: appliedMemory.note,
@@ -1767,7 +1773,12 @@ export class LocalAgentAdapter extends LlmAdapter {
             // how the chat tells it from the thought around it.
             const text = event.type === 'activity' ? `${thinkBuf === '' || thinkBuf.endsWith('\n') ? '' : '\n'}${event.text}\n` : event.text
             if (thinkIndex === -1) {
-              if (textIndex !== -1) { yield { type: 'block-end', index: textIndex, block: { type: 'text', text: textBuf } }; textIndex = -1; textBuf = '' }
+              if (textIndex !== -1) {
+                report({ type: 'text-block', index: textIndex, text: textBuf, cwd: live.cwd })
+                yield { type: 'block-end', index: textIndex, block: { type: 'text', text: textBuf } }
+                textIndex = -1
+                textBuf = ''
+              }
               yield { type: 'block-start', index: index++, blockType: 'reasoning' }
               thinkIndex = index - 1
             }
@@ -2446,9 +2457,14 @@ function toLlmError(error, live) {
             : overflow ? 'CONTEXT_WINDOW_EXCEEDED'
               : /exited|spawn|ENOENT/i.test(text) ? 'LOCAL_AGENT_EXIT'
                 : nonEmptyString(error?.code) ? error.code : 'LOCAL_AGENT_ERROR')
-  const hint = code === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
-  const rpcCode = code === 'LOCAL_AGENT_ERROR' && typeof error?.code === 'number' ? ` (JSON-RPC ${error.code})` : ''
-  return new LlmError(`${text}${rpcCode}${hint}`, code, status === undefined ? {} : { status })
+  // A capacity overload the CLI reported as a generic failure is transient, like
+  // the adapter's own mid-turn LOCAL_AGENT_BUSY: normalize it at the source so the
+  // written turn/end never reads as a blocking LOCAL_AGENT_ERROR (#2555).
+  const normalized = code === 'LOCAL_AGENT_ERROR'
+    ? normalizeFailureCode({ code, message: text, ...(status === undefined ? {} : { status }), error: error?.data?.error ?? error?.error }) : code
+  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
+  const rpcCode = normalized === 'LOCAL_AGENT_ERROR' && typeof error?.code === 'number' ? ` (JSON-RPC ${error.code})` : ''
+  return new LlmError(`${text}${rpcCode}${hint}`, normalized, status === undefined ? {} : { status })
 }
 
 function repairCode(code) {
