@@ -2,20 +2,18 @@
 // one and takes its name only once it is whole, so a copy that stopped or failed leaves nothing
 // that looks like data. The old folder stays as it was.
 import { basename, dirname, join, resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
-import { copyTree, disk, real, within } from './copy-tree.mjs'
+import { copyTree, disk, real, renameStage, within } from './copy-tree.mjs'
 
 export { copyReason } from './copy-tree.mjs'
 
 const { existsSync, readdirSync, statSync } = disk
-const { mkdir, rename, rm, rmdir, writeFile } = disk.promises
+const { mkdir, rm, rmdir, writeFile } = disk.promises
 
 // The engine's lock on the team belongs to the old folder; the first-run copy and its check
 // leave their temporary folders only when they were cut short.
 const LEFT_BEHIND = [/^bot[\\/]state\.lock$/u, /^\.import(-check)?-\d+$/u]
 // Marks a staging folder as this app's, so that only those are removed.
 const MARK = '.ds-bot-moving'
-const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 /** The folder that an update or uninstall replaces: on macOS the whole .app bundle. */
 export function installFolder(exe, platform = process.platform) {
@@ -44,19 +42,6 @@ export function moveProblem(places) {
 }
 
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-
-// Windows can refuse to rename the whole folder while an indexer or scanner reads a file in it.
-async function renameStage(stage, to, signal) {
-  for (let attempt = 0; ; attempt++) {
-    signal?.throwIfAborted()
-    try {
-      return await rename(stage, to)
-    } catch (error) {
-      if (process.platform !== 'win32' || !RENAME_BUSY.has(error.code) || attempt >= 6) throw error
-      await delay(100 * (attempt + 1), undefined, { signal })
-    }
-  }
-}
 
 /**
  * Copy the data in `from` to `to`, an empty or new folder. The signal stops it between files or rename attempts.

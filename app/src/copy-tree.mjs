@@ -1,5 +1,6 @@
 // Copying a folder of the user's whole, with its links, for the first-run import and the data move.
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 // Electron's fs takes every path that ends in .asar for an archive: a file that is none cannot be
 // read, one that is looks like a folder and stays locked on Windows, and a name that is not there
@@ -7,7 +8,21 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 // readdir, which still goes through Electron; plain Node has only fs.
 export const disk = process.getBuiltinModule('original-fs') ?? process.getBuiltinModule('node:fs')
 const { existsSync, realpathSync } = disk
-const { cp, lstat, readlink, realpath, stat, symlink } = disk.promises
+const { cp, lstat, readlink, realpath, rename, stat, symlink } = disk.promises
+const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+// Windows can refuse to rename the whole folder while an indexer or scanner reads a file in it.
+export async function renameStage(stage, to, signal) {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
+    try {
+      return await rename(stage, to)
+    } catch (error) {
+      if (process.platform !== 'win32' || !RENAME_BUSY.has(error.code) || attempt >= 6) throw error
+      await delay(100 * (attempt + 1), undefined, { signal })
+    }
+  }
+}
 
 export const within = (inner, outer) => {
   const path = relative(resolve(outer), resolve(inner))
