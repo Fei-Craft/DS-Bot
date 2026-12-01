@@ -2365,6 +2365,8 @@ var init_zh = __esm({
       "Your own themes stay.": "你自己的主题会保留。",
       // Own frontend conversation (app/ui)
       "Tool call": "工具调用",
+      "The outcome is unknown. Check the external service before retrying any write.": "调用结果未知。重试写入前，请先到外部服务确认。",
+      "Still waiting for a result. Check the external service before retrying any write.": "仍在等待结果。重试写入前，请先到外部服务确认。",
       "Result": "结果",
       "Show all ({count} lines)": "显示全部（{count} 行）",
       "Conversation compacted": "对话已压缩",
@@ -5956,6 +5958,8 @@ var init_ja = __esm({
       "Your own themes stay.": "自分のテーマは残ります。",
       // Own frontend conversation (app/ui)
       "Tool call": "ツール呼び出し",
+      "The outcome is unknown. Check the external service before retrying any write.": "結果は不明です。書き込みを再試行する前に、外部サービスで結果を確認してください。",
+      "Still waiting for a result. Check the external service before retrying any write.": "結果を待っています。書き込みを再試行する前に、外部サービスで結果を確認してください。",
       "Result": "結果",
       "Show all ({count} lines)": "すべて表示（{count} 行）",
       "Conversation compacted": "会話を圧縮しました",
@@ -9900,6 +9904,8 @@ var init_ko = __esm({
       "Your own themes stay.": "내 테마는 남습니다.",
       // Own frontend conversation (app/ui)
       "Tool call": "도구 호출",
+      "The outcome is unknown. Check the external service before retrying any write.": "결과를 알 수 없습니다. 쓰기 작업을 다시 시도하기 전에 외부 서비스에서 확인하세요.",
+      "Still waiting for a result. Check the external service before retrying any write.": "아직 결과를 기다리고 있습니다. 쓰기 작업을 다시 시도하기 전에 외부 서비스에서 확인하세요.",
       "Result": "결과",
       "Show all ({count} lines)": "모두 보기 ({count}줄)",
       "Conversation compacted": "대화가 압축되었습니다",
@@ -13845,6 +13851,8 @@ var init_es = __esm({
       "Your own themes stay.": "Tus temas propios se conservan.",
       // Own frontend conversation (app/ui)
       "Tool call": "Llamada de herramienta",
+      "The outcome is unknown. Check the external service before retrying any write.": "Se desconoce el resultado. Comprueba el servicio externo antes de repetir una operación de escritura.",
+      "Still waiting for a result. Check the external service before retrying any write.": "Todavía se espera un resultado. Comprueba el servicio externo antes de repetir una operación de escritura.",
       "Result": "Resultado",
       "Show all ({count} lines)": "Mostrar todo ({count} líneas)",
       "Conversation compacted": "Conversación compactada",
@@ -17746,6 +17754,8 @@ var init_fr = __esm({
       "Your own themes stay.": "Vos thèmes à vous sont conservés.",
       // Own frontend conversation (app/ui)
       "Tool call": "Appel d'outil",
+      "The outcome is unknown. Check the external service before retrying any write.": "Le résultat est inconnu. Vérifiez le service externe avant de réessayer une opération d’écriture.",
+      "Still waiting for a result. Check the external service before retrying any write.": "Le résultat est toujours en attente. Vérifiez le service externe avant de réessayer une opération d’écriture.",
       "Result": "Résultat",
       "Show all ({count} lines)": "Tout afficher ({count} lignes)",
       "Conversation compacted": "Conversation compactée",
@@ -21690,6 +21700,8 @@ var init_de = __esm({
       "Your own themes stay.": "Deine eigenen Designs bleiben erhalten.",
       // Own frontend conversation (app/ui)
       "Tool call": "Werkzeugaufruf",
+      "The outcome is unknown. Check the external service before retrying any write.": "Das Ergebnis ist unbekannt. Prüfe den externen Dienst, bevor du einen Schreibvorgang wiederholst.",
+      "Still waiting for a result. Check the external service before retrying any write.": "Das Ergebnis steht noch aus. Prüfe den externen Dienst, bevor du einen Schreibvorgang wiederholst.",
       "Result": "Ergebnis",
       "Show all ({count} lines)": "Alle anzeigen ({count} Zeilen)",
       "Conversation compacted": "Unterhaltung komprimiert",
@@ -24357,6 +24369,20 @@ function isHiddenTurn(roster, sessionId, turn) {
   return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
 }
 var toolName = (root) => root.name || root.call?.name;
+function callTree(root) {
+  const calls = [];
+  const seen = /* @__PURE__ */ new Set();
+  const visit = (call2) => {
+    if (!call2) return;
+    const id = call2.callId ?? call2;
+    if (seen.has(id)) return;
+    seen.add(id);
+    calls.push(call2);
+    for (const child of call2.subCalls ?? []) visit(child);
+  };
+  visit(root);
+  return calls;
+}
 function toolArgs(root) {
   if (typeof root.args?.text === "function") {
     return { text: (key) => root.args.text(key) ?? void 0, value: (key) => typeof root.args.value === "function" ? root.args.value(key) : void 0 };
@@ -53366,19 +53392,6 @@ var isComputerCall = (name) => name === "cua" || name?.startsWith("cua_driver_na
 var DRAWN = /* @__PURE__ */ new Set(["message_bot", "delegate_work", "ask_back", "answer_work", "cancel_work", "note_bot", "stop_bot", "create_bot", "update_bot", "group_relay", "create_group", "update_group", "delete_group", "post_to_group", "ask_user", "request_secret", "request_connector", "mail_send", "ask_user_question", "show_view", "browser_handoff", "computer_handoff", "read_group_chat", "bot_remember", "bot_forget", "remember", "forget"]);
 var CARDS = /* @__PURE__ */ new Set(["ask_user", "request_secret", "request_connector", "mail_send", "show_view", "browser_handoff", "computer_handoff"]);
 var isBotTool = (name) => DRAWN.has(name) || isComputerCall(name);
-function callTree(root) {
-  const calls = [];
-  const seen = /* @__PURE__ */ new Set();
-  const visit = (call2) => {
-    const id = call2.callId ?? call2;
-    if (seen.has(id)) return;
-    seen.add(id);
-    calls.push(call2);
-    for (const child of call2.subCalls ?? []) visit(child);
-  };
-  visit(root);
-  return calls;
-}
 function useShownCards(actions, sessionId, callIds) {
   const key = JSON.stringify(callIds);
   (0, import_react40.useLayoutEffect)(() => {

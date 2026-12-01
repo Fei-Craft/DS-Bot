@@ -2516,6 +2516,8 @@ export const ES = {
   "Your own themes stay.": "Tus temas propios se conservan.",
   // Own frontend conversation (app/ui)
   "Tool call": "Llamada de herramienta",
+  "The outcome is unknown. Check the external service before retrying any write.": "Se desconoce el resultado. Comprueba el servicio externo antes de repetir una operación de escritura.",
+  "Still waiting for a result. Check the external service before retrying any write.": "Todavía se espera un resultado. Comprueba el servicio externo antes de repetir una operación de escritura.",
   "Result": "Resultado",
   "Show all ({count} lines)": "Mostrar todo ({count} líneas)",
   "Conversation compacted": "Conversación compactada",

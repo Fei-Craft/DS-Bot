@@ -354,6 +354,22 @@ export function isHiddenTurn(roster, sessionId, turn) {
 
 export const toolName = root => root.name || root.call?.name
 
+// The root and its sub-calls in dispatch order, each call once.
+export function callTree(root) {
+  const calls = []
+  const seen = new Set()
+  const visit = (call) => {
+    if (!call) return
+    const id = call.callId ?? call
+    if (seen.has(id)) return
+    seen.add(id)
+    calls.push(call)
+    for (const child of call.subCalls ?? []) visit(child)
+  }
+  visit(root)
+  return calls
+}
+
 export function toolArgs(root) {
   if (typeof root.args?.text === 'function') {
     return { text: key => root.args.text(key) ?? undefined, value: key => (typeof root.args.value === 'function' ? root.args.value(key) : undefined) }
