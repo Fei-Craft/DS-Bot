@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -618,6 +618,51 @@ describe('a copy that stopped', () => {
     assert.deepEqual(staged(to), [])
     assert.equal(Object.keys(readJson(join(to, 'bot', 'state.json')).bots).length, 0)
   })
+
+  for (const [folder, file, reader] of [
+    ['bot', 'memory/session-a.md', 'released'],
+    ['sessions/--team--/session-a', 'session.v4.jsonl.zstd', 'released'],
+    ['bot', 'memory/session-a.md', 'still open'],
+    ['bot', 'memory/session-a.md', 'open at cancellation'],
+  ]) {
+    test(`a staged import file is held open on Windows: ${folder}, ${reader}`, { skip: process.platform !== 'win32' }, async (t) => {
+      const { to, workspace } = newHome(join(root, `held-${reader}`, folder))
+      const before = treeHash(from)
+      const controller = new AbortController()
+      let fd, timer, heldAt
+      const close = () => {
+        if (fd !== undefined) closeSync(fd)
+        fd = undefined
+      }
+      t.after(() => { clearTimeout(timer); close() })
+
+      // The old destination is removed after copying finishes, immediately before the rename.
+      const { rm } = disk.promises
+      t.mock.method(disk.promises, 'rm', async (path, options) => {
+        await rm(path, options)
+        if (path !== join(to, folder)) return
+        fd = openSync(join(to, staged(to)[0], folder, file), 'r')
+        heldAt = performance.now()
+        if (reader === 'released') timer = setTimeout(close, 1500)
+        if (reader === 'open at cancellation') timer = setTimeout(() => controller.abort(), 50)
+      })
+      const { importTeam: copy } = await import(`../src/import.mjs?held=${folder}-${reader}`)
+      const copying = copy({ from, to, workspace, signal: controller.signal })
+      if (reader === 'released') {
+        await copying
+        assert.deepEqual(readFileSync(join(to, folder, file)), readFileSync(join(from, folder, file)))
+        assert.ok(existsSync(join(to, 'bot', 'imported.json')))
+      } else {
+        const error = reader === 'still open' ? { code: 'EPERM', syscall: 'rename' } : { name: 'AbortError' }
+        await assert.rejects(copying, error)
+        if (reader === 'still open') assert.ok(performance.now() - heldAt >= 1500, 'gave up while the reader was still open')
+        assert.equal(existsSync(join(to, 'bot', 'imported.json')), false)
+      }
+      assert.ok(heldAt !== undefined)
+      assert.deepEqual(staged(to), [])
+      assert.equal(treeHash(from), before)
+    })
+  }
 })
 
 describe('keys the data location has already', () => {
