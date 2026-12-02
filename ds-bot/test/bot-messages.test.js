@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { format } from 'node:util'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Session } from '@deepseek-ai/dsh-session'
@@ -667,6 +668,41 @@ function turnTaker(agents, emit) {
 const settled = async (check) => {
   for (let count = 0; count < 200 && !check(); count += 1) await delay(5)
 }
+// A part switch creates a Session and writes to disk, so how long it takes is not the
+// test's to assume. Resolve the moment the fresh part takes both messages, and keep a
+// hang guard so a switch that never delivers still fails. Polling for a fixed second
+// made this fail on a loaded CI runner while the switch was still running.
+// It reports HOW it resolved, not how long it took: `hook` means a delivery the fresh part
+// took, `timeout` means the guard gave up. A pass that needed the guard would hide a
+// delivery path this hook no longer covers, so the caller requires a hook, and a slow CI
+// runner (which only moves the hook later) still passes.
+const untilDelivered = (agent, check, { timeout = 10_000 } = {}) => new Promise((resolve) => {
+  if (check()) return resolve({ reason: 'check' })
+  const origFollowup = agent.followup
+  const origInject = agent.inject
+  let settled = false
+  // One exit, however many hooks fire. It stays ref'd on purpose: if the switch dies early
+  // and nothing else keeps the loop alive, an unref'd guard would let node:test abort with
+  // "Promise resolution is still pending" instead of reaching the timeout and its diagnostic.
+  const done = (reason) => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    agent.followup = origFollowup
+    agent.inject = origInject
+    resolve({ reason })
+  }
+  const onMessage = () => { if (check()) done('hook') }
+  const timer = setTimeout(() => done('timeout'), timeout)
+  // A delivery the test itself triggered must not be swallowed, and a throwing hook must not
+  // take the restore with it: both keep the original behaviour and the guard.
+  agent.followup = (message) => {
+    try { return origFollowup.call(agent, message) } finally { onMessage() }
+  }
+  agent.inject = (message) => {
+    try { return origInject.call(agent, message) } finally { onMessage() }
+  }
+})
 const threeBots = () => {
   const seed = team()
   seed.bots.c = { id: 'c', name: 'Tester', role: 'Test', sessionId: 'c', createdAt: 3 }
@@ -1535,8 +1571,19 @@ for (const id of ['b', 'gb']) {
       const segment = { sessionId: 'old', note: 'Keep working on the request.', endedAt: 1 }
       if (id === 'gb') seed.rooms.r1.segments = { b: [segment] }
       else seed.bots.b.segments = [segment]
-      const { ctx, agentOf, emit, fire, stop } = await start(seed)
+      const { rt, ctx, agentOf, emit, fire, stop } = await start(seed)
       t.after(stop)
+      // A switch that gives up reports through rt.warn; keep the ones about the switch so
+      // the assertion names its reason instead of only saying the messages never arrived.
+      // A handoff note that fell back to the earlier note is normal for an overflow and says
+      // nothing about whether the input arrived, so those stay out of it.
+      const SWITCH_WARNING = /did not move on|not handed on|could not be woken|fresh part|parked input|switched parts|did not finish|handing on input|part switch/i
+      const switchWarnings = []
+      const warn = rt.warn
+      rt.warn = (template, ...args) => {
+        if (SWITCH_WARNING.test(String(template))) switchWarnings.push(format(String(template), ...args))
+        return warn(template, ...args)
+      }
       let made = 0
       ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
       const get = ctx.get
@@ -1576,8 +1623,9 @@ for (const id of ['b', 'gb']) {
       }
       const ready = () => agentOf('s1').calls.some(([, message]) => message.source?.handoff)
         && (!pending || agentOf('s1').calls.some(([, message]) => textOf(message.content) === textOf(input.content)))
-      for (let count = 0; count < 200 && !ready(); count += 1) await delay(5)
-      assert.ok(ready(), 'the shorter part gets the handoff and any still-pending input')
+      const delivery = await untilDelivered(agentOf('s1'), ready)
+      assert.ok(ready(), `the shorter part gets the handoff and any still-pending input${delivery.reason === 'timeout' ? ' (the hang guard fired: nothing reached the fresh part in time)' : ''}${switchWarnings.length > 0 ? `; the switch warned: ${switchWarnings.join(' | ')}` : ''}`)
+      assert.notEqual(delivery.reason, 'timeout', 'the fresh part took the messages itself; the hang guard was only a fallback')
       assert.equal(made, 1)
       const handoff = agentOf('s1').calls.find(([, message]) => message.source?.handoff)[1]
       assert.ok(textOf(handoff.content).length < 10_000, 'the handoff replaces the 140k-character context')
