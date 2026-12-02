@@ -1357,6 +1357,10 @@ var init_zh = __esm({
       "Thought it through": "思考过程",
       "1 action": "1 个操作",
       "{count} actions": "{count} 个操作",
+      "Running command": "正在执行操作",
+      "Running {count} steps": "正在执行 {count} 步操作",
+      "Ran 1 step": "已执行 1 步操作",
+      "Ran {count} steps": "已执行 {count} 步操作",
       "Earlier messages": "更早的消息",
       "Loading earlier messages…": "正在加载更早的消息…",
       "Couldn’t load earlier messages · Retry": "更早的消息没加载出来 · 重试",
@@ -4801,6 +4805,10 @@ var init_ja = __esm({
       "Thought it through": "思考プロセス",
       "1 action": "1 件の操作",
       "{count} actions": "{count} 件の操作",
+      "Running command": "操作を実行中",
+      "Running {count} steps": "{count} ステップを実行中",
+      "Ran 1 step": "1 ステップを実行しました",
+      "Ran {count} steps": "{count} ステップを実行しました",
       "Earlier messages": "以前のメッセージ",
       "Loading earlier messages…": "以前のメッセージを読み込み中…",
       "Couldn’t load earlier messages · Retry": "以前のメッセージを読み込めませんでした · 再試行",
@@ -8818,6 +8826,10 @@ var init_ko = __esm({
       "Thought it through": "사고 과정",
       "1 action": "작업 1개",
       "{count} actions": "작업 {count}개",
+      "Running command": "작업 실행 중",
+      "Running {count} steps": "{count}단계 실행 중",
+      "Ran 1 step": "1단계 실행됨",
+      "Ran {count} steps": "{count}단계 실행됨",
       "Earlier messages": "이전 메시지",
       "Loading earlier messages…": "이전 메시지 불러오는 중…",
       "Couldn’t load earlier messages · Retry": "이전 메시지를 불러오지 못했습니다 · 재시도",
@@ -12851,6 +12863,10 @@ var init_es = __esm({
       "Thought it through": "Razonamiento",
       "1 action": "1 acción",
       "{count} actions": "{count} acciones",
+      "Running command": "Ejecutando acción",
+      "Running {count} steps": "Ejecutando {count} pasos",
+      "Ran 1 step": "1 paso ejecutado",
+      "Ran {count} steps": "{count} pasos ejecutados",
       "Earlier messages": "Mensajes anteriores",
       "Loading earlier messages…": "Cargando mensajes anteriores…",
       "Couldn’t load earlier messages · Retry": "No se pudieron cargar los mensajes anteriores · Reintentar",
@@ -16855,6 +16871,10 @@ var init_fr = __esm({
       "Thought it through": "Réflexion",
       "1 action": "1 action",
       "{count} actions": "{count} actions",
+      "Running command": "Action en cours",
+      "Running {count} steps": "Exécution de {count} étapes",
+      "Ran 1 step": "1 étape exécutée",
+      "Ran {count} steps": "{count} étapes exécutées",
       "Earlier messages": "Messages précédents",
       "Loading earlier messages…": "Chargement des messages précédents…",
       "Couldn’t load earlier messages · Retry": "Impossible de charger les messages précédents · Réessayer",
@@ -20872,6 +20892,10 @@ var init_de = __esm({
       "Thought it through": "Gedankengang",
       "1 action": "1 Aktion",
       "{count} actions": "{count} Aktionen",
+      "Running command": "Aktion wird ausgeführt",
+      "Running {count} steps": "{count} Schritte werden ausgeführt",
+      "Ran 1 step": "1 Schritt ausgeführt",
+      "Ran {count} steps": "{count} Schritte ausgeführt",
       "Earlier messages": "Frühere Nachrichten",
       "Loading earlier messages…": "Frühere Nachrichten werden geladen…",
       "Couldn’t load earlier messages · Retry": "Frühere Nachrichten konnten nicht geladen werden · Erneut versuchen",
@@ -36989,6 +37013,14 @@ body[data-bt-room] .bt-voice{display:none!important}
 .bt-agent-act-mark{flex:0 0 6px;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.55}
 .bt-agent-act-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
+.bt-act-fold{margin:4px 0 6px}
+.bt-act-fold>summary{display:flex;align-items:center;gap:6px;width:fit-content;max-width:100%;min-width:0}
+.bt-act-fold>summary::before{content:"";flex:none;width:6px;height:6px;border-right:1.5px solid var(--bt-ink-3);border-bottom:1.5px solid var(--bt-ink-3);transform:rotate(-45deg);transition:transform .14s ease}
+.bt-act-fold[open]>summary::before{transform:rotate(45deg)}
+.bt-act-sum-label{flex:none;white-space:nowrap}
+.bt-act-sum-tail{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-act-sum-tail code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink-2)}
+.bt-act-fold>.bt-agent-activity{margin:6px 0 2px;padding-left:10px;border-left:2px solid var(--bt-line-2)}
 .bt-part-line{display:flex;align-items:center;gap:10px;margin:10px 0 6px;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-part-line::before,.bt-part-line::after{content:"";flex:1;height:1px;background:var(--bt-line)}
 .bt-btw-dock,.bt-btw-stack{display:flex;flex-direction:column;gap:6px;width:100%;max-width:var(--bt-composer-max-w,748px)}
@@ -51401,25 +51433,75 @@ var CONNECTOR_CSS = `
 `;
 
 // src/client/turn-reasoning.js
+function reasoningRun(members, current2) {
+  const idx = members.findIndex((step) => step.step === current2.step);
+  if (idx === -1) return [current2];
+  let start = idx;
+  while (start > 0 && !hasInterleavedBlocks(members[start - 1])) start -= 1;
+  let end = idx + 1;
+  while (end < members.length && !hasInterleavedBlocks(members[end])) end += 1;
+  return members.slice(start, end);
+}
 function turnReasoning(steps, current2) {
+  if (hasInterleavedBlocks(current2)) return "";
   const members = steps.length ? steps : [current2];
-  if (members.findLast((step) => stepReasoning(step) !== "")?.step !== current2.step) return "";
-  return members.map(stepReasoning).filter(Boolean).join("\n\n");
+  const run2 = reasoningRun(members, current2);
+  if (run2.findLast((step) => stepReasoning(step) !== "")?.step !== current2.step) return "";
+  return run2.map(stepReasoning).filter(Boolean).join("\n\n");
 }
 function turnActivity(steps, current2) {
+  if (hasInterleavedBlocks(current2)) return [];
   const members = steps.length ? steps : [current2];
-  if (members.findLast((step) => stepActivity(step).length > 0)?.step !== current2.step) return [];
-  return members.flatMap(stepActivity);
+  const run2 = reasoningRun(members, current2);
+  if (run2.findLast((step) => stepActivity(step).length > 0)?.step !== current2.step) return [];
+  return run2.flatMap(stepActivity);
+}
+function isLastReasoningStep(steps, current2) {
+  const members = steps.length ? steps : [current2];
+  return members.findLast((step) => stepReasoning(step) !== "")?.step === current2.step;
 }
 function opensReply(steps, current2, withReasoning = true) {
   const members = steps.length ? steps : [current2];
-  const reasoner = withReasoning ? members.findLast((step) => stepReasoning(step) !== "") : void 0;
-  const actor = withReasoning ? members.findLast((step) => stepActivity(step).length > 0) : void 0;
-  return members.find((step) => texts(step).length > 0 || step === reasoner || step === actor)?.step === current2.step;
+  if (!withReasoning) {
+    return members.find((step) => texts(step).length > 0)?.step === current2.step;
+  }
+  let idx = 0;
+  while (idx < members.length) {
+    const step = members[idx];
+    if (hasInterleavedBlocks(step)) {
+      if (texts(step).length > 0 || stepReasoning(step) !== "" || stepActivity(step).length > 0) {
+        return step.step === current2.step;
+      }
+      idx += 1;
+      continue;
+    }
+    let end = idx + 1;
+    while (end < members.length && !hasInterleavedBlocks(members[end])) end += 1;
+    let firstText = -1;
+    let reasoner = -1;
+    let actor = -1;
+    for (let i = idx; i < end; i += 1) {
+      if (firstText === -1 && texts(members[i]).length > 0) firstText = i;
+      if (stepReasoning(members[i]) !== "") reasoner = i;
+      if (stepActivity(members[i]).length > 0) actor = i;
+    }
+    const opener2 = Math.min(
+      firstText === -1 ? Infinity : firstText,
+      reasoner === -1 ? Infinity : reasoner,
+      actor === -1 ? Infinity : actor
+    );
+    if (opener2 !== Infinity) return members[opener2].step === current2.step;
+    idx = end;
+  }
+  return false;
 }
-var thinkingStep = (steps) => steps.find(thinkingLive);
+var thinkingStep = (steps, current2) => {
+  const scope = current2 ? reasoningRun(steps.length ? steps : [current2], current2) : steps;
+  return scope.find(thinkingLive);
+};
 var thinkingLive = (step) => step.status === "running" && texts(step).length === 0 && step.blocks.some((block) => block.kind === "reasoning");
-var texts = (step) => step.blocks.filter((block) => block.kind === "text" && block.text.trim() !== "");
+var visibleText = (text) => stripToolCallTags(String(text ?? ""));
+var texts = (step) => (step?.blocks ?? []).filter((block) => block?.kind === "text" && visibleText(block.text).trim() !== "");
 var visibleReasoning = (text) => {
   if (text[0] !== "<") return text;
   if ("<signature>".startsWith(text)) return "";
@@ -51428,26 +51510,95 @@ var visibleReasoning = (text) => {
   return end === -1 ? "" : text.slice(end + "</signature>".length).replace(/^(\r?\n)+/, "");
 };
 var ACTIVITY = "▸ ";
+var IGNORED_ACTIVITY = /* @__PURE__ */ new Set(["userMessage", "user_message", "developerMessage", "developer_message", "contextCompaction", "context_compaction"]);
 var isActivity = (line) => line.startsWith(ACTIVITY);
+function cleanActivityLine(raw) {
+  const text = String(raw ?? "").trim();
+  if (text === "" || IGNORED_ACTIVITY.has(text)) return "";
+  const match = /^(?:\/\S+\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\s+([\s\S]+)$/i.exec(text);
+  if (!match) return text;
+  const body = match[1].trim();
+  if (body.startsWith('"') && body.endsWith('"') || body.startsWith("'") && body.endsWith("'")) {
+    const quote = body[0];
+    const inner = body.slice(1, -1);
+    return quote === '"' ? inner.replace(/\\(["\\$`])/g, "$1") : inner.replace(/'\\''/g, "'");
+  }
+  return body;
+}
 var reasoningText = (step) => step.blocks.filter((block) => block.kind === "reasoning").map((block) => visibleReasoning(block.text)).join("\n");
 var stepReasoning = (step) => reasoningText(step).split("\n").filter((line) => !isActivity(line)).join("\n").trim();
-var stepActivity = (step) => reasoningText(step).split("\n").filter(isActivity).map((line) => line.slice(ACTIVITY.length).trim()).filter(Boolean);
+var stepActivity = (step) => reasoningText(step).split("\n").filter(isActivity).map((line) => cleanActivityLine(line.slice(ACTIVITY.length))).filter(Boolean);
 function stepLiveActivity(step) {
   const blocks2 = step?.blocks ?? [];
   for (let index = blocks2.length - 1; index >= 0; index -= 1) {
     const block = blocks2[index];
     if (block?.kind === "tool-call") return void 0;
     if (block?.kind === "text") {
-      if (String(block.text ?? "").trim() !== "") return void 0;
+      if (visibleText(block.text).trim() !== "") return void 0;
       continue;
     }
     if (block?.kind !== "reasoning") continue;
     const lines = visibleReasoning(String(block.text ?? "")).split("\n").map((line) => line.trim()).filter(Boolean);
-    if (lines.length === 0) continue;
-    const last = lines.at(-1);
-    return isActivity(last) ? last.slice(ACTIVITY.length).trim() || void 0 : void 0;
+    for (let lineIndex = lines.length - 1; lineIndex >= 0; lineIndex -= 1) {
+      const line = lines[lineIndex];
+      if (!isActivity(line)) return void 0;
+      const cleaned = cleanActivityLine(line.slice(ACTIVITY.length));
+      if (cleaned !== "") return cleaned;
+    }
   }
   return void 0;
+}
+function stepSegments(step) {
+  const segments = [];
+  for (const block of step?.blocks ?? []) {
+    if (block?.kind === "text") {
+      const cleanedText = visibleText(block.text);
+      if (cleanedText.trim() === "") continue;
+      const last = segments.at(-1);
+      if (last?.kind === "text") last.texts.push(cleanedText);
+      else segments.push({ kind: "text", texts: [cleanedText] });
+    } else if (block?.kind === "reasoning") {
+      const raw = visibleReasoning(String(block.text ?? ""));
+      if (raw.trim() === "") continue;
+      const lines = raw.split("\n");
+      const activity = [];
+      const thoughtLines = [];
+      let tailKind = null;
+      for (const line of lines) {
+        if (isActivity(line)) {
+          const cleaned = cleanActivityLine(line.slice(ACTIVITY.length));
+          if (cleaned !== "") {
+            activity.push(cleaned);
+            tailKind = "activity";
+          }
+        } else {
+          thoughtLines.push(line);
+          if (line.trim() !== "") tailKind = "thought";
+        }
+      }
+      const thought = thoughtLines.join("\n").trim();
+      if (activity.length === 0 && thought === "") continue;
+      const last = segments.at(-1);
+      if (last?.kind === "process") {
+        last.activity.push(...activity);
+        if (thought) last.thought = last.thought ? `${last.thought}
+
+${thought}` : thought;
+        if (tailKind) last.tailKind = tailKind;
+      } else {
+        segments.push({ kind: "process", activity, thought, tailKind });
+      }
+    }
+  }
+  return segments;
+}
+function hasInterleavedBlocks(step) {
+  let seenText = false;
+  for (const seg of stepSegments(step)) {
+    if (seg.kind === "text") seenText = true;
+    else if (seenText && seg.kind === "process") return true;
+  }
+  return false;
 }
 
 // src/shared/group-replies.js
@@ -52927,8 +53078,8 @@ var sameLegacyEntry = (a, b2) => {
 };
 var sameLegacyList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => sameLegacyEntry(item, b2[i]));
 var countBubbleTexts = (texts2) => texts2.map(stripToolCallTags).filter((text) => text.trim() !== "").length;
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && a.roster?.bots === b2.roster?.bots && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
-var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && (a.indexOffset ?? 0) === (b2.indexOffset ?? 0) && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && a.roster?.bots === b2.roster?.bots && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, indexOffset = 0, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
@@ -52952,12 +53103,13 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
     "div",
     { className: "bt-astack", "data-lead": lead ? "" : void 0, ...anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, "response", messageId) : void 0, onClickCapture: onClick },
     cleaned.map(({ text, sourceIndex }, index) => {
+      const bubbleIndex = indexOffset + index;
       const first = index === 0;
       const last = index === cleaned.length - 1;
       return (0, import_react43.createElement)(Bubble, {
-        key: index,
+        key: bubbleIndex,
         text,
-        index,
+        index: bubbleIndex,
         first,
         last,
         roster,
@@ -52973,7 +53125,7 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         lang,
         mentionTime: mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex],
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
-        picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
+        picked: msgKey ? reactions?.[bubbleIndex] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
         lead: lead && last ? lead : null,
         whole: last ? whole2 : void 0
@@ -53315,6 +53467,54 @@ function AgentActivityRow({ lines, viewKey }) {
     )
   );
 }
+function ActivityFold({ lines, live = false, viewKey }) {
+  const cleaned = (lines ?? []).map((line) => String(line ?? "").trim()).filter(Boolean);
+  const [open, setOpen] = (0, import_react43.useState)(() => viewKey !== void 0 ? lruGet(rowViews, viewKey)?.open ?? false : false);
+  if (cleaned.length === 0) return null;
+  const toggle = (event) => {
+    const next = event.currentTarget.open;
+    if (viewKey !== void 0) lruSet(rowViews, viewKey, { ...lruGet(rowViews, viewKey), open: next }, MAX_ROW_VIEWS);
+    setOpen(next);
+  };
+  const latest = cleaned.at(-1) ?? "";
+  const count = cleaned.length;
+  const label = live ? count > 1 ? t("Running {count} steps", { count }) : t("Running command") : count === 1 ? t("Ran 1 step") : t("Ran {count} steps", { count });
+  return (0, import_react43.createElement)(
+    "details",
+    { className: "bt-think bt-act-fold", open, onToggle: toggle },
+    (0, import_react43.createElement)(
+      "summary",
+      null,
+      (0, import_react43.createElement)("span", { className: "bt-act-sum-label" }, label),
+      !open && latest ? (0, import_react43.createElement)("span", { className: "bt-act-sum-tail" }, "· ", activityParts(latest)) : null
+    ),
+    (0, import_react43.createElement)(
+      "div",
+      { className: "bt-agent-activity" },
+      cleaned.map((line, index) => (0, import_react43.createElement)(
+        "div",
+        { key: index, className: "bt-agent-act", title: line },
+        (0, import_react43.createElement)("span", { className: "bt-agent-act-mark", "aria-hidden": true }),
+        (0, import_react43.createElement)("span", { className: "bt-agent-act-text" }, activityParts(line))
+      ))
+    )
+  );
+}
+function renderRelays(relays, roster, selfId, actions) {
+  return relays.map((relay) => {
+    const source = relay.source;
+    const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
+    return (0, import_react43.createElement)(EventLine, {
+      key: relay.seq,
+      prefix: source.role === "stopped" ? t("Stopped by") : source.role === "cancelled" ? t("Cancelled by") : source.role === "note" ? t("Note from") : source.role === "ask_back" ? t("Question from") : source.role === "answer" ? t("Answer from") : source.role === "reply" ? t("Reply from") : t("Message from"),
+      bots: [sender],
+      onOpen: () => {
+        if (sender.id) actions.openExchange(selfId, sender.id);
+      },
+      whole: true
+    });
+  });
+}
 function useFileMentions({ node, openFile, fileMentions, useTurnData }) {
   const tail = useTurnData?.("turn-tail");
   const location2 = node.location;
@@ -53332,22 +53532,114 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   const contexts = useTurnContext(String(data.turn));
   const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData });
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn);
+  const interleaved = hasInterleavedBlocks(data);
+  const segments = interleaved ? stepSegments(data) : null;
   const texts2 = groupPart === "reasoning" ? [] : data.blocks.filter((block) => block.kind === "text").map((block) => stripToolCallTags(block.text)).filter((text) => text.trim() !== "");
   const running = data.status === "running";
   const mentionRefs = useSessionMentions(sessionId, !running && !hidden && texts2.some((text) => text.includes("@")) ? data.finalNode?.seq ?? data.seq : void 0)?.assistant;
   const textInteractionSource = data.status === "settled" && data.finalNode?.messageId !== void 0;
   const members = steps.length ? steps : [data];
   const shown = thinkingShown(roster.prefs);
-  const reasoning = groupPart === "response" || !shown ? "" : turnReasoning(steps, data);
-  const activity = groupPart === "response" || !shown ? [] : turnActivity(steps, data);
-  const liveActivity = groupPart === "response" || !running ? void 0 : stepLiveActivity(data);
-  const thinking = groupPart === "response" || !shown ? void 0 : thinkingStep(members);
-  const ms = useThinkingMs({ sessionId, turn: data.turn, settledSteps: members.filter((step) => step.status !== "running").length, skip: hidden || reasoning === "" });
+  const reasoning = interleaved || groupPart === "response" || !shown ? "" : turnReasoning(steps, data);
+  const activity = interleaved || groupPart === "response" || !shown ? [] : turnActivity(steps, data);
+  const liveActivity = !running || (interleaved ? groupPart === "reasoning" : groupPart === "response") ? void 0 : stepLiveActivity(data);
+  const thinking = interleaved || groupPart === "response" || !shown ? void 0 : thinkingStep(members, data);
+  const ownsThinkingMs = isLastReasoningStep(steps, data);
+  const hasInterleavedThought = interleaved && groupPart !== "reasoning" && shown && segments.some((seg) => seg.kind === "process" && Boolean(seg.thought));
+  const ms = useThinkingMs({ sessionId, turn: data.turn, settledSteps: members.filter((step) => step.status !== "running").length, skip: hidden || !ownsThinkingMs || (interleaved ? !hasInterleavedThought : reasoning === "") });
+  const streamingText = interleaved ? segments.at(-1)?.kind === "text" : texts2.length > 0;
   const hasSubagent = running && data.blocks.some((block) => block.kind === "reasoning" && String(block.text ?? "").includes("▸ Subagent"));
   const textLen = hasSubagent ? texts2.reduce((sum, text) => sum + text.length, 0) : 0;
-  useLiveNote(actions, sessionId, `text:${node.key ?? data.seq}`, !hidden && running && texts2.length > 0 ? hasSubagent ? { text: true, len: textLen } : { text: true } : null);
+  useLiveNote(actions, sessionId, `text:${node.key ?? data.seq}`, !hidden && running && streamingText ? hasSubagent ? { text: true, len: textLen } : { text: true } : null);
   useLiveNote(actions, sessionId, `agent:${node.key ?? data.seq}`, !hidden && liveActivity !== void 0 ? localActivityNote(liveActivity) : null);
   if (hidden) return (0, import_react43.createElement)(CellEmpty);
+  if (interleaved) {
+    if (groupPart === "reasoning") return (0, import_react43.createElement)(CellEmpty);
+    const renderable = [];
+    for (let segIndex = 0; segIndex < segments.length; segIndex += 1) {
+      const seg = segments[segIndex];
+      if (seg.kind === "text") {
+        if (seg.texts.length === 0) continue;
+        renderable.push({ kind: "text", segIndex, texts: seg.texts });
+      } else {
+        const hasActivity = seg.activity.length > 0;
+        const hasThought = shown && Boolean(seg.thought);
+        if (!hasActivity && !hasThought) continue;
+        renderable.push({ kind: "process", segIndex, seg, hasActivity, hasThought });
+      }
+    }
+    const relays2 = relaysBefore(contexts, steps, data);
+    if (renderable.length === 0 && relays2.length === 0) return (0, import_react43.createElement)(CellEmpty);
+    const selfBot = roster.byId[sessionId];
+    const selfId2 = selfBot?.id ?? sessionId;
+    const speaker2 = layoutOf(roster.prefs) === "flat" ? selfBot : void 0;
+    const head2 = speaker2 !== void 0 && renderable.length > 0 && opensReply(steps, data, shown);
+    const firstTextIndex = renderable.findIndex((item) => item.kind === "text");
+    const lastTextIndex = renderable.findLastIndex((item) => item.kind === "text");
+    const lastThoughtIndex = renderable.findLastIndex((item) => item.kind === "process" && item.hasThought);
+    const eventSeq = data.finalNode?.seq ?? data.seq;
+    const reactionId = running ? null : botReactionIdentity({
+      partSessionId: sessionId,
+      sessionId,
+      roster,
+      seq: eventSeq,
+      turn: data.turn,
+      step: data.step,
+      time: data.time,
+      nodeKey: node.key
+    });
+    let textOffset = 0;
+    return (0, import_react43.createElement)(
+      import_react43.Fragment,
+      null,
+      renderRelays(relays2, roster, selfId2, actions),
+      head2 ? (0, import_react43.createElement)(SpeakerHead, { bot: speaker2, time: data.time }) : null,
+      renderable.map((item, itemIndex) => {
+        const isLast = item.segIndex === segments.length - 1;
+        if (item.kind === "text") {
+          const indexOffset = textOffset;
+          textOffset += item.texts.length;
+          return (0, import_react43.createElement)(Bubbles, {
+            key: `txt:${item.segIndex}`,
+            texts: item.texts,
+            roster,
+            selfId: selfId2,
+            actions,
+            streaming: running && isLast,
+            sessionId,
+            anchor: itemIndex === firstTextIndex,
+            turn: data.turn,
+            messageId: sessionEventMessageId(eventSeq),
+            msgKey: reactionId?.key,
+            legacyMsgKeys: reactionId?.legacy,
+            indexOffset,
+            useUi,
+            mentions,
+            fold: FOLD_HUGE,
+            time: speaker2 === void 0 && itemIndex === lastTextIndex ? data.time : void 0,
+            mentionTime: data.time,
+            mentionRefsByText: Array.isArray(mentionRefs) ? mentionRefs.slice(indexOffset, indexOffset + item.texts.length) : void 0,
+            textInteractionSource
+          });
+        }
+        const segLive = running && isLast;
+        const activityLive = segLive && (!shown || !item.seg.thought || item.seg.tailKind === "activity");
+        const thoughtLive = segLive && item.hasThought && (!item.hasActivity || item.seg.tailKind === "thought");
+        return (0, import_react43.createElement)(
+          import_react43.Fragment,
+          { key: `proc:${item.segIndex}` },
+          item.hasActivity ? (0, import_react43.createElement)(ActivityFold, { lines: item.seg.activity, live: activityLive, viewKey: `${sessionId}:${data.turn}:act:${data.step ?? 0}:${item.segIndex}` }) : null,
+          item.hasThought ? (0, import_react43.createElement)(ThinkingRow, {
+            text: item.seg.thought,
+            live: thoughtLive,
+            viewKey: `${sessionId}:${data.turn}:think:${data.step ?? 0}:${item.segIndex}`,
+            textInteractionSource,
+            ...thoughtLive ? { at: typeof data.time === "number" ? data.time : void 0 } : { ms: !running && ownsThinkingMs && itemIndex === lastThoughtIndex ? ms : void 0 }
+          }) : null
+        );
+      })
+    );
+  }
   const relays = relayPart(data, groupPart) ? relaysBefore(contexts, steps, data) : [];
   if (texts2.length === 0 && !reasoning && relays.length === 0 && activity.length === 0) return (0, import_react43.createElement)(CellEmpty);
   const selfId = roster.byId[sessionId]?.id ?? sessionId;
@@ -53357,19 +53649,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   return (0, import_react43.createElement)(
     import_react43.Fragment,
     null,
-    relays.map((relay) => {
-      const source = relay.source;
-      const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
-      return (0, import_react43.createElement)(EventLine, {
-        key: relay.seq,
-        prefix: source.role === "stopped" ? t("Stopped by") : source.role === "cancelled" ? t("Cancelled by") : source.role === "note" ? t("Note from") : source.role === "ask_back" ? t("Question from") : source.role === "answer" ? t("Answer from") : source.role === "reply" ? t("Reply from") : t("Message from"),
-        bots: [sender],
-        onOpen: () => {
-          if (sender.id) actions.openExchange(selfId, sender.id);
-        },
-        whole: true
-      });
-    }),
+    renderRelays(relays, roster, selfId, actions),
     head ? (0, import_react43.createElement)(SpeakerHead, { bot: speaker, time: data.time }) : null,
     activity.length ? (0, import_react43.createElement)(AgentActivityRow, { lines: activity, viewKey: `act:${sessionId}:${data.turn}` }) : null,
     reasoning ? (0, import_react43.createElement)(ThinkingRow, {
@@ -53379,7 +53659,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
       textInteractionSource,
       // The live clock counts the settled steps too: backing `at` by the settled
       // time makes one Elapsed show settled + running.
-      ...thinking !== void 0 ? { at: typeof thinking.time === "number" ? thinking.time - (ms ?? 0) : void 0 } : { ms }
+      ...thinking !== void 0 ? { at: typeof thinking.time === "number" ? thinking.time - (ownsThinkingMs ? ms ?? 0 : 0) : void 0 } : { ms: ownsThinkingMs ? ms : void 0 }
     }) : null,
     texts2.length ? (() => {
       const eventSeq = data.finalNode?.seq ?? data.seq;

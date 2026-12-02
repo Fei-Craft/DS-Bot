@@ -20,7 +20,7 @@ import { AppAccessCall, ComputerCallRow, ComputerHandoffCall } from './computer.
 import { localeKey, mdLabels, t } from './i18n.js'
 import { call } from './api.js'
 import { failureLabel } from './diagnostics.js'
-import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
+import { hasInterleavedBlocks, isLastReasoningStep, opensReply, stepLiveActivity, stepSegments, thinkingStep, turnActivity, turnReasoning } from './turn-reasoning.js'
 import { compressedRelayPreview, parseReplies, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
@@ -76,6 +76,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.turn === b.turn
   && a.messageId === b.messageId
   && a.msgKey === b.msgKey
+  && (a.indexOffset ?? 0) === (b.indexOffset ?? 0)
   && sameLegacyList(a.legacyMsgKeys, b.legacyMsgKeys)
   && a.useUi === b.useUi
   && a.lead === b.lead
@@ -95,7 +96,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
 // `fold`: past what a bubble folds (fold.js); `whole`: the last text is only the start
 // of its message (see useFold). `time` marks the bubbles' message below them; a caller
 // whose own head already shows one (the flat speaker line, the group name row) leaves it unset.
-export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, indexOffset = 0, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event)
     if (target === null) return
@@ -118,13 +119,14 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
   }, [firstLegacyKey, msgKey, legacyMsgKeys, actions])
   return h('div', { className: 'bt-astack', 'data-lead': lead ? '' : undefined, ...(anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, 'response', messageId) : undefined), onClickCapture: onClick },
     cleaned.map(({ text, sourceIndex }, index) => {
+      const bubbleIndex = indexOffset + index
       const first = index === 0
       const last = index === cleaned.length - 1
       return h(Bubble, {
-        key: index, text, index, first, last, roster, selfId, actions, sessionId, imageSessionId: anchorSessionId ?? sessionId, msgKey, legacyMsgKeys, mentions, fold, textInteractionSource, lang,
+        key: bubbleIndex, text, index: bubbleIndex, first, last, roster, selfId, actions, sessionId, imageSessionId: anchorSessionId ?? sessionId, msgKey, legacyMsgKeys, mentions, fold, textInteractionSource, lang,
         mentionTime: mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex],
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? undefined,
-        picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
+        picked: msgKey ? reactions?.[bubbleIndex] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
         lead: lead && last ? lead : null,
         whole: last ? whole : undefined,
@@ -475,6 +477,49 @@ export function AgentActivityRow({ lines, viewKey }) {
         h('span', { className: 'bt-agent-act-text' }, activityParts(line))))))
 }
 
+export function ActivityFold({ lines, live = false, viewKey }) {
+  const cleaned = (lines ?? []).map(line => String(line ?? '').trim()).filter(Boolean)
+  const [open, setOpen] = useState(() => (viewKey !== undefined ? lruGet(rowViews, viewKey)?.open ?? false : false))
+  if (cleaned.length === 0) return null
+  const toggle = (event) => {
+    const next = event.currentTarget.open
+    if (viewKey !== undefined) lruSet(rowViews, viewKey, { ...lruGet(rowViews, viewKey), open: next }, MAX_ROW_VIEWS)
+    setOpen(next)
+  }
+  const latest = cleaned.at(-1) ?? ''
+  const count = cleaned.length
+  const label = live
+    ? (count > 1 ? t('Running {count} steps', { count }) : t('Running command'))
+    : (count === 1 ? t('Ran 1 step') : t('Ran {count} steps', { count }))
+  return h('details', { className: 'bt-think bt-act-fold', open, onToggle: toggle },
+    h('summary', null,
+      h('span', { className: 'bt-act-sum-label' }, label),
+      !open && latest ? h('span', { className: 'bt-act-sum-tail' }, '· ', activityParts(latest)) : null),
+    h('div', { className: 'bt-agent-activity' },
+      cleaned.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
+        h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
+        h('span', { className: 'bt-agent-act-text' }, activityParts(line))))))
+}
+
+function renderRelays(relays, roster, selfId, actions) {
+  return relays.map(relay => {
+    const source = relay.source
+    const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t('a Bot'), color: 'gray' }
+    return h(EventLine, {
+      key: relay.seq,
+      prefix: source.role === 'stopped' ? t('Stopped by')
+        : source.role === 'cancelled' ? t('Cancelled by')
+          : source.role === 'note' ? t('Note from')
+            : source.role === 'ask_back' ? t('Question from')
+              : source.role === 'answer' ? t('Answer from')
+                : source.role === 'reply' ? t('Reply from') : t('Message from'),
+      bots: [sender],
+      onOpen: () => { if (sender.id) actions.openExchange(selfId, sender.id) },
+      whole: true,
+    })
+  })
+}
+
 // The files a finished turn changed or delivered, linked from inline code in its
 // reply as in DSH's own chat. DSH resolves them for the step that closes the turn.
 function useFileMentions({ node, openFile, fileMentions, useTurnData }) {
@@ -495,6 +540,8 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   const contexts = useTurnContext(String(data.turn))
   const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData })
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn)
+  const interleaved = hasInterleavedBlocks(data)
+  const segments = interleaved ? stepSegments(data) : null
   const texts = groupPart === 'reasoning' ? [] : data.blocks
     .filter(block => block.kind === 'text')
     .map(block => stripToolCallTags(block.text))
@@ -504,22 +551,100 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   const textInteractionSource = data.status === 'settled' && data.finalNode?.messageId !== undefined
   const members = steps.length ? steps : [data]
   const shown = thinkingShown(roster.prefs)
-  const reasoning = groupPart === 'response' || !shown ? '' : turnReasoning(steps, data)
-  const activity = groupPart === 'response' || !shown ? [] : turnActivity(steps, data)
-  const liveActivity = groupPart === 'response' || !running ? undefined : stepLiveActivity(data)
-  // A live step of the same Turn keeps the row ticking even when it sits on an
-  // earlier step's cell.
-  const thinking = groupPart === 'response' || !shown ? undefined : thinkingStep(members)
-  const ms = useThinkingMs({ sessionId, turn: data.turn, settledSteps: members.filter(step => step.status !== 'running').length, skip: hidden || reasoning === '' })
+  const reasoning = interleaved || groupPart === 'response' || !shown ? '' : turnReasoning(steps, data)
+  const activity = interleaved || groupPart === 'response' || !shown ? [] : turnActivity(steps, data)
+  const liveActivity = !running || (interleaved ? groupPart === 'reasoning' : groupPart === 'response') ? undefined : stepLiveActivity(data)
+  // A live step in the same contiguous non-interleaved run keeps the row ticking
+  // even when it sits on an earlier step's cell; earlier runs stay settled.
+  const thinking = interleaved || groupPart === 'response' || !shown ? undefined : thinkingStep(members, data)
+  const ownsThinkingMs = isLastReasoningStep(steps, data)
+  const hasInterleavedThought = interleaved && groupPart !== 'reasoning' && shown && segments.some(seg => seg.kind === 'process' && Boolean(seg.thought))
+  const ms = useThinkingMs({ sessionId, turn: data.turn, settledSteps: members.filter(step => step.status !== 'running').length, skip: hidden || !ownsThinkingMs || (interleaved ? !hasInterleavedThought : reasoning === '') })
+  const streamingText = interleaved ? segments.at(-1)?.kind === 'text' : texts.length > 0
   // A streaming reply stands in for the activity row; an in-flight local-agent
   // action feeds it a quiet status phrase while the transcript stays clean.
   // Steps that launched a local subagent carry text length so ActivityIndicator
   // can tell a silent wait after a handoff line apart from active reply streaming.
   const hasSubagent = running && data.blocks.some(block => block.kind === 'reasoning' && String(block.text ?? '').includes('▸ Subagent'))
   const textLen = hasSubagent ? texts.reduce((sum, text) => sum + text.length, 0) : 0
-  useLiveNote(actions, sessionId, `text:${node.key ?? data.seq}`, !hidden && running && texts.length > 0 ? (hasSubagent ? { text: true, len: textLen } : { text: true }) : null)
+  useLiveNote(actions, sessionId, `text:${node.key ?? data.seq}`, !hidden && running && streamingText ? (hasSubagent ? { text: true, len: textLen } : { text: true }) : null)
   useLiveNote(actions, sessionId, `agent:${node.key ?? data.seq}`, !hidden && liveActivity !== undefined ? localActivityNote(liveActivity) : null)
   if (hidden) return h(CellEmpty)
+  if (interleaved) {
+    if (groupPart === 'reasoning') return h(CellEmpty)
+    const renderable = []
+    for (let segIndex = 0; segIndex < segments.length; segIndex += 1) {
+      const seg = segments[segIndex]
+      if (seg.kind === 'text') {
+        if (seg.texts.length === 0) continue
+        renderable.push({ kind: 'text', segIndex, texts: seg.texts })
+      } else {
+        const hasActivity = seg.activity.length > 0
+        const hasThought = shown && Boolean(seg.thought)
+        if (!hasActivity && !hasThought) continue
+        renderable.push({ kind: 'process', segIndex, seg, hasActivity, hasThought })
+      }
+    }
+    const relays = relaysBefore(contexts, steps, data)
+    if (renderable.length === 0 && relays.length === 0) return h(CellEmpty)
+    const selfBot = roster.byId[sessionId]
+    const selfId = selfBot?.id ?? sessionId
+    const speaker = layoutOf(roster.prefs) === 'flat' ? selfBot : undefined
+    const head = speaker !== undefined && renderable.length > 0 && opensReply(steps, data, shown)
+    const firstTextIndex = renderable.findIndex(item => item.kind === 'text')
+    const lastTextIndex = renderable.findLastIndex(item => item.kind === 'text')
+    const lastThoughtIndex = renderable.findLastIndex(item => item.kind === 'process' && item.hasThought)
+    const eventSeq = data.finalNode?.seq ?? data.seq
+    const reactionId = running
+      ? null
+      : botReactionIdentity({
+        partSessionId: sessionId,
+        sessionId,
+        roster,
+        seq: eventSeq,
+        turn: data.turn,
+        step: data.step,
+        time: data.time,
+        nodeKey: node.key,
+      })
+    let textOffset = 0
+    return h(Fragment, null,
+      renderRelays(relays, roster, selfId, actions),
+      head ? h(SpeakerHead, { bot: speaker, time: data.time }) : null,
+      renderable.map((item, itemIndex) => {
+        const isLast = item.segIndex === segments.length - 1
+        if (item.kind === 'text') {
+          const indexOffset = textOffset
+          textOffset += item.texts.length
+          return h(Bubbles, {
+            key: `txt:${item.segIndex}`, texts: item.texts, roster, selfId, actions,
+            streaming: running && isLast, sessionId,
+            anchor: itemIndex === firstTextIndex,
+            turn: data.turn,
+            messageId: sessionEventMessageId(eventSeq),
+            msgKey: reactionId?.key,
+            legacyMsgKeys: reactionId?.legacy,
+            indexOffset,
+            useUi, mentions,
+            fold: FOLD_HUGE, time: speaker === undefined && itemIndex === lastTextIndex ? data.time : undefined,
+            mentionTime: data.time,
+            mentionRefsByText: Array.isArray(mentionRefs) ? mentionRefs.slice(indexOffset, indexOffset + item.texts.length) : undefined,
+            textInteractionSource,
+          })
+        }
+        const segLive = running && isLast
+        const activityLive = segLive && (!shown || !item.seg.thought || item.seg.tailKind === 'activity')
+        const thoughtLive = segLive && item.hasThought && (!item.hasActivity || item.seg.tailKind === 'thought')
+        return h(Fragment, { key: `proc:${item.segIndex}` },
+          item.hasActivity ? h(ActivityFold, { lines: item.seg.activity, live: activityLive, viewKey: `${sessionId}:${data.turn}:act:${data.step ?? 0}:${item.segIndex}` }) : null,
+          item.hasThought ? h(ThinkingRow, {
+            text: item.seg.thought, live: thoughtLive, viewKey: `${sessionId}:${data.turn}:think:${data.step ?? 0}:${item.segIndex}`, textInteractionSource,
+            ...(thoughtLive
+              ? { at: typeof data.time === 'number' ? data.time : undefined }
+              : { ms: !running && ownsThinkingMs && itemIndex === lastThoughtIndex ? ms : undefined }),
+          }) : null)
+      }))
+  }
   // A relay spliced mid-turn is a 'context' node, hidden from the chat flow on
   // DSH 0.2; the step that answers it shows the event line where it was read,
   // once, in the step's first cell.
@@ -533,29 +658,16 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   const head = speaker !== undefined && opensReply(steps, data, shown)
     && (reasoning !== '' || activity.length > 0 || (texts.length > 0 && !(groupPart === 'response' && hasLeadingThought)))
   return h(Fragment, null,
-    relays.map(relay => {
-      const source = relay.source
-      const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t('a Bot'), color: 'gray' }
-      return h(EventLine, {
-        key: relay.seq,
-        prefix: source.role === 'stopped' ? t('Stopped by')
-          : source.role === 'cancelled' ? t('Cancelled by')
-            : source.role === 'note' ? t('Note from')
-              : source.role === 'ask_back' ? t('Question from')
-                : source.role === 'answer' ? t('Answer from')
-                  : source.role === 'reply' ? t('Reply from') : t('Message from'),
-        bots: [sender],
-        onOpen: () => { if (sender.id) actions.openExchange(selfId, sender.id) },
-        whole: true,
-      })
-    }),
+    renderRelays(relays, roster, selfId, actions),
     head ? h(SpeakerHead, { bot: speaker, time: data.time }) : null,
     activity.length ? h(AgentActivityRow, { lines: activity, viewKey: `act:${sessionId}:${data.turn}` }) : null,
     reasoning ? h(ThinkingRow, {
       text: reasoning, live: thinking !== undefined, viewKey: `${sessionId}:${data.turn}`, textInteractionSource,
       // The live clock counts the settled steps too: backing `at` by the settled
       // time makes one Elapsed show settled + running.
-      ...(thinking !== undefined ? { at: typeof thinking.time === 'number' ? thinking.time - (ms ?? 0) : undefined } : { ms }),
+      ...(thinking !== undefined
+        ? { at: typeof thinking.time === 'number' ? thinking.time - (ownsThinkingMs ? ms ?? 0 : 0) : undefined }
+        : { ms: ownsThinkingMs ? ms : undefined }),
     }) : null,
     texts.length ? (() => {
       const eventSeq = data.finalNode?.seq ?? data.seq
