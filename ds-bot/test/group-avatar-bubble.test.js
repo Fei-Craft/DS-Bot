@@ -98,16 +98,16 @@ test('one bubble per member, on the last of its messages', () => {
 test('a bubble is drawn again only when it would say something else', () => {
   const tasks = { t1: { id: 't1', botId: 'b', goal: 'Ship the avatar bubble', status: 'active', startedAt: 1 } }
   const work = { rooms: { room: [{ botId: 'b', since: 10, tool: 'bash', note: 'Running the suite' }] } }
-  const key = avatarBubbleKey(room, work, ['b'])
+  const key = avatarBubbleKey(room, work)
   // What the tail activity row reads (work.bots) is not what the bubble reads.
-  assert.equal(avatarBubbleKey(room, { ...work, bots: { b: { tool: 'bash' } } }, ['b']), key)
+  assert.equal(avatarBubbleKey(room, { ...work, bots: { b: { tool: 'bash' } } }), key)
   // The line it is working on is.
-  assert.notEqual(avatarBubbleKey(room, { rooms: { room: [{ botId: 'b', since: 10, tool: 'read' }] } }, ['b']), key)
+  assert.notEqual(avatarBubbleKey(room, { rooms: { room: [{ botId: 'b', since: 10, tool: 'read' }] } }), key)
   // The task line comes from the group's board, from an open task this member opened.
   assert.equal(openTaskGoal({ tasks }, 'b'), 'Ship the avatar bubble')
   assert.equal(openTaskGoal({ tasks: { ...tasks, t1: { ...tasks.t1, status: 'done' } } }, 'b'), undefined)
   assert.equal(openTaskGoal({ tasks }, 'c'), undefined)
-  assert.notEqual(avatarBubbleKey({ ...room, tasks }, work, ['b']), key)
+  assert.notEqual(avatarBubbleKey({ ...room, tasks }, work), key)
   // The clock is drawn by Elapsed inside the bubble, so its seconds are not in the key.
   const bubble = avatarBubble({ room, work, botId: 'b' })
   assert.equal(bubble.doing, 'Running the suite')
@@ -126,4 +126,24 @@ test('the bubble carries the task, the line and the clock, in that order', () =>
   const folded = bubblesIn({ bubble: { ...bubble, compact: true } })
   assert.equal(folded.length, 1)
   assert.equal(folded[0].props['data-compact'], '')
+})
+
+test('the bubble is a row of its own, above the message, not laid over it', () => {
+  // It used to hang off the avatar in a box of its own, over the member's message. It
+  // is a row at the top of that message now, so the message can never be covered.
+  const rows = findAll(expand(GroupMessage({
+    bot, texts: ['Hello'], room, sessionId: 'room', roster, actions, msgKey: 'k',
+    bubble: { task: 'Ship the avatar bubble', doing: 'Running the suite', since: 1 },
+  })), node => Boolean(node.props?.className))
+  const root = rows.find(node => withClass(node, 'bt-group-msg'))
+  const order = root.children.map(child => child?.props?.className)
+  assert.equal(order[0], 'bt-ab-row')
+  assert.equal(order[1], 'bt-group-name')
+  // Nothing inside the avatar button: the button keeps its own label and its own press.
+  const lead = findAll(root, node => withClass(node, 'bt-lead'))
+  assert.equal(lead.length, 1)
+  assert.deepEqual(findAll(lead[0], node => withClass(node, 'bt-avatar-bubble')), [])
+  const bubble = findAll(root, node => withClass(node, 'bt-avatar-bubble'))
+  assert.equal(bubble.length, 1)
+  assert.equal(findAll(root, node => withClass(node, 'bt-ab-row'))[0].children[0], bubble[0])
 })

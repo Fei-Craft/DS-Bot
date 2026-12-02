@@ -35114,22 +35114,17 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
 /* A working member's avatar opens a bubble with its task, its line and its clock. The
-   bubble hangs off the avatar's top-right and grows downward: the group's header and its
-   gradient sit at the top of the scroll box, so a bubble growing up would be cut there.
-   It never takes the pointer, and the line it starts on is the avatar's own, so it follows
-   the avatar into the name row, the file row and the last bubble row without moving any
-   of them. */
-.bt-lead{position:relative}
-.bt-avatar-bubble{position:absolute;left:calc(100% + 6px);top:-2px;z-index:6;display:flex;flex-direction:column;gap:1px;box-sizing:border-box;min-width:0;max-width:min(264px,calc(100vw - 88px));padding:5px 8px;border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-glass-shadow),inset 0 0 0 1px var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:16px;font-weight:400;text-align:start;pointer-events:none;overflow:hidden;animation:bt-ab-in .12s ease-out}
+   bubble is a row of its own above that member's message, indented to the text column: it
+   pushes the message down instead of lying over it, so no message is ever covered, and the
+   bubble is the only thing that moves when a member starts or stops working. */
+.bt-ab-row{display:flex;min-width:0;margin-left:42px}
+body[data-bt-layout=flat] .bt-ab-row{margin-left:0}
+.bt-avatar-bubble{display:flex;flex-direction:column;gap:1px;box-sizing:border-box;min-width:0;max-width:min(300px,calc(100vw - 88px));padding:5px 8px;border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-glass-shadow),inset 0 0 0 1px var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:16px;font-weight:400;text-align:start;pointer-events:none;overflow:hidden;animation:bt-ab-in .12s ease-out}
 .bt-avatar-bubble>.bt-ab-task,.bt-avatar-bubble>.bt-ab-line,.bt-avatar-bubble>.bt-ab-time{display:block;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .bt-avatar-bubble>.bt-ab-task{font-weight:600;color:var(--bt-ink)}
 .bt-avatar-bubble>.bt-ab-time{color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-avatar-bubble[data-compact]{padding:4px 8px}
 .bt-avatar-bubble[data-compact]>.bt-ab-line{max-width:180px}
-/* Flat layout puts the avatar in the name row, where a card to its right would cover
-   the member's name; there it starts under the name row instead, over the message it just
-   posted, which is where the other layouts put it too. */
-body[data-bt-layout=flat] .bt-avatar-bubble{top:calc(100% + 2px)}
 @keyframes bt-ab-in{from{opacity:0;transform:translateY(-3px)}}
 .bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
@@ -53254,8 +53249,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
   const lead = (0, import_react43.createElement)(
     "button",
     { type: "button", className: "bt-lead", "aria-label": t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
-    (0, import_react43.createElement)(BotMark, { bot: safeBot, size: 22 }),
-    bubble === void 0 ? null : (0, import_react43.createElement)(AvatarBubble, { bubble })
+    (0, import_react43.createElement)(BotMark, { bot: safeBot, size: 22 })
   );
   const flat = layoutOf(roster?.prefs) === "flat";
   const took = Number.isFinite(duration) && duration >= 1e3 ? elapsedLabel(duration) : void 0;
@@ -53268,6 +53262,9 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
   return (0, import_react43.createElement)(
     "div",
     { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
+    // The bubble is a row of its own above the message it belongs to: it pushes the
+    // message down instead of lying over it, so nothing a member says is ever covered.
+    bubble === void 0 ? null : (0, import_react43.createElement)("div", { key: "bubble", className: "bt-ab-row" }, (0, import_react43.createElement)(AvatarBubble, { bubble })),
     (0, import_react43.createElement)(
       "span",
       { className: "bt-group-name", style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
@@ -54296,8 +54293,11 @@ function avatarBubble({ room: room2, work, botId }) {
     since: Number.isFinite(entry.since) ? entry.since : void 0
   };
 }
-function avatarBubbleKey(room2, work, botIds) {
-  return JSON.stringify(botIds.map((id) => {
+function avatarBubbleKey(room2, work) {
+  const rooms = work?.rooms ?? {};
+  const list = rooms[room2?.id] ?? rooms[room2?.sessionId];
+  const ids = Array.isArray(list) ? [...new Set(list.filter((item) => item && typeof item.botId === "string").map((item) => item.botId))].sort() : [];
+  return JSON.stringify(ids.map((id) => {
     const bubble = avatarBubble({ room: room2, work, botId: id });
     return bubble === void 0 ? null : [id, bubble.task ?? "", bubble.doing ?? "", bubble.since ?? 0];
   }));
@@ -54537,7 +54537,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   }
   const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live.speaking;
   const room2 = roster.roomsById[sessionId];
-  const bubbleKey = useWork?.((work) => avatarBubbleKey(room2, work, pending)) ?? "[]";
+  const bubbleKey = useWork?.((work) => avatarBubbleKey(room2, work)) ?? "[]";
   const bubbles = (0, import_react43.useMemo)(() => new Map(JSON.parse(bubbleKey).filter(Boolean).map(([id, ...rest]) => [id, rest])), [bubbleKey]);
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
     const tool = work.bots?.[id]?.tool;
@@ -54547,13 +54547,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     return broken ? (0, import_react43.createElement)("div", { className: "bt-group-replies" }, (0, import_react43.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react43.createElement)(CellEmpty);
   }
   const stacked = stackReplies(replies);
+  const latestRound = range === void 0 || view?.open === true;
   const { at: bubbleAt, open: openBubble } = avatarBubblesAt(stacked, bubbles);
   const bubbleOf = (botId, at2) => {
-    if (bubbleAt.get(botId) !== at2) return void 0;
+    if (!latestRound || bubbleAt.get(botId) !== at2) return void 0;
     const [task, doing2, since] = bubbles.get(botId);
     return { task: task || void 0, doing: doing2 || void 0, since: since || void 0, compact: botId !== openBubble };
   };
-  const latestRound = range === void 0 || view?.open === true;
   let lastPausedIndex = -1;
   if (latestRound) {
     for (let at2 = stacked.length - 1; at2 >= 0; at2 -= 1) {
