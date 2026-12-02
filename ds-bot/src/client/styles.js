@@ -1277,7 +1277,8 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-head-search svg{width:16px;height:16px}
 .bt-head[data-side-chats]{container:bt-side-header / inline-size}
 .bt-head-side{position:relative;flex:none;margin-inline-start:8px;max-width:184px;gap:4px;padding-inline:8px;pointer-events:auto;white-space:nowrap;-webkit-app-region:no-drag;app-region:no-drag}
-html[data-windows-titlebar]:not([data-fullscreen]) .bt-head-side{top:max(0px,calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px)))}
+/* The side panel already moves the conversation clear of the Windows caption buttons. */
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows]:not(:has(.bt-panel:not([data-overlay]))) .bt-head[data-side-chats]{box-sizing:border-box;padding-right:max(0px,calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,calc(100vw - 144px))))}
 .bt-head-side>svg{width:16px;height:16px;flex:none}
 .bt-head-side-count{display:none;font-variant-numeric:tabular-nums}
 .bt-head-side-status{display:inline-flex;align-items:center;gap:4px;min-width:0}
