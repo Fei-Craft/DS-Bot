@@ -15,6 +15,45 @@ import { install as installStore, segmentNoteFile } from '../src/host/store.js'
 import { sqliteLedger } from '../src/host/usage.js'
 import { fakeContext } from './fake-ctx.js'
 
+// A connection that records every PRAGMA it execs and every wal_checkpoint it runs, with the
+// busy_timeout armed at the moment the checkpoint ran. `busy_timeout` is a connection setting
+// read at the lock attempt, and a statement prepared once can run again later, so the value is
+// taken where the statement runs, not where it was prepared.
+function trackingDatabaseSync() {
+  const executedPragmas = []
+  const checkpoints = []
+  let busyTimeout
+  class TrackingDatabaseSync extends DatabaseSync {
+    exec(sql) {
+      const text = typeof sql === 'string' ? sql.trim() : ''
+      if (text.toUpperCase().startsWith('PRAGMA ')) {
+        executedPragmas.push(text)
+        const armed = /^PRAGMA\s+busy_timeout\s*=\s*(\d+)\s*;?$/i.exec(text)
+        if (armed !== null) busyTimeout = Number(armed[1])
+      }
+      return super.exec(sql)
+    }
+    prepare(sql) {
+      const statement = super.prepare(sql)
+      if (typeof sql !== 'string' || !/wal_checkpoint/i.test(sql)) return statement
+      return new Proxy(statement, {
+        get(target, prop) {
+          if (prop === 'get') {
+            return (...args) => {
+              const result = target.get(...args)
+              checkpoints.push({ sql: sql.trim(), busyTimeout, result })
+              return result
+            }
+          }
+          const value = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    }
+  }
+  return { TrackingDatabaseSync, executedPragmas, checkpoints }
+}
+
 function patchFsSync(methods, observer) {
   const originals = {}
   for (const name of methods) {
@@ -306,19 +345,24 @@ test('chat-index and usage SQLite configure WAL pragmas, checkpoint cleanly on m
 
     // Open a second connection holding an active read transaction so TRUNCATE sees SQLITE_BUSY.
     const reader = new DatabaseSync(dbPath)
-    reader.exec('BEGIN')
-    const countBefore = reader.prepare('SELECT count(*) AS n FROM messages').get().n
-    assert.equal(countBefore, 300)
+    try {
+      reader.exec('BEGIN')
+      const countBefore = reader.prepare('SELECT count(*) AS n FROM messages').get().n
+      assert.equal(countBefore, 300)
 
-    // Explicit maintenance checkpoint must not throw or stall under SQLITE_BUSY.
-    const tBusy = performance.now()
-    const busyRes = rt.checkpointChatIndex({ truncate: true })
-    assert.ok(performance.now() - tBusy < 1000, 'checkpoint under SQLITE_BUSY must not block')
-    assert.ok(busyRes !== undefined)
-
-    // Release reader, then run truncate maintenance — WAL shrinks to 0 bytes with zero data loss.
-    reader.exec('COMMIT')
-    reader.close()
+      // chat-index opens its own connection, so a test cannot see the busy_timeout it arms and
+      // this one still measures time. A blocked checkpoint waits out WAL_BUSY_TIMEOUT_MS (5s),
+      // so 3s keeps the check real with room for a slow runner. See the usage ledger below for
+      // the deterministic form.
+      const tBusy = performance.now()
+      const busyRes = rt.checkpointChatIndex({ truncate: true })
+      assert.ok(performance.now() - tBusy < 3000, 'checkpoint under SQLITE_BUSY must not block')
+      assert.ok(busyRes !== undefined)
+    } finally {
+      // COMMIT can throw on its own, and close() must still run then: a leaked reader keeps
+      // -wal/-shm open, and rmSync fails with EBUSY on Windows.
+      try { reader.exec('COMMIT') } finally { reader.close() }
+    }
     const cleanRes = rt.checkpointChatIndex({ truncate: true })
     assert.equal(cleanRes?.busy, 0)
     const walSizeAfterTruncate = existsSync(walPath) ? statSync(walPath).size : 0
@@ -340,15 +384,7 @@ test('chat-index and usage SQLite configure WAL pragmas, checkpoint cleanly on m
     t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
     const dbPath = join(home, 'usage.sqlite')
     const walPath = `${dbPath}-wal`
-    const executedPragmas = []
-    class TrackingDatabaseSync extends DatabaseSync {
-      exec(sql) {
-        if (typeof sql === 'string' && sql.trim().toUpperCase().startsWith('PRAGMA ')) {
-          executedPragmas.push(sql.trim())
-        }
-        return super.exec(sql)
-      }
-    }
+    const { TrackingDatabaseSync, executedPragmas, checkpoints } = trackingDatabaseSync()
     const ledger = sqliteLedger(TrackingDatabaseSync, dbPath)
     assert.ok(
       executedPragmas.includes('PRAGMA journal_mode = WAL'),
@@ -381,15 +417,25 @@ test('chat-index and usage SQLite configure WAL pragmas, checkpoint cleanly on m
 
     // Hold a concurrent read snapshot to verify SQLITE_BUSY does not throw or block on checkpoint or close.
     const reader = new DatabaseSync(dbPath)
-    reader.exec('BEGIN')
-    assert.equal(reader.prepare('SELECT count(*) AS n FROM calls').get().n, 400)
-    const tBusy = performance.now()
-    const busyRes = ledger.checkpoint({ truncate: true })
-    assert.ok(performance.now() - tBusy < 1000, 'usage checkpoint under SQLITE_BUSY must not block')
-    assert.ok(busyRes !== undefined)
-
-    reader.exec('COMMIT')
-    reader.close()
+    try {
+      reader.exec('BEGIN')
+      assert.equal(reader.prepare('SELECT count(*) AS n FROM calls').get().n, 400)
+      checkpoints.length = 0
+      const busyRes = ledger.checkpoint({ truncate: true })
+      // Deterministic non-blocking check: a truncating checkpoint probes PASSIVE first, then
+      // disarms busy_timeout before its TRUNCATE, so the held read lock makes it report busy at
+      // once instead of waiting out WAL_BUSY_TIMEOUT_MS.
+      assert.equal(checkpoints.length, 2, 'a truncating checkpoint probes PASSIVE, then TRUNCATE')
+      assert.ok(Number(checkpoints[0]?.busyTimeout) > 0, 'the PASSIVE probe runs with the configured timeout')
+      assert.equal(checkpoints[1]?.busyTimeout, 0, 'the TRUNCATE disarms busy_timeout first')
+      assert.match(checkpoints[1]?.sql ?? '', /wal_checkpoint\(TRUNCATE\)/i)
+      assert.equal(checkpoints[1]?.result?.busy, 1, 'the held read transaction makes the TRUNCATE report busy')
+      assert.ok(busyRes !== undefined)
+    } finally {
+      // COMMIT can throw on its own, and close() must still run then: a leaked reader keeps
+      // -wal/-shm open, and rmSync fails with EBUSY on Windows.
+      try { reader.exec('COMMIT') } finally { reader.close() }
+    }
 
     const truncRes = ledger.checkpoint({ truncate: true })
     assert.equal(truncRes?.busy, 0)
@@ -1673,15 +1719,7 @@ test('Review fix 2: SQLite sets journal_size_limit, shrinks oversized WAL after 
     t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
     const dbPath = join(home, 'usage.sqlite')
     const walPath = `${dbPath}-wal`
-    const executedPragmas = []
-    class TrackingDatabaseSync extends DatabaseSync {
-      exec(sql) {
-        if (typeof sql === 'string' && sql.trim().toUpperCase().startsWith('PRAGMA ')) {
-          executedPragmas.push(sql.trim())
-        }
-        return super.exec(sql)
-      }
-    }
+    const { TrackingDatabaseSync, executedPragmas, checkpoints } = trackingDatabaseSync()
     const ledger = sqliteLedger(TrackingDatabaseSync, dbPath)
     assert.ok(
       executedPragmas.includes('PRAGMA journal_size_limit = 1024000'),
@@ -1719,13 +1757,24 @@ test('Review fix 2: SQLite sets journal_size_limit, shrinks oversized WAL after 
     // close() must fall back to PASSIVE without blocking or throwing, preserving all rows.
     ledger.add({ key: 'before-busy-close', session: 's-0', time: 9_999_500, provider: 'deepseek', model: 'v4', kind: 'memory', input: 77, cacheRead: 0, cacheWrite: 0, output: 3, calls: 1 })
     const reader = new DatabaseSync(dbPath)
-    reader.exec('BEGIN')
-    assert.equal(reader.prepare('SELECT count(*) AS n FROM calls').get().n, 6002)
-    const tClose = performance.now()
-    ledger.close()
-    assert.ok(performance.now() - tClose < 1000, 'usage ledger.close() under SQLITE_BUSY must not block')
-    reader.exec('COMMIT')
-    reader.close()
+    try {
+      reader.exec('BEGIN')
+      assert.equal(reader.prepare('SELECT count(*) AS n FROM calls').get().n, 6002)
+      checkpoints.length = 0
+      ledger.close()
+      // Deterministic non-blocking check: close() disarms busy_timeout before its checkpoint,
+      // so the held read lock makes the checkpoint report busy at once instead of waiting out
+      // WAL_BUSY_TIMEOUT_MS. A blocking close() leaves the 5s timeout armed.
+      assert.equal(checkpoints.length, 2, 'close() runs exactly one TRUNCATE and one PASSIVE checkpoint')
+      assert.equal(checkpoints[0]?.busyTimeout, 0, 'close() must set PRAGMA busy_timeout = 0 before its checkpoint')
+      assert.match(checkpoints[0]?.sql ?? '', /wal_checkpoint\(TRUNCATE\)/i, 'the first checkpoint close() runs is the TRUNCATE')
+      assert.equal(checkpoints[0]?.result?.busy, 1, 'the held read transaction must make the TRUNCATE checkpoint report busy')
+      assert.match(checkpoints[1]?.sql ?? '', /wal_checkpoint\(PASSIVE\)/i, 'close() must fall back to a PASSIVE checkpoint after the busy TRUNCATE')
+    } finally {
+      // COMMIT can throw on its own, and close() must still run then: a leaked reader keeps
+      // -wal/-shm open, and rmSync fails with EBUSY on Windows.
+      try { reader.exec('COMMIT') } finally { reader.close() }
+    }
 
     const verify = new DatabaseSync(dbPath)
     try {
@@ -1761,13 +1810,19 @@ test('Review fix 2: SQLite sets journal_size_limit, shrinks oversized WAL after 
 
     const dbPath = join(home, 'chat-index.sqlite')
     const reader = new DatabaseSync(dbPath)
-    reader.exec('BEGIN')
-    assert.equal(reader.prepare('SELECT count(*) AS n FROM messages').get().n, 120)
-    const tClose = performance.now()
-    await Promise.all(disposers.splice(0).map(fn => fn()))
-    assert.ok(performance.now() - tClose < 1000, 'chat-index dispose under SQLITE_BUSY must not block')
-    reader.exec('COMMIT')
-    reader.close()
+    try {
+      reader.exec('BEGIN')
+      assert.equal(reader.prepare('SELECT count(*) AS n FROM messages').get().n, 120)
+      // chat-index opens its own connection, so this one still measures time; 3s against the
+      // 5s WAL_BUSY_TIMEOUT_MS a blocked dispose would wait keeps it real and less flaky.
+      const tClose = performance.now()
+      await Promise.all(disposers.splice(0).map(fn => fn()))
+      assert.ok(performance.now() - tClose < 3000, 'chat-index dispose under SQLITE_BUSY must not block')
+    } finally {
+      // COMMIT can throw on its own, and close() must still run then: a leaked reader keeps
+      // -wal/-shm open, and rmSync fails with EBUSY on Windows.
+      try { reader.exec('COMMIT') } finally { reader.close() }
+    }
 
     const verify = new DatabaseSync(dbPath)
     try {
