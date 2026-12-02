@@ -338,6 +338,52 @@ test('W6 PR C: attachments upload on select, show progress, support per-item ret
   inst.render()
 })
 
+test('mixed macOS drop retains native file indices while preserving ordinary attachment handling', async (t) => {
+  const dropIndices = []
+  const staged = []
+  sandbox.dsBotApp = {
+    readDroppedFile(index) {
+      dropIndices.push(index)
+      return index === 2 ? Promise.resolve('bmF0aXZl') : Promise.reject(new Error('Native file unavailable'))
+    },
+  }
+  t.after(() => { delete sandbox.dsBotApp })
+  const dropRef = { current: null }
+  const roster = makeRoster({ imageLimits: { maxImageBytes: 8, maxFileBytes: 8, maxBatchBytes: 21 } })
+  const inst = mount(Composer, {
+    sessionId: 'b1',
+    dropRef,
+    actions: {
+      stageImage: async (_type, data, name) => { staged.push([name, data]); return { id: name } },
+      stageFile: async (name, data) => { staged.push([name, data]); return { id: name } },
+      canReferenceChat: () => false,
+      speech: () => null,
+      canOpenFiles: () => false,
+      canOpenTerminal: () => false,
+    },
+    useUi: s => s({}),
+    useRoster: s => s(roster),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+  })
+  const before = inst.render()
+  const file = (name, size, type = 'text/plain') => ({ name, size, type, arrayBuffer: async () => Uint8Array.of(65).buffer })
+  const unreadable = { ...file('native.txt', 6), arrayBuffer: async () => { throw new Error('The requested file could not be read') } }
+  const directory = file('Folder', 0, '')
+  const files = [file('oversized.txt', 9), directory, unreadable, file('image.png', 2, 'image/png'), file('fallback.txt', 5), file('over-budget.txt', 8)]
+  const items = files.map(value => ({ kind: 'file', getAsFile: () => value, webkitGetAsEntry: () => ({ isDirectory: value === directory }) }))
+  await dropRef.current({ files, items })
+  const picker = all(before, node => node.type === 'input' && node.props.type === 'file')[0]
+  picker.props.onChange({ target: { files: [file('selected.txt', 1)] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(dropIndices, [2, 4])
+  assert.deepEqual(staged.sort(), [
+    ['fallback.txt', 'QQ=='], ['image.png', 'QQ=='], ['native.txt', 'bmF0aXZl'], ['selected.txt', 'QQ=='],
+  ])
+  const tree = inst.render()
+  for (const button of all(tree, node => node.props?.className === 'dsb-attach-x')) button.props.onClick()
+})
+
 test('W6 PR C: mid-upload send failure restores retryable attachment (never stuck uploading), remove/switch aborts upload, and stale @file response is ignored across session switch', async () => {
   const abortedSignals = []
   const rejectUploads = []

@@ -49,6 +49,8 @@ const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
 const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
 const stagedByteCost = (size, isImage) => (isImage ? Math.ceil(size / 3) * 4 : size)
+// These bytes can be reused for upload retries and in-memory drafts after the drop ends.
+const droppedFileReads = new WeakMap()
 
 export function attachmentLimitsOf(roster) {
   const raw = roster?.imageLimits
@@ -130,19 +132,22 @@ function droppedItems(transfer, pathForFile) {
   const files = Array.from(transfer.files ?? [])
   const entries = Array.from(transfer.items ?? []).filter(item => item.kind === 'file')
   const directories = entries.map(item => item.webkitGetAsEntry?.()?.isDirectory === true)
-  if (!directories.includes(true)) return { files, paths: [], missingPath: false }
+  if (!directories.includes(true)) {
+    return { files: files.map((file, dropIndex) => ({ file, dropIndex })), paths: [], missingPath: false }
+  }
 
   const attachments = []
   const paths = []
   let missingPath = false
   for (const [index, item] of entries.entries()) {
-    const file = item.getAsFile() ?? (entries.length === files.length ? files[index] : undefined)
+    const dropIndex = entries.length === files.length ? index : undefined
+    const file = files[dropIndex] ?? item.getAsFile()
     if (directories[index]) {
       const path = file && pathForFile?.(file)
       if (path) paths.push(path)
       else missingPath = true
     } else if (file) {
-      attachments.push(file)
+      attachments.push({ file, dropIndex })
     }
   }
   return { files: attachments, paths, missingPath }
@@ -225,6 +230,12 @@ export function bytesToBase64(bytes) {
 
 async function fileToBase64(file, signal) {
   if (signal?.aborted) throw makeUploadAbortError()
+  const droppedRead = droppedFileReads.get(file)
+  if (droppedRead) {
+    const base64 = await droppedRead
+    if (signal?.aborted) throw makeUploadAbortError()
+    if (base64 !== null) return base64
+  }
   if (typeof file?.arrayBuffer === 'function') {
     const buf = await file.arrayBuffer()
     if (signal?.aborted) throw makeUploadAbortError()
@@ -804,6 +815,10 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
         continue
       }
       usedCost += cost
+      if (Number.isInteger(entry?.dropIndex) && !isImage) {
+        const read = globalThis.dsBotApp?.readDroppedFile?.(entry.dropIndex)
+        if (read) droppedFileReads.set(file, read.catch(() => null))
+      }
       const previewUrl = isImage && typeof URL?.createObjectURL === 'function' ? URL.createObjectURL(file) : null
       if (previewUrl) ownedUrlsRef.current.add(previewUrl)
       seqRef.current += 1

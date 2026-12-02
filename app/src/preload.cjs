@@ -18,8 +18,10 @@ if (startPage !== undefined) {
   }
 } else if (host !== undefined && location.origin === host) {
   let ready = false
+  const readDroppedFile = process.platform === 'darwin' ? droppedFileReader() : undefined
   contextBridge.exposeInMainWorld('dsBotApp', {
     pathForDroppedFile: file => webUtils.getPathForFile(file),
+    ...(readDroppedFile ? { readDroppedFile } : {}),
     // The team view has mounted: the start window hands over to this one. With it, where the
     // Main Bot's avatar is drawn, for the start window's whale to land on (start-window §8).
     ready: (place) => {
@@ -228,6 +230,29 @@ if (startPage !== undefined) {
       else delete root.dataset.fullscreen
     })
     loaded(() => { frameless(caption.slice('--ds-bot-caption='.length), argument('ds-bot-material')) })
+  }
+}
+
+function droppedFileReader() {
+  let active
+  // The page can select a file by index only while a genuine OS drop is being dispatched.
+  window.addEventListener('drop', (event) => {
+    if (!event.isTrusted || !event.dataTransfer?.files.length) return
+    const drop = { event, used: new Set(), remaining: 64 * 1024 * 1024 }
+    active = drop
+    setTimeout(() => { if (active === drop) active = undefined }, 0)
+  }, true)
+  return (index) => {
+    if (!active || active.event.eventPhase === Event.NONE || !Number.isSafeInteger(index) || active.used.has(index)) return null
+    const files = active.event.dataTransfer.files
+    if (index < 0 || index >= files.length) return null
+    const file = files.item(index)
+    if (!file || file.size > active.remaining || file.size > 16 * 1024 * 1024) return null
+    const path = webUtils.getPathForFile(file)
+    if (!path) return null
+    active.used.add(index)
+    active.remaining -= file.size
+    return ipcRenderer.invoke('ds-bot:read-dropped-file', path, file.size)
   }
 }
 
