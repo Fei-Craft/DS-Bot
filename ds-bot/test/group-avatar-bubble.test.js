@@ -11,7 +11,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const MarkdownText = () => null
 const bundle = await build({
   stdin: {
-    contents: "export { GroupMessage, avatarBubble, avatarBubbleKey, avatarBubblesAt, openTaskGoal } from './src/client/cells.js'",
+    contents: "export { GroupMessage, avatarBubble, avatarBubbleKey, avatarBubblesAt, bubbleFitsRow, bubbleOnRow, openTaskGoal } from './src/client/cells.js'",
     resolveDir: root,
   },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
@@ -38,7 +38,7 @@ runInNewContext(bundle.outputFiles[0].text, {
     return platform[name]
   },
 })
-const { GroupMessage, avatarBubble, avatarBubbleKey, avatarBubblesAt, openTaskGoal } = module.exports
+const { GroupMessage, avatarBubble, avatarBubbleKey, avatarBubblesAt, bubbleOnRow, openTaskGoal } = module.exports
 
 // The cells below GroupMessage are functions of props; drawing them makes the avatar
 // button, and the bubble inside it, plain elements this test can look at.
@@ -146,4 +146,47 @@ test('the bubble is a row of its own, above the message, not laid over it', () =
   const bubble = findAll(root, node => withClass(node, 'bt-avatar-bubble'))
   assert.equal(bubble.length, 1)
   assert.equal(findAll(root, node => withClass(node, 'bt-ab-row'))[0].children[0], bubble[0])
+})
+
+test('a round that already closed draws no card; the open one still does', () => {
+  // Two rows of the same member: an old message from an earlier turn, and one written
+  // since it started working. Only the second one may carry the card.
+  const stacked = [{ reply: { botId: 'b' } }, { reply: { botId: 'b' } }]
+  const bubbles = new Map([['b', ['', 'Running the suite', 500]]])
+  const { at, open } = avatarBubblesAt(stacked, bubbles)
+  const card = (row, time, latestRound) => bubbleOnRow({ at, bubbles, openBubble: open, latestRound, botId: 'b', row, time })
+  assert.equal(card(0, 100, true), undefined) // anchor rule: only the last row of the member
+  assert.equal(card(1, 100, false), undefined) // history: written before the turn began
+  assert.notEqual(card(1, 600, false), undefined) // written during the current turn
+  assert.equal(card(1, undefined, false), undefined) // no clock on the row: stay off
+})
+
+test('two members working in two rounds at once each keep their card', () => {
+  // Writer asked for approval in the round that has since closed; Coder runs in the open
+  // round that came after. Both are still in work.rooms, so both rows draw a card.
+  const stacked = [{ reply: { botId: 'b' } }, { reply: { botId: 'c' } }]
+  const bubbles = new Map([['b', ['', 'Waiting for approval', 100]], ['c', ['', 'Running the suite', 200]]])
+  const { at, open } = avatarBubblesAt(stacked, bubbles)
+  const writer = bubbleOnRow({ at, bubbles, openBubble: open, latestRound: false, botId: 'b', row: 0, time: 140 })
+  const coder = bubbleOnRow({ at, bubbles, openBubble: open, latestRound: true, botId: 'c', row: 1, time: 260 })
+  assert.notEqual(writer, undefined)
+  assert.notEqual(coder, undefined)
+  // The one who spoke last is open; the other folds, but keeps its card.
+  assert.equal(coder.compact, false)
+  assert.equal(writer.compact, true)
+  // Dropping the turn check would bring back the eight-card bug: a row from a finished
+  // round of a member that is no longer working draws nothing.
+  assert.equal(bubbleOnRow({ at, bubbles, openBubble: open, latestRound: false, botId: 'b', row: 0, time: 90 }), undefined)
+})
+
+test('one member keeps one card even with rows in two rounds', () => {
+  // Writer wrote twice in round A (closed), Coder once in round B (open). Writer's card
+  // goes on the last row it wrote and only there; the row before it stays bare.
+  const stacked = [{ reply: { botId: 'b' } }, { reply: { botId: 'b' } }, { reply: { botId: 'c' } }]
+  const bubbles = new Map([['b', ['', 'Running the suite', 50]], ['c', ['', 'Waiting for approval', 60]]])
+  const { at, open } = avatarBubblesAt(stacked, bubbles)
+  const rows = [[false, 55], [false, 58], [true, 70]]
+  const drawn = stacked.flatMap((reply, index) => bubbleOnRow({ at, bubbles, openBubble: open, latestRound: rows[index][0], botId: reply.reply.botId, row: index, time: rows[index][1] }) ? [reply.reply.botId] : [])
+  assert.deepEqual(drawn, ['b', 'c'])
+  assert.equal(at.size, 2)
 })

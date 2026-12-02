@@ -701,6 +701,23 @@ export function avatarBubblesAt(stacked, bubbles) {
   return { at, open }
 }
 
+// Which rounds a card may ride. The open round draws it anywhere in that round; a round
+// that already closed draws it only on a row written since its member's current turn
+// began — so two members working in two rounds at once each keep one card, while a round
+// that ended earlier (its rows all predate the current turn) never paints one again.
+export const bubbleFitsRow = ({ latestRound, since, time }) =>
+  latestRound === true || (Number.isFinite(since) && Number.isFinite(time) && time >= since)
+
+// The card one row draws, or undefined. The anchor row from avatarBubblesAt carries it
+// (one per member), and only while that member is still working on this turn.
+export function bubbleOnRow({ at, bubbles, openBubble, latestRound, botId, row, time }) {
+  if (at.get(botId) !== row) return undefined
+  const [task, doing, since] = bubbles.get(botId)
+  if (!bubbleFitsRow({ latestRound, since, time })) return undefined
+  // Only the member who spoke last is open; the others fold to a single line.
+  return { task: task || undefined, doing: doing || undefined, since: since || undefined, compact: botId !== openBubble }
+}
+
 export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText, bubble }) {
   const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
   const ref = useRef(null)
@@ -2087,13 +2104,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const stacked = stackReplies(replies)
   const latestRound = range === undefined || view?.open === true
   const { at: bubbleAt, open: openBubble } = avatarBubblesAt(stacked, bubbles)
-  const bubbleOf = (botId, at) => {
-    // Only the round that is still running carries the card: the same member's older
-    // rounds already have their answers, and a card on each of them would repeat it.
-    if (!latestRound || bubbleAt.get(botId) !== at) return undefined
-    const [task, doing, since] = bubbles.get(botId)
-    return { task: task || undefined, doing: doing || undefined, since: since || undefined, compact: botId !== openBubble }
-  }
+  const bubbleOf = (botId, row, time) => bubbleOnRow({ at: bubbleAt, bubbles, openBubble, latestRound, botId, row, time })
   let lastPausedIndex = -1
   if (latestRound) {
     for (let at = stacked.length - 1; at >= 0; at -= 1) {
@@ -2131,7 +2142,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         messageId: postMessageId,
         time,
       })
-      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText, bubble: bubbleOf(reply.botId, at) })
+      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText, bubble: bubbleOf(reply.botId, at, time) })
     }),
     pending.map((id, at) => {
       const bot = roster.byId[id]

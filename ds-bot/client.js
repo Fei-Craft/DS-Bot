@@ -53234,6 +53234,13 @@ function avatarBubblesAt(stacked, bubbles) {
   }
   return { at: at2, open };
 }
+var bubbleFitsRow = ({ latestRound, since, time }) => latestRound === true || Number.isFinite(since) && Number.isFinite(time) && time >= since;
+function bubbleOnRow({ at: at2, bubbles, openBubble, latestRound, botId, row, time }) {
+  if (at2.get(botId) !== row) return void 0;
+  const [task, doing, since] = bubbles.get(botId);
+  if (!bubbleFitsRow({ latestRound, since, time })) return void 0;
+  return { task: task || void 0, doing: doing || void 0, since: since || void 0, compact: botId !== openBubble };
+}
 function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText, bubble }) {
   const safeBot = bot && typeof bot === "object" ? bot : { id: "", name: t("a Bot"), color: "gray" };
   const ref = (0, import_react43.useRef)(null);
@@ -54549,11 +54556,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const stacked = stackReplies(replies);
   const latestRound = range === void 0 || view?.open === true;
   const { at: bubbleAt, open: openBubble } = avatarBubblesAt(stacked, bubbles);
-  const bubbleOf = (botId, at2) => {
-    if (!latestRound || bubbleAt.get(botId) !== at2) return void 0;
-    const [task, doing2, since] = bubbles.get(botId);
-    return { task: task || void 0, doing: doing2 || void 0, since: since || void 0, compact: botId !== openBubble };
-  };
+  const bubbleOf = (botId, row, time) => bubbleOnRow({ at: bubbleAt, bubbles, openBubble, latestRound, botId, row, time });
   let lastPausedIndex = -1;
   if (latestRound) {
     for (let at2 = stacked.length - 1; at2 >= 0; at2 -= 1) {
@@ -54600,7 +54603,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         messageId: postMessageId,
         time
       });
-      return (0, import_react43.createElement)(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts: texts2, files, openFile, room: room2, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText, bubble: bubbleOf(reply.botId, at2) });
+      return (0, import_react43.createElement)(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts: texts2, files, openFile, room: room2, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText, bubble: bubbleOf(reply.botId, at2, time) });
     }),
     pending.map((id, at2) => {
       const bot = roster.byId[id];
