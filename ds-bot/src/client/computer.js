@@ -87,17 +87,76 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
       computer.macos === true && provider.state === 'ready' ? [permRow('accessibility', 'Accessibility'), permRow('screenRecording', 'Screen Recording')] : null) : null,
     h(Section, { key: 'bots', title: t('Bots'), tour: 'comp-bots' },
       computer.enabled && !providerWorks(provider) ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Bots get no computer tools until the provider is ready.'))) : null,
-      roster.bots.map(bot => h(Row, {
-        key: bot.id,
-        label: h('span', { className: 'bt-comp-bot' }, h(BotAvatar, { bot, size: 22, badge: false, live: false }), h('span', null, bot.name)),
-      }, h(LevelPicker, { bot, actions, run, disabled: readOnly || !computer.enabled })))),
+      roster.bots.map(bot => h(Row, { key: bot.id, label: computerBotLabel(bot) },
+        h(LevelPicker, { bot, actions, run, disabled: readOnly || !computer.enabled })))),
   ]
 }
 
-// The Bot's own card in its settings: its level and the apps the user Always allows.
-export function BotComputerCard({ bot, roster, actions, run, Card, Row, disabled = false }) {
+function computerBotLabel(bot) {
+  return h('span', { className: 'bt-comp-bot' },
+    h(BotAvatar, { bot, size: 22, badge: false, live: false }),
+    h('span', null, bot.name))
+}
+
+const allAppsHint = () => t('Skip app access prompts. Your computer use level and protected app restrictions still apply.')
+
+function savedAppGrants(bot, roster) {
+  const apps = roster.computer?.bots?.[bot.id]?.apps ?? bot.computer?.apps
+  if (!apps || typeof apps !== 'object' || Array.isArray(apps)) return []
+  return Object.entries(apps).filter(([key, app]) => key.trim() && app && typeof app === 'object' && !Array.isArray(app))
+}
+
+function appGrantRows(bot, apps, actions, run, Row, disabled) {
+  return apps.map(([key, app]) => h(Row, { key, label: typeof app.name === 'string' && app.name.trim() ? app.name : key },
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => { if (!disabled) void run(actions.computerRevokeApp(bot.id, key)) } }, t('Revoke'))))
+}
+
+function useAllowAllApps(bot, actions, run, disabled) {
+  const pending = useRef(false)
+  const [saving, setSaving] = useState(false)
+  const on = bot.computer?.allowAllApps === true
+  const onChange = async allow => {
+    if (disabled || pending.current || allow === on) return
+    pending.current = true
+    setSaving(true)
+    try {
+      await run(actions.computerSetAllowAllApps(bot.id, allow))
+    } finally {
+      pending.current = false
+      setSaving(false)
+    }
+  }
+  return { on, disabled: disabled || saving, onChange }
+}
+
+function BotAppPermissions({ bot, roster, actions, run, Row, Switch, readOnly }) {
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
+  const allowAll = useAllowAllApps(bot, actions, run, readOnly)
+  const apps = savedAppGrants(bot, roster)
+  const showGrants = !allowAll.on && apps.length > 0
+  return h('div', null,
+    h(Row, { label: computerBotLabel(bot), hint: !allowAll.on && !showGrants ? t('No authorized apps') : null },
+      h('span', { className: 'bt-set-hint' }, t('Allow all apps')),
+      h(Switch, { label: t('Allow all apps for {name}', { name: bot.name }), ...allowAll })),
+    showGrants ? h('div', { className: 'bt-comp-grants' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': expanded, 'aria-controls': listId, onClick: () => setExpanded(!expanded) },
+        t('Authorized apps ({count})', { count: apps.length })),
+      h('div', { id: listId, hidden: !expanded }, expanded ? appGrantRows(bot, apps, actions, run, Row, readOnly) : null)) : null)
+}
+
+export function AppPermissionsPage({ roster, actions, run, Section, Row, Switch }) {
+  return h(Section, null,
+    h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, allAppsHint())),
+    roster.bots.map(bot => h(BotAppPermissions, {
+      key: bot.id, bot, roster, actions, run, Row, Switch, readOnly: Boolean(roster.readOnly),
+    })))
+}
+
+export function BotComputerCard({ bot, roster, actions, run, Card, Row, SwitchRow, disabled = false }) {
   const computer = roster.computer ?? { enabled: false }
-  const apps = Object.entries(bot.computer?.apps ?? {})
+  const apps = savedAppGrants(bot, roster)
+  const allowAll = useAllowAllApps(bot, actions, run, disabled)
   return h(Card, { title: t('Control') },
     !computer.enabled
       ? h(Row, { label: t('Computer use'), hint: t('Off') },
@@ -106,8 +165,13 @@ export function BotComputerCard({ bot, roster, actions, run, Card, Row, disabled
             : null)
       : [
           h(Row, { key: 'level', label: t('Computer use'), hint: providerWorks(computer.provider ?? { state: 'loading' }) ? undefined : t('Bots get no computer tools until the provider is ready.') }, h(LevelPicker, { bot, actions, run, disabled })),
-          apps.map(([key, app]) => h(Row, { key, label: app.name },
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => { if (!disabled) void run(actions.computerRevokeApp(bot.id, key)) } }, t('Revoke')))),
+          SwitchRow ? h(SwitchRow, {
+            key: 'allow-all-apps',
+            label: t('Allow all apps'),
+            hint: allAppsHint(),
+            ...allowAll,
+          }) : null,
+          !allowAll.on && appGrantRows(bot, apps, actions, run, Row, disabled),
         ])
 }
 
@@ -349,6 +413,7 @@ export function ComputerIndicator({ useComputer, useRoster, actions }) {
 
 export const COMPUTER_CSS = `
 .bt-comp-bot{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.bt-comp-grants{padding:0 16px 8px 46px}
 .bt-sel.bt-level-pick{max-width:200px}
 .bt-perm-state{font-size:13px;color:var(--bt-ink-2);margin-right:8px}
 .bt-perm-state[data-on]{color:var(--bt-green)}

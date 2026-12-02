@@ -3293,6 +3293,12 @@ var init_zh = __esm({
       "DS Bot is shutting down": "DS Bot 正在关闭",
       // Computer use
       "Computer use": "电脑操控",
+      "Allow all apps": "允许使用所有应用",
+      "App permissions": "应用权限配置",
+      "Allow all apps for {name}": "允许 {name} 使用所有应用",
+      "Authorized apps ({count})": "已授权 {count} 个应用",
+      "No authorized apps": "无已授权应用",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "跳过应用授权提示。操控档位和受保护应用限制仍然生效。",
       "Computer": "电脑",
       "Control": "操控",
       "Let Bots use the computer": "允许 Bot 使用电脑",
@@ -5819,6 +5825,12 @@ var init_ja = __esm({
       "This host keeps no Bot data folder, so it has no avatar library.": "このホストには Bot データフォルダがないため、アバターライブラリはありません。",
       "DS Bot is shutting down": "DS Bot を終了しています",
       "Computer use": "コンピュータ操作",
+      "Allow all apps": "すべてのアプリを許可",
+      "App permissions": "アプリの権限設定",
+      "Allow all apps for {name}": "{name} にすべてのアプリを許可",
+      "Authorized apps ({count})": "許可済みアプリ（{count}）",
+      "No authorized apps": "許可済みアプリはありません",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "アプリへのアクセス確認を省略します。コンピューター操作レベルと保護されたアプリの制限は引き続き適用されます。",
       "Computer": "コンピュータ",
       "Control": "操作",
       "Let Bots use the computer": "Bot にコンピュータの操作を許可",
@@ -9851,6 +9863,12 @@ var init_ko = __esm({
       "DS Bot is shutting down": "DS Bot을 종료하는 중입니다",
       // Computer use
       "Computer use": "컴퓨터 제어",
+      "Allow all apps": "모든 앱 허용",
+      "App permissions": "앱 권한 설정",
+      "Allow all apps for {name}": "{name}에게 모든 앱 허용",
+      "Authorized apps ({count})": "허용된 앱 ({count}개)",
+      "No authorized apps": "허용된 앱 없음",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "앱 접근 확인을 건너뜁니다. 컴퓨터 사용 수준과 보호된 앱 제한은 계속 적용됩니다.",
       "Computer": "컴퓨터",
       "Control": "제어",
       "Let Bots use the computer": "Bot의 컴퓨터 사용 허용",
@@ -13884,6 +13902,12 @@ var init_es = __esm({
       "DS Bot is shutting down": "DS Bot se está cerrando",
       // Computer use
       "Computer use": "Uso del ordenador",
+      "Allow all apps": "Permitir todas las aplicaciones",
+      "App permissions": "Permisos de aplicaciones",
+      "Allow all apps for {name}": "Permitir todas las aplicaciones a {name}",
+      "Authorized apps ({count})": "Aplicaciones autorizadas ({count})",
+      "No authorized apps": "No hay aplicaciones autorizadas",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Omite las solicitudes de acceso a aplicaciones. El nivel de uso del ordenador y las restricciones de las aplicaciones protegidas siguen vigentes.",
       "Computer": "Ordenador",
       "Control": "Control",
       "Let Bots use the computer": "Permitir que los Bots usen el ordenador",
@@ -17873,6 +17897,12 @@ var init_fr = __esm({
       "This host keeps no Bot data folder, so it has no avatar library.": "Cet hôte ne conserve aucun dossier de données Bot et n’a donc pas de bibliothèque d’avatars.",
       "DS Bot is shutting down": "DS Bot est en train de s’arrêter",
       "Computer use": "Contrôle de l’ordinateur",
+      "Allow all apps": "Autoriser toutes les applications",
+      "App permissions": "Autorisations des applications",
+      "Allow all apps for {name}": "Autoriser toutes les applications pour {name}",
+      "Authorized apps ({count})": "Applications autorisées ({count})",
+      "No authorized apps": "Aucune application autorisée",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Ignore les demandes d’accès aux applications. Le niveau de contrôle de l’ordinateur et les restrictions des applications protégées restent en vigueur.",
       "Computer": "Ordinateur",
       "Control": "Contrôle",
       "Let Bots use the computer": "Autoriser les Bots à utiliser l’ordinateur",
@@ -21905,6 +21935,12 @@ var init_de = __esm({
       "DS Bot is shutting down": "DS Bot wird heruntergefahren",
       // Computer use
       "Computer use": "Computersteuerung",
+      "Allow all apps": "Alle Apps erlauben",
+      "App permissions": "App-Berechtigungen",
+      "Allow all apps for {name}": "Alle Apps für {name} erlauben",
+      "Authorized apps ({count})": "Erlaubte Apps ({count})",
+      "No authorized apps": "Keine erlaubten Apps",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Überspringt die Abfragen zum App-Zugriff. Die Stufe der Computersteuerung und die Einschränkungen für geschützte Apps gelten weiterhin.",
       "Computer": "Computer",
       "Control": "Steuerung",
       "Let Bots use the computer": "Bots die Nutzung des Computers erlauben",
@@ -32557,6 +32593,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
     computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
     computerSetLevel: (botId, level) => after(call2("computer-set-level", { botId, level })),
+    computerSetAllowAllApps: (botId, allow) => after(call2("computer-set-allow-all-apps", { botId, allow })),
     computerRevokeApp: (botId, appKey) => after(call2("computer-revoke-app", { botId, appKey })),
     computerProviderRetry: () => after(call2("computer-provider-retry", {})),
     computerSystemStatus: () => call2("computer-system-status", {}),
@@ -42976,16 +43013,102 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       Section2,
       { key: "bots", title: t("Bots"), tour: "comp-bots" },
       computer.enabled && !providerWorks(provider) ? (0, import_react21.createElement)("div", { className: "bt-set-row" }, (0, import_react21.createElement)("span", { className: "bt-set-hint" }, t("Bots get no computer tools until the provider is ready."))) : null,
-      roster.bots.map((bot) => (0, import_react21.createElement)(Row4, {
-        key: bot.id,
-        label: (0, import_react21.createElement)("span", { className: "bt-comp-bot" }, (0, import_react21.createElement)(BotAvatar, { bot, size: 22, badge: false, live: false }), (0, import_react21.createElement)("span", null, bot.name))
-      }, (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled: readOnly || !computer.enabled })))
+      roster.bots.map((bot) => (0, import_react21.createElement)(
+        Row4,
+        { key: bot.id, label: computerBotLabel(bot) },
+        (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled: readOnly || !computer.enabled })
+      ))
     )
   ];
 }
-function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Row4, disabled = false }) {
+function computerBotLabel(bot) {
+  return (0, import_react21.createElement)(
+    "span",
+    { className: "bt-comp-bot" },
+    (0, import_react21.createElement)(BotAvatar, { bot, size: 22, badge: false, live: false }),
+    (0, import_react21.createElement)("span", null, bot.name)
+  );
+}
+var allAppsHint = () => t("Skip app access prompts. Your computer use level and protected app restrictions still apply.");
+function savedAppGrants(bot, roster) {
+  const apps = roster.computer?.bots?.[bot.id]?.apps ?? bot.computer?.apps;
+  if (!apps || typeof apps !== "object" || Array.isArray(apps)) return [];
+  return Object.entries(apps).filter(([key, app]) => key.trim() && app && typeof app === "object" && !Array.isArray(app));
+}
+function appGrantRows(bot, apps, actions, run2, Row4, disabled) {
+  return apps.map(([key, app]) => (0, import_react21.createElement)(
+    Row4,
+    { key, label: typeof app.name === "string" && app.name.trim() ? app.name : key },
+    (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => {
+      if (!disabled) void run2(actions.computerRevokeApp(bot.id, key));
+    } }, t("Revoke"))
+  ));
+}
+function useAllowAllApps(bot, actions, run2, disabled) {
+  const pending = (0, import_react21.useRef)(false);
+  const [saving, setSaving] = (0, import_react21.useState)(false);
+  const on = bot.computer?.allowAllApps === true;
+  const onChange = async (allow) => {
+    if (disabled || pending.current || allow === on) return;
+    pending.current = true;
+    setSaving(true);
+    try {
+      await run2(actions.computerSetAllowAllApps(bot.id, allow));
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  };
+  return { on, disabled: disabled || saving, onChange };
+}
+function BotAppPermissions({ bot, roster, actions, run: run2, Row: Row4, Switch: Switch3, readOnly }) {
+  const [expanded, setExpanded] = (0, import_react21.useState)(false);
+  const listId = (0, import_react21.useId)();
+  const allowAll = useAllowAllApps(bot, actions, run2, readOnly);
+  const apps = savedAppGrants(bot, roster);
+  const showGrants = !allowAll.on && apps.length > 0;
+  return (0, import_react21.createElement)(
+    "div",
+    null,
+    (0, import_react21.createElement)(
+      Row4,
+      { label: computerBotLabel(bot), hint: !allowAll.on && !showGrants ? t("No authorized apps") : null },
+      (0, import_react21.createElement)("span", { className: "bt-set-hint" }, t("Allow all apps")),
+      (0, import_react21.createElement)(Switch3, { label: t("Allow all apps for {name}", { name: bot.name }), ...allowAll })
+    ),
+    showGrants ? (0, import_react21.createElement)(
+      "div",
+      { className: "bt-comp-grants" },
+      (0, import_react21.createElement)(
+        "button",
+        { type: "button", className: "bt-soft bt-soft-sm", "aria-expanded": expanded, "aria-controls": listId, onClick: () => setExpanded(!expanded) },
+        t("Authorized apps ({count})", { count: apps.length })
+      ),
+      (0, import_react21.createElement)("div", { id: listId, hidden: !expanded }, expanded ? appGrantRows(bot, apps, actions, run2, Row4, readOnly) : null)
+    ) : null
+  );
+}
+function AppPermissionsPage({ roster, actions, run: run2, Section: Section2, Row: Row4, Switch: Switch3 }) {
+  return (0, import_react21.createElement)(
+    Section2,
+    null,
+    (0, import_react21.createElement)("div", { className: "bt-set-row" }, (0, import_react21.createElement)("span", { className: "bt-set-hint" }, allAppsHint())),
+    roster.bots.map((bot) => (0, import_react21.createElement)(BotAppPermissions, {
+      key: bot.id,
+      bot,
+      roster,
+      actions,
+      run: run2,
+      Row: Row4,
+      Switch: Switch3,
+      readOnly: Boolean(roster.readOnly)
+    }))
+  );
+}
+function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Row4, SwitchRow: SwitchRow2, disabled = false }) {
   const computer = roster.computer ?? { enabled: false };
-  const apps = Object.entries(bot.computer?.apps ?? {});
+  const apps = savedAppGrants(bot, roster);
+  const allowAll = useAllowAllApps(bot, actions, run2, disabled);
   return (0, import_react21.createElement)(
     Card3,
     { title: t("Control") },
@@ -42995,13 +43118,13 @@ function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Ro
       actions.openSettings ? (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("computer") }, t("Turn on")) : null
     ) : [
       (0, import_react21.createElement)(Row4, { key: "level", label: t("Computer use"), hint: providerWorks(computer.provider ?? { state: "loading" }) ? void 0 : t("Bots get no computer tools until the provider is ready.") }, (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled })),
-      apps.map(([key, app]) => (0, import_react21.createElement)(
-        Row4,
-        { key, label: app.name },
-        (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => {
-          if (!disabled) void run2(actions.computerRevokeApp(bot.id, key));
-        } }, t("Revoke"))
-      ))
+      SwitchRow2 ? (0, import_react21.createElement)(SwitchRow2, {
+        key: "allow-all-apps",
+        label: t("Allow all apps"),
+        hint: allAppsHint(),
+        ...allowAll
+      }) : null,
+      !allowAll.on && appGrantRows(bot, apps, actions, run2, Row4, disabled)
     ]
   );
 }
@@ -43307,6 +43430,7 @@ function ComputerIndicator({ useComputer, useRoster, actions }) {
 }
 var COMPUTER_CSS = `
 .bt-comp-bot{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.bt-comp-grants{padding:0 16px 8px 46px}
 .bt-sel.bt-level-pick{max-width:200px}
 .bt-perm-state{font-size:13px;color:var(--bt-ink-2);margin-right:8px}
 .bt-perm-state[data-on]{color:var(--bt-green)}
@@ -50190,7 +50314,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
       )
     ),
     (0, import_react35.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: Card2, disabled: readOnly }),
-    (0, import_react35.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: Card2, Row, disabled: readOnly }),
+    (0, import_react35.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: Card2, Row, SwitchRow, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react35.createElement)(MemoryCard, { bot, actions }),
     (0, import_react35.createElement)(BotSchedules, { bot, roster, actions }),
     (0, import_react35.createElement)(
@@ -72608,6 +72732,7 @@ var SEARCH_ENTRIES = [
   { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", keywords: "mobile app qr relay android ios remote 手机 二维码 远控 配对" },
   { id: "api", label: "API", group: "Connect", page: "api", icon: "api", keywords: "token port client external agent mcp api 端口 令牌" },
   { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能" },
+  { id: "app-permissions", label: "App permissions", group: "Tools", page: "app-permissions", icon: "computer", keywords: "desktop applications approvals grants allow all apps 应用权限 应用授权" },
   { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
   { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
   { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", keywords: "shared mcp skill pack 能力 技能 包" },
@@ -74429,7 +74554,7 @@ var NAV_GROUPS = [
     id: "tools",
     label: "Tools",
     icon: "capabilities",
-    pages: [["computer", "Computer use"], ["browser", "Browser"], ["web-search", "Web search"], ["capabilities", "Capabilities"], ["secrets", "Secrets"]],
+    pages: [["computer", "Computer use"], ["app-permissions", "App permissions"], ["browser", "Browser"], ["web-search", "Web search"], ["capabilities", "Capabilities"], ["secrets", "Secrets"]],
     section: "main"
   },
   { id: "plugins", label: "Plugins", icon: "plugins", pages: [["plugins", "Plugins"]], section: "main" },
@@ -75480,6 +75605,8 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
         return (0, import_react82.createElement)(ApiPage, { roster, actions, Section: SetSection, Row: SetRow });
       case "computer":
         return (0, import_react82.createElement)(ComputerPage, { roster, actions, run: run2, Section: SetSection, Row: SetRow, Switch });
+      case "app-permissions":
+        return (0, import_react82.createElement)(AppPermissionsPage, { roster, actions, run: run2, Section: SetSection, Row: SetRow, Switch });
       case "browser":
         return (0, import_react82.createElement)(BrowserPage, { roster, actions, run: run2, Section: SetSection, Row: SetRow });
       case "web-search":

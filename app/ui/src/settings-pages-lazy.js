@@ -91,6 +91,11 @@ export const CapabilitiesPage = lazyPage(
   'CapabilitiesPage',
   { chunkPattern: /\/capability-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )
+export const AppPermissionsPage = lazyPage(
+  () => import('../../../ds-bot/src/client/computer.js'),
+  'AppPermissionsPage',
+  { chunkPattern: /\/computer(?:-[^/?#]+)?\.js(?:$|[?#])/i },
+)
 export const ComputerPage = lazyPage(
   () => import('../../../ds-bot/src/client/computer.js'),
   'ComputerPage',

@@ -2271,6 +2271,12 @@ export const ES = {
   'DS Bot is shutting down': 'DS Bot se está cerrando',
   // Computer use
   'Computer use': 'Uso del ordenador',
+  "Allow all apps": "Permitir todas las aplicaciones",
+  "App permissions": "Permisos de aplicaciones",
+  "Allow all apps for {name}": "Permitir todas las aplicaciones a {name}",
+  "Authorized apps ({count})": "Aplicaciones autorizadas ({count})",
+  "No authorized apps": "No hay aplicaciones autorizadas",
+  "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Omite las solicitudes de acceso a aplicaciones. El nivel de uso del ordenador y las restricciones de las aplicaciones protegidas siguen vigentes.",
   'Computer': 'Ordenador',
   'Control': 'Control',
   'Let Bots use the computer': 'Permitir que los Bots usen el ordenador',

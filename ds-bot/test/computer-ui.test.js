@@ -44,8 +44,8 @@ const run = (code, sandbox) => {
   return module.exports
 }
 const mod = run(outputFiles[0].text)
-const render = (component, props) => {
-  current = { index: 0, slots: [], effects: [] }
+const render = (component, props, slots = []) => {
+  current = { index: 0, slots, effects: [] }
   const tree = mod[component](props)
   return tree
 }
@@ -126,16 +126,33 @@ test('a missing provider package shows the install command and says the levels w
   assert.ok(texts(tree).includes('Bots get no computer tools until the provider is ready.'))
 })
 
-test('the control card shows the level picker and the Always apps with Revoke', () => {
-  const bot = { id: 'w1', name: 'Writer', computer: { level: 'background', apps: { notes: { name: 'Notes', grantedAt: 0 } } } }
-  const tree = render('BotComputerCard', {
-    bot, roster: { computer: { enabled: true } },
-    actions: { computerSetLevel: async () => {}, computerRevokeApp: async () => {} }, run: p => p,
-    Card: ({ children }) => h3(children), Row: ({ children }) => h3(children),
-  })
-  function h3(children) { return { type: 'row', props: { children } } }
+test('the control card shows safe grants and saves the Allow all apps switch once per change', async () => {
+  const bot = { id: 'w1', name: 'Writer', computer: { apps: { invalid: null, list: [] } } }
+  const roster = { computer: { enabled: true, bots: { w1: { apps: { notes: { name: 'Notes' }, unnamed: {} } } } } }
+  const changes = []
+  const save = Promise.withResolvers()
+  const actions = { computerSetAllowAllApps: (id, allow) => { changes.push([id, allow]); return save.promise } }
+  const SwitchRow = () => null
+  const slots = []
+  const draw = () => render('BotComputerCard', { bot, roster, actions, run: p => p, Card: 'card', Row: 'row', SwitchRow }, slots)
+  const controls = tree => tree.props.children.find(node => node?.type === SwitchRow).props
+  const tree = draw()
   assert.ok(texts(tree).includes('Revoke'))
   assert.ok(texts(tree).includes('Notes'))
+  assert.ok(texts(tree).includes('unnamed'))
+  assert.equal(buttons(tree).filter(label => label === 'Revoke').length, 2)
+  assert.equal(controls(tree).on, false)
+  const saving = controls(tree).onChange(true)
+  await controls(tree).onChange(true)
+  assert.deepEqual(changes, [['w1', true]])
+  assert.equal(controls(draw()).disabled, true)
+  bot.computer.allowAllApps = true
+  save.resolve()
+  await saving
+  const enabled = draw()
+  assert.equal(controls(enabled).on, true)
+  assert.equal(controls(enabled).disabled, false)
+  assert.equal(buttons(enabled).includes('Revoke'), false)
 })
 
 test('the control card links to Computer use settings when disabled', () => {
