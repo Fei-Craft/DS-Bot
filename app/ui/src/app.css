@@ -698,7 +698,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .d
 .dsb-classic-new-ico{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--bt-ink-2)}
 .dsb-classic-new-ico svg{width:15px;height:15px}
 .dsb-classic-new-label{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsb-classic-list{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin-right:-12px;padding:0 0 6px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto}
+.dsb-classic-list{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:scroll;overflow-x:hidden;margin-right:-12px;padding:0 0 6px;scrollbar-width:auto;scrollbar-color:auto}
 .dsb-classic-list::-webkit-scrollbar{width:12px}
 .dsb-classic-list::-webkit-scrollbar-track{background:transparent}
 .dsb-classic-list::-webkit-scrollbar-thumb{border:4px solid transparent;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 16%,transparent) padding-box}
@@ -709,8 +709,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .d
 .dsb-classic-row[data-active] .dsb-classic-title{font-weight:500}
 .dsb-classic-btn{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:8px;min-height:36px;padding:6px 10px;border:0;border-radius:10px;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box}
 .dsb-classic-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.dsb-classic-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .dsb-classic-title{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsb-classic-source{display:block;overflow:hidden;text-overflow:ellipsis}
 .dsb-classic-time{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;transition:opacity .12s ease}
 .dsb-classic-acts{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .dsb-classic-row[data-has-actions]:hover .dsb-classic-acts,.dsb-classic-row[data-has-actions]:focus-within .dsb-classic-acts{opacity:1;pointer-events:auto}

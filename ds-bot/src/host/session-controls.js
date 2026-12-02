@@ -754,6 +754,8 @@ export function install(rt) {
     const currentControls = await readControls(sessionId, signal)
     const rawRef = body?.ref === undefined || body?.ref === null ? currentControls.model?.ref : String(body.ref).trim()
     if (!rawRef) throw invalid('Choose a model first')
+    const localEngine = rt.agentSessionEngine?.(sessionId)
+    if (localEngine !== undefined && splitRef(rawRef)?.provider !== localEngine) throw refused('Start a new session to change its engine')
     const modelScope = await rt.sessionModelScope?.(sessionId, {}, rawRef)
     const ref = await rt.resolveModel(rawRef, modelScope)
     const { provider, model } = splitRef(ref)

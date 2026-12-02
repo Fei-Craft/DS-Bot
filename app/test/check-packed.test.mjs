@@ -9,7 +9,7 @@ import { collectMacAppExecutables, deriveMachOUuid, formatUuid, LC_UUID, readMac
 import { APP_ID } from '../src/legacy.mjs'
 
 const source = readFileSync(new URL('../scripts/check-packed.mjs', import.meta.url), 'utf8')
-const chatSource = source.slice(source.indexOf('async function chat(cdp)'), source.indexOf('async function checkComputerHelper('))
+const chatSource = source.slice(source.indexOf('async function chat(cdp)'), source.indexOf('async function checkBotBasedSession('))
 
 // delivery says what the page does with the Enter press:
 //   sent      the press sends the message
@@ -63,6 +63,7 @@ async function runChat(delivery, mode = 'textarea') {
   const chat = runInNewContext(chatSource + '\nchat', {
     Date: { now: () => now }, sleep: async ms => { now += ms },
     frameSheets: [], process: { platform: 'linux' }, console: { log() {} },
+    checkBotBasedSession: async () => {},
   })
   const error = await chat({ call: async (method, params = {}) => {
     if (method === 'Runtime.enable' || method === 'Log.enable' || method === 'Page.bringToFront') return {}

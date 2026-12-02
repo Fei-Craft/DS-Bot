@@ -8,7 +8,7 @@
 // narrower still: BROWSER_ALLOWED in browser-endpoints.js must be a subset of these.
 export const TEAM_ENDPOINTS = new Set([
   'abandon-work', 'add-agent', 'agent-adopt', 'agent-archive',
-  'agent-chat', 'agent-rename', 'agent-session', 'answer-question',
+  'agent-chat', 'agent-rename', 'agent-restore', 'agent-session', 'agent-session-from-bot', 'answer-question',
   'approval-answer', 'avatar', 'avatar-delete', 'avatar-import',
   'avatar-library', 'background-add', 'background-picture', 'bot-capability',
   'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-read',

@@ -601,7 +601,39 @@ async function chat(cdp) {
   }
   await sleep(1000)
   console.log(`check-packed: chat ${JSON.stringify(await evaluate('document.body.innerText.slice(-200)'))}`)
+  await checkBotBasedSession(evaluate, until, main)
   if (process.platform === 'darwin') await checkComputerHelper(evaluate, until)
+}
+
+async function checkBotBasedSession(evaluate, until, botId) {
+  const createMenu = '.bt-leftcol button[aria-label="新建"]'
+  await until(`document.querySelector(${JSON.stringify(createMenu)})`, 'the team creation menu', 10_000)
+  await evaluate(`document.querySelector(${JSON.stringify(createMenu)}).click()`)
+  const option = label => `Array.from(document.querySelectorAll('.bt-newchat [role="option"]')).find(row => row.innerText.trim() === ${JSON.stringify(label)})`
+  await until(option('新会话'), 'the new session option', 10_000)
+  await evaluate(`${option('新会话')}.click()`)
+  await until(option('Chief'), 'the source Bot choice', 10_000)
+  await evaluate(`${option('Chief')}.click()`)
+  await until(option('DeepSeek Harness'), 'the DSH engine choice', 10_000)
+  await evaluate(`${option('DeepSeek Harness')}.click()`)
+  await until(`fetch('api/bot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'state', payload: {} }) }).then(r => r.json()).then(r => r.value.agents.some(agent => agent.sessions.some(id => id !== ${JSON.stringify(botId)} && agent.sourceNames?.[id] === 'Chief')))`, 'the Bot-based Agent session', 15_000)
+  await until("document.querySelector('main[data-classic]') && !document.querySelector('.bt-newchat')", 'the Agent conversation', 10_000)
+  if (await evaluate("document.querySelector('main[data-classic]').innerText.includes('packaged app check')")) {
+    throw new Error('the Bot-based session displays the source chat history')
+  }
+  const group = "document.querySelector('.bt-agent > button[data-agent-id]')"
+  const back = "document.querySelector('button.bt-session-list-back')"
+  const mainBot = `document.querySelector(${JSON.stringify(`.bt-list button.bt-tile[data-bot-id="${botId}"]`)})`
+  await until(group, 'the DSH Agent group in the primary list', 10_000)
+  await evaluate(`${group}.click()`)
+  await until(`!${group} && ${back} && ${mainBot} && document.querySelector('.bt-agent-sub-row[aria-current="page"]')`, 'the next-level session list with the Main Bot', 10_000)
+  await evaluate(`${back}.click()`)
+  await until(`${group} && !${back} && document.querySelector('main[data-classic]')`, 'the primary list while the chat stays open', 10_000)
+  await evaluate(`${group}.click()`)
+  await until(`${back} && document.querySelector('.bt-agent-sub-row[aria-current="page"]')`, 'the same Agent session to reappear in the list', 10_000)
+  await evaluate(`${mainBot}.click()`)
+  await until(`${mainBot}?.getAttribute('aria-current') === 'page' && ${back}`, 'the Main Bot chat to open while the session list stays visible', 10_000)
+  console.log('check-packed: navigated between the sidebar list levels and opened the Main Bot from the session list')
 }
 
 async function checkComputerHelper(evaluate, until) {

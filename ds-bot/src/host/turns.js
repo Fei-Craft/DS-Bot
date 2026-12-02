@@ -1255,10 +1255,22 @@ export function install(rt) {
     if (id === undefined) return
     const ownerComposer = event.type === 'user/message' && rt.takeOwnerComposerPrompt?.(id, event.data?.source?.rpcId) === true
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
-    // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
     if (rt.agentOf?.(id) !== undefined && !rt.isBotSession(id)) {
-      if (event.type === 'turn/start') Object.assign(liveOf(id), { turn: event.data?.turn, since: event.time ?? Date.now() })
-      else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
+      if (event.type === 'turn/start') {
+        Object.assign(liveOf(id), { turn: event.data?.turn, since: event.time ?? Date.now(), replied: false })
+        rt.publishFeed?.('agent-turn', { sessionId: id, running: true })
+      } else if (event.type === 'assistant/message') {
+        const entry = live.get(id)
+        const content = event.data?.message?.content
+        if (entry !== undefined && entry.turn === event.data?.turn && Array.isArray(content)) {
+          entry.replied ||= textOf(content) !== '' || content.some(block => block?.type === 'image')
+        }
+      } else if (event.type === 'turn/end') {
+        const entry = live.get(id)
+        if (live.delete(id)) setActivity(id, undefined)
+        const replied = entry?.replied === true && event.data?.reason?.kind === 'completed'
+        rt.publishFeed?.('agent-turn', { sessionId: id, running: false, replied })
+      }
       return
     }
     if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd) {

@@ -35,8 +35,13 @@ const react = {
   useCallback: fn => fn,
 }
 const module = { exports: {} }
+let localAgentsView
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
+  fetch: async (_url, { body }) => {
+    assert.equal(JSON.parse(body).endpoint, 'local-agents')
+    return { ok: true, json: async () => ({ ok: true, value: localAgentsView }) }
+  },
   require: (name) => {
     if (name === 'react') return react
     if (name === 'react-dom') return { createPortal: node => node }
@@ -189,4 +194,29 @@ test('recipient hover tracks real pointer movement and ignores stationary coordi
   // Once the pointer actually moves, tracking resumes.
   rows[1].props.onMouseMove({ clientX: 360, clientY: 120 })
   assert.equal(selectedIndex(), 1)
+})
+
+
+test('new sessions offer the detected agents, profiles and custom routes from Bot settings', async () => {
+  localAgentsView = {
+    detected: [{ route: 'local-gemini-cli', name: 'Gemini CLI' }],
+    profiles: [{ route: 'local-codex-cli@work', displayName: 'Codex CLI (Work)' }],
+    custom: [
+      { route: 'local-acp-demo', name: 'Custom ACP', available: true },
+      { route: 'local-acp-unavailable', name: 'Unavailable', available: false },
+    ],
+  }
+  const bot = { id: 'chief', name: 'Chief' }
+  const calls = []
+  const view = mount({
+    mode: 'session', roster: { bots: [bot], byId: { chief: bot }, prefs: {} },
+    actions: { closeOverlay() {}, async addAgentSessionFromBot(...args) { calls.push(args) } },
+  })
+  options(view.render())[0].props.onClick()
+  await tick()
+  const rows = options(view.render())
+  assert.deepEqual(rows.map(text), ['DeepSeek Harness', 'Gemini CLI', 'Codex CLI (Work)', 'Custom ACP'])
+  rows[3].props.onClick()
+  await tick()
+  assert.deepEqual(calls, [['chief', 'local-acp-demo']])
 })

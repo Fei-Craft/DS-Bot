@@ -4,6 +4,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { ArchivedSessionActions, useArchivedSessionDeletion } from '../../../ds-bot/src/client/session-archive.js'
 import { Switch } from '../../../ds-bot/src/client/bot-settings.js'
 import { MAIN_LOOK } from '../../../ds-bot/src/client/characters.js'
 import { hostText, language, t } from '../../../ds-bot/src/client/i18n.js'
@@ -4318,6 +4319,7 @@ export function ArchivedSessionsPage({ readOnly = false, close, onRestoredSessio
   }
 
   const list = sessions ?? []
+  const canDelete = useArchivedSessionDeletion(readOnly ? undefined : list[0]?.id)
   return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'archived-sessions' },
     h(InactiveSessionsPreview, { readOnly, onOpenSession: sessionId => {
       onOpenClassicSession?.(sessionId)
@@ -4334,12 +4336,12 @@ export function ArchivedSessionsPage({ readOnly = false, close, onRestoredSessio
           label: entry.title || t('New session'),
           hint: [entry.updatedAt > 0 ? relativeShort(entry.updatedAt) : '', shortFolderName(entry.cwd)].filter(Boolean).join(' · ') || undefined,
         },
-        h('button', {
-          type: 'button',
-          className: 'bt-soft bt-soft-sm',
-          disabled: Boolean(busyId) || readOnly,
-          onClick: () => { void restore(entry.id) },
-        }, t('Restore'))))))
+        h(ArchivedSessionActions, {
+          id: entry.id, title: entry.title || t('New session'), disabled: Boolean(busyId), readOnly, canDelete,
+          onRestore: () => { void restore(entry.id) },
+          onDeleted: async () => { await load(); await onRestoredSession?.() },
+          onError: failure => setError(hostText(failure?.message ?? String(failure))),
+        })))))
 }
 
 function SchemaSecretField({ field, disabled, onSave }) {

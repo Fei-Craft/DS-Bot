@@ -197,6 +197,31 @@ test('team-core session store and feed controller deduplicate replays and manage
   }
 })
 
+test('an independent session shows running, then completion until opened', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const sessionStore = createSessionStore({ store })
+  const feed = createFeedController({ store, sessionStore })
+  const sessionId = 'classic'
+  const mark = (running, replied) => feed.onFeed('agent-turn', { sessionId, running, replied })
+  const status = () => sessionStore.status.getSnapshot().get(sessionId)
+  sessionStore.show('other')
+  mark(true)
+  assert.equal(status().running, true)
+  assert.equal(status().completionUnread, false)
+  mark(false, true)
+  assert.equal(status().running, false)
+  assert.equal(status().completionUnread, true)
+  sessionStore.show(sessionId)
+  assert.equal(status().completionUnread, false)
+  mark(true)
+  mark(false, true)
+  assert.equal(status().completionUnread, false)
+  sessionStore.show('other')
+  mark(true)
+  mark(false, false)
+  assert.equal(status().completionUnread, false)
+})
+
 test('feed messages and group notices advance activity only with valid event times', () => {
   const store = createTeamStore({ storage: makeStorage() })
   const sessionStore = createSessionStore({ store })

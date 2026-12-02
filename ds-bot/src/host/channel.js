@@ -366,9 +366,9 @@ export function install(rt) {
     // Each Bot's side chats, in creation order. The answers never join the
     // model-visible history; the side panel reads them here.
     sideChats: rt.sideView?.() ?? {},
-    // The team's DSH Agent (at most one): plain dsh Sessions, not Bots.
-    agents: Object.values(state.agents),
-    // Sidebar sections that group Bots, group chats and the DSH Agent by workflow.
+    // The team's independent session groups, one per engine.
+    agents: rt.agentsView?.() ?? Object.values(state.agents),
+    // Sidebar sections that group Bots, group chats and independent sessions by workflow.
     sections: state.sections ?? [],
     // Key names and who may use them; values never leave the host.
     secrets: rt.secretsView(),
@@ -1055,13 +1055,20 @@ export function install(rt) {
           return ok(await rt.agentPage(String(body.agentId ?? ''), body.cursor ?? undefined, body.steps === true))
         case 'agent-session':
           await rt.load()
-          return ok({ sessionId: await rt.createAgentSession(body.agentId, body.workspaceId, body.agentPreset) })
+          return ok({ sessionId: await rt.createAgentSession(body.agentId, body.workspaceId, body.agentPreset, body.sourceSessionId) })
+        case 'agent-session-from-bot':
+          await rt.load()
+          return ok({ sessionId: await rt.createAgentSessionFromBot(body.botId, body.engine) })
         case 'agent-adopt':
           await rt.load()
           return ok({ sessionId: await rt.adoptAgentSession(body.agentId, body.sessionId) })
         case 'agent-archive':
           await rt.load()
           await rt.archiveAgentSession(body.agentId, body.sessionId)
+          return ok(true)
+        case 'agent-restore':
+          await rt.load()
+          await rt.restoreAgentSession(body.agentId, body.sessionId)
           return ok(true)
         case 'agent-rename':
           await rt.load()

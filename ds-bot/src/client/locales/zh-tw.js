@@ -73,6 +73,12 @@ const CHAR_MAP = new Map()
 for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i])
 
 const DICT_OVERRIDES = {
+  "Delete archived session?": "要刪除已封存的工作階段嗎？",
+  "Delete permanently": "永久刪除",
+  "Permanently delete “{name}” from DS Bot?": "要從 DS Bot 永久刪除「{name}」嗎？",
+  "This also deletes {count} subagent sessions.": "這也會刪除 {count} 個子代理工作階段。",
+  "Could not delete the archived session.": "無法刪除已封存的工作階段。",
+  "This session is no longer archived.": "此工作階段已不在封存清單中。",
   // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
   Revoke: '撤銷',
   'Preview after': '預覽門檻',

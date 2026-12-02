@@ -852,7 +852,7 @@ export const Transcript = memo(function Transcript({
       onTouchEnd,
       onKeyDown: onTranscriptKeyDown,
     },
-      !viewingSubagent && showAgentHero ? h(AgentEmptyHero, { cwd: heroCwd, actions, readOnly }) : null,
+      !viewingSubagent && showAgentHero ? h(AgentEmptyHero, { cwd: heroCwd, actions, readOnly, agent: roster.agentsById?.[roster.agentOf?.[activeSessionId]] }) : null,
       h('div', { className: 'dsb-column' },
         earlier ? h('div', { ref: earlierTopRef, className: 'bt-earlier-top' }, earlier) : null,
         sessionNotice,

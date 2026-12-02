@@ -39,6 +39,11 @@ export function createFeedController({
       // Notice seq restarts from 1 on a fresh host boot; session log seq is durable.
       lastGroupNoticeSeq.clear()
     }
+    if (event === 'agent-turn' && data?.sessionId) {
+      const { sessionId, running, replied } = data
+      const away = shown.getSnapshot() !== sessionId || isCovered(ui.getSnapshot())
+      setStatus(sessionId, { running: running === true, completionUnread: running !== true && replied === true && away })
+    }
     if (event === 'message' && data?.sessionId && data.item) {
       const { sessionId, item } = data
       const text = item.kind === 'bot' || item.kind === 'user' ? item.text : ''

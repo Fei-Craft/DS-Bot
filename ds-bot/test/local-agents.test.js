@@ -32,7 +32,7 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
-function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, setTimeout, clearTimeout } = {}) {
+function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, switchOnResumeLost, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, setTimeout, clearTimeout } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
   const adapter = new LocalAgentAdapter({
@@ -40,6 +40,7 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     attachments,
     fs,
     freshMemoryView,
+    switchOnResumeLost,
     secretEnvForSession,
     idleCloseMs,
     activeToolCloseMs,
@@ -4203,6 +4204,53 @@ test('acp: when session/load fails and falls back to session/new, adapter replay
   assert.equal(records.s1.compactions ?? 0, 0)
   assert.ok(warnings.some(line => line.includes('did not resume session')), warnings.join('\n'))
 })
+
+for (const provider of ['local-codex-cli', 'local-claude-code']) {
+  test(`${provider}: a native session starts clean, resumes its thread, and refuses a lost thread`, async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsb-native-resume-'))
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    const records = {}
+    const record = join(cwd, 'codex.jsonl')
+    const runs = join(cwd, 'claude-runs')
+    const send = async (messages, missing) => {
+      const adapter = makeAdapter({
+        records, cwdFor: async () => cwd, switchOnResumeLost: () => true,
+        codexArgs: ['--record', record, ...(missing ? ['--fail-resume'] : [])],
+        claude: FIXTURE('fake-claude-flaky.mjs'), claudeArgs: [runs, '', missing ? records.s1.cliSessionId : ''],
+        toolsFor: () => [],
+      })
+      try {
+        return await collect(adapter.stream(options('s1', messages, { provider, model: 'default', signal: AbortSignal.timeout(15_000) })))
+      } finally {
+        await adapter.dispose()
+      }
+    }
+    const first = [system('sys', 'Follow the project style.'), user('m1', 'first message')]
+    assert.match((await send(first, false)).text, /first message/)
+    const nativeId = records.s1.cliSessionId
+    assert.ok(nativeId)
+    const second = [...first, user('m2', 'next message')]
+    const reply = await send(second, false)
+    assert.match(reply.text, /next message/)
+    assert.equal(records.s1.cliSessionId, nativeId)
+    await assert.rejects(send([...second, user('m3', 'should fail')], true), { code: 'LOCAL_AGENT_SESSION_LOST' })
+    assert.equal(records.s1.cliSessionId, nativeId)
+
+    if (provider === 'local-codex-cli') {
+      const calls = readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      assert.deepEqual(calls.filter(call => call.method === 'thread/start').map(call => call.params.developerInstructions), ['Follow the project style.'])
+      assert.deepEqual(calls.filter(call => call.method === 'thread/resume').map(call => call.params.threadId), [nativeId, nativeId])
+      assert.doesNotMatch(JSON.stringify(calls.filter(call => call.method === 'turn/start').at(-1)), /first message|should fail/)
+    } else {
+      assert.ok(reply.text.includes(`resume=${nativeId}`))
+      assert.equal(readFileSync(runs, 'utf8'), '3')
+      const prompts = readFileSync(`${runs}.prompts`, 'utf8').trimEnd().split('\n---')
+      assert.match(prompts[0], /first message$/)
+      assert.equal(prompts[1], '\nnext message')
+      assert.equal(prompts[2], '')
+    }
+  })
+}
 
 test('codex: when thread/resume fails and falls back to thread/start, adapter sends developerInstructions and replays history', async (t) => {
   const record = join(mkdtempSync(join(tmpdir(), 'dsb-codex-resume-drop-')), 'params.jsonl')

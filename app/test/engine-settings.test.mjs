@@ -159,6 +159,9 @@ function loadMod(callHandler = async () => ({})) {
       }
     })(),
     __testCall: callHandler,
+    AbortController,
+    URLSearchParams,
+    fetch: async () => ({ ok: false, json: async () => ({ ok: false }) }),
     require(name) {
       if (name === 'react') return react
       if (name === 'react-dom') return { createPortal: node => node }

@@ -40,6 +40,7 @@ const entryCode = `
     TOOL_VIEW_SLOT,
   } from './ui/src/slots.js'
   export { extractSchemaFields } from './ui/src/engine-settings.js'
+  export { ArchivedSessionActions } from '../ds-bot/src/client/session-archive.js'
   export { createRetryableLazy, registerEngineSettingsPlugin, useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
   export { ClassicSidebar, ClassicHeader, AgentEmptyHero } from './ui/src/classic-sidebar.js'
   export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
@@ -182,7 +183,7 @@ function loadMod(callHandler = async () => ({}), extraGlobals = {}) {
   return { mod: sandbox.module.exports, storage }
 }
 
-function renderTree(Component, props = {}) {
+function mountTree(Component, props = {}) {
   const fibers = new Map()
   const expand = (node, path = '0') => {
     if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
@@ -213,8 +214,10 @@ function renderTree(Component, props = {}) {
     const children = (node.props?.children ?? []).map((child, i) => expand(child, `${path}.${i}`))
     return { ...node, props: { ...node.props, children } }
   }
-  return expand({ type: Component, props })
+  return () => expand({ type: Component, props })
 }
+
+const renderTree = (Component, props) => mountTree(Component, props)()
 
 function findAll(tree, predicate, out = []) {
   if (!tree || typeof tree !== 'object') return out
@@ -764,6 +767,44 @@ test('matchProviderId auto-matches major model providers from provider name or m
   assert.equal(dsSvg.props.viewBox, '-0.5 -3.56 24.16 24.16')
 })
 
+test('archived session deletion previews first and refuses a session restored before confirmation', async () => {
+  const requests = []
+  const errors = []
+  let archived = [{ id: 'session-1' }]
+  let deleted = 0
+  const { mod } = loadMod(async (endpoint) => {
+    assert.equal(endpoint, 'engine-archived-list')
+    return { sessions: archived }
+  }, {
+    URLSearchParams,
+    fetch: async (path, options) => {
+      requests.push([path, options.body && JSON.parse(options.body)])
+      return { ok: true, json: async () => ({ ok: true, result: { previewToken: 'preview', subagentCount: 1 } }) }
+    },
+  })
+  const tree = mountTree(mod.ArchivedSessionActions, {
+    id: 'session-1', title: 'Archived chat', canDelete: true,
+    onDeleted: async () => { deleted += 1 }, onError: error => errors.push(error.message),
+  })
+  const click = label => findAll(tree(), node => node.type === 'button' && node.props.children.includes(label))[0].props.onClick()
+  await click('Delete')
+  assert.deepEqual(requests, [['session-manager/api/delete-preview?sessionId=session-1', undefined]])
+  assert.equal(findAll(tree(), node => node.type === 'dialog').length, 1)
+  click('Cancel')
+  assert.equal(findAll(tree(), node => node.type === 'dialog').length, 0)
+  assert.equal(requests.length, 1)
+  await click('Delete')
+  archived = []
+  await click('Delete permanently')
+  assert.deepEqual(errors, ['This session is no longer archived.'])
+  assert.equal(requests.length, 2)
+  archived = [{ id: 'session-1' }]
+  await click('Delete')
+  await click('Delete permanently')
+  assert.deepEqual(requests.at(-1), ['session-manager/api/delete', { sessionId: 'session-1', previewToken: 'preview' }])
+  assert.equal(deleted, 1)
+})
+
 test('ClassicSidebar and its shortcuts agree on the order of untimed sessions', () => {
   const { mod } = loadMod()
   const ids = ['older', 'invalid', 'newer', 'empty', 'negative', 'tie']
@@ -772,13 +813,39 @@ test('ClassicSidebar and its shortcuts agree on the order of untimed sessions', 
     older: { updatedAt: 10 }, invalid: { updatedAt: Number.NaN }, newer: { updatedAt: 30 },
     negative: { updatedAt: -1 }, tie: { updatedAt: 30 },
   }
-  const sidebar = renderTree(mod.ClassicSidebar, {
+  const sidebar = mountTree(mod.ClassicSidebar, {
     wide: true, actions: {}, useRoster: pick => pick(roster), useSessions: pick => pick({ ids, byId }),
     useSessionStatus: pick => pick(new Map()), useUi: pick => pick({}),
   })
-  const rows = findAll(sidebar, n => n.props?.role === 'listitem').map(n => n.props['data-session-id'])
+  findAll(sidebar(), n => n.props?.['data-agent-id'] === 'a1')[0].props.onClick()
+  const rows = findAll(sidebar(), n => n.props?.role === 'listitem').map(n => n.props['data-session-id'])
   assert.deepEqual(rows, ['tie', 'newer', 'older', 'negative', 'empty', 'invalid'])
   assert.deepEqual(visibleClassicSessions(roster, byId).map(entry => entry.id), rows)
+})
+
+test('ClassicSidebar keeps native sessions in their own engine group', () => {
+  const { mod } = loadMod()
+  const roster = { agents: [
+    { id: 'codex', name: 'Codex CLI', engine: 'local-codex-cli', sessions: ['codex-chat'] },
+    { id: 'dsh', name: 'DSH Agent', sessions: ['dsh-chat'] },
+    { id: 'claude', name: 'Claude Code', engine: 'local-claude-code', sessions: ['claude-chat'] },
+  ] }
+  const byId = { 'codex-chat': { retainedBy: { mainView: 1 } } }
+  const sidebar = mountTree(mod.ClassicSidebar, {
+    wide: true, actions: {}, useRoster: pick => pick(roster), useSessions: pick => pick({ byId }),
+    useSessionStatus: pick => pick(new Map()), useUi: pick => pick({}),
+  })
+  const groups = findAll(sidebar(), node => node.props?.['data-agent-id'])
+  assert.deepEqual(groups.map(node => node.props['aria-label']), ['Codex CLI', 'DSH Agent', 'Claude Code'])
+  assert.equal(findAll(sidebar(), node => node.props?.role === 'listitem').length, 0)
+  groups[0].props.onClick()
+  assert.deepEqual(findAll(sidebar(), node => node.props?.role === 'listitem').map(node => node.props['data-session-id']), ['codex-chat'])
+  const [back] = findAll(sidebar(), node => node.props?.['aria-label'] === 'Back')
+  assert.equal(findAll(back, node => node.type === 'svg').length, 1)
+  assert.equal(back.props.children.some(child => typeof child === 'string'), false)
+  back.props.onClick()
+  assert.equal(findAll(sidebar(), node => node.props?.['data-agent-id']).length, 3)
+  assert.deepEqual(visibleClassicSessions(roster, byId).map(entry => entry.id), ['dsh-chat', 'codex-chat', 'claude-chat'])
 })
 
 test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; ClassicHeader stays quiet on blank sessions and offers menu on named ones', () => {
@@ -811,13 +878,14 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const useSessionStatus = sel => sel(new Map())
   const useUi = sel => sel({ renameAgent: null })
 
-  const sidebar = renderTree(mod.ClassicSidebar, { useRoster, useSessions, useSessionStatus, useUi, actions, wide: true })
-  const newBtn = findAll(sidebar, n => n.type === 'button' && n.props?.className === 'dsb-classic-new')
+  const sidebar = mountTree(mod.ClassicSidebar, { useRoster, useSessions, useSessionStatus, useUi, actions, wide: true })
+  const newBtn = findAll(sidebar(), n => n.type === 'button' && n.props?.className === 'dsb-classic-new')
   assert.equal(newBtn.length, 1, 'wide ClassicSidebar renders full-width + New session button')
   newBtn[0].props.onClick()
   assert.deepEqual(created, ['a1'])
 
-  const rows = findAll(sidebar, n => n.props?.role === 'listitem')
+  findAll(sidebar(), n => n.props?.['data-agent-id'] === 'a1')[0].props.onClick()
+  const rows = findAll(sidebar(), n => n.props?.role === 'listitem')
   assert.equal(rows.length, 4)
   // Blank session displays "New session" rather than raw workspace folder title.
   const blankTitle = findAll(rows[0], n => n.props?.className === 'dsb-classic-title')[0]

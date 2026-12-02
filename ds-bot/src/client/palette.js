@@ -4,6 +4,7 @@ import { isMainOf } from './sources.js'
 import { currentPart, stripHeader } from './text.js'
 import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
+import { AgentBadge } from './agent-badge.js'
 import { sessionEventMessageId } from './message-jump.js'
 import { useEscape } from './overlay-hooks.js'
 import { QUICK_EDGES, useFlip, useGlide } from './motion.js'
@@ -69,12 +70,15 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     })),
   ]
   if (people.length) sections.push([t('Bots'), people])
-  const agents = (roster.agents ?? []).filter(() => matchesName('DSH Agent')).map(agent => ({
-    key: agent.id, avatar: h('span', { className: 'bt-palette-agent' }, h(FishLogo, { size: 18 })), title: 'DSH Agent',
-    subtitle: t('Plain dsh session'),
+  const agents = (roster.agents ?? []).filter(agent => matchesName(agent.name ?? 'DSH Agent')).map(agent => ({
+    key: agent.id, title: agent.name ?? 'DSH Agent',
+    avatar: h('span', { className: 'bt-palette-agent' }, agent.engine
+      ? h(AgentBadge, { engine: agent.engine, size: 18 })
+      : h(FishLogo, { size: 18 })),
+    subtitle: agent.engine ? undefined : t('Plain dsh session'),
     run: () => actions.openAgent(agent.id),
   }))
-  if (agents.length) sections.push(['DSH Agent', agents])
+  if (agents.length) sections.push([t('Conversations'), agents])
   const messages = JSON.parse(found).map(([id, turn, snippet, synthetic, role, messageId]) => {
     const bot = roster.byId[id]
     const room = rooms.get(id)

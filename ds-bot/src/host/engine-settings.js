@@ -1200,12 +1200,18 @@ export function install(rt) {
         if (sessionId === '') throw invalid('A session id is required')
         if (!archivedIds().includes(sessionId)) throw notFound('This session is not archived')
         if (ownedByTeam(sessionId)) throw refused('Bot and group conversation segments cannot be restored into Classic mode')
+        const group = rt.archivedAgentOf?.(sessionId)
+        if (group !== undefined) {
+          await rt.restoreAgentSession(group.id, sessionId)
+          dropPassiveCache()
+          return { sessionId, restored: true, adoptedAgentId: group.id }
+        }
         await ctx.workspaceRegistry.unarchiveSession(sessionId)
         dropPassiveCache()
         let adoptedAgentId = null
         const ownedByAgent = rt.agentOf?.(sessionId) !== undefined
         if (!ownedByAgent && body.adopt !== false) {
-          const agent = Object.values(state.agents ?? {})[0]
+          const agent = Object.values(state.agents ?? {}).find(agent => agent.engine === undefined)
           if (agent !== undefined && typeof rt.adoptAgentSession === 'function') {
             try {
               await rt.adoptAgentSession(agent.id, sessionId)

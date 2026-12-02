@@ -118,6 +118,190 @@ test('add-agent creates one record with a first Session in the DS Bot workspace'
   assert.equal(created.at(-1).workspaceId, workspaceId)
 })
 
+test('creating from a Bot adds a fresh DSH Agent session with its own saved instructions', async (t) => {
+  const team = structuredClone(TEAM)
+  Object.assign(team.bots.m1, { instructions: 'Follow the project style.', model: 'test/model', effort: 'high', permission: 'workspace-write' })
+  const { call, stop, created, ctx, home } = start(team)
+  t.after(stop)
+  const restored = []
+  ctx.workspaceRegistry.unarchiveSession = async (id) => { restored.push(id) }
+  ctx.sessionController.fork = () => assert.fail('creating from a Bot must never fork its chat')
+  await call('state', {})
+  const configuredModels = []
+  const configuredPermissions = []
+  rt.desiredModel = async bot => bot.model
+  rt.desiredEffort = async bot => bot.effort
+  rt.selectSessionModel = async (id, model) => { configuredModels.push([id, model]) }
+  rt.applyPermission = async (bot, id) => { configuredPermissions.push([id, bot.permission]) }
+  const session = (await call('agent-session-from-bot', { botId: 'm1' })).value
+  const view = (await call('state', {})).value
+  const [agent] = view.agents
+  assert.equal(created.length, 1)
+  assert.equal(created[0].workspaceId, view.workspaceId)
+  assert.deepEqual(configuredModels, [[session.sessionId, { provider: 'test', model: 'model', reasoningEffort: 'high' }]])
+  assert.deepEqual(configuredPermissions, [[session.sessionId, 'workspace-write']])
+  assert.deepEqual(agent.sessions, [session.sessionId])
+  assert.deepEqual(agent.sourceNames, { [session.sessionId]: 'Chief' })
+  assert.equal(agent.sources, undefined)
+  assert.equal(view.bots[0].sessionId, 'm1')
+  assert.equal(rt.isBotSession(session.sessionId), false)
+  const context = { agent: { id: session.sessionId } }
+  assert.equal(ctx.sections.get('bot-team-rules').text(context), '')
+  assert.match(ctx.sections.get('bot-identity').text(context), /Follow the project style/)
+  assert.match(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    .agents[agent.id].sources[session.sessionId].instructions, /Follow the project style/)
+  assert.equal((await call('agent-archive', { agentId: agent.id, sessionId: session.sessionId })).ok, true)
+  const archived = (await call('state', {})).value.agents[0]
+  assert.deepEqual(archived.sessions, [])
+  assert.equal(archived.archived[session.sessionId], '')
+  assert.equal((await call('agent-restore', { agentId: agent.id, sessionId: session.sessionId })).ok, true)
+  assert.deepEqual(restored, [session.sessionId])
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, [session.sessionId])
+})
+
+test('creating from a Bot can select a native engine without copying its chat', async (t) => {
+  const team = structuredClone(TEAM)
+  Object.assign(team.bots.m1, { instructions: 'Follow the project style.', model: 'local-codex-cli/gpt-5.1-codex', effort: 'high' })
+  const { call, stop, created, ctx } = start(team)
+  t.after(stop)
+  await call('state', {})
+  const codex = 'local-codex-cli'
+  const claude = 'local-claude-code'
+  const profile = 'local-codex-cli@work'
+  const custom = 'local-acp-demo'
+  const other = 'local-gemini-cli'
+  const engineName = rt.engineNameOf
+  rt.engineNameOf = ref => ({ [`${profile}/default`]: 'Codex CLI (Work)', [`${custom}/default`]: 'Custom ACP' })[ref] ?? engineName(ref)
+  rt.isLocalAgentAvailable = engine => engine === codex
+  ctx.sessionController.fork = () => assert.fail('creating from a Bot must never fork its chat')
+  const configuredModels = []
+  rt.desiredModel = async bot => bot.model
+  rt.desiredEffort = async bot => bot.effort
+  rt.selectSessionModel = async (id, model) => { configuredModels.push([id, model]) }
+
+  const create = (engine) => call('agent-session-from-bot', { botId: 'm1', engine })
+  assert.equal((await create('invalid')).error.message, 'Unknown session engine')
+  assert.match((await create(claude)).error.message, /Claude Code is not available/)
+  assert.equal(created.length, 0)
+  const codexId = (await create(codex)).value.sessionId
+  rt.isLocalAgentAvailable = () => true
+  const claudeId = (await create(claude)).value.sessionId
+  const dshId = (await create('dsh')).value.sessionId
+  const profileId = (await create(profile)).value.sessionId
+  const customId = (await create(custom)).value.sessionId
+  const otherId = (await create(other)).value.sessionId
+  assert.deepEqual(configuredModels, [
+    [codexId, { provider: codex, model: 'gpt-5.1-codex', reasoningEffort: 'high' }],
+    [claudeId, { provider: claude, model: 'default' }],
+    [profileId, { provider: profile, model: 'default' }],
+    [customId, { provider: custom, model: 'default' }],
+    [otherId, { provider: other, model: 'default' }],
+  ])
+  for (const [id, engine] of [[codexId, codex], [claudeId, claude], [dshId, undefined], [profileId, profile], [customId, custom], [otherId, other]]) {
+    assert.equal(rt.agentSessionSource(id).localEngine, engine)
+    assert.match(ctx.sections.get('bot-identity').text({ agent: { id } }), /Follow the project style/)
+    assert.equal(rt.isBotSession(id), false)
+  }
+  assert.equal(created.length, 6)
+  assert.equal(rt.botOf('m1').model, 'local-codex-cli/gpt-5.1-codex')
+  const groups = (await call('state', {})).value.agents
+  assert.deepEqual(groups.map(group => [group.name, group.engine, group.sessions]), [
+    ['Codex CLI', codex, [codexId]],
+    ['Claude Code', claude, [claudeId]],
+    ['DSH Agent', undefined, [dshId]],
+    ['Codex CLI (Work)', profile, [profileId]],
+    ['Custom ACP', custom, [customId]],
+    ['Gemini CLI', other, [otherId]],
+  ])
+  const { value: blank } = await call('agent-session', { agentId: groups[0].id })
+  assert.deepEqual(configuredModels.at(-1), [blank.sessionId, { provider: codex, model: 'default' }])
+  assert.equal(rt.agentSessionEngine(blank.sessionId), codex)
+  assert.equal(rt.agentSessionSource(blank.sessionId), undefined)
+  assert.deepEqual(rt.agentOf(blank.sessionId).sessions, [codexId, blank.sessionId])
+})
+
+test('new sessions copy the chosen same-group model, effort and permission without opening its history', async (t) => {
+  const team = structuredClone(TEAM)
+  const engine = 'local-codex-cli'
+  team.agents = {
+    codex: { id: 'codex', engine, name: 'Codex CLI', sessions: ['chosen', 'latest'], createdAt: 1 },
+    dsh: { id: 'dsh', name: 'DSH Agent', sessions: ['other'], createdAt: 2 },
+  }
+  const { call, stop, ctx, created } = start(team)
+  t.after(stop)
+  await call('state', {})
+  rt.isLocalAgentAvailable = () => true
+  const reads = []
+  rt.observeSession = async (id, read) => {
+    reads.push(id)
+    return read({ projections: { values: {
+      modelSelection: { next: { provider: engine, model: id, reasoningEffort: 'high' } },
+      permissions: { currentValue: 'workspace-write' },
+    } } })
+  }
+  ctx.sessionController.fork = () => assert.fail('a new session must not fork its source')
+  const models = []
+  const permissions = []
+  rt.selectSessionModel = async (id, model) => { models.push([id, model]) }
+  rt.applyPermission = async ({ permission }, id) => { permissions.push([id, permission]) }
+
+  const chosen = (await call('agent-session', { agentId: 'codex', sourceSessionId: 'chosen' })).value.sessionId
+  const fallback = (await call('agent-session', { agentId: 'codex', sourceSessionId: 'other' })).value.sessionId
+  assert.deepEqual(reads, ['chosen', chosen])
+  assert.deepEqual(models, [
+    [chosen, { provider: engine, model: 'chosen', reasoningEffort: 'high' }],
+    [fallback, { provider: engine, model: chosen, reasoningEffort: 'high' }],
+  ])
+  assert.deepEqual(permissions, [[chosen, 'workspace-write'], [fallback, 'workspace-write']])
+  assert.equal(created.length, 2)
+  assert.equal(rt.agentSessionSource(chosen), undefined)
+
+  const explicit = await call('agent-session', { agentId: 'dsh', sourceSessionId: 'other', agentPreset: 'custom' })
+  assert.equal(explicit.ok, true)
+  assert.equal(created.at(-1).agentPreset, 'custom')
+  assert.deepEqual(reads, ['chosen', chosen])
+})
+
+test('loading a mixed legacy group moves active and archived CLI sessions without changing their IDs', async (t) => {
+  const team = structuredClone(TEAM)
+  team.agents = {
+    legacy: {
+      id: 'legacy', name: 'DSH Agent', pinned: true, createdAt: 1,
+      sessions: ['dsh-chat', 'codex-chat'], archived: { 'claude-chat': 'Claude history', 'dsh-old': 'DSH history' },
+      sources: {
+        'dsh-chat': { name: 'Chief', instructions: 'DSH instructions' },
+        'codex-chat': { name: 'Chief', instructions: 'Codex instructions', localEngine: 'local-codex-cli' },
+        'claude-chat': { name: 'Chief', instructions: 'Claude instructions', localEngine: 'local-claude-code' },
+      },
+    },
+  }
+  const { call, stop, ctx, home, created } = start(team)
+  t.after(stop)
+  const restored = []
+  ctx.workspaceRegistry.archivedSessionIds = ['claude-chat', 'dsh-old']
+  ctx.workspaceRegistry.unarchiveSession = async id => { restored.push(id) }
+  const [dsh, codex, claude] = (await call('state', {})).value.agents
+  assert.equal(dsh.id, 'legacy')
+  assert.equal(dsh.pinned, true)
+  assert.deepEqual(dsh.sessions, ['dsh-chat'])
+  assert.deepEqual(dsh.archived, { 'dsh-old': 'DSH history' })
+  assert.deepEqual(codex.sessions, ['codex-chat'])
+  assert.deepEqual(claude.archived, { 'claude-chat': 'Claude history' })
+  assert.equal(rt.agentSessionSource('codex-chat').instructions, 'Codex instructions')
+  assert.equal(rt.agentSessionEngine('claude-chat'), 'local-claude-code')
+  assert.equal(rt.agentOf('claude-chat'), undefined)
+  assert.equal(rt.migrateAgentGroups(), false)
+  assert.deepEqual(created, [])
+  const result = await call('engine-archived-unarchive', { sessionId: 'claude-chat' })
+  assert.deepEqual(result.value, { sessionId: 'claude-chat', restored: true, adoptedAgentId: claude.id })
+  assert.deepEqual(restored, ['claude-chat'])
+  assert.equal(rt.agentOf('claude-chat').id, claude.id)
+  assert.match(ctx.sections.get('bot-identity').text({ agent: { id: 'claude-chat' } }), /Claude instructions/)
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents
+  assert.deepEqual(saved[codex.id].sessions, ['codex-chat'])
+  assert.deepEqual(saved[claude.id].sessions, ['claude-chat'])
+})
+
 test('agent-chat pages the newest Session of the DSH Agent and refuses an unknown one', async (t) => {
   const { call, stop, ctx } = start(TEAM)
   t.after(stop)
@@ -148,14 +332,27 @@ test('a running DSH Agent shows in the work view, and stop-agent cancels its tur
   const agent = (await call('add-agent')).value
   assert.equal((await call('stop-agent', { agentId: agent.id })).value, false)
   const cancels = []
+  const updates = []
+  rt.publishFeed = (event, data) => { if (event === 'agent-turn') updates.push(data) }
   rt.resolveAgent = async sessionId => ({ cancel: reason => cancels.push([sessionId, reason.kind]) })
   const emit = async event => { for (const listener of ctx.listeners.get('session/event') ?? []) await listener({ id: agent.sessions[0] }, event) }
   await emit({ type: 'turn/start', time: 5, data: { turn: 1 } })
   assert.equal((await call('state', {})).value.work.agents[agent.id].since, 5)
   assert.equal((await call('stop-agent', { agentId: agent.id })).value, true)
   assert.deepEqual(cancels, [[agent.sessions[0], 'user']])
-  await emit({ type: 'turn/end', data: { turn: 1 } })
+  const reply = turn => ({ type: 'assistant/message', data: { turn, message: { content: [{ type: 'text', text: 'a reply' }] } } })
+  await emit(reply(1))
+  await emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } })
   assert.deepEqual(rt.agentWorkView(), {})
+  await emit({ type: 'turn/start', data: { turn: 2 } })
+  await emit(reply(2))
+  await emit({ type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  assert.deepEqual(updates, [
+    { sessionId: agent.sessions[0], running: true },
+    { sessionId: agent.sessions[0], running: false, replied: false },
+    { sessionId: agent.sessions[0], running: true },
+    { sessionId: agent.sessions[0], running: false, replied: true },
+  ])
 })
 
 test('a team holds at most one DSH Agent', async (t) => {
@@ -425,7 +622,7 @@ test('agent-adopt takes an unowned Session and refuses team-owned ones', async (
   assert.equal((await call('agent-adopt', { agentId: agent.id, sessionId: 'fresh' })).ok, true)
   // A Bot's Session and an unknown Agent are refused.
   assert.equal((await call('agent-adopt', { agentId: agent.id, sessionId: 'm1' })).ok, false)
-  assert.equal((await call('agent-adopt', { agentId: 'none', sessionId: 'fresh2' })).error.message, 'Unknown DSH Agent')
+  assert.equal((await call('agent-adopt', { agentId: 'none', sessionId: 'fresh2' })).error.message, 'Unknown session group')
 })
 
 test('a Bot Session gets the team tools in its own scope; a DSH Agent Session gets none', async (t) => {

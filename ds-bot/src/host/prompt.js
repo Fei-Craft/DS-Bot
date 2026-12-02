@@ -73,6 +73,14 @@ export function install(rt) {
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }
+    const source = rt.agentSessionSource?.(id)
+    if (source !== undefined) {
+      return [
+        '# Session instructions',
+        source.role ? `Your role: ${source.role}.` : '',
+        source.instructions,
+      ].filter(Boolean).join('\n')
+    }
     const room = rt.roomOf(id)
     if (room !== undefined) {
       return [

@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ArchiveIcon, CheckIcon, SpinnerIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -23,6 +23,7 @@ import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSideba
 import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox.js'
+import { ArchivedSessionList, SessionListBack, SessionListPage } from './session-archive.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -230,9 +231,9 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
 
 const agentSessionTitle = session => (session.title === '' ? t('New session') : session.title)
 
-// One expanded DSH Agent Session row: title, relative stamp, rename field, and a
+// One session row: title, relative stamp, rename field, and a
 // context menu for rename/archive.
-function AgentSessionRow({ session, agent, actions, renaming, index }) {
+function AgentSessionRow({ session, agent, actions, renaming }) {
   const input = useRef(null)
   useLayoutEffect(() => {
     if (!renaming) return
@@ -253,7 +254,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
         }
       })()
     }
-    return h('div', { className: 'bt-agent-sub-row bt-agent-edit', style: { '--i': index } },
+    return h('div', { className: 'bt-agent-sub-row bt-agent-edit' },
       h('input', {
         ref: input, defaultValue: session.title, 'aria-label': t('Rename'),
         onKeyDown: (event) => {
@@ -264,8 +265,9 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
         onBlur: () => commit(true),
       }))
   }
+  const status = session.running ? 'running' : session.unread && !session.active ? 'completed' : undefined
   return h('button', {
-    type: 'button', className: 'bt-agent-sub-row', 'aria-current': session.active ? 'page' : undefined, style: { '--i': index },
+    type: 'button', className: 'bt-agent-sub-row', 'aria-current': session.active ? 'page' : undefined,
     onClick: () => actions.openAgentSession(session.id),
     onContextMenu: (event) => {
       event.preventDefault()
@@ -273,28 +275,31 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
       actions.openMenu({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
     },
   },
-  h('span', { className: 'bt-agent-sub-title' }, agentSessionTitle(session)),
+  h('span', { className: 'bt-agent-sub-title' }, agentSessionTitle(session),
+    agent.sourceNames?.[session.id] ? h('small', { className: 'bt-agent-sub-time bt-agent-sub-source' }, agent.sourceNames[session.id]) : null),
+  status ? h('span', {
+    className: 'bt-session-mark', 'data-status': status, role: 'img',
+    'aria-label': t(status === 'running' ? 'Working' : 'Completed'),
+  }, h(status === 'running' ? SpinnerIcon : CheckIcon)) : null,
   h('span', { className: 'bt-agent-sub-time' }, session.at > 0 ? relativeShort(session.at) : ''))
 }
 
-// The DSH Agent row: a plain dsh Session list lives in the Bot workspace, so it
-// sits among the Bots with the harness's own whale mark.
-function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked, onDragStart }) {
+function useAgentSessions(agent, useSessions, useSessionStatus) {
   const info = useSessions(list => JSON.stringify(agent.sessions.map((id) => {
     const row = list.byId[id]
     return {
       id,
       // A blank Session's title is the workspace folder name; show the label instead.
-      title: row?.blank === true ? '' : (row?.displayTitle ?? row?.title ?? ''),
+      title: row?.title ?? (row?.blank === true ? '' : (row?.displayTitle ?? '')),
       at: activityTime(row?.updatedAt),
       running: row?.running === true,
       active: (row?.retainedBy?.mainView ?? 0) > 0,
     }
   }).sort((a, b) => b.at - a.at)))
   const statusInfo = useSessionStatus(map => JSON.stringify(agent.sessions.map(id => ({
-    id, running: map.get(id)?.running === true, unread: map.get(id)?.completionUnread === true,
+    id, running: map.get(id)?.running, unread: map.get(id)?.completionUnread === true,
   }))))
-  const sessions = useMemo(() => {
+  return useMemo(() => {
     const statuses = Object.fromEntries(JSON.parse(statusInfo).map(entry => [entry.id, entry]))
     return JSON.parse(info).map(session => ({
       ...session,
@@ -302,39 +307,57 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
       unread: statuses[session.id]?.unread ?? false,
     }))
   }, [info, statusInfo])
-  const renaming = useUi(value => value.renameAgent)
+}
+
+function AgentRow({ agent, actions, useSessions, useSessionStatus, wide, marked, onDragStart, openSessionGroup }) {
+  const sessions = useAgentSessions(agent, useSessions, useSessionStatus)
   const active = sessions.some(session => session.active)
   const running = sessions.some(session => session.running)
   const unread = sessions.some(session => session.unread) || (marked && !active)
   useMarkedUnread(agent.id, active, marked, actions)
   const preview = sessions[0] === undefined ? t('New session') : agentSessionTitle(sessions[0])
-  const label = ['DSH Agent', running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
-  const open = active && wide
+  const name = agent.name ?? 'DSH Agent'
+  const label = [name, running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   return h('div', { className: 'bt-agent' },
     h('button', {
       type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-agent-id': agent.id, title: wide ? undefined : 'DSH Agent',
+      'data-agent-id': agent.id, title: wide ? undefined : name,
       draggable: wide && onDragStart ? true : undefined,
       onDragStart: wide && onDragStart ? event => onDragStart(event, agent.id) : undefined,
-      onClick: () => actions.openAgent(agent.id),
+      onClick: () => openSessionGroup(agent.id),
       onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
     },
-    h('span', { className: `bt-agent-ava${running ? ' bt-run' : ''}` }, h(FishLogo, { size: wide ? 22 : 24 })),
+    h('span', { className: 'bt-agent-ava' }, agent.engine
+      ? h(AgentBadge, { engine: agent.engine, size: wide ? 22 : 24 })
+      : h(FishLogo, { size: wide ? 22 : 24 })),
     wide ? h('span', { className: 'bt-row-body' },
-      h('span', { className: 'bt-row-name' }, 'DSH Agent'),
+      h('span', { className: 'bt-row-name' }, name),
       preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
+    running ? h('span', { className: 'bt-session-mark bt-agent-group-mark', 'data-status': 'running', 'aria-hidden': true }, h(SpinnerIcon)) : null,
+    wide ? h('span', { className: 'bt-session-group-next', 'aria-hidden': true }, h(ChevronRightIcon)) : null,
     wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
       : !wide && unread && !active ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
-    // The rail has no Session list. Left in, its text is wider than the rail, so this wrapper
-    // filled the rail and the 56px row sat at its left edge instead of the centre.
-    wide ? h('div', { className: 'bt-agent-sub', 'data-open': open || undefined },
-      h('div', { className: 'bt-agent-sub-in' },
-        h('button', { type: 'button', className: 'bt-agent-sub-row bt-agent-new', style: { '--i': 0 }, onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session')) } },
-          h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))),
-        sessions.map((session, index) => h(AgentSessionRow, {
-          key: session.id, session, agent, actions, index: index + 1,
-          renaming: renaming === session.id,
-        })))) : null)
+  )
+}
+
+function AgentSessionList({ agent, actions, useSessions, useSessionStatus, useUi, roster, onBack }) {
+  const sessions = useAgentSessions(agent, useSessions, useSessionStatus)
+  const renaming = useUi(value => value.renameAgent)
+  const [showArchived, setShowArchived] = useState(false)
+  return h(SessionListPage, { depth: showArchived ? 2 : 1 },
+    showArchived ? h(Fragment, null,
+      h(SessionListBack, { key: 'archive', onBack: () => setShowArchived(false) }),
+      h(ArchivedSessionList, { agent, readOnly: roster.readOnly, actions }))
+      : h(Fragment, null,
+      h(SessionListBack, { key: 'sessions', onBack }),
+      h('button', { type: 'button', className: 'bt-agent-sub-row bt-agent-new', disabled: Boolean(roster.readOnly), onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session')) } },
+        h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))),
+      sessions.map(session => h(AgentSessionRow, {
+        key: session.id, session, agent, actions, renaming: renaming === session.id,
+      })),
+      Object.keys(agent.archived ?? {}).length > 0 ? h('button', {
+        type: 'button', className: 'bt-agent-sub-row bt-agent-new', onClick: () => setShowArchived(true),
+      }, h(ArchiveIcon), h('span', { className: 'bt-agent-sub-title' }, t('Archived sessions')), h(ChevronRightIcon)) : null))
 }
 
 function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
@@ -608,6 +631,32 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
+  const [sessionGroupId, setSessionGroupId] = useState(null)
+  const sessionGroup = wideContent ? roster.agents?.find(agent => agent.id === sessionGroupId) : undefined
+  const rootScroll = useRef(0)
+  const returnedGroup = useRef(null)
+  const openSessionGroup = id => {
+    rootScroll.current = listRef.current?.scrollTop ?? 0
+    setSessionGroupId(id)
+    if (!wideContent) {
+      actions.setSidebarPref?.('open')
+      actions.setLeftDrawer?.(true)
+    }
+  }
+  const closeSessionGroup = () => {
+    returnedGroup.current = sessionGroupId
+    setSessionGroupId(null)
+  }
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (list === null) return
+    if (sessionGroup !== undefined) list.scrollTop = 0
+    else if (returnedGroup.current !== null) {
+      list.scrollTop = rootScroll.current
+      Array.from(list.querySelectorAll('[data-agent-id]')).find(row => row.dataset.agentId === returnedGroup.current)?.focus({ preventScroll: true })
+      returnedGroup.current = null
+    }
+  }, [sessionGroup?.id])
   const updated = useSessions(list => {
     const stamps = {}
     for (const id of list.ids) {
@@ -1080,7 +1129,7 @@ export function TeamSidebar(props) {
       },
     }
   }, [actions])
-  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
+  const rowProps = { roster, actions: rowActions, openSessionGroup, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === ' ' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
@@ -1135,33 +1184,35 @@ export function TeamSidebar(props) {
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     h('div', {
-      ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
+      ref: listRef, className: 'bt-list', role: 'region', 'aria-label': sessionGroup?.name ?? t('Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
       onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
-      sections.length > 0 && wideContent
-        ? h('div', {
-            className: 'bt-sec-ungrouped',
-            'data-dragging': dragId ? 'true' : undefined,
-            'data-drop': dropTarget === '__none__' ? 'true' : undefined,
-            onDragOver: event => onDragOverSec(event, '__none__'),
-            onDrop: event => onDropSec(event, null),
-          }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
-      sections.map(section => h(SectionBlock, {
-        key: section.id,
-        section,
-        entries: order.filter(entry => entry.item.sectionId === section.id),
-        rowProps,
-        markedUnread,
-        renaming: renameSection === section.id,
-        dropTarget,
-        onDragStart,
-        onDragOverSec,
-        onDropSec,
-      }))),
+      h(SessionListPage, { depth: sessionGroup ? 1 : 0, enabled: wideContent },
+        sessionGroup ? h(AgentSessionList, { ...rowProps, key: sessionGroup.id, agent: sessionGroup, onBack: closeSessionGroup }) : h(Fragment, null,
+        sections.length > 0 && wideContent
+          ? h('div', {
+              className: 'bt-sec-ungrouped',
+              'data-dragging': dragId ? 'true' : undefined,
+              'data-drop': dropTarget === '__none__' ? 'true' : undefined,
+              onDragOver: event => onDragOverSec(event, '__none__'),
+              onDrop: event => onDropSec(event, null),
+            }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
+          : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+        sections.map(section => h(SectionBlock, {
+          key: section.id,
+          section,
+          entries: order.filter(entry => entry.item.sectionId === section.id),
+          rowProps,
+          markedUnread,
+          renaming: renameSection === section.id,
+          dropTarget,
+          onDragStart,
+          onDragOverSec,
+          onDropSec,
+        }))))),
     foot)
   const hideTitleToggle = props.hideTitleToggle === true
   return h(Fragment, null,
@@ -1669,28 +1720,33 @@ export const SIDEBAR_CSS = `
 .bt-update-dsh:not(:first-child){margin-top:12px;padding-top:12px;border-top:.5px solid var(--bt-line-2)}
 @media (prefers-reduced-motion:reduce){.bt-round.bt-update,.bt-update-pop,.bt-update .bt-cloud-arrow{animation:none}}
 
-/* The DSH Agent row and its expanding Session list. The black whale is the
-   harness's own mark, so the row reads as "plain dsh" next to the Bot marks. */
+/* Independent session groups and their lists. */
 .bt-agent-ava{flex:none;width:36px;height:36px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-ink)}
-.bt-agent-ava.bt-run{animation:bt-agent-pulse 1.4s ease-in-out infinite}
-@keyframes bt-agent-pulse{0%,100%{opacity:1}50%{opacity:.55}}
-.bt-agent-sub{display:grid;grid-template-rows:0fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
-.bt-agent-sub[data-open]{grid-template-rows:1fr}
-.bt-agent-sub-in{overflow:hidden;min-height:0;margin-left:44px}
+.bt-rail .bt-agent-group-mark{position:absolute;inset-inline-end:6px;inset-block-start:6px}
+.bt-session-group-next{display:inline-flex;flex:none;color:var(--bt-ink-3)}
+.bt-session-delete-dialog{width:min(380px,calc(100vw - 36px));box-sizing:border-box;padding:18px;border:1px solid var(--bt-line);border-radius:16px;background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-glass-shadow)}
+.bt-session-delete-dialog::backdrop{background:var(--bt-palette-scrim)}
+.bt-session-delete-title{font-weight:650}
+.bt-session-delete-dialog p{font-size:13px;overflow-wrap:anywhere}
+.bt-session-delete-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.bt-session-delete-action{color:var(--bt-danger)}
 .bt-agent-sub-row{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;padding:5px 10px 5px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
 .bt-agent-sub-row:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-agent-sub-row[aria-current=page]{background:var(--bt-hover);color:var(--bt-ink);font-weight:500}
-/* .bt-agent-sub-in clips for the expand animation and the rows touch its edges, so the ring goes inside. */
 .bt-agent-sub-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-agent-sub-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-agent-sub-time{flex:none;font-size:11px;color:var(--bt-ink-3)}
+.bt-session-mark{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-green)}
+.bt-session-mark svg{width:14px;height:14px}
+.bt-session-mark[data-status=running] svg{animation:bt-session-spin .9s linear infinite}
+@keyframes bt-session-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.bt-session-mark[data-status=running] svg{animation:none}}
+.bt-agent-sub-source{display:block;overflow:hidden;text-overflow:ellipsis}
 .bt-agent-new{color:var(--bt-ink-3)}
 .bt-agent-new svg{width:14px;height:14px;flex:none}
 .bt-agent-edit{padding:3px 10px 3px 4px}
 .bt-agent-edit input{width:100%;box-sizing:border-box;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;padding:2px 8px;outline:none;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
-.bt-agent-sub[data-open] .bt-agent-sub-row{animation:bt-agent-row-in .24s ease both;animation-delay:calc(var(--i, 0)*30ms)}
-@keyframes bt-agent-row-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px))}to{opacity:1;filter:none}}
-@media (prefers-reduced-motion:reduce){.bt-agent-sub{transition:none}.bt-agent-sub .bt-agent-sub-row{animation:none}}
+
 
 /* Sidebar sections: collapsible header with a 3D character pile and live status when
    folded, active conversation peek, drag-and-drop highlight, and 88px rail cluster. */
@@ -1705,7 +1761,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-sec-chev{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;color:var(--bt-ink-3);transition:transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},color .12s ease}
 .bt-sec-head-wrap:hover .bt-sec-chev{color:var(--bt-ink-2)}
-.bt-sec[data-collapsed=false] .bt-sec-chev{transform:rotate(90deg)}
+.bt-sec[data-collapsed=false] .bt-sec-chev,.bt-agent > .bt-row[aria-expanded=true] .bt-sec-chev{transform:rotate(90deg)}
 .bt-sec-chev svg{width:12px;height:12px}
 .bt-sec-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;flex:none}
 .bt-sec-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
@@ -1756,5 +1812,5 @@ export const SIDEBAR_CSS = `
 .bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-sec-add-menu{max-width:260px}
 .bt-sec-add-list{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow-y:auto}
-@media (prefers-reduced-motion:reduce){.bt-sec-body,.bt-sec-chev,.bt-sec-act,.bt-rail-folder{transition:none}.bt-sec-pile,.bt-agent-ava.bt-run{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-sec-body,.bt-sec-chev,.bt-sec-act,.bt-rail-folder{transition:none}.bt-sec-pile{animation:none}}
 `

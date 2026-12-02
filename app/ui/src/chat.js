@@ -236,7 +236,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   const agentId = !isRoom && !bot ? (roster.agentOf?.[activeSessionId] ?? roster.agentOf?.[sessionId]) : undefined
   const isAgent = agentId !== undefined
   const isClassic = Boolean(classic || isAgent)
-  const name = bot?.name ?? room?.name ?? (isAgent ? 'DSH Agent' : '')
+  const name = bot?.name ?? room?.name ?? (isAgent ? roster.agentsById?.[agentId]?.name ?? 'DSH Agent' : '')
 
   const [pending, setPending] = useState([])
   const [dragging, setDragging] = useState(false)
