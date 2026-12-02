@@ -8,7 +8,7 @@ import { browserPaneMode } from './browser-plugin-mode.js'
 import { dateLocale, t } from './i18n.js'
 
 const ACTIONS = [['post', 'Post'], ['upload', 'Upload'], ['download', 'Download'], ['delete', 'Delete']]
-const DURATIONS = [['hour', '1 hour'], ['today', 'Today'], ['week', '7 days'], ['permanent', 'Permanent']]
+const DURATIONS = [['hour', '1 hour'], ['today', 'Until the end of today'], ['week', '7 days'], ['permanent', 'Permanent']]
 const expired = grant => Number.isFinite(grant.until) && grant.until <= Date.now()
 
 function siteValue(value) {

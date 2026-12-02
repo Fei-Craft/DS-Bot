@@ -53,6 +53,7 @@ function makeStatefulReact() {
         children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true),
       }
     },
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useState(init) {
       const key = nextSlot()
       if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init)

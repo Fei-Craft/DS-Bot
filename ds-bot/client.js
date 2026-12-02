@@ -613,6 +613,7 @@ var init_zh = __esm({
       Post: "发布",
       Duration: "时限",
       "1 hour": "1 小时",
+      "Until the end of today": "到今天结束",
       Today: "今天",
       "example.com — leave empty for all sites": "example.com — 留空表示所有网站",
       About: "关于",
@@ -812,6 +813,9 @@ var init_zh = __esm({
       Change: "更换",
       "Can create and change Bots, and runs every group chat.": "可以创建和修改 Bot，并管理所有群聊。",
       Sidebar: "侧栏",
+      "Sidebar shortcuts": "侧栏快捷入口",
+      "Move {name} up": "上移{name}",
+      "Move {name} down": "下移{name}",
       "Kept above the other chats.": "排在其他对话上面。",
       "Search still finds it.": "仍然可以搜索到。",
       Manage: "管理",
@@ -1736,6 +1740,7 @@ var init_zh = __esm({
       tokens: "Token",
       "Compared with the {range} before": "与再往前 {range} 相比",
       "{share}% of all usage in the last {range}": "占最近 {range}全部用量的 {share}%",
+      "{share}% of all usage today": "占今天全部用量的 {share}%",
       Calls: "调用次数",
       "Cache hit rate": "缓存命中率",
       "Tokens over time": "Token 走势",
@@ -4239,7 +4244,8 @@ var init_ja = __esm({
       "Post": "投稿",
       "Duration": "期間",
       "1 hour": "1 時間",
-      "Today": "今日中",
+      "Until the end of today": "今日中",
+      "Today": "今日",
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
       "Show less": "折りたたむ",
@@ -4414,6 +4420,9 @@ var init_ja = __esm({
       "Change": "変更",
       "Can create and change Bots, and runs every group chat.": "Bot の作成・変更ができ、すべてのグループチャットを管理します。",
       "Sidebar": "サイドバー",
+      "Sidebar shortcuts": "サイドバーのショートカット",
+      "Move {name} up": "{name}を上へ移動",
+      "Move {name} down": "{name}を下へ移動",
       "Kept above the other chats.": "他のチャットより上に固定されます。",
       "Search still finds it.": "非表示にしても検索からは見つけられます。",
       "Manage": "管理",
@@ -5137,6 +5146,7 @@ var init_ja = __esm({
       "tokens": "トークン",
       "Compared with the {range} before": "その前の {range} と比較",
       "{share}% of all usage in the last {range}": "過去 {range} の全使用量の {share}%",
+      "{share}% of all usage today": "今日の全使用量の {share}%",
       "Calls": "呼び出し回数",
       "Cache hit rate": "キャッシュヒット率",
       "Tokens over time": "トークン使用量の推移",
@@ -8204,6 +8214,7 @@ var init_ko = __esm({
       Post: "게시",
       Duration: "기간",
       "1 hour": "1시간",
+      "Until the end of today": "오늘이 끝날 때까지",
       Today: "오늘",
       "example.com — leave empty for all sites": "example.com — 비워 두면 모든 사이트에 적용",
       About: "소개",
@@ -8381,6 +8392,9 @@ var init_ko = __esm({
       Change: "변경",
       "Can create and change Bots, and runs every group chat.": "Bot을 생성·수정하고 모든 그룹 채팅을 관리할 수 있습니다.",
       Sidebar: "사이드바",
+      "Sidebar shortcuts": "사이드바 바로가기",
+      "Move {name} up": "{name} 위로 이동",
+      "Move {name} down": "{name} 아래로 이동",
       "Kept above the other chats.": "다른 대화 위에 고정됩니다.",
       "Search still finds it.": "검색을 통해 계속 찾을 수 있습니다.",
       Manage: "관리",
@@ -9130,6 +9144,7 @@ var init_ko = __esm({
       tokens: "토큰",
       "Compared with the {range} before": "이전 {range} 대비",
       "{share}% of all usage in the last {range}": "최근 {range} 전체 사용량의 {share}%",
+      "{share}% of all usage today": "오늘 전체 사용량의 {share}%",
       Calls: "호출 횟수",
       "Cache hit rate": "캐시 적중률",
       "Tokens over time": "시간별 토큰 추이",
@@ -12205,6 +12220,7 @@ var init_es = __esm({
       Post: "Publicar",
       Duration: "Duración",
       "1 hour": "1 hora",
+      "Until the end of today": "Hasta el final del día",
       Today: "Hoy",
       "example.com — leave empty for all sites": "example.com — déjalo vacío para todos los sitios",
       About: "Acerca de",
@@ -12382,6 +12398,9 @@ var init_es = __esm({
       Change: "Cambiar",
       "Can create and change Bots, and runs every group chat.": "Puede crear y modificar Bots, y gestiona todos los chats grupales.",
       Sidebar: "Barra lateral",
+      "Sidebar shortcuts": "Accesos directos de la barra lateral",
+      "Move {name} up": "Subir {name}",
+      "Move {name} down": "Bajar {name}",
       "Kept above the other chats.": "Se mantiene por encima de los demás chats.",
       "Search still finds it.": "Aún aparece en la búsqueda.",
       Manage: "Gestionar",
@@ -13131,6 +13150,7 @@ var init_es = __esm({
       tokens: "tokens",
       "Compared with the {range} before": "En comparación con el periodo anterior ({range})",
       "{share}% of all usage in the last {range}": "{share}% de todo el uso en el último periodo ({range})",
+      "{share}% of all usage today": "{share}% de todo el uso de hoy",
       Calls: "Llamadas",
       "Cache hit rate": "Tasa de acierto de caché",
       "Tokens over time": "Tokens a lo largo del tiempo",
@@ -16197,6 +16217,7 @@ var init_fr = __esm({
       "Post": "Publier",
       "Duration": "Durée",
       "1 hour": "1 heure",
+      "Until the end of today": "Jusqu’à la fin de la journée",
       "Today": "Aujourd’hui",
       "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
       "About": "À propos",
@@ -16372,6 +16393,9 @@ var init_fr = __esm({
       "Change": "Modifier",
       "Can create and change Bots, and runs every group chat.": "Peut créer et modifier des Bots, et gère toutes les discussions de groupe.",
       "Sidebar": "Barre latérale",
+      "Sidebar shortcuts": "Raccourcis de la barre latérale",
+      "Move {name} up": "Monter {name}",
+      "Move {name} down": "Descendre {name}",
       "Kept above the other chats.": "Affiché au-dessus des autres discussions.",
       "Search still finds it.": "Reste trouvable via la recherche.",
       "Manage": "Gérer",
@@ -17095,6 +17119,7 @@ var init_fr = __esm({
       "tokens": "jetons",
       "Compared with the {range} before": "Par rapport aux {range} précédents",
       "{share}% of all usage in the last {range}": "{share} % de l’utilisation totale sur les derniers {range}",
+      "{share}% of all usage today": "{share} % de l’utilisation totale d’aujourd’hui",
       "Calls": "Appels",
       "Cache hit rate": "Taux de succès du cache",
       "Tokens over time": "Jetons au fil du temps",
@@ -20162,6 +20187,7 @@ var init_de = __esm({
       Post: "Veröffentlichen",
       Duration: "Dauer",
       "1 hour": "1 Stunde",
+      "Until the end of today": "Bis zum Ende des Tages",
       Today: "Heute",
       "example.com — leave empty for all sites": "example.com – leer lassen für alle Websites",
       About: "Über",
@@ -20339,6 +20365,9 @@ var init_de = __esm({
       Change: "Ändern",
       "Can create and change Bots, and runs every group chat.": "Kann Bots erstellen und ändern sowie alle Gruppenchats verwalten.",
       Sidebar: "Seitenleiste",
+      "Sidebar shortcuts": "Schnellzugriffe in der Seitenleiste",
+      "Move {name} up": "{name} nach oben verschieben",
+      "Move {name} down": "{name} nach unten verschieben",
       "Kept above the other chats.": "Bleibt über den anderen Chats angeheftet.",
       "Search still finds it.": "Über die Suche weiterhin auffindbar.",
       Manage: "Verwalten",
@@ -21088,6 +21117,7 @@ var init_de = __esm({
       tokens: "Tokens",
       "Compared with the {range} before": "Im Vergleich zu den {range} davor",
       "{share}% of all usage in the last {range}": "{share}% der Gesamtnutzung in den letzten {range}",
+      "{share}% of all usage today": "{share}% der heutigen Gesamtnutzung",
       Calls: "Aufrufe",
       "Cache hit rate": "Cache-Trefferquote",
       "Tokens over time": "Token-Verlauf",
@@ -35030,12 +35060,13 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-left=drawer]{background:var(--bt-sidebar);box-shadow:8px 0 24px rgba(0,0,0,.14)}
 .bt-leftcol>.bt-side{width:100%}
 .bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
+.bt-leftcol-shortcuts{display:flex;min-width:0;gap:inherit;flex-wrap:wrap}
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px}
 .bt-rail-top{display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
 @media (max-width:600px) and (min-height:501px){
-.bt-rail-top .bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account),.bt-leftcol-foot-rail .bt-you{width:56px;height:56px;flex:none}
-.bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account) svg{width:22px;height:22px}
+.bt-rail-top .bt-round,.bt-leftcol-foot-rail :is(.bt-round,.bt-account,.bt-you){width:56px;height:56px;flex:none}
+.bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail :is(.bt-round,.bt-account) svg{width:22px;height:22px}
 }
 .bt-rail-sep{width:24px;height:1px;flex:none;background:var(--bt-line)}
 .bt-rail .bt-agent{width:56px}
@@ -35047,6 +35078,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
    edge need room beside the 56px rows, or the list scrolls sideways. */
 .bt-leftcol[data-left=rail]{padding:calc(var(--bt-lc-clear) + 8px) 0 8px}
 .bt-leftcol-foot-rail{flex-direction:column;gap:8px}
+.bt-leftcol-foot-rail .bt-leftcol-shortcuts{flex-direction:column;flex-wrap:nowrap;max-height:35dvh;overflow-y:auto;scrollbar-width:none}
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
@@ -48447,6 +48479,49 @@ function parseVscodeTheme(text, fallbackLabel = "VS Code theme") {
   return cleanTheme({ label, light: dark ? other : mode, dark: dark ? mode : other });
 }
 
+// src/client/sidebar-shortcuts.js
+var STORAGE_KEY = "ds-bot.sidebar-shortcuts";
+var DEFAULT_SHORTCUTS = ["plugins", "usage"];
+var SHORTCUTS = [
+  { id: "plugins", label: "Plugins", Icon: PlugIcon, available: (actions) => actions.hasPlugins?.(), open: (actions) => actions.openPlugins() },
+  { id: "usage", label: "Usage", Icon: GaugeIcon, open: (actions) => actions.openSettings("usage") },
+  { id: "models", label: "Models and API keys", Icon: SlidersIcon, available: (actions) => typeof actions.openModels === "function", open: (actions) => actions.openModels() },
+  { id: "connectors", label: "Connectors", Icon: ConnectorIcon, open: (actions) => actions.openConnectors() },
+  { id: "schedules", label: "Scheduled tasks", Icon: ClockIcon, open: (actions) => typeof actions.selectPanel === "function" ? actions.selectPanel("schedules") : actions.openSettings("schedules") }
+];
+var IDS = new Set(SHORTCUTS.map((item) => item.id));
+var availableSidebarShortcuts = (actions) => SHORTCUTS.filter((item) => !item.available || item.available(actions));
+var validShortcuts = (ids) => [...new Set(ids.filter((id) => IDS.has(id)))];
+function readSidebarShortcuts(fallback = DEFAULT_SHORTCUTS) {
+  try {
+    const stored = JSON.parse(globalThis.localStorage.getItem(STORAGE_KEY));
+    if (Array.isArray(stored)) return validShortcuts(stored);
+  } catch {
+    return fallback;
+  }
+  return DEFAULT_SHORTCUTS;
+}
+var sidebarShortcuts = createSource(readSidebarShortcuts());
+globalThis.addEventListener?.("storage", (event) => {
+  if ((event.key === STORAGE_KEY || event.key === null) && event.storageArea === globalThis.localStorage) {
+    sidebarShortcuts.set(readSidebarShortcuts());
+  }
+});
+function saveSidebarShortcuts(update) {
+  const current2 = readSidebarShortcuts(sidebarShortcuts.getSnapshot());
+  const updated = update(current2);
+  if (updated === current2) return;
+  const next = validShortcuts(updated);
+  try {
+    globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+  }
+  sidebarShortcuts.set(next);
+}
+function resetSidebarShortcuts() {
+  saveSidebarShortcuts(() => DEFAULT_SHORTCUTS);
+}
+
 // src/client/appearance-page.js
 var import_react33 = require("react");
 var import_react_dom5 = require("react-dom");
@@ -49282,6 +49357,58 @@ function StylesheetField({ value, save, disabled = false }) {
     )
   );
 }
+function SidebarShortcutSettings({ actions, Section: Section2, Row: Row4, Switch: Switch3, readOnly = false }) {
+  const chosen = (0, import_react33.useSyncExternalStore)(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot);
+  const moveFocus = (0, import_react33.useRef)(null);
+  (0, import_react33.useLayoutEffect)(() => {
+    const button = moveFocus.current;
+    moveFocus.current = null;
+    if (button?.isConnected) button.focus({ preventScroll: true });
+  }, [chosen]);
+  const available = new Map(availableSidebarShortcuts(actions).map((item) => [item.id, item]));
+  const shown = chosen.filter((id) => available.has(id));
+  const hidden = [...available.keys()].filter((id) => !chosen.includes(id));
+  const move = (id, step) => saveSidebarShortcuts((current2) => {
+    const visible = current2.filter((value) => available.has(value));
+    const index = visible.indexOf(id);
+    const target = visible[index + step];
+    if (index < 0 || target === void 0) return current2;
+    return current2.map((value) => value === id ? target : value === target ? id : value);
+  });
+  return (0, import_react33.createElement)(
+    Section2,
+    { title: t("Sidebar shortcuts") },
+    [...shown, ...hidden].map((id, index) => {
+      const label = t(available.get(id).label);
+      const on = index < shown.length;
+      const orderButton = (step, name, Icon) => (0, import_react33.createElement)("button", {
+        type: "button",
+        className: "bt-icon-btn",
+        "aria-label": name,
+        title: name,
+        disabled: readOnly,
+        "aria-disabled": shown[index + step] === void 0 || void 0,
+        onClick: (event) => {
+          if (readOnly || shown[index + step] === void 0) return;
+          moveFocus.current = event?.currentTarget ?? null;
+          move(id, step);
+        }
+      }, (0, import_react33.createElement)(Icon));
+      return (0, import_react33.createElement)(
+        Row4,
+        { key: id, label },
+        on ? orderButton(-1, t("Move {name} up", { name: label }), ChevronUpIcon) : null,
+        on ? orderButton(1, t("Move {name} down", { name: label }), ChevronDownIcon) : null,
+        (0, import_react33.createElement)(Switch3, {
+          label,
+          on,
+          disabled: readOnly,
+          onChange: (enabled) => saveSidebarShortcuts((current2) => enabled ? [...current2, id] : current2.filter((value) => value !== id))
+        })
+      );
+    })
+  );
+}
 function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, Switch: Switch3, ownWindow, dshRows = [] }) {
   const readOnly = Boolean(roster?.readOnly);
   const prefs = roster.prefs ?? {};
@@ -49314,6 +49441,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
       { key: "density" },
       (0, import_react33.createElement)(Row4, { label: t("Density") }, (0, import_react33.createElement)(Choice3, { label: t("Density"), value: appearance.density ?? "standard", disabled: readOnly, options: DENSITIES.map((id) => [id, DENSITY_LABELS[id]]), pick: (density) => set({ density }) }))
     ),
+    actions.surfaceMode?.() === "agent" ? null : (0, import_react33.createElement)(SidebarShortcutSettings, { key: "sidebar-shortcuts", actions, Section: Section2, Row: Row4, Switch: Switch3, readOnly }),
     (0, import_react33.createElement)(
       Section2,
       { key: "background", title: t("Window background") },
@@ -49347,9 +49475,9 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
       Section2,
       { key: "advanced", title: t("Advanced") },
       (0, import_react33.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
-      (0, import_react33.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay.") }, (0, import_react33.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
+      (0, import_react33.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay.") }, (0, import_react33.createElement)(RestoreButton, { disabled: readOnly, restore: async () => {
         triggerColorMorph();
-        return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE));
+        if (await run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE))) resetSidebarShortcuts();
       } }))
     )
   ];
@@ -57595,13 +57723,13 @@ function TeamSidebar(props) {
     main ? (0, import_react50.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react50.createElement)(BootFailed, { actions }) : (0, import_react50.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")),
     (0, import_react50.createElement)("span", { className: "bt-rail-sep", "aria-hidden": true })
   );
-  const foot = wideContent ? (0, import_react50.createElement)("div", { className: "bt-leftcol-foot" }, (0, import_react50.createElement)(AccountLauncher, { seat: false, actions }), (0, import_react50.createElement)(PluginsButton, { actions }), props.renderFooterActions?.(wideContent)) : (0, import_react50.createElement)(
+  const foot = wideContent ? (0, import_react50.createElement)("div", { className: "bt-leftcol-foot" }, (0, import_react50.createElement)(AccountLauncher, { seat: false, actions }), (0, import_react50.createElement)(SidebarShortcuts, { actions }), props.renderFooterActions?.(wideContent)) : (0, import_react50.createElement)(
     "div",
     { className: "bt-leftcol-foot bt-leftcol-foot-rail" },
     (0, import_react50.createElement)(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
     (0, import_react50.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("New…"), title: t("New…"), onClick: () => actions.openNewChat("new") }, (0, import_react50.createElement)(PlusIcon)),
     (0, import_react50.createElement)(AccountLauncher, { seat: false, actions }),
-    (0, import_react50.createElement)(PluginsButton, { actions }),
+    (0, import_react50.createElement)(SidebarShortcuts, { actions }),
     props.renderFooterActions?.(wideContent)
   );
   const content = (0, import_react50.createElement)(
@@ -57872,15 +58000,15 @@ function AccountLauncher({ seat = true, settingsOpen, actions }) {
     setSignOutError("");
     setBusy(false);
   }, [open]);
-  const openModels = actions.openModels;
   const groups = [
     [
-      [t("Usage"), GaugeIcon, () => actions.openSettings("usage")],
-      openModels ? [t("Models and API keys"), SlidersIcon, () => openModels()] : null,
-      [t("Connectors"), ConnectorIcon, () => actions.openConnectors()],
-      [t("Scheduled tasks"), ClockIcon, () => typeof actions.selectPanel === "function" ? actions.selectPanel("schedules") : actions.openSettings("schedules")],
+      ...availableSidebarShortcuts(actions).filter((item) => item.id !== "plugins").map((item) => [
+        t(item.label),
+        item.Icon,
+        () => item.open(actions)
+      ]),
       [t("Settings"), GearIcon, () => actions.openSettings("overview")]
-    ].filter(Boolean),
+    ],
     typeof actions.setSurface === "function" ? [[t("Classic Agent mode"), SwitchIcon, () => actions.setSurface("agent")]] : null
   ].filter(Boolean);
   if (signedIn) groups.push([[accountT("signOut"), SignOutIcon, askSignOut, void 0, true]]);
@@ -58069,12 +58197,23 @@ function useLandOnMainBot(roster, useSessions, actions) {
     return () => clearTimeout(timer2);
   }, [plan.key]);
 }
-function PluginsButton({ actions }) {
-  if (!actions.hasPlugins?.()) return null;
+var useShortcuts = () => (0, import_react50.useSyncExternalStore)(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot);
+function SidebarShortcuts({ actions }) {
+  const chosen = useShortcuts();
+  const available = new Map(availableSidebarShortcuts(actions).map((item) => [item.id, item]));
+  const items = chosen.map((id) => available.get(id)).filter(Boolean);
+  if (items.length === 0) return null;
   return (0, import_react50.createElement)(
-    "button",
-    { type: "button", className: "bt-account", "aria-label": t("Plugins"), title: t("Plugins"), onClick: () => actions.openPlugins() },
-    (0, import_react50.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react50.createElement)(PlugIcon))
+    "div",
+    { className: "bt-leftcol-shortcuts", role: "group", "aria-label": t("Sidebar shortcuts") },
+    items.map(({ id, label, Icon, open }) => (0, import_react50.createElement)("button", {
+      key: id,
+      type: "button",
+      className: "bt-account",
+      title: t(label),
+      "aria-label": t(label),
+      onClick: () => open(actions)
+    }, (0, import_react50.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react50.createElement)(Icon))))
   );
 }
 function FooterAccount(props) {
@@ -59213,7 +59352,7 @@ function settingsPreferences(ctx) {
 }
 
 // src/client/shortcuts-model.js
-var STORAGE_KEY = "ds-bot.shortcuts.v1";
+var STORAGE_KEY2 = "ds-bot.shortcuts.v1";
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
@@ -59625,7 +59764,7 @@ function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = 
 function loadShortcutOverrides(storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
   if (!storage) return {};
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY2);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return {};
@@ -59653,7 +59792,7 @@ function saveShortcutOverrides(overrides, storage = typeof localStorage === "und
   if (!storage) return;
   try {
     let parsed = {};
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY2);
     if (raw) {
       const existing = JSON.parse(raw);
       if (existing && typeof existing === "object") parsed = existing;
@@ -59672,7 +59811,7 @@ function saveShortcutOverrides(overrides, storage = typeof localStorage === "und
       }
     }
     parsed[platformBucket(mac)] = clean;
-    storage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+    storage.setItem(STORAGE_KEY2, JSON.stringify(parsed));
   } catch {
   }
 }
@@ -62000,7 +62139,7 @@ function browserPaneMode(browserSlot, hold = null) {
 // src/client/browser-settings.js
 var import_react59 = require("react");
 var ACTIONS = [["post", "Post"], ["upload", "Upload"], ["download", "Download"], ["delete", "Delete"]];
-var DURATIONS = [["hour", "1 hour"], ["today", "Today"], ["week", "7 days"], ["permanent", "Permanent"]];
+var DURATIONS = [["hour", "1 hour"], ["today", "Until the end of today"], ["week", "7 days"], ["permanent", "Permanent"]];
 var expired = (grant) => Number.isFinite(grant.until) && grant.until <= Date.now();
 function siteValue(value) {
   return value.trim().toLowerCase().replace(/^[a-z][a-z\d+.-]*:\/\//, "").split(/[/?#]/, 1)[0].replace(/:\d+$/, "") || "*";
@@ -71887,6 +72026,7 @@ var KIND = 3;
 var HOUR_MS = 36e5;
 var DAY_MS = 864e5;
 var RANGES = [
+  { id: "today", unit: "hour", count: 24, stride: 6 },
   { id: "24h", unit: "hour", count: 24, stride: 6 },
   { id: "7d", unit: "day", count: 7, stride: 1 },
   { id: "30d", unit: "day", count: 30, stride: 5 },
@@ -71934,8 +72074,9 @@ function spanOf(range, now2) {
   return { buckets: buckets.slice(range.count), from: hourKey(buckets[range.count].start), to: now2, before: hourKey(buckets[0].start) };
 }
 function bucketsOf(range, now2) {
-  const end = hourMs(now2);
-  const today = end - end % DAY_MS;
+  const hour = hourMs(now2);
+  const today = hour - hour % DAY_MS;
+  const end = range.id === "today" ? today + DAY_MS - HOUR_MS : hour;
   const buckets = [];
   for (let back = range.count * 2 - 1; back >= 0; back -= 1) {
     let start;
@@ -72290,7 +72431,7 @@ var SEARCH_ENTRIES = [
   { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
   { id: "mode", label: "Classic Agent mode", group: "General", page: "general", icon: "general", requiresSurface: true, keywords: "bot mode agent mode surface 经典模式 切换" },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 浏览器 经典模式 收件箱 切换" },
-  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
+  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css sidebar shortcuts 侧栏快捷入口 側欄捷徑 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
   { id: "layout", label: "Message layout", group: "Appearance", page: "appearance", icon: "appearance", keywords: "bubble flat text bubble width text width show thinking 气泡 平铺 宽度 气泡宽度 正文宽度 显示思考过程 思考" },
   { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", keywords: "interface motion bot animation quiet normal lively full reduced 界面动效 动画 安静 正常 活泼" },
   { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", keywords: "api key openai anthropic gemini deepseek endpoint custom context window max output reasoning retry advanced settings 模型 服务商 密钥 接口 自定义 上下文 推理 重试 高级设置" },
@@ -72908,7 +73049,7 @@ var HEAT_WEEKS = 53;
 var TOP_SERIES = 7;
 var RING_R = 42;
 var RING = 2 * Math.PI * RING_R;
-var rangeLabel = (id) => ({ "24h": t("24 hours"), "7d": t("7 days"), "30d": t("30 days"), "12w": t("12 weeks"), "12m": t("12 months") })[id];
+var rangeLabel = (id) => ({ today: t("Today"), "24h": t("24 hours"), "7d": t("7 days"), "30d": t("30 days"), "12w": t("12 weeks"), "12m": t("12 months") })[id];
 var unitLabel = (unit) => ({ hour: t("Per hour"), day: t("Per day"), week: t("Per week"), month: t("Per month") })[unit];
 var MODEL_INKS = ["deepseek", "tangerine", "green", "violet", "sky", "rose", "yellow", "cyan", "magenta", "brown"];
 var PARTS = [["output", 1], ["input", 0.6], ["cacheRead", 0.32]];
@@ -72949,10 +73090,11 @@ function spanText(from, to) {
   return from === to ? format.format(start) : `${format.format(start)} – ${format.format(end)}`;
 }
 var daysText = (count) => count === 1 ? t("1 day") : t("{count} days", { count });
-var lastText = (range) => range.from ? spanText(range.from, range.to) : t("Last {range}", { range: rangeLabel(range.id) });
+var lastText = (range) => range.id === "today" ? rangeLabel(range.id) : range.from ? spanText(range.from, range.to) : t("Last {range}", { range: rangeLabel(range.id) });
 function compareText(range) {
+  if (range.id === "today" || range.days === 1) return t("Compared with the day before");
   if (!range.from) return t("Compared with the {range} before", { range: rangeLabel(range.id) });
-  return range.days === 1 ? t("Compared with the day before") : t("Compared with the {count} days before", { count: range.days });
+  return t("Compared with the {count} days before", { count: range.days });
 }
 function tickOf(range, bucket) {
   if (range.unit === "hour") {
@@ -73099,10 +73241,11 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
   const [hoverKey, setHoverKey] = (0, import_react81.useState)(null);
   const top = niceTop(Math.max(0, ...columns2.map((column) => column.total)));
   const count = columns2.length;
+  const isToday = range.id === "today";
   const fillOf = new Map(series.map((entry) => [entry.key, entry.fill]));
   const tipOf = new Map(tipSeries.map((entry) => [entry.key, entry]));
   const activeSeries = hoverKey && series.some((entry) => entry.key === hoverKey) ? hoverKey : null;
-  const tip = hover === null ? null : columns2[hover];
+  const tip = hover === null || columns2[hover]?.future ? null : columns2[hover];
   const tipRows = tip ? tip.tip.filter(([, value]) => value > 0).sort((a, b2) => b2[1] - a[1]) : [];
   const showShare = tipRows.length > 1 && (tip?.total ?? 0) > 0;
   const tipSide = hover !== null && hover >= count / 2 ? { right: `calc(${(count - hover) / count * 100}% + 8px)` } : { left: `calc(${(hover + 1) / count * 100}% + 8px)` };
@@ -73134,8 +73277,9 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
           columns2.map((column, at2) => (0, import_react81.createElement)("div", {
             key: `${range.from ? `${range.from}~${range.to}` : range.id}:${column.key}`,
             className: "bt-us-col",
-            "data-on": hover === at2 ? "" : void 0,
-            onMouseEnter: () => setHover(at2)
+            "data-on": hover === at2 && !column.future ? "" : void 0,
+            "data-future": column.future || void 0,
+            onMouseEnter: () => setHover(column.future ? null : at2)
           }, column.total > 0 ? (0, import_react81.createElement)(
             "div",
             { className: "bt-us-stack", style: { height: `${column.total / top * 100}%`, "--i": at2 } },
@@ -73165,11 +73309,11 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
       (0, import_react81.createElement)(
         "div",
         { className: "bt-us-ticks", "aria-hidden": true },
-        // A preset counts its labels back from now; a picked span forward from its first day.
+        // Calendar ranges count labels from their start; rolling ranges count back from now.
         columns2.map((column, at2) => (0, import_react81.createElement)(
           "span",
-          { key: column.key, "data-now": at2 === count - 1 && range.ends !== false ? "" : void 0 },
-          (range.from ? at2 : count - 1 - at2) % range.stride === 0 ? column.tick : ""
+          { key: column.key, "data-now": !isToday && at2 === count - 1 && range.ends !== false ? "" : void 0 },
+          (isToday || range.from ? at2 : count - 1 - at2) % range.stride === 0 ? column.tick : ""
         ))
       )
     ),
@@ -73273,6 +73417,8 @@ function ListCard({ title, count, aside, index, children }) {
 }
 function Profile({ face, share, range }) {
   const arc = Math.max(0, Math.min(1, share)) * RING;
+  const shareText = percent2(share, 1);
+  const detail = range.id === "today" ? t("{share}% of all usage today", { share: shareText }) : range.from ? t("{share}% of all usage from {span}", { share: shareText, span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: shareText, range: rangeLabel(range.id) });
   return (0, import_react81.createElement)(
     "section",
     { className: "bt-us-profile" },
@@ -73297,7 +73443,7 @@ function Profile({ face, share, range }) {
       { className: "bt-us-profile-copy" },
       (0, import_react81.createElement)("h3", null, face.name),
       face.sub ? (0, import_react81.createElement)("span", { className: "bt-us-profile-sub" }, face.sub) : null,
-      (0, import_react81.createElement)("span", { className: "bt-us-profile-share" }, range.from ? t("{share}% of all usage from {span}", { share: percent2(share, 1), span: spanText(range.from, range.to) }) : t("{share}% of all usage in the last {range}", { share: percent2(share, 1), range: rangeLabel(range.id) }))
+      (0, import_react81.createElement)("span", { className: "bt-us-profile-share" }, detail)
     )
   );
 }
@@ -73547,7 +73693,7 @@ var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? 
 function UsagePage({ roster, actions, focusId }) {
   const [view, setView] = (0, import_react81.useState)(null);
   const [error, setError] = (0, import_react81.useState)("");
-  const [rangeId, setRangeId] = (0, import_react81.useState)("7d");
+  const [rangeId, setRangeId] = (0, import_react81.useState)("today");
   const [span, setSpan] = (0, import_react81.useState)(null);
   const [picking, setPicking] = (0, import_react81.useState)(false);
   const [by, setBy] = (0, import_react81.useState)("bot");
@@ -73752,7 +73898,7 @@ function UsagePage({ roster, actions, focusId }) {
     const columns3 = part2.buckets.map((bucket) => {
       const parts = face2 ? [["all", bucket.sum.total]] : series2.map((entry) => [entry.key, entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0]);
       const tip = face2 ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts;
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
+      return { key: bucket.key, future: range.id === "today" && bucket.key > view.now, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face2, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
   }, [view, rangeId, span, by, focusId, roster, modelColors]);
@@ -73990,6 +74136,7 @@ var USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-grid.bt-us-base{border-top:1px solid var(--bt-line-2)}
 .bt-us-grid span{position:absolute;right:calc(100% + 8px);top:-8px;font-size:10px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-us-cols{position:absolute;inset:0;display:flex;align-items:flex-end}
+.bt-us-col[data-future]{opacity:.45}
 .bt-us-col{position:relative;flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;justify-content:center}
 .bt-us-stack{display:flex;flex-direction:column-reverse;gap:1px;width:60%;min-width:5px;max-width:28px;border-radius:6px;overflow:hidden;transform-origin:50% 100%;animation:bt-us-grow .6s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 14ms);transition:height .45s var(--bt-us-ease),opacity .18s ease}
 .bt-us-stack>i{flex:1 1 0;min-height:2px;border-radius:0;transition:flex-grow .45s var(--bt-us-ease),opacity .16s ease}

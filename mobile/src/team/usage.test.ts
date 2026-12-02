@@ -113,3 +113,9 @@ test('demo usage follows the real host ledger contract and populates every prese
   }
   assert.deepEqual(usageReport(demoUsage([]), range('7d'), 'bot').total.total, 0)
 })
+
+test('demo Today already has usage at local midnight', () => {
+  const source = demoUsage([{ id: 'a', name: 'Chief' }], new Date(2026, 10, 23, 0, 30))
+  assert.ok(usageReport(source, range('today'), 'bot').total.total > 0)
+  assert.ok(source.rows.every(row => row[0] <= source.now))
+})
