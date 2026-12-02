@@ -113,7 +113,6 @@ export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession',
 const WINDOWS = globalThis.navigator?.userAgentData?.platform === 'Windows' || String(globalThis.navigator?.platform ?? '').startsWith('Win')
 
 export function apply(ctx) {
-  ctx.effect(() => installTitle(document), 'ds-bot: window title')
   // Install synchronously when `locale` is already active so cold-start `state` pulls
   // and desktop tray labels use the user's language on the first tick, while the child
   // `ctx.inject(['locale'], ...)` fiber handles late arrival and reloads.
@@ -162,6 +161,7 @@ export function apply(ctx) {
     questionDrafts,
     partFor,
   } = store
+  ctx.effect(() => installTitle(document, undefined, roster), 'ds-bot: window title')
   // Whether DS Bot holds the settings seat; Overlays draws the Settings dialog while it does not.
   const settingsShellHeld = createSource(false)
   let settingsShell = null
@@ -1225,8 +1225,8 @@ export function apply(ctx) {
     () => installFrameSync(),
     () => installTheme(),
     () => shadow('sidebar.workspaces', { priority: BOT_PRIORITY, inject: sidebarInject }, SidebarSeat),
-    () => shadow('sidebar.brand.mark', { priority: BOT_PRIORITY }, BrandMark),
-    () => shadow('sidebar.brand.name', { priority: BOT_PRIORITY }, BrandName),
+    () => shadow('sidebar.brand.mark', { priority: BOT_PRIORITY, inject: face }, BrandMark),
+    () => shadow('sidebar.brand.name', { priority: BOT_PRIORITY, inject: face }, BrandName),
     () => shadow('sidebar.footer.action', { id: 'bot-account', order: -200, inject: face }, FooterAccount),
     () => shadow('settings.trigger', { priority: BOT_PRIORITY }, YouAvatar),
     // The whale wins the seat over a shell account plugin's own launcher (the

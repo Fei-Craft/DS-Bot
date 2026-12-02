@@ -9,6 +9,7 @@ import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
+import { brandLook, brandNameOf } from './branding.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
@@ -1162,7 +1163,7 @@ export function TeamSidebar(props) {
   }, [])
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
-        h('span', { className: 'bt-brand' }, h(BrandName)),
+        h('span', { className: 'bt-brand' }, h(BrandName, { useRoster })),
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
         h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
@@ -1682,12 +1683,13 @@ export function FooterAccount(props) {
 export function BotReturn({ wide, useSurface, useRoster, actions }) {
   const mode = useSurface(value => value.mode)
   const ready = useRoster(value => value.ready)
+  const brand = useRoster(value => value.brand)
   // Agent mode draws no team sidebar; there this button is the team interface.
   useReportReady(mode === 'agent' && ready)
   if (mode !== 'agent') return null
-  const label = t('Back to DS Bot')
+  const label = t('Back to {name}', { name: brandNameOf(brand) })
   return h('button', { type: 'button', className: 'bt-return', 'aria-label': label, title: label, onClick: () => actions.setSurface('bot') },
-    h(BotMark, { look: MAIN_LOOK, size: 20 }),
+    h(BotMark, { look: brandLook(MAIN_LOOK, brand), size: 20 }),
     wide ? h('span', { className: 'bt-return-name' }, label) : null,
     wide ? h('span', { className: 'bt-return-swap', 'aria-hidden': true }, h(SwitchIcon)) : null)
 }
@@ -1706,11 +1708,13 @@ export const RETURN_CSS = `
 .bt-return-swap svg{width:16px;height:16px}
 `
 
-export function BrandMark({ size = 24 }) {
-  return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: MAIN_LOOK, size }))
+export function BrandMark({ size = 24, useRoster }) {
+  const brand = useRoster?.(value => value.brand)
+  return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: brandLook(MAIN_LOOK, brand), size }))
 }
-export function BrandName() {
-  return h('span', { style: { fontWeight: 600, fontSize: 14 } }, 'DS Bot')
+export function BrandName({ useRoster }) {
+  const brand = useRoster?.(value => value.brand)
+  return h('span', { style: { fontWeight: 600, fontSize: 14 } }, brandNameOf(brand))
 }
 
 // With the whale holding the settings seat, the Bot row is just the account menu;

@@ -90,7 +90,13 @@ Options go in the profile's `cordis.patch.yml`, under the `bot` entry. All of th
     updateCheck: true               # look for a newer DS Bot when a window opens; default true
     updateRegistry: https://registry.example/   # ask only this npm registry for updates
     github: false                   # hide the GitHub connector; default shown in Connectors
+    brand:                          # show your own product name and icon instead of "DS Bot"
+      name: Acme Desk               # window title, app name, sidebar header; 1-40 characters
+      shortName: Acme               # home-screen label of the installed Web app; default is name
+      icon: /path/to/logo.png       # absolute path: a square PNG (192-4096 px, 512 recommended) or a plain SVG, up to 512 KB
 ```
+
+**Brand**: `brand` changes what the interface calls itself, for a team that hosts DS Bot as its own tool. With no `brand`, nothing changes. It sets the browser tab title, the installed Web app's name and icon (the manifest, favicon and Apple touch icon), the name and mark at the top of the sidebar, the "Back to …" button in Agent mode, and the title of a notification from an unnamed conversation. It does not change the version, the update and feedback text, the About page, the repository links or anything a Bot is told about itself. Each of the three keys is optional and checked on its own: a wrong value is logged as a warning and that key keeps its default, so a typo never stops DS Bot from starting. The icon file is read once at start (restart to change it), only if it really is a PNG or an SVG without scripts; it is served read-only on the existing `ds-bot/` icon routes with a policy that forbids scripts. The installed Web app offers the icon as a normal icon only, since a custom image has no safe zone for a maskable crop. A brand name is shown as written in every language.
 
 **Updates**: when a window opens, DS Bot asks where it was installed from for a newer release: the npm registry (the one the DSH plugin manager installs from, then its fallbacks), or the latest GitHub release for a `github:…#vX.Y.Z` install. A newer version shows a cloud button at the top right of the sidebar; **Update** reinstalls DS Bot through the DSH plugin manager, and the new version runs from the next DSH start. A linked or local checkout is never offered an update. Settings → About DS Bot shows the same state, with **Check for updates** to ask again at once.
 

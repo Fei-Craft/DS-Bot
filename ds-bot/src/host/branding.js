@@ -1,56 +1,143 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 
 const asset = name => readFileSync(new URL(`../../assets/pwa/${name}`, import.meta.url))
 
-const MANIFEST = JSON.stringify({
-  name: 'DS Bot',
-  short_name: 'DS Bot',
-  start_url: '../',
-  scope: '../',
-  display: 'standalone',
-  background_color: '#ffffff',
-  theme_color: '#ffffff',
-  icons: [
-    { src: './icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: './icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: './icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-  ],
-}, null, 2) + '\n'
+export const DEFAULT_NAME = 'DS Bot'
+const NAME_MAX = 40
+const ICON_MAX_BYTES = 512 * 1024
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+// An SVG shown by an <img> or <link> runs no script, but the file is also served as its own
+// page: refuse the markup that could run one, and send a CSP that forbids it anyway.
+const SVG_ACTIVE = /<script|<foreignobject|\son[a-z]+\s*=|javascript:/i
+
+const nameOf = (value, label, warn) => {
+  if (value === undefined) return null
+  const text = typeof value === 'string' ? value.trim() : ''
+  // eslint-disable-next-line no-control-regex
+  if (text === '' || text.length > NAME_MAX || /[\u0000-\u001f\u007f]/.test(text)) {
+    warn('ds-bot: brand.%s must be 1-%d characters without control characters; keeping the default', label, NAME_MAX)
+    return null
+  }
+  return text
+}
+
+// The icon is read once, here, from a file the profile names: nothing a visitor sends
+// picks a path. It must be a regular file, small, and a square PNG or a plain SVG by its
+// content, not its extension.
+export function readIcon(path, warn) {
+  const fail = (why) => { warn('ds-bot: brand.icon %s: %s; keeping the default icon', path, why); return null }
+  if (typeof path !== 'string' || path === '' || path.includes('\0')) return fail('must be a file path')
+  if (!isAbsolute(path)) return fail('must be an absolute path')
+  let bytes
+  try {
+    const real = realpathSync(path)
+    const info = statSync(real)
+    if (!info.isFile()) return fail('is not a file')
+    if (info.size > ICON_MAX_BYTES) return fail(`is larger than ${ICON_MAX_BYTES / 1024} KB`)
+    bytes = readFileSync(real)
+  } catch (error) {
+    return fail(error?.code === 'ENOENT' ? 'does not exist' : `cannot be read (${error?.code ?? 'error'})`)
+  }
+  if (bytes.subarray(0, 8).equals(PNG_SIGNATURE) && bytes.subarray(12, 16).toString('latin1') === 'IHDR') {
+    const width = bytes.readUInt32BE(16)
+    const height = bytes.readUInt32BE(20)
+    if (width !== height || width < 192 || width > 4096) return fail(`is ${width}x${height}; a PNG icon must be square, 192 to 4096 pixels (512x512 recommended)`)
+    return { type: 'image/png', sizes: `${width}x${height}`, bytes }
+  }
+  const text = bytes.toString('utf8')
+  if (/^(?:\uFEFF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
+    if (SVG_ACTIVE.test(text)) return fail('is an SVG with scripts or event handlers')
+    return { type: 'image/svg+xml', sizes: 'any', bytes }
+  }
+  return fail('is neither a PNG nor an SVG image')
+}
+
+/**
+ * The product name and icon the profile asks for. Anything missing or invalid falls
+ * back to DS Bot's own, so an unset or wrong `brand` never changes or breaks the page.
+ * @param {{ name?: string, shortName?: string, icon?: string } | undefined} config
+ * @param {(template: string, ...args: unknown[]) => void} [warn]
+ */
+export function resolveBrand(config, warn = () => {}) {
+  const set = config !== null && typeof config === 'object' ? config : {}
+  if (config !== undefined && set !== config) warn('ds-bot: brand must be a map of name, shortName and icon; keeping the defaults')
+  const name = nameOf(set.name, 'name', warn) ?? DEFAULT_NAME
+  const shortName = nameOf(set.shortName, 'shortName', warn) ?? name
+  const icon = set.icon === undefined ? null : readIcon(set.icon, warn)
+  return { name, shortName, icon, custom: name !== DEFAULT_NAME || icon !== null }
+}
+
+const escapeHtml = text => text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
+
+function manifestOf(brand) {
+  const icons = brand.icon === null
+    ? [
+        { src: './icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: './icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: './icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ]
+    // A custom image has no safe zone for a maskable crop, so it is offered as "any" only.
+    : [{ src: './icon-512.png', sizes: brand.icon.sizes, type: brand.icon.type, purpose: 'any' }]
+  return JSON.stringify({
+    name: brand.name,
+    short_name: brand.shortName,
+    start_url: '../',
+    scope: '../',
+    display: 'standalone',
+    background_color: '#ffffff',
+    theme_color: '#ffffff',
+    icons,
+  }, null, 2) + '\n'
+}
 
 // Keep every URL relative to the index or manifest. A reverse proxy that mounts
 // DSH below a path prefix then resolves the same routes without configuration.
-export function brandHtml(html) {
+export function brandHtml(html, brand = resolveBrand(undefined)) {
+  const name = escapeHtml(brand.name)
+  const short = escapeHtml(brand.shortName)
   return html
-    .replace('<title>DeepSeek Harness</title>', '<title>DS Bot</title>')
-    .replace('content="DSH"', 'content="DS Bot"')
+    .replace('<title>DeepSeek Harness</title>', () => `<title>${name}</title>`)
+    .replace('content="DSH"', () => `content="${short}"`)
     .replace('href="./manifest.webmanifest"', 'href="./ds-bot/manifest.webmanifest"')
     .replace('href="./apple-touch-icon.png"', 'href="./ds-bot/apple-touch-icon.png"')
     .replaceAll(/href="\.\/favicon(?:-dark)?\.svg"/g, 'href="./ds-bot/icon.svg"')
 }
 
-function reply(response, type, body) {
-  response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' })
+function reply(response, type, body, locked = false) {
+  response.writeHead(200, {
+    'Content-Type': type,
+    'Cache-Control': 'no-cache',
+    ...(locked ? { 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
+  })
   response.end(body)
 }
 
 export function install(rt) {
+  const brand = resolveBrand(rt.config?.brand, (...args) => rt.warn?.(...args))
+  // What the interface needs to know: null while nothing is customized, so the state
+  // a default install sends does not change.
+  rt.brandView = () => brand.custom ? { name: brand.name, icon: brand.icon !== null } : null
+  const icon = brand.icon
+  const image = (name, type) => icon === null ? [name, type, asset(name), false] : [name, icon.type, icon.bytes, true]
   const routes = [
-    ['manifest.webmanifest', 'application/manifest+json; charset=utf-8', MANIFEST],
-    ['icon.svg', 'image/svg+xml', asset('icon.svg')],
-    ['apple-touch-icon.png', 'image/png', asset('apple-touch-icon.png')],
-    ['icon-192.png', 'image/png', asset('icon-192.png')],
-    ['icon-512.png', 'image/png', asset('icon-512.png')],
-    ['icon-maskable-512.png', 'image/png', asset('icon-maskable-512.png')],
+    ['manifest.webmanifest', 'application/manifest+json; charset=utf-8', manifestOf(brand), false],
+    image('icon.svg', 'image/svg+xml'),
+    image('apple-touch-icon.png', 'image/png'),
+    image('icon-192.png', 'image/png'),
+    image('icon-512.png', 'image/png'),
+    // Not offered for a custom icon (see manifestOf), but kept so the old URL still answers.
+    image('icon-maskable-512.png', 'image/png'),
   ]
   const attach = (sub) => {
     const web = sub.webServer ?? sub.get?.('webServer')
     if (!web) return
-    sub.effect(() => web.tapIndex(brandHtml), 'ds-bot: PWA name and icons')
-    for (const [name, type, body] of routes) {
+    sub.effect(() => web.tapIndex(html => brandHtml(html, brand)), 'ds-bot: PWA name and icons')
+    for (const [name, type, body, locked] of routes) {
       sub.effect(() => web.register({
         kind: 'exact',
         path: `/ds-bot/${name}`,
-        handler: (request, response) => reply(response, type, body),
+        handler: (request, response) => reply(response, type, body, locked),
       }), `ds-bot: PWA ${name}`)
     }
   }

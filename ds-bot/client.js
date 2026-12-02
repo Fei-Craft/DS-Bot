@@ -3,6 +3,7 @@ window.__ModuleLoader__.load({
   id: 'ds-bot',
   factory: (require) => {
 const module = { exports: {} }
+"use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -48,6 +49,7 @@ __export(zh_exports, {
 var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
+    "use strict";
     ZH = {
       "Starting": "正在启动",
       "Ended": "已结束",
@@ -430,7 +432,7 @@ var init_zh = __esm({
       "Switch to classic Agent mode": "切换到经典 Agent 模式",
       "Bot mode": "Bot 模式",
       "Switch": "切换",
-      "Back to DS Bot": "返回 DS Bot",
+      "Back to {name}": "返回 {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} 已经不可用了。给我换一个模型吧。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "你好，我是 {name}。我还没有可用的模型。你想怎么配置？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "你好，我是 {name}。先给我选一个模型吧，以后可以在我的详情里换。",
@@ -3851,6 +3853,7 @@ function convertHostErrors(pairs) {
 var PHRASES, HANS, HANT, CHAR_MAP, DICT_OVERRIDES;
 var init_zh_tw = __esm({
   "src/client/locales/zh-tw.js"() {
+    "use strict";
     PHRASES = [
       ["剪贴板", "剪貼簿"],
       ["文件夹", "資料夾"],
@@ -3970,6 +3973,7 @@ __export(ja_exports, {
 var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
+    "use strict";
     JA = {
       "Starting": "開始中",
       "Ended": "終了",
@@ -4491,7 +4495,7 @@ var init_ja = __esm({
       "Switch to classic Agent mode": "クラシック Agent モードに切り替え",
       "Bot mode": "Bot モード",
       "Switch": "切り替え",
-      "Back to DS Bot": "DS Bot に戻る",
+      "Back to {name}": "{name} に戻る",
       "{model} is not available anymore. Pick another model for me.": "{model} は現在利用できません。別のモデルを選んでください。",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "こんにちは、{name} です。まだモデルが設定されていません。どのように設定しますか？",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "こんにちは、{name} です。まずは使用するモデルを選んでください。後から詳細画面で変更できます。",
@@ -8329,6 +8333,7 @@ __export(ko_exports, {
 var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
+    "use strict";
     KO = {
       "Starting": "시작 중",
       "Ended": "종료됨",
@@ -8852,7 +8857,7 @@ var init_ko = __esm({
       "Switch to classic Agent mode": "클래식 Agent 모드로 전환",
       "Bot mode": "Bot 모드",
       "Switch": "전환",
-      "Back to DS Bot": "DS Bot로 돌아가기",
+      "Back to {name}": "{name}로 돌아가기",
       "{model} is not available anymore. Pick another model for me.": "{model} 모델을 더 이상 사용할 수 없습니다. 다른 모델을 선택해 주세요.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "안녕하세요, {name}입니다. 아직 사용할 모델이 없습니다. 어떻게 설정할까요?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "안녕하세요, {name}입니다. 먼저 사용할 모델을 선택해 주세요. 나중에 상세 정보에서 변경할 수 있습니다.",
@@ -12733,6 +12738,7 @@ __export(es_exports, {
 var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
+    "use strict";
     ES = {
       "Starting": "Iniciando",
       "Ended": "Terminado",
@@ -13256,7 +13262,7 @@ var init_es = __esm({
       "Switch to classic Agent mode": "Cambiar al modo Agente clásico",
       "Bot mode": "Modo Bot",
       "Switch": "Cambiar",
-      "Back to DS Bot": "Volver a DS Bot",
+      "Back to {name}": "Volver a {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} ya no está disponible. Elige otro modelo para mí.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hola, soy {name}. Aún no tengo un modelo. ¿Cómo quieres configurarlo?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hola, soy {name}. Elige primero un modelo para mí. Podrás cambiarlo después en mis detalles.",
@@ -17137,6 +17143,7 @@ __export(fr_exports, {
 var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
+    "use strict";
     FR = {
       "Starting": "Démarrage",
       "Ended": "Terminé",
@@ -17658,7 +17665,7 @@ var init_fr = __esm({
       "Switch to classic Agent mode": "Passer au mode Agent classique",
       "Bot mode": "Mode Bot",
       "Switch": "Basculer",
-      "Back to DS Bot": "Retour à DS Bot",
+      "Back to {name}": "Retour à {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} n’est plus disponible. Choisissez-moi un autre modèle.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Bonjour, je suis {name}. Je n’ai pas encore de modèle. Comment souhaitez-vous en configurer un ?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Bonjour, je suis {name}. Choisissez-moi d’abord un modèle. Vous pourrez le modifier plus tard dans mes détails.",
@@ -21496,6 +21503,7 @@ __export(de_exports, {
 var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
+    "use strict";
     DE = {
       "Starting": "Wird gestartet",
       "Ended": "Beendet",
@@ -22019,7 +22027,7 @@ var init_de = __esm({
       "Switch to classic Agent mode": "Zum klassischen Agent-Modus wechseln",
       "Bot mode": "Bot-Modus",
       "Switch": "Wechseln",
-      "Back to DS Bot": "Zurück zu DS Bot",
+      "Back to {name}": "Zurück zu {name}",
       "{model} is not available anymore. Pick another model for me.": "{model} ist nicht mehr verfügbar. Wähle bitte ein anderes Modell für mich aus.",
       "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": "Hallo, ich bin {name}. Ich habe noch kein Modell. Wie möchtest du eines einrichten?",
       "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": "Hallo, ich bin {name}. Wähle zuerst ein Modell für mich aus. Du kannst es später in meinen Details ändern.",
@@ -43343,6 +43351,29 @@ function orderedTeamEntries(roster, updatedAtOf) {
   });
 }
 
+// src/client/branding.js
+var DEFAULT_NAME = "DS Bot";
+var brandNameOf = (brand) => typeof brand?.name === "string" && brand.name !== "" ? brand.name : DEFAULT_NAME;
+function brandLook(look, brand, base = globalThis.document?.baseURI) {
+  if (brand?.icon !== true || !base) return look;
+  return { ...look, image: new URL("./ds-bot/icon-512.png", base).href };
+}
+function installTitle(document2, Observer = globalThis.MutationObserver, source = null) {
+  const update = () => {
+    const name = brandNameOf(source?.getSnapshot().brand);
+    if (document2.title !== name) document2.title = name;
+  };
+  update();
+  const title = document2.head?.querySelector("title") ?? null;
+  const observer2 = new Observer(update);
+  if (title !== null) observer2.observe(title, { childList: true, characterData: true, subtree: true });
+  const unsubscribe = source?.subscribe(update);
+  return () => {
+    observer2.disconnect();
+    unsubscribe?.();
+  };
+}
+
 // src/shared/agent-logos.js
 var AGENT_LOGOS = {
   "claude-code": {
@@ -62275,7 +62306,7 @@ function TeamSidebar(props) {
   const top = wideContent ? (0, import_react58.createElement)(
     "div",
     { className: "bt-side-top" },
-    (0, import_react58.createElement)("span", { className: "bt-brand" }, (0, import_react58.createElement)(BrandName)),
+    (0, import_react58.createElement)("span", { className: "bt-brand" }, (0, import_react58.createElement)(BrandName, { useRoster })),
     (0, import_react58.createElement)(UpdateButton, { useUpdate: props.useUpdate, actions }),
     (0, import_react58.createElement)("button", { type: "button", className: "bt-round", "aria-label": t("Search"), title: t("Search"), onClick: () => actions.openPalette() }, (0, import_react58.createElement)(SearchIcon)),
     (0, import_react58.createElement)(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
@@ -62812,13 +62843,14 @@ function FooterAccount(props) {
 function BotReturn({ wide, useSurface, useRoster, actions }) {
   const mode = useSurface((value) => value.mode);
   const ready = useRoster((value) => value.ready);
+  const brand = useRoster((value) => value.brand);
   useReportReady(mode === "agent" && ready);
   if (mode !== "agent") return null;
-  const label = t("Back to DS Bot");
+  const label = t("Back to {name}", { name: brandNameOf(brand) });
   return (0, import_react58.createElement)(
     "button",
     { type: "button", className: "bt-return", "aria-label": label, title: label, onClick: () => actions.setSurface("bot") },
-    (0, import_react58.createElement)(BotMark, { look: MAIN_LOOK, size: 20 }),
+    (0, import_react58.createElement)(BotMark, { look: brandLook(MAIN_LOOK, brand), size: 20 }),
     wide ? (0, import_react58.createElement)("span", { className: "bt-return-name" }, label) : null,
     wide ? (0, import_react58.createElement)("span", { className: "bt-return-swap", "aria-hidden": true }, (0, import_react58.createElement)(SwitchIcon)) : null
   );
@@ -62835,11 +62867,13 @@ var RETURN_CSS = `
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}
 `;
-function BrandMark({ size = 24 }) {
-  return (0, import_react58.createElement)("span", { className: "bt-brand-whale" }, (0, import_react58.createElement)(BotMark, { look: MAIN_LOOK, size }));
+function BrandMark({ size = 24, useRoster }) {
+  const brand = useRoster?.((value) => value.brand);
+  return (0, import_react58.createElement)("span", { className: "bt-brand-whale" }, (0, import_react58.createElement)(BotMark, { look: brandLook(MAIN_LOOK, brand), size }));
 }
-function BrandName() {
-  return (0, import_react58.createElement)("span", { style: { fontWeight: 600, fontSize: 14 } }, "DS Bot");
+function BrandName({ useRoster }) {
+  const brand = useRoster?.((value) => value.brand);
+  return (0, import_react58.createElement)("span", { style: { fontWeight: 600, fontSize: 14 } }, brandNameOf(brand));
 }
 var SIDEBAR_CSS = `
 .bt-confirm{width:100%;max-width:260px;box-sizing:border-box;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
@@ -83024,10 +83058,10 @@ function notifyKind({ before, after, viewing, focused, enabled, muted, group }) 
   if (after?.completionUnread === true && before?.completionUnread !== true) return "reply";
   return void 0;
 }
-function noticeText({ title, kind }) {
+function noticeText({ title, kind, product = "DS Bot" }) {
   const name = String(title ?? "").trim().slice(0, 60);
   const body = t(kind === "question" ? "Waiting for you" : "A new reply is waiting");
-  return { title: name === "" ? "DS Bot" : name, body };
+  return { title: name === "" ? product : name, body };
 }
 function readNotifyPrefs(raw) {
   try {
@@ -83460,7 +83494,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
         group
       });
       if (kind === void 0) continue;
-      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind }) });
+      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind, product: brandNameOf(roster.brand) }) });
     }
     if (roster.ready !== false) seeded.current = true;
     previous.current = next;
@@ -95516,18 +95550,6 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
   };
 }
 
-// src/client/branding.js
-function installTitle(document2, Observer = globalThis.MutationObserver) {
-  const update = () => {
-    if (document2.title !== "DS Bot") document2.title = "DS Bot";
-  };
-  update();
-  const title = document2.head?.querySelector("title") ?? null;
-  const observer2 = new Observer(update);
-  if (title !== null) observer2.observe(title, { childList: true, characterData: true, subtree: true });
-  return () => observer2.disconnect();
-}
-
 // src/client/agent-new.js
 function agentSessionToReuse(list, latest, pending) {
   if (pending !== void 0 && list.byId[pending] === void 0) return pending;
@@ -96072,7 +96094,6 @@ var import_react130 = require("react");
 var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
 var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || String(globalThis.navigator?.platform ?? "").startsWith("Win");
 function apply(ctx) {
-  ctx.effect(() => installTitle(document), "ds-bot: window title");
   ctx.effect(() => {
     const initialLocale = ctx.get("locale");
     let offInitial = initialLocale ? installLocale(initialLocale) : null;
@@ -96115,6 +96136,7 @@ function apply(ctx) {
     questionDrafts,
     partFor
   } = store;
+  ctx.effect(() => installTitle(document, void 0, roster), "ds-bot: window title");
   const settingsShellHeld = createSource(false);
   let settingsShell = null;
   let agentSessionCache = /* @__PURE__ */ new Set();
@@ -97108,8 +97130,8 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installFrameSync(),
     () => installTheme(),
     () => shadow("sidebar.workspaces", { priority: BOT_PRIORITY, inject: sidebarInject }, SidebarSeat),
-    () => shadow("sidebar.brand.mark", { priority: BOT_PRIORITY }, BrandMark),
-    () => shadow("sidebar.brand.name", { priority: BOT_PRIORITY }, BrandName),
+    () => shadow("sidebar.brand.mark", { priority: BOT_PRIORITY, inject: face }, BrandMark),
+    () => shadow("sidebar.brand.name", { priority: BOT_PRIORITY, inject: face }, BrandName),
     () => shadow("sidebar.footer.action", { id: "bot-account", order: -200, inject: face }, FooterAccount),
     () => shadow("settings.trigger", { priority: BOT_PRIORITY }, YouAvatar),
     // The whale wins the seat over a shell account plugin's own launcher (the

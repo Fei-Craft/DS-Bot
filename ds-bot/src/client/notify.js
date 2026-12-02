@@ -37,13 +37,13 @@ export function notifyKind({ before, after, viewing, focused, enabled, muted, gr
 /**
  * What a notification may say: the conversation's name and one short line. The body goes
  * to a lock screen, so it never carries the message itself (#1504).
- * @param {{ title: string, kind: 'reply' | 'question' }} notice
+ * @param {{ title: string, kind: 'reply' | 'question', product?: string }} notice product: the name shown when the conversation has none
  * @returns {{ title: string, body: string }}
  */
-export function noticeText({ title, kind }) {
+export function noticeText({ title, kind, product = 'DS Bot' }) {
   const name = String(title ?? '').trim().slice(0, 60)
   const body = t(kind === 'question' ? 'Waiting for you' : 'A new reply is waiting')
-  return { title: name === '' ? 'DS Bot' : name, body }
+  return { title: name === '' ? product : name, body }
 }
 
 /**
