@@ -3325,6 +3325,7 @@ var init_zh = __esm({
       "No models available.": "当前没有可用模型。",
       "Open a page beside your session. Enter an address above to get started.": "在会话旁打开网页。在上方输入网址开始浏览。",
       "Open in default app": "用默认应用打开",
+      "Open in default browser": "用默认浏览器打开",
       "Path copied": "已复制路径",
       "Relative path copied": "已复制相对路径",
       "Saved": "已保存",
@@ -6547,6 +6548,7 @@ var init_ja = __esm({
       "No models available.": "利用可能なモデルがありません。",
       "Open a page beside your session. Enter an address above to get started.": "セッションの横にページを開きます。上にアドレスを入力して開始してください。",
       "Open in default app": "既定のアプリで開く",
+      "Open in default browser": "既定のブラウザで開く",
       "Path copied": "パスをコピーしました",
       "Relative path copied": "相対パスをコピーしました",
       "Saved": "保存済み",
@@ -10547,6 +10549,7 @@ var init_ko = __esm({
       "No models available.": "사용 가능한 모델이 없습니다.",
       "Open a page beside your session. Enter an address above to get started.": "세션 옆에 웹페이지를 엽니다. 시작하려면 위에 주소를 입력하세요.",
       "Open in default app": "기본 앱으로 열기",
+      "Open in default browser": "기본 브라우저에서 열기",
       "Path copied": "경로를 복사했습니다",
       "Relative path copied": "상대 경로를 복사했습니다",
       "Saved": "저장됨",
@@ -14548,6 +14551,7 @@ var init_es = __esm({
       "No models available.": "No hay modelos disponibles.",
       "Open a page beside your session. Enter an address above to get started.": "Abre una página junto a tu sesión. Escribe una dirección arriba para empezar.",
       "Open in default app": "Abrir en la app predeterminada",
+      "Open in default browser": "Abrir en el navegador predeterminado",
       "Path copied": "Ruta copiada",
       "Relative path copied": "Ruta relativa copiada",
       "Saved": "Guardado",
@@ -18505,6 +18509,7 @@ var init_fr = __esm({
       "No models available.": "Aucun modèle disponible.",
       "Open a page beside your session. Enter an address above to get started.": "Ouvrez une page à côté de votre session. Saisissez une adresse ci-dessus pour commencer.",
       "Open in default app": "Ouvrir dans l’application par défaut",
+      "Open in default browser": "Ouvrir dans le navigateur par défaut",
       "Path copied": "Chemin copié",
       "Relative path copied": "Chemin relatif copié",
       "Saved": "Enregistré",
@@ -22505,6 +22510,7 @@ var init_de = __esm({
       "No models available.": "Keine Modelle verfügbar.",
       "Open a page beside your session. Enter an address above to get started.": "Öffne eine Seite neben deiner Sitzung. Gib oben eine Adresse ein, um zu beginnen.",
       "Open in default app": "Mit Standard-App öffnen",
+      "Open in default browser": "Im Standardbrowser öffnen",
       "Path copied": "Pfad kopiert",
       "Relative path copied": "Relativer Pfad kopiert",
       "Saved": "Gespeichert",
@@ -52065,6 +52071,19 @@ async function* fileChunks(call2, target) {
   }
 }
 
+// src/client/chat-file.js
+var isHtmlFile = (path2) => /\.html?$/iu.test(path2);
+var isMediaFile = (path2) => /\.(?:mp3|m4a|aac|wav|ogg|opus|flac|mp4|m4v|webm|mov)$/iu.test(path2);
+function chatFileAttributes(target) {
+  return {
+    "data-dsb-chat-file": target.path,
+    "data-dsb-chat-file-session": target.sessionId ?? void 0,
+    "data-dsb-chat-file-seq": target.seq ?? void 0,
+    "data-dsb-chat-file-index": target.index ?? void 0,
+    "data-dsb-chat-file-dir": target.isDir ? "" : void 0
+  };
+}
+
 // src/client/user-message.js
 var import_react42 = require("react");
 var import_react_dom7 = require("react-dom");
@@ -52374,7 +52393,7 @@ async function savePresentedFile(target) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
-function PresentedFiles({ files, openFile, actions }) {
+function PresentedFiles({ files, openFile, actions, sessionId }) {
   if (!files?.length) return null;
   return (0, import_react42.createElement)("div", { className: "bt-pfiles" }, files.map((file) => {
     const name = file.name || presentedFileName(file.path);
@@ -52392,14 +52411,15 @@ function PresentedFiles({ files, openFile, actions }) {
     const target = typeof file.sessionId === "string" && file.sessionId !== "" && Number.isInteger(file.seq) && Number.isInteger(file.index) ? { sessionId: file.sessionId, seq: file.seq, index: file.index } : null;
     const canOpen = typeof openFile === "function" || typeof actions?.openFile === "function";
     if (!canOpen && target === null) return (0, import_react42.createElement)("span", { key: file.path, className: "bt-ufile", title: file.path }, body);
+    const reference = { path: file.path, sessionId: file.sessionId ?? sessionId, ...target };
     const open = () => {
       const fallback = target !== null ? () => savePresentedFile(target) : void 0;
-      const attempt = typeof openFile === "function" ? Promise.resolve().then(() => openFile(file.path)) : typeof actions?.openFile === "function" ? Promise.resolve().then(() => actions.openFile(file.sessionId ? { path: file.path, sessionId: file.sessionId, ...fallback ? { onUnavailable: fallback } : {} } : fallback ? { path: file.path, onUnavailable: fallback } : file.path)) : savePresentedFile(target);
+      const attempt = typeof actions?.openFile === "function" ? Promise.resolve().then(() => actions.openFile({ ...reference, fromChat: true, onUnavailable: fallback })) : typeof openFile === "function" ? Promise.resolve().then(() => openFile(file.path)) : savePresentedFile(target);
       void attempt.catch(() => canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())).catch(() => {
         actions?.notice?.(t("Could not save this file"));
       });
     };
-    return (0, import_react42.createElement)("button", { key: file.path, type: "button", className: "bt-ufile bt-pfile", title: file.path, "aria-label": t("Open {name}", { name }), onClick: open }, body);
+    return (0, import_react42.createElement)("button", { key: file.path, type: "button", className: "bt-ufile bt-pfile", title: file.path, "aria-label": t("Open {name}", { name }), ...chatFileAttributes(reference), onClick: open }, body);
   }));
 }
 function CopyButton({ text }) {
@@ -53222,8 +53242,9 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
   const visibleTexts = (Array.isArray(texts2) ? texts2 : []).filter((entry) => typeof entry === "string" && entry !== "");
   const safeFiles = Array.isArray(files) ? files.filter((file) => file !== null && typeof file === "object") : [];
   const fileList = presentedFiles(safeFiles).filter((file) => file !== null && typeof file === "object");
+  const fileMentions = typeof actions?.openFile === "function" && fileList.length > 0 ? new Map(fileList.flatMap((file) => [[file.path, file], [presentedFileName(file.path), file]])) : void 0;
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0;
-  const fileCards = fileList.length > 0 ? (0, import_react43.createElement)(PresentedFiles, { files: fileList, openFile, actions }) : null;
+  const fileCards = fileList.length > 0 ? (0, import_react43.createElement)(PresentedFiles, { files: fileList, openFile, actions, sessionId: quoteSession }) : null;
   return (0, import_react43.createElement)(
     "div",
     { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
@@ -53239,7 +53260,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     filesOnly ? flat ? fileCards : (0, import_react43.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react43.createElement)(
       import_react43.Fragment,
       null,
-      (0, import_react43.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
+      (0, import_react43.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, mentions: fileMentions, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
       fileCards
     ),
     changes === void 0 ? null : (0, import_react43.createElement)(ChangesCard, { changes, actions }),

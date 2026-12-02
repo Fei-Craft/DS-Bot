@@ -2998,6 +2998,7 @@ export const FR = {
   "No models available.": "Aucun modèle disponible.",
   "Open a page beside your session. Enter an address above to get started.": "Ouvrez une page à côté de votre session. Saisissez une adresse ci-dessus pour commencer.",
   "Open in default app": "Ouvrir dans l’application par défaut",
+  'Open in default browser': 'Ouvrir dans le navigateur par défaut',
   "Path copied": "Chemin copié",
   "Relative path copied": "Chemin relatif copié",
   "Saved": "Enregistré",

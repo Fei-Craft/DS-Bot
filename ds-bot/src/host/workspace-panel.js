@@ -1444,6 +1444,11 @@ export function install(rt) {
   async function resolveWorkspaceTarget(body = {}) {
     if (disposed) throw refused('Host is shutting down')
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (Number.isInteger(body.presented?.seq) && Number.isInteger(body.presented?.index)) {
+      await rt.load()
+      const target = await rt.resolvePresentedFile({ sessionId, seq: body.presented.seq, index: body.presented.index })
+      return { target, dir: dirname(target), isDirectory: false }
+    }
     const rawPath = typeof body.path === 'string' ? body.path : ''
     const requestedRoot = typeof body.root === 'string' ? body.root.trim() : ''
     let realRoot

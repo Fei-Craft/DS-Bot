@@ -2998,6 +2998,7 @@ export const JA = {
   "No models available.": "利用可能なモデルがありません。",
   "Open a page beside your session. Enter an address above to get started.": "セッションの横にページを開きます。上にアドレスを入力して開始してください。",
   "Open in default app": "既定のアプリで開く",
+  'Open in default browser': '既定のブラウザで開く',
   "Path copied": "パスをコピーしました",
   "Relative path copied": "相対パスをコピーしました",
   "Saved": "保存済み",

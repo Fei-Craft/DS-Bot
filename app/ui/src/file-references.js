@@ -3,6 +3,7 @@
 // references, and optional `:line` / `#Lline` suffixes without creating false positives on
 // plain words, URLs, MIME types, JS property accesses, or fenced code blocks.
 import { createElement as h } from 'react'
+import { chatFileAttributes } from '../../../ds-bot/src/client/chat-file.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { FileIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
 
@@ -25,6 +26,7 @@ const BARE_FILE_EXTS = new Set([
   'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd',
   'sql', 'graphql', 'gql', 'prisma', 'proto', 'tf', 'hcl', 'nix', 'vue', 'svelte', 'astro',
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt',
+  'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac', 'mp4', 'm4v', 'webm', 'mov',
   'dockerfile', 'makefile', 'gitignore', 'npmrc', 'nvmrc', 'editorconfig',
 ])
 
@@ -255,15 +257,17 @@ export function matchFileMention(raw, fileMentions) {
   if (!fileMentions || typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (trimmed === '') return null
-  const direct = typeof fileMentions.get === 'function' ? fileMentions.get(trimmed) : fileMentions[trimmed]
+  const lookup = key => typeof fileMentions.get === 'function' ? fileMentions.get(key) : fileMentions[key]
+  const direct = lookup(trimmed)
   if (direct) return direct
   const parsed = parseFileTarget(trimmed)
   if (!parsed) return null
-  const byPath = typeof fileMentions.get === 'function' ? fileMentions.get(parsed.path) : fileMentions[parsed.path]
+  const windowsPath = WINDOWS_DRIVE_RE.test(parsed.path) ? parsed.path.replaceAll('/', '\\') : null
+  const byPath = lookup(parsed.path) ?? (windowsPath === null ? null : lookup(windowsPath))
   if (byPath) return { ...byPath, line: parsed.line ?? byPath.line }
   const base = basenameOf(parsed.path)
   if (parsed.path !== base) return null
-  const byBase = typeof fileMentions.get === 'function' ? fileMentions.get(base) : fileMentions[base]
+  const byBase = lookup(base)
   if (byBase) return { ...byBase, line: parsed.line ?? byBase.line }
   return null
 }
@@ -522,7 +526,12 @@ export function FileRefChip({ target, label, title, onOpenFile, onRevealFolder, 
       else if (typeof onOpenFile === 'function') onOpenFile({ path: target.path, isDir: true })
       return
     }
-    onOpenFile?.({ path: target.path, ...(target.line ? { line: target.line } : {}) })
+    onOpenFile?.({
+      path: target.path,
+      ...(target.sessionId ? { sessionId: target.sessionId, fromChat: true } : {}),
+      ...(Number.isInteger(target.seq) && Number.isInteger(target.index) ? { seq: target.seq, index: target.index } : {}),
+      ...(target.line ? { line: target.line } : {}),
+    })
   }
   const ariaLabel = isDir
     ? t('Reveal folder {path}', { path: target.path })
@@ -532,6 +541,7 @@ export function FileRefChip({ target, label, title, onOpenFile, onRevealFolder, 
     className: `dsb-file-ref${isDir ? ' is-dir' : ''}${className ? ` ${className}` : ''}`,
     title: fullTitle,
     'aria-label': ariaLabel,
+    ...chatFileAttributes(target),
     'data-file-ref': target.path,
     'data-file-line': target.line ?? undefined,
     'data-file-dir': isDir ? '' : undefined,

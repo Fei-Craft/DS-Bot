@@ -3032,6 +3032,7 @@ export const DE = {
   "No models available.": "Keine Modelle verfügbar.",
   "Open a page beside your session. Enter an address above to get started.": "Öffne eine Seite neben deiner Sitzung. Gib oben eine Adresse ein, um zu beginnen.",
   "Open in default app": "Mit Standard-App öffnen",
+  'Open in default browser': 'Im Standardbrowser öffnen',
   "Path copied": "Pfad kopiert",
   "Relative path copied": "Relativer Pfad kopiert",
   "Saved": "Gespeichert",

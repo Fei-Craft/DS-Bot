@@ -112,6 +112,9 @@ if (startPage !== undefined) {
         workspaceTargetOf(target, dirPath),
       ),
     },
+    chatFileAction: (action, target) => ipcRenderer.invoke('ds-bot:chat-file-action', action, {
+      ...workspaceTargetOf(target), seq: target?.seq, index: target?.index,
+    }),
     startDrag: (target) => {
       const req = workspaceTargetOf(target)
       if (req.path || req.sessionId) ipcRenderer.send('ds-bot:start-drag', req)

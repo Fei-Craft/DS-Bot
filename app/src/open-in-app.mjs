@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { pathToFileURL } from 'node:url'
 import { dirname, posix as posixPath, win32 as win32Path } from 'node:path'
 
 const SENSITIVE_ENV_RE = /KEY|PASSWORD|SECRET|TOKEN|AUTH|CREDENTIAL|COOKIE|PRIVATE/i
@@ -286,6 +287,9 @@ export function buildLaunchSpec(app, targetPath, { platform = process.platform, 
   if (app.kind === 'mac-bundle') {
     const arg = app.category === 'terminal' ? dirTarget : targetPath
     return { command: 'open', args: ['-a', app.target, arg], options: baseOpts }
+  }
+  if (app.kind === 'browser-exe') {
+    return { command: app.target, args: [pathToFileURL(targetPath, { windows: platform === 'win32' }).href], options: baseOpts }
   }
   if (app.kind === 'explorer') {
     if (isDirectory) return { command: 'explorer.exe', args: [targetPath], options: baseOpts }

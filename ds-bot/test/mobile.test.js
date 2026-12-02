@@ -935,6 +935,10 @@ test('file-download sends a presented file back to the phone, and disambiguates 
   assert.equal(saved2.value.name, 'report-v2.pdf')
   assert.equal(Buffer.from(saved2.value.bytes, 'base64').toString(), '%PDF-1.4 part2')
 
+  assert.equal(await rt.resolvePresentedFile({ sessionId: part1, seq: 9, index: 0 }), await rt.real(path1))
+  assert.equal(await rt.resolvePresentedFile({ sessionId: part2, seq: 9, index: 0 }), await rt.real(path2))
+  await assert.rejects(() => rt.resolvePresentedFile({ sessionId: part2, seq: 9, index: 1 }), { code: 'bot/not-found' })
+
   const wrong = await call('file-download', { sessionId: part2, seq: 10, index: 0 })
   assert.deepEqual([wrong.ok, wrong.error.code], [false, 'bot/not-found'])
   const unowned = await call('file-download', { sessionId: 's-unknown', seq: 9, index: 0 })
@@ -1957,6 +1961,9 @@ test('file-download rejects presented files in private Bot folders, protected da
   assert.equal(dataDl.error.code, 'bot/not-found')
   assert.match(dataDl.error.message, /no longer available/)
 
+  for (const index of [0, 1]) {
+    await assert.rejects(() => rt.resolvePresentedFile({ sessionId: memberSession, seq: 3, index }), { code: 'bot/not-found' })
+  }
   const unownedDl = await call('file-download', { sessionId: 'foreign-session', seq: 3, index: 0, offset: 0 })
   assert.equal(unownedDl.ok, false)
   assert.equal(unownedDl.error.code, 'bot/not-found')

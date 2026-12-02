@@ -302,7 +302,7 @@ function CodeBlock({ children, labels, startLine }) {
           : children)))
 }
 
-function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMentions, ...rest }) {
+function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMentions, sessionId, ...rest }) {
   const inPre = useContext(InPreContext)
   const inLink = useContext(InLinkContext)
   const text = plainChildrenText(children)
@@ -314,7 +314,7 @@ function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMenti
     const mention = matchFileMention(text, fileMentions)
     if (mention) {
       return h(FileRefChip, {
-        target: { path: mention.path, line: mention.line ?? null, isDir: mention.isDir === true, display: mention.display ?? mention.path },
+        target: { ...mention, sessionId: mention.sessionId ?? sessionId },
         label: text,
         title: mention.path,
         onOpenFile: mention.open ? () => mention.open() : onOpenFile,
@@ -325,7 +325,7 @@ function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMenti
     const parsed = isInlineCodeFilePath(text)
     if (parsed) {
       return h(FileRefChip, {
-        target: parsed,
+        target: { ...parsed, sessionId },
         label: text,
         title: parsed.display,
         onOpenFile,
@@ -343,7 +343,7 @@ function MarkdownImg(props) {
 
 // Links open outside the window; mention links stay for the chat's own click handler;
 // local file/folder links open in the workspace right panel.
-const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
+const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions, sessionId }) => ({
   img: MarkdownImg,
   a: ({ node: _node, children, ...props }) => {
     if (props.href?.startsWith(MENTION_ORIGIN)) {
@@ -354,7 +354,7 @@ const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
       if (local) {
         const label = plainChildrenText(children).trim()
         return h(FileRefChip, {
-          target: local,
+          target: { ...local, sessionId, ...matchFileMention(local.display, fileMentions) },
           label: label || undefined,
           title: props.title || local.display,
           onOpenFile,
@@ -365,7 +365,7 @@ const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
     return h(InLinkContext.Provider, { value: true }, h('a', { ...props, target: '_blank', rel: 'noreferrer' }, children))
   },
   pre: ({ node, children }) => h(CodeBlock, { labels, startLine: node?.position?.start?.line }, children),
-  code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions }),
+  code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions, sessionId }),
 })
 
 const SAFE_URL_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp)$/i
@@ -445,8 +445,8 @@ export function MarkdownText({ text, labels, variant, streaming = false, onOpenF
     : (linkFiles ? markdownUrlTransform : defaultSafeUrlTransform)
   // New element types on every render would remount each code block as a reply streams in.
   const components = useMemo(
-    () => elements({ labels, onOpenFile, onRevealFolder, fileMentions }),
-    [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions],
+    () => elements({ labels, onOpenFile, onRevealFolder, fileMentions, sessionId: sessionId ?? resolvedSessionId }),
+    [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions, sessionId, resolvedSessionId],
   )
   const onCopy = useCallback((event) => {
     const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null

@@ -823,13 +823,13 @@ export function install(rt) {
     return { name: nameOf(ref.name), mime: mediaOf(ref) ?? mimeOf(ref.name), bytes: Buffer.concat(chunks).toString('base64'), size, version: ref.attachmentId, nextOffset, done: nextOffset >= size }
   }
 
-  async function fileDownload(body) {
+  async function fileDownload(body, { resolvePresented = false } = {}) {
     const chunked = body.offset !== undefined
     const offset = chunked ? body.offset : 0
     if (!Number.isSafeInteger(offset) || offset < 0) throw Object.assign(new Error('Invalid file offset'), { code: 'bot/invalid' })
     const attachments = ctx.get?.('attachments')
-    if (attachments === undefined) throw Object.assign(new Error('Attachments unavailable'), { code: 'bot/refused' })
-    const attachmentId = typeof body.attachmentId === 'string' ? body.attachmentId : undefined
+    if (attachments === undefined && !resolvePresented) throw Object.assign(new Error('Attachments unavailable'), { code: 'bot/refused' })
+    const attachmentId = !resolvePresented && typeof body.attachmentId === 'string' ? body.attachmentId : undefined
     const presentedSeq = Number.isInteger(body.seq) ? body.seq : undefined
     const presentedIndex = Number.isInteger(body.index) ? body.index : 0
     if (attachmentId === undefined && presentedSeq === undefined) throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
@@ -879,6 +879,7 @@ export function install(rt) {
             if (await rt.isPrivatePathBlocked?.(realPath ?? file.path, memberBotId ?? botId)) throw unavailable()
             const info = await stat(realPath ?? file.path).catch(() => undefined)
             if (info?.isFile() !== true) throw unavailable()
+            if (resolvePresented) return realPath ?? file.path
             if (chunked) {
               const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
               if (body.version !== undefined && body.version !== version) throw unavailable()
@@ -1216,5 +1217,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { addNotice, mobileEndpoint })
+  Object.assign(rt, { addNotice, mobileEndpoint, resolvePresentedFile: body => fileDownload(body, { resolvePresented: true }) })
 }

@@ -9,6 +9,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { BtwTurnTail } from '../../../ds-bot/src/client/btw.js'
 import { Bubbles, EarlierParts, NewDivider, PartLine, ThinkingRow, ToolCell, isBotTool, unseenSince } from '../../../ds-bot/src/client/cells.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
+import { chatFileAttributes } from '../../../ds-bot/src/client/chat-file.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
@@ -698,6 +699,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     revealedSecrets,
     onToggleSecret: toggleSecret,
     onOpenBot: actions?.openSession,
+    sessionId,
     onOpenFile,
     onRevealFolder,
   })
@@ -1160,18 +1162,20 @@ const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, onOpenFi
         ? `present://file?sessionId=${encodeURIComponent(sessionId)}&seq=${row.seq}&index=${fileIndex}`
         : ''
       const key = `${sessionId}:${row.seq}:${fileIndex}:${file.path}`
-      const card = h('div', { key, className: 'dsb-deliverable' },
-        h('span', { className: 'dsb-deliverable-icon', 'aria-hidden': true }, h(FileIcon)),
-        h('span', { className: 'dsb-deliverable-text' },
-          typeof onOpenFile === 'function'
-            ? h('button', {
-              type: 'button',
-              className: 'dsb-deliverable-link',
-              title: file.path,
-              onClick: () => onOpenFile(file.path),
-            }, name)
-            : h('span', { className: 'dsb-deliverable-name', title: file.path }, name),
+      const target = { path: file.path, sessionId, seq: row.seq, index: fileIndex }
+      const body = [
+        h('span', { key: 'icon', className: 'dsb-deliverable-icon', 'aria-hidden': true }, h(FileIcon)),
+        h('span', { key: 'text', className: 'dsb-deliverable-text' },
+          h('span', { className: 'dsb-deliverable-name' }, name),
           file.description ? h('span', { className: 'dsb-deliverable-desc' }, file.description) : null),
+      ]
+      const card = h('div', { key, className: 'dsb-deliverable', ...chatFileAttributes(target) },
+        typeof onOpenFile === 'function'
+          ? h('button', {
+            type: 'button', className: 'dsb-deliverable-link', title: file.path, 'data-dsb-chat-file-open': '',
+            onClick: () => onOpenFile({ ...target, fromChat: true }),
+          }, body)
+          : body,
         actionUrl ? h(SaveFileAction, { actionUrl }) : null)
       return actionUrl && /\.(?:png|jpe?g|gif|webp)$/i.test(name)
         ? h(DeliveredImage, { key, card, actionUrl, name, description: file.description })
@@ -1499,16 +1503,16 @@ export function SessionTranscript({
       const key = item.data?.turn ?? 'none'
       let map = byTurn.get(key)
       if (!map) { map = new Map(); byTurn.set(key, map) }
-      for (const file of item.data.files) {
+      for (const [index, file] of item.data.files.entries()) {
         if (!file?.path) continue
-        const entry = { path: file.path, display: file.path }
+        const entry = { path: file.path, display: file.path, sessionId, seq: item.seq, index }
         map.set(file.path, entry)
         const base = String(file.path).split(/[\\/]/).filter(Boolean).at(-1)
         if (base && !map.has(base)) map.set(base, entry)
       }
     }
     return byTurn
-  }, [log?.events])
+  }, [log?.events, sessionId])
 
   // Classic Agent reply feedback (strictly top-level Classic sessions; read-only child subagent views never show rating controls).
   const feedbackEnabled = Boolean(classic && !readOnly && !parent)
@@ -1551,13 +1555,14 @@ export function SessionTranscript({
     revealedSecrets,
     onToggleSecret,
     onOpenBot: actions?.openSession,
+    sessionId,
     onOpenFile: openSessionFile,
     onRevealFolder: revealSessionFolder,
-  }), [earlierMentionBots, actions, openSessionFile, revealSessionFolder])
+  }), [earlierMentionBots, actions, sessionId, openSessionFile, revealSessionFolder])
   const renderEarlierDeliverables = useCallback(row => h(DeliverablesRow, {
     row,
     sessionId: row.sessionId,
-    onOpenFile: openSessionFile && (path => openSessionFile({ path, sessionId: row.sessionId })),
+    onOpenFile: openSessionFile,
     lang,
   }), [openSessionFile, lang])
 

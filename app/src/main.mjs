@@ -72,7 +72,7 @@ const IPC = {
   notify: 'ds-bot:notify', notifyStatus: 'ds-bot:notify-status', badge: 'ds-bot:badge', openSession: 'ds-bot:open-session',
   syncShortcuts: 'ds-bot:sync-shortcuts', shortcut: 'ds-bot:shortcut',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
-  startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  chatFileAction: 'ds-bot:chat-file-action', startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
@@ -1571,6 +1571,29 @@ function handleIpc() {
     await openInExternalApp(chosen, resolved.target, { isDirectory: resolved.isDirectory })
     if (resolved.dir) openInAppStore.setDefault(resolved.dir, chosen.id)
     return { ok: true, defaultId: chosen.id }
+  })
+  ipcMain.handle(IPC.chatFileAction, async (event, action, target) => {
+    assertWindow(event)
+    const req = normalizeWorkspaceTargetRequest(target)
+    if (!req.sessionId || !req.path) throw new Error('Invalid chat file target')
+    if (Number.isInteger(target?.seq) && Number.isInteger(target?.index)) {
+      req.presented = { seq: target.seq, index: target.index }
+    }
+    const resolved = await resolveHostWorkspaceTarget(req)
+    if (action === 'reveal') {
+      electronShell.showItemInFolder(resolved.target)
+    } else if (action === 'browser' && !resolved.isDirectory && /\.html?$/iu.test(resolved.target)) {
+      if (process.platform === 'linux') return { preview: true }
+      const browser = await app.getApplicationInfoForProtocol('https://example.com')
+      if (!isAbsolute(browser.path)) throw new Error('Could not find the default browser')
+      const kind = process.platform === 'darwin' ? 'mac-bundle' : 'browser-exe'
+      await openInExternalApp({ kind, target: browser.path }, resolved.target, { isDirectory: false })
+    } else if (action === 'open' && !resolved.isDirectory && /\.(?:mp3|m4a|aac|wav|ogg|opus|flac|mp4|m4v|webm|mov)$/iu.test(resolved.target)) {
+      const error = await electronShell.openPath(resolved.target)
+      if (error) throw new Error(error)
+    } else {
+      throw new Error('Unsupported chat file action')
+    }
   })
   ipcMain.on(IPC.startDrag, (event, target) => {
     if (!fromWindow(event)) return

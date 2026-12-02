@@ -165,6 +165,31 @@ test('open-in-app and start-drag delegate containment to the Host IPC even after
   }
 })
 
+test('chat media opens the Host-resolved delivery and refuses a mismatched native action', async () => {
+  const contents = window().webContents
+  const event = { sender: contents, senderFrame: contents.mainFrame }
+  const dir = realpathSync(paths.root)
+  const track = join(dir, '试听 #1.mp3')
+  const request = { path: '试听 #1.mp3', sessionId: 'earlier-part', seq: 2, index: 0 }
+  const handle = state.ipc.get('ds-bot:chat-file-action')
+  const requests = []
+  hostState.onSend = (msg, reply) => {
+    if (msg.type !== 'ds-bot:workspace-resolve-target') return
+    requests.push(msg)
+    reply({ type: 'ds-bot:workspace-resolve-target-response', id: msg.id, result: { target: track, dir, isDirectory: false } })
+  }
+  try {
+    await handle(event, 'open', request)
+    assert.equal(state.openedPaths.at(-1), track)
+    assert.equal(requests[0].sessionId, request.sessionId)
+    assert.deepEqual(requests[0].presented, { seq: 2, index: 0 })
+    await assert.rejects(() => handle(event, 'browser', request), /Unsupported chat file action/)
+    await assert.rejects(() => handle({ ...event, senderFrame: {} }, 'open', request), /rejected IPC/)
+  } finally {
+    hostState.onSend = null
+  }
+})
+
 test('a runtime Host crash forgets the dead host before Retry so tray Open does not reconnect to it', async () => {
   const current = window()
   const beforeCount = teamWindows().length
