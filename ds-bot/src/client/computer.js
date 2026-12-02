@@ -60,6 +60,25 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
   const readOnly = Boolean(roster?.readOnly)
   const computer = roster.computer ?? { enabled: false }
   const [system, setSystem] = useState(null)
+  const [selection, setSelection] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const editing = selection !== null && computer.enabled && !readOnly
+  const selected = editing ? roster.bots.filter(bot => selection.has(bot.id)).map(bot => bot.id) : []
+  const allSelected = selected.length > 0 && selected.length === roster.bots.length
+  const toggleBot = (id, checked) => setSelection(previous => {
+    const next = new Set(previous)
+    if (checked) next.add(id)
+    else next.delete(id)
+    return next
+  })
+  const apply = async (allow) => {
+    setSaving(true)
+    try {
+      if (await run(actions.computerSetAllowAllAppsBatch(selected, allow))) setSelection(null)
+    } finally {
+      setSaving(false)
+    }
+  }
   const provider = computer.provider ?? { state: computer.enabled ? 'loading' : 'off' }
   const refresh = () => { if (actions.computerSystemStatus) void Promise.resolve(actions.computerSystemStatus()).then(setSystem, () => {}) }
   useEffect(() => {
@@ -87,10 +106,25 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
       computer.macos === true && provider.state === 'ready' ? [permRow('accessibility', 'Accessibility'), permRow('screenRecording', 'Screen Recording')] : null) : null,
     h(Section, { key: 'bots', title: t('Bots'), tour: 'comp-bots' },
       computer.enabled && !providerWorks(provider) ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Bots get no computer tools until the provider is ready.'))) : null,
-      roster.bots.map(bot => h(Row, {
-        key: bot.id,
-        label: h('span', { className: 'bt-comp-bot' }, h(BotAvatar, { bot, size: 22, badge: false, live: false }), h('span', null, bot.name)),
-      }, h(LevelPicker, { bot, actions, run, disabled: readOnly || !computer.enabled })))),
+      computer.enabled && roster.bots.length > 0 && !readOnly ? h(Row, {
+        label: editing ? t('{count} selected', { count: selected.length }) : t('App access'),
+      }, editing ? [
+        h('button', { key: 'select', type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: () => setSelection(new Set(allSelected ? [] : roster.bots.map(bot => bot.id))) }, t(allSelected ? 'Clear selection' : 'Select all')),
+        h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: () => setSelection(null) }, t('Cancel')),
+      ] : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setSelection(new Set()) }, t('Batch app access'))) : null,
+      roster.bots.map(bot => {
+        const avatar = h(BotAvatar, { bot, size: 22, badge: false, live: false })
+        return h(Row, {
+          key: bot.id,
+          label: h(editing ? 'label' : 'span', { className: 'bt-comp-bot' },
+            editing ? h('input', { type: 'checkbox', 'aria-label': bot.name, checked: selection.has(bot.id), disabled: saving, onChange: event => toggleBot(bot.id, event.currentTarget.checked) }) : null,
+            avatar, h('span', null, bot.name)),
+          hint: computer.enabled ? t(bot.computer?.allowAllApps === true ? 'Allow all apps' : 'Ask for new apps') : undefined,
+        }, h(LevelPicker, { bot, actions, run, disabled: readOnly || !computer.enabled || editing }))
+      }),
+      editing ? h(Row, { label: t('App access') },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving || selected.length === 0, onClick: () => void apply(false) }, t('Ask for new apps')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving || selected.length === 0, onClick: () => void apply(true) }, t('Allow all apps'))) : null),
   ]
 }
 

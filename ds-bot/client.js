@@ -3243,6 +3243,10 @@ var init_zh = __esm({
       // Computer use
       "Computer use": "电脑操控",
       "Allow all apps": "允许使用所有应用",
+      "App access": "应用授权",
+      "Batch app access": "批量配置授权",
+      "Clear selection": "取消全选",
+      "Ask for new apps": "新应用需确认",
       "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "跳过应用授权提示。操控档位和受保护应用限制仍然生效。",
       "Computer": "电脑",
       "Control": "操控",
@@ -5720,6 +5724,10 @@ var init_ja = __esm({
       "DS Bot is shutting down": "DS Bot を終了しています",
       "Computer use": "コンピュータ操作",
       "Allow all apps": "すべてのアプリを許可",
+      "App access": "アプリへのアクセス",
+      "Batch app access": "アプリへのアクセスを一括設定",
+      "Clear selection": "選択を解除",
+      "Ask for new apps": "新しいアプリは確認する",
       "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "アプリへのアクセス確認を省略します。コンピューター操作レベルと保護されたアプリの制限は引き続き適用されます。",
       "Computer": "コンピュータ",
       "Control": "操作",
@@ -9703,6 +9711,10 @@ var init_ko = __esm({
       // Computer use
       "Computer use": "컴퓨터 제어",
       "Allow all apps": "모든 앱 허용",
+      "App access": "앱 접근",
+      "Batch app access": "앱 접근 일괄 설정",
+      "Clear selection": "선택 해제",
+      "Ask for new apps": "새 앱 확인 요청",
       "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "앱 접근 확인을 건너뜁니다. 컴퓨터 사용 수준과 보호된 앱 제한은 계속 적용됩니다.",
       "Computer": "컴퓨터",
       "Control": "제어",
@@ -13687,6 +13699,10 @@ var init_es = __esm({
       // Computer use
       "Computer use": "Uso del ordenador",
       "Allow all apps": "Permitir todas las aplicaciones",
+      "App access": "Acceso a aplicaciones",
+      "Batch app access": "Configurar acceso en grupo",
+      "Clear selection": "Borrar selección",
+      "Ask for new apps": "Preguntar para aplicaciones nuevas",
       "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Omite las solicitudes de acceso a aplicaciones. El nivel de uso del ordenador y las restricciones de las aplicaciones protegidas siguen vigentes.",
       "Computer": "Ordenador",
       "Control": "Control",
@@ -17627,6 +17643,10 @@ var init_fr = __esm({
       "DS Bot is shutting down": "DS Bot est en train de s’arrêter",
       "Computer use": "Contrôle de l’ordinateur",
       "Allow all apps": "Autoriser toutes les applications",
+      "App access": "Accès aux applications",
+      "Batch app access": "Configurer les accès par lot",
+      "Clear selection": "Effacer la sélection",
+      "Ask for new apps": "Demander pour les nouvelles applications",
       "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Ignore les demandes d’accès aux applications. Le niveau de contrôle de l’ordinateur et les restrictions des applications protégées restent en vigueur.",
       "Computer": "Ordinateur",
       "Control": "Contrôle",
@@ -21610,6 +21630,10 @@ var init_de = __esm({
       // Computer use
       "Computer use": "Computersteuerung",
       "Allow all apps": "Alle Apps erlauben",
+      "App access": "App-Zugriff",
+      "Batch app access": "App-Zugriff für mehrere Bots",
+      "Clear selection": "Auswahl aufheben",
+      "Ask for new apps": "Bei neuen Apps nachfragen",
       "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Überspringt die Abfragen zum App-Zugriff. Die Stufe der Computersteuerung und die Einschränkungen für geschützte Apps gelten weiterhin.",
       "Computer": "Computer",
       "Control": "Steuerung",
@@ -32264,6 +32288,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
     computerSetLevel: (botId, level) => after(call2("computer-set-level", { botId, level })),
     computerSetAllowAllApps: (botId, allow) => after(call2("computer-set-allow-all-apps", { botId, allow })),
+    computerSetAllowAllAppsBatch: (botIds, allow) => after(call2("computer-set-allow-all-apps-batch", { botIds, allow })),
     computerRevokeApp: (botId, appKey) => after(call2("computer-revoke-app", { botId, appKey })),
     computerProviderRetry: () => after(call2("computer-provider-retry", {})),
     computerSystemStatus: () => call2("computer-system-status", {}),
@@ -42628,6 +42653,25 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
   const readOnly = Boolean(roster?.readOnly);
   const computer = roster.computer ?? { enabled: false };
   const [system, setSystem] = (0, import_react21.useState)(null);
+  const [selection, setSelection] = (0, import_react21.useState)(null);
+  const [saving, setSaving] = (0, import_react21.useState)(false);
+  const editing = selection !== null && computer.enabled && !readOnly;
+  const selected = editing ? roster.bots.filter((bot) => selection.has(bot.id)).map((bot) => bot.id) : [];
+  const allSelected = selected.length > 0 && selected.length === roster.bots.length;
+  const toggleBot = (id, checked) => setSelection((previous) => {
+    const next = new Set(previous);
+    if (checked) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+  const apply2 = async (allow) => {
+    setSaving(true);
+    try {
+      if (await run2(actions.computerSetAllowAllAppsBatch(selected, allow))) setSelection(null);
+    } finally {
+      setSaving(false);
+    }
+  };
   const provider = computer.provider ?? { state: computer.enabled ? "loading" : "off" };
   const refresh = () => {
     if (actions.computerSystemStatus) void Promise.resolve(actions.computerSystemStatus()).then(setSystem, () => {
@@ -42678,10 +42722,32 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       Section2,
       { key: "bots", title: t("Bots"), tour: "comp-bots" },
       computer.enabled && !providerWorks(provider) ? (0, import_react21.createElement)("div", { className: "bt-set-row" }, (0, import_react21.createElement)("span", { className: "bt-set-hint" }, t("Bots get no computer tools until the provider is ready."))) : null,
-      roster.bots.map((bot) => (0, import_react21.createElement)(Row4, {
-        key: bot.id,
-        label: (0, import_react21.createElement)("span", { className: "bt-comp-bot" }, (0, import_react21.createElement)(BotAvatar, { bot, size: 22, badge: false, live: false }), (0, import_react21.createElement)("span", null, bot.name))
-      }, (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled: readOnly || !computer.enabled })))
+      computer.enabled && roster.bots.length > 0 && !readOnly ? (0, import_react21.createElement)(Row4, {
+        label: editing ? t("{count} selected", { count: selected.length }) : t("App access")
+      }, editing ? [
+        (0, import_react21.createElement)("button", { key: "select", type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => setSelection(new Set(allSelected ? [] : roster.bots.map((bot) => bot.id))) }, t(allSelected ? "Clear selection" : "Select all")),
+        (0, import_react21.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => setSelection(null) }, t("Cancel"))
+      ] : (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setSelection(/* @__PURE__ */ new Set()) }, t("Batch app access"))) : null,
+      roster.bots.map((bot) => {
+        const avatar = (0, import_react21.createElement)(BotAvatar, { bot, size: 22, badge: false, live: false });
+        return (0, import_react21.createElement)(Row4, {
+          key: bot.id,
+          label: (0, import_react21.createElement)(
+            editing ? "label" : "span",
+            { className: "bt-comp-bot" },
+            editing ? (0, import_react21.createElement)("input", { type: "checkbox", "aria-label": bot.name, checked: selection.has(bot.id), disabled: saving, onChange: (event) => toggleBot(bot.id, event.currentTarget.checked) }) : null,
+            avatar,
+            (0, import_react21.createElement)("span", null, bot.name)
+          ),
+          hint: computer.enabled ? t(bot.computer?.allowAllApps === true ? "Allow all apps" : "Ask for new apps") : void 0
+        }, (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled: readOnly || !computer.enabled || editing }));
+      }),
+      editing ? (0, import_react21.createElement)(
+        Row4,
+        { label: t("App access") },
+        (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving || selected.length === 0, onClick: () => void apply2(false) }, t("Ask for new apps")),
+        (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving || selected.length === 0, onClick: () => void apply2(true) }, t("Allow all apps"))
+      ) : null
     )
   ];
 }

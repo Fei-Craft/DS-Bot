@@ -2221,6 +2221,10 @@ export const ES = {
   // Computer use
   'Computer use': 'Uso del ordenador',
   "Allow all apps": "Permitir todas las aplicaciones",
+  "App access": "Acceso a aplicaciones",
+  "Batch app access": "Configurar acceso en grupo",
+  "Clear selection": "Borrar selección",
+  "Ask for new apps": "Preguntar para aplicaciones nuevas",
   "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Omite las solicitudes de acceso a aplicaciones. El nivel de uso del ordenador y las restricciones de las aplicaciones protegidas siguen vigentes.",
   'Computer': 'Ordenador',
   'Control': 'Control',

@@ -1521,41 +1521,48 @@ export function install(rt) {
     refreshComputer()
     return true
   }
-  const setAllowAllApps = async (botId, allow) => {
+  const setAllowAllApps = async (botIds, allow) => {
     await rt.load()
     const readOnly = rt.readOnly()
     if (readOnly !== undefined) throw new Error(readOnly)
-    const bot = rt.botOf(botId)
-    if (bot === undefined) throw new Error('Unknown Bot')
     if (typeof allow !== 'boolean') throw new Error('Expected a boolean for access to all applications')
-    const update = () => {
-      if (allow) {
-        bot.computer ??= {}
-        bot.computer.allowAllApps = true
-      } else if (bot.computer !== undefined) {
-        delete bot.computer.allowAllApps
-      }
+    if (!Array.isArray(botIds) || botIds.length === 0 || botIds.some(id => typeof id !== 'string' || id === '')) {
+      throw new Error('Select at least one Bot')
+    }
+    const ids = new Set(botIds)
+    if ([...ids].some(id => rt.botOf(id) === undefined)) throw new Error('Unknown Bot')
+    const update = (bot) => {
+      const computer = { ...bot.computer }
+      if (allow) computer.allowAllApps = true
+      else delete computer.allowAllApps
+      bot.computer = computer
     }
     await rt.save({
       required: true,
       stage: () => {
-        const previous = bot.computer
-        const previousAllow = previous?.allowAllApps
-        update()
+        const bots = [...ids].map(id => rt.botOf(id))
+        if (bots.includes(undefined)) throw new Error('Unknown Bot')
+        const previous = bots.map(bot => [bot, bot.computer])
+        for (const bot of bots) if (allowsAllApps(bot) !== allow) update(bot)
         return () => {
-          if (previous === undefined) delete bot.computer
-          else if (previousAllow === undefined) delete previous.allowAllApps
-          else previous.allowAllApps = previousAllow
+          for (const [bot, computer] of previous) {
+            if (computer === undefined) delete bot.computer
+            else bot.computer = computer
+          }
         }
       },
       commit: () => {
-        update()
-        if (!allow) {
-          abortCalls(botId)
-          leases.releaseBot(botId)
-          settleControl(botId)
-        } else if (enabled() && levelOf(bot) !== 'off') {
-          for (const ask of pendingAsks.values()) if (ask.botId === botId) ask.resolve('all-apps')
+        for (const botId of ids) {
+          const bot = rt.botOf(botId)
+          if (bot === undefined || allowsAllApps(bot) === allow) continue
+          update(bot)
+          if (!allow) {
+            abortCalls(botId)
+            leases.releaseBot(botId)
+            settleControl(botId)
+          } else if (enabled() && levelOf(bot) !== 'off') {
+            for (const ask of pendingAsks.values()) if (ask.botId === botId) ask.resolve('all-apps')
+          }
         }
       },
     })
@@ -1695,7 +1702,9 @@ export function install(rt) {
       case 'set-level':
         return setLevel(String(body.botId ?? ''), String(body.level ?? ''))
       case 'set-allow-all-apps':
-        return setAllowAllApps(String(body.botId ?? ''), body.allow)
+        return setAllowAllApps([String(body.botId ?? '')], body.allow)
+      case 'set-allow-all-apps-batch':
+        return setAllowAllApps(body.botIds, body.allow)
       case 'revoke-app':
         return revokeApp(String(body.botId ?? ''), String(body.appKey ?? ''))
       case 'provider-retry':
