@@ -215,7 +215,7 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
   const fillOf = new Map(series.map(entry => [entry.key, entry.fill]))
   const tipOf = new Map(tipSeries.map(entry => [entry.key, entry]))
   const activeSeries = hoverKey && series.some(entry => entry.key === hoverKey) ? hoverKey : null
-  const tip = hover === null ? null : columns[hover]
+  const tip = hover === null || columns[hover]?.future ? null : columns[hover]
   const tipRows = tip ? tip.tip.filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]) : []
   const showShare = tipRows.length > 1 && (tip?.total ?? 0) > 0
   const tipSide = hover !== null && hover >= count / 2
@@ -236,7 +236,8 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
         h('div', { className: 'bt-us-grid bt-us-base', style: { bottom: 0 } }, h('span', null, '0')),
         h('div', { className: 'bt-us-cols' },
           columns.map((column, at) => h('div', {
-            key: `${range.from ? `${range.from}~${range.to}` : range.id}:${column.key}`, className: 'bt-us-col', 'data-on': hover === at ? '' : undefined, onMouseEnter: () => setHover(at),
+            key: `${range.from ? `${range.from}~${range.to}` : range.id}:${column.key}`, className: 'bt-us-col', 'data-on': hover === at && !column.future ? '' : undefined, 'data-future': column.future || undefined,
+            onMouseEnter: () => setHover(column.future ? null : at),
           }, column.total > 0
             ? h('div', { className: 'bt-us-stack', style: { height: `${(column.total / top) * 100}%`, '--i': at } },
                 column.parts.map(([key, value]) => (value > 0 ? h('i', {
@@ -788,7 +789,7 @@ export function UsagePage({ roster, actions, focusId }) {
           ? [...bucket.stacks].filter(([key]) => key !== 'rest' && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0)
           : bucket.stacks.get(entry.key) ?? 0])
       const tip = face ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
+      return { key: bucket.key, future: range.id === 'today' && bucket.key > view.now, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
   }, [view, rangeId, span, by, focusId, roster, modelColors])
@@ -989,6 +990,7 @@ export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-grid.bt-us-base{border-top:1px solid var(--bt-line-2)}
 .bt-us-grid span{position:absolute;right:calc(100% + 8px);top:-8px;font-size:10px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-us-cols{position:absolute;inset:0;display:flex;align-items:flex-end}
+.bt-us-col[data-future]{opacity:.45}
 .bt-us-col{position:relative;flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;justify-content:center}
 .bt-us-stack{display:flex;flex-direction:column-reverse;gap:1px;width:60%;min-width:5px;max-width:28px;border-radius:6px;overflow:hidden;transform-origin:50% 100%;animation:bt-us-grow .6s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 14ms);transition:height .45s var(--bt-us-ease),opacity .18s ease}
 .bt-us-stack>i{flex:1 1 0;min-height:2px;border-radius:0;transition:flex-grow .45s var(--bt-us-ease),opacity .16s ease}

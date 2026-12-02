@@ -9,7 +9,7 @@ export const KIND = 3
 export const HOUR_MS = 3_600_000
 export const DAY_MS = 86_400_000
 
-// `stride`: every how many buckets the time axis prints a label.
+// Select a range by `id`. `stride` controls how often the time axis prints a label.
 export const RANGES = [
   { id: 'today', unit: 'hour', count: 24, stride: 6 },
   { id: '24h', unit: 'hour', count: 24, stride: 6 },

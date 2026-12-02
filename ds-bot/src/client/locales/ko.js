@@ -702,6 +702,7 @@ export const KO = {
   Post: '게시',
   Duration: '기간',
   '1 hour': '1시간',
+  "Until the end of today": "오늘이 끝날 때까지",
   Today: '오늘',
   'example.com — leave empty for all sites': 'example.com — 비워 두면 모든 사이트에 적용',
   About: '소개',

@@ -17,7 +17,7 @@ import { registerPopupOwner } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { measureSelectPlace } from './select-menu.js'
 import { hostText, t } from './i18n.js'
-import { availableSidebarShortcuts, saveSidebarShortcuts, sidebarShortcuts } from './sidebar-shortcuts.js'
+import { availableSidebarShortcuts, resetSidebarShortcuts, saveSidebarShortcuts, sidebarShortcuts } from './sidebar-shortcuts.js'
 
 const capitalize = word => word[0].toUpperCase() + word.slice(1)
 // The three colors most people change, then the rest of the theme's colors.
@@ -716,30 +716,41 @@ function StylesheetField({ value, save, disabled = false }) {
 
 export function SidebarShortcutSettings({ actions, Section, Row, Switch, readOnly = false }) {
   const chosen = useSyncExternalStore(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot)
+  const moveFocus = useRef(null)
+  useLayoutEffect(() => {
+    const button = moveFocus.current
+    moveFocus.current = null
+    if (button?.isConnected) button.focus({ preventScroll: true })
+  }, [chosen])
   const available = new Map(availableSidebarShortcuts(actions).map(item => [item.id, item]))
   const shown = chosen.filter(id => available.has(id))
   const hidden = [...available.keys()].filter(id => !chosen.includes(id))
-  const move = (id, target) => {
-    const next = [...chosen]
-    const from = next.indexOf(id)
-    next[next.indexOf(target)] = id
-    next[from] = target
-    saveSidebarShortcuts(next)
-  }
+  const move = (id, step) => saveSidebarShortcuts(current => {
+    const visible = current.filter(value => available.has(value))
+    const index = visible.indexOf(id)
+    const target = visible[index + step]
+    if (index < 0 || target === undefined) return current
+    return current.map(value => value === id ? target : value === target ? id : value)
+  })
   return h(Section, { title: t('Sidebar shortcuts') },
     [...shown, ...hidden].map((id, index) => {
       const label = t(available.get(id).label)
       const on = index < shown.length
-      const orderButton = (target, name, Icon) => h('button', {
+      const orderButton = (step, name, Icon) => h('button', {
         type: 'button', className: 'bt-icon-btn', 'aria-label': name, title: name,
-        disabled: readOnly || target === undefined, onClick: () => move(id, target),
+        disabled: readOnly, 'aria-disabled': shown[index + step] === undefined || undefined,
+        onClick: event => {
+          if (readOnly || shown[index + step] === undefined) return
+          moveFocus.current = event?.currentTarget ?? null
+          move(id, step)
+        },
       }, h(Icon))
       return h(Row, { key: id, label },
-        on ? orderButton(shown[index - 1], t('Move {name} up', { name: label }), ChevronUpIcon) : null,
-        on ? orderButton(shown[index + 1], t('Move {name} down', { name: label }), ChevronDownIcon) : null,
+        on ? orderButton(-1, t('Move {name} up', { name: label }), ChevronUpIcon) : null,
+        on ? orderButton(1, t('Move {name} down', { name: label }), ChevronDownIcon) : null,
         h(Switch, {
           label, on, disabled: readOnly,
-          onChange: enabled => saveSidebarShortcuts(enabled ? [...chosen, id] : chosen.filter(value => value !== id)),
+          onChange: enabled => saveSidebarShortcuts(current => enabled ? [...current, id] : current.filter(value => value !== id)),
         }))
     }))
 }
@@ -795,7 +806,10 @@ export function AppearancePage({ roster, actions, run, Section, Row, Choice, Swi
       h(Row, { label: t('Bot animation') }, h(Choice, { label: t('Bot animation'), value: motion, disabled: readOnly, options: MOTIONS, className: 'bt-motion-seg', pick: id => run(actions.setPrefs({ motion: id })) }))),
     h(Section, { key: 'advanced', title: t('Advanced') },
       h(StylesheetField, { value: appearance.css, disabled: readOnly, save: css => set({ css }) }),
-      h(Row, { label: t('Restore default appearance'), hint: t('Your own themes stay.') }, h(RestoreButton, { disabled: readOnly, restore: () => { triggerColorMorph(); return run(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE)) } }))),
+      h(Row, { label: t('Restore default appearance'), hint: t('Your own themes stay.') }, h(RestoreButton, { disabled: readOnly, restore: async () => {
+        triggerColorMorph()
+        if (await run(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE))) resetSidebarShortcuts()
+      } }))),
   ]
 }
 

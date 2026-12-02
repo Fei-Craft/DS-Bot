@@ -960,10 +960,11 @@ test('the default shortcuts open the plugin manager and usage page', () => {
 
 test('sidebar shortcut settings change availability and order immediately and preserve it on reload', () => {
   let stored = null
+  let onStorage
   const localStorage = { getItem: () => stored, setItem: (_key, value) => { stored = value } }
   const load = () => {
     const bundle = { exports: {} }
-    runInNewContext(outputFiles[0].text, { ...sandbox, module: bundle, exports: bundle.exports, localStorage })
+    runInNewContext(outputFiles[0].text, { ...sandbox, module: bundle, exports: bundle.exports, localStorage, addEventListener: (type, fn) => { if (type === 'storage') onStorage = fn } })
     return bundle.exports
   }
   const view = load()
@@ -976,7 +977,19 @@ test('sidebar shortcut settings change availability and order immediately and pr
   row('Plugins').at(-1).props.onChange(false)
   row('Connectors').at(-1).props.onChange(true)
   assert.deepEqual(names(), ['Usage', 'Connectors'])
-  assert.deepEqual(shortcutNames(load().SidebarShortcuts({ actions })), ['Usage', 'Connectors'])
+  const staleChange = row('Plugins').at(-1).props.onChange
+  stored = JSON.stringify(['usage', 'schedules'])
+  staleChange(true)
+  assert.deepEqual(names(), ['Usage', 'Scheduled tasks', 'Plugins'])
+  stored = JSON.stringify(['connectors'])
+  onStorage({ key: 'ds-bot.sidebar-shortcuts', storageArea: localStorage })
+  assert.deepEqual(names(), ['Connectors'])
+  const first = row('Connectors')[0]
+  assert.equal(first.props.disabled, false)
+  assert.equal(first.props['aria-disabled'], true)
+  first.props.onClick()
+  assert.deepEqual(names(), ['Connectors'])
+  assert.deepEqual(shortcutNames(load().SidebarShortcuts({ actions })), ['Connectors'])
 
   stored = JSON.stringify(['unknown', 'usage', 'usage'])
   assert.deepEqual(shortcutNames(load().SidebarShortcuts({ actions })), ['Usage'])

@@ -13,17 +13,33 @@ const SHORTCUTS = [
 const IDS = new Set(SHORTCUTS.map(item => item.id))
 export const availableSidebarShortcuts = actions => SHORTCUTS.filter(item => !item.available || item.available(actions))
 
-function readSidebarShortcuts() {
+const validShortcuts = ids => [...new Set(ids.filter(id => IDS.has(id)))]
+
+function readSidebarShortcuts(fallback = DEFAULT_SHORTCUTS) {
   try {
     const stored = JSON.parse(globalThis.localStorage.getItem(STORAGE_KEY))
-    if (Array.isArray(stored)) return [...new Set(stored.filter(id => IDS.has(id)))]
-  } catch {}
+    if (Array.isArray(stored)) return validShortcuts(stored)
+  } catch { return fallback }
   return DEFAULT_SHORTCUTS
 }
 
 export const sidebarShortcuts = createSource(readSidebarShortcuts())
 
-export function saveSidebarShortcuts(next) {
+globalThis.addEventListener?.('storage', event => {
+  if ((event.key === STORAGE_KEY || event.key === null) && event.storageArea === globalThis.localStorage) {
+    sidebarShortcuts.set(readSidebarShortcuts())
+  }
+})
+
+export function saveSidebarShortcuts(update) {
+  const current = readSidebarShortcuts(sidebarShortcuts.getSnapshot())
+  const updated = update(current)
+  if (updated === current) return
+  const next = validShortcuts(updated)
   try { globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch {}
   sidebarShortcuts.set(next)
+}
+
+export function resetSidebarShortcuts() {
+  saveSidebarShortcuts(() => DEFAULT_SHORTCUTS)
 }

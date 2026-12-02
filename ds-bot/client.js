@@ -613,6 +613,7 @@ var init_zh = __esm({
       Post: "发布",
       Duration: "时限",
       "1 hour": "1 小时",
+      "Until the end of today": "到今天结束",
       Today: "今天",
       "example.com — leave empty for all sites": "example.com — 留空表示所有网站",
       About: "关于",
@@ -4224,6 +4225,7 @@ var init_ja = __esm({
       "Post": "投稿",
       "Duration": "期間",
       "1 hour": "1 時間",
+      "Until the end of today": "今日中",
       "Today": "今日",
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
@@ -8174,6 +8176,7 @@ var init_ko = __esm({
       Post: "게시",
       Duration: "기간",
       "1 hour": "1시간",
+      "Until the end of today": "오늘이 끝날 때까지",
       Today: "오늘",
       "example.com — leave empty for all sites": "example.com — 비워 두면 모든 사이트에 적용",
       About: "소개",
@@ -12160,6 +12163,7 @@ var init_es = __esm({
       Post: "Publicar",
       Duration: "Duración",
       "1 hour": "1 hora",
+      "Until the end of today": "Hasta el final del día",
       Today: "Hoy",
       "example.com — leave empty for all sites": "example.com — déjalo vacío para todos los sitios",
       About: "Acerca de",
@@ -16137,6 +16141,7 @@ var init_fr = __esm({
       "Post": "Publier",
       "Duration": "Durée",
       "1 hour": "1 heure",
+      "Until the end of today": "Jusqu’à la fin de la journée",
       "Today": "Aujourd’hui",
       "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
       "About": "À propos",
@@ -20087,6 +20092,7 @@ var init_de = __esm({
       Post: "Veröffentlichen",
       Duration: "Dauer",
       "1 hour": "1 Stunde",
+      "Until the end of today": "Bis zum Ende des Tages",
       Today: "Heute",
       "example.com — leave empty for all sites": "example.com – leer lassen für alle Websites",
       About: "Über",
@@ -47832,21 +47838,35 @@ var SHORTCUTS = [
 ];
 var IDS = new Set(SHORTCUTS.map((item) => item.id));
 var availableSidebarShortcuts = (actions) => SHORTCUTS.filter((item) => !item.available || item.available(actions));
-function readSidebarShortcuts() {
+var validShortcuts = (ids) => [...new Set(ids.filter((id) => IDS.has(id)))];
+function readSidebarShortcuts(fallback = DEFAULT_SHORTCUTS) {
   try {
     const stored = JSON.parse(globalThis.localStorage.getItem(STORAGE_KEY));
-    if (Array.isArray(stored)) return [...new Set(stored.filter((id) => IDS.has(id)))];
+    if (Array.isArray(stored)) return validShortcuts(stored);
   } catch {
+    return fallback;
   }
   return DEFAULT_SHORTCUTS;
 }
 var sidebarShortcuts = createSource(readSidebarShortcuts());
-function saveSidebarShortcuts(next) {
+globalThis.addEventListener?.("storage", (event) => {
+  if ((event.key === STORAGE_KEY || event.key === null) && event.storageArea === globalThis.localStorage) {
+    sidebarShortcuts.set(readSidebarShortcuts());
+  }
+});
+function saveSidebarShortcuts(update) {
+  const current2 = readSidebarShortcuts(sidebarShortcuts.getSnapshot());
+  const updated = update(current2);
+  if (updated === current2) return;
+  const next = validShortcuts(updated);
   try {
     globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
   }
   sidebarShortcuts.set(next);
+}
+function resetSidebarShortcuts() {
+  saveSidebarShortcuts(() => DEFAULT_SHORTCUTS);
 }
 
 // src/client/appearance-page.js
@@ -48686,40 +48706,51 @@ function StylesheetField({ value, save, disabled = false }) {
 }
 function SidebarShortcutSettings({ actions, Section: Section2, Row: Row4, Switch: Switch3, readOnly = false }) {
   const chosen = (0, import_react33.useSyncExternalStore)(sidebarShortcuts.subscribe, sidebarShortcuts.getSnapshot);
+  const moveFocus = (0, import_react33.useRef)(null);
+  (0, import_react33.useLayoutEffect)(() => {
+    const button = moveFocus.current;
+    moveFocus.current = null;
+    if (button?.isConnected) button.focus({ preventScroll: true });
+  }, [chosen]);
   const available = new Map(availableSidebarShortcuts(actions).map((item) => [item.id, item]));
   const shown = chosen.filter((id) => available.has(id));
   const hidden = [...available.keys()].filter((id) => !chosen.includes(id));
-  const move = (id, target) => {
-    const next = [...chosen];
-    const from = next.indexOf(id);
-    next[next.indexOf(target)] = id;
-    next[from] = target;
-    saveSidebarShortcuts(next);
-  };
+  const move = (id, step) => saveSidebarShortcuts((current2) => {
+    const visible = current2.filter((value) => available.has(value));
+    const index = visible.indexOf(id);
+    const target = visible[index + step];
+    if (index < 0 || target === void 0) return current2;
+    return current2.map((value) => value === id ? target : value === target ? id : value);
+  });
   return (0, import_react33.createElement)(
     Section2,
     { title: t("Sidebar shortcuts") },
     [...shown, ...hidden].map((id, index) => {
       const label = t(available.get(id).label);
       const on = index < shown.length;
-      const orderButton = (target, name, Icon) => (0, import_react33.createElement)("button", {
+      const orderButton = (step, name, Icon) => (0, import_react33.createElement)("button", {
         type: "button",
         className: "bt-icon-btn",
         "aria-label": name,
         title: name,
-        disabled: readOnly || target === void 0,
-        onClick: () => move(id, target)
+        disabled: readOnly,
+        "aria-disabled": shown[index + step] === void 0 || void 0,
+        onClick: (event) => {
+          if (readOnly || shown[index + step] === void 0) return;
+          moveFocus.current = event?.currentTarget ?? null;
+          move(id, step);
+        }
       }, (0, import_react33.createElement)(Icon));
       return (0, import_react33.createElement)(
         Row4,
         { key: id, label },
-        on ? orderButton(shown[index - 1], t("Move {name} up", { name: label }), ChevronUpIcon) : null,
-        on ? orderButton(shown[index + 1], t("Move {name} down", { name: label }), ChevronDownIcon) : null,
+        on ? orderButton(-1, t("Move {name} up", { name: label }), ChevronUpIcon) : null,
+        on ? orderButton(1, t("Move {name} down", { name: label }), ChevronDownIcon) : null,
         (0, import_react33.createElement)(Switch3, {
           label,
           on,
           disabled: readOnly,
-          onChange: (enabled) => saveSidebarShortcuts(enabled ? [...chosen, id] : chosen.filter((value) => value !== id))
+          onChange: (enabled) => saveSidebarShortcuts((current2) => enabled ? [...current2, id] : current2.filter((value) => value !== id))
         })
       );
     })
@@ -48791,9 +48822,9 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
       Section2,
       { key: "advanced", title: t("Advanced") },
       (0, import_react33.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
-      (0, import_react33.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay.") }, (0, import_react33.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
+      (0, import_react33.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay.") }, (0, import_react33.createElement)(RestoreButton, { disabled: readOnly, restore: async () => {
         triggerColorMorph();
-        return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE));
+        if (await run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE))) resetSidebarShortcuts();
       } }))
     )
   ];
@@ -61454,7 +61485,7 @@ function browserPaneMode(browserSlot, hold = null) {
 // src/client/browser-settings.js
 var import_react59 = require("react");
 var ACTIONS = [["post", "Post"], ["upload", "Upload"], ["download", "Download"], ["delete", "Delete"]];
-var DURATIONS = [["hour", "1 hour"], ["today", "Today"], ["week", "7 days"], ["permanent", "Permanent"]];
+var DURATIONS = [["hour", "1 hour"], ["today", "Until the end of today"], ["week", "7 days"], ["permanent", "Permanent"]];
 var expired = (grant) => Number.isFinite(grant.until) && grant.until <= Date.now();
 function siteValue(value) {
   return value.trim().toLowerCase().replace(/^[a-z][a-z\d+.-]*:\/\//, "").split(/[/?#]/, 1)[0].replace(/:\d+$/, "") || "*";
@@ -71698,7 +71729,7 @@ var SEARCH_ENTRIES = [
   { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
   { id: "mode", label: "Classic Agent mode", group: "General", page: "general", icon: "general", requiresSurface: true, keywords: "bot mode agent mode surface 经典模式 切换" },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 浏览器 经典模式 收件箱 切换" },
-  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
+  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css sidebar shortcuts 侧栏快捷入口 側欄捷徑 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
   { id: "layout", label: "Message layout", group: "Appearance", page: "appearance", icon: "appearance", keywords: "bubble flat text bubble width text width show thinking 气泡 平铺 宽度 气泡宽度 正文宽度 显示思考过程 思考" },
   { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", keywords: "interface motion bot animation quiet normal lively full reduced 界面动效 动画 安静 正常 活泼" },
   { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", keywords: "api key openai anthropic gemini deepseek endpoint custom context window max output reasoning retry advanced settings 模型 服务商 密钥 接口 自定义 上下文 推理 重试 高级设置" },
@@ -72512,7 +72543,7 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
   const fillOf = new Map(series.map((entry) => [entry.key, entry.fill]));
   const tipOf = new Map(tipSeries.map((entry) => [entry.key, entry]));
   const activeSeries = hoverKey && series.some((entry) => entry.key === hoverKey) ? hoverKey : null;
-  const tip = hover === null ? null : columns2[hover];
+  const tip = hover === null || columns2[hover]?.future ? null : columns2[hover];
   const tipRows = tip ? tip.tip.filter(([, value]) => value > 0).sort((a, b2) => b2[1] - a[1]) : [];
   const showShare = tipRows.length > 1 && (tip?.total ?? 0) > 0;
   const tipSide = hover !== null && hover >= count / 2 ? { right: `calc(${(count - hover) / count * 100}% + 8px)` } : { left: `calc(${(hover + 1) / count * 100}% + 8px)` };
@@ -72544,8 +72575,9 @@ function Chart({ range, columns: columns2, series, tipSeries, by, onBy, onPick }
           columns2.map((column, at2) => (0, import_react81.createElement)("div", {
             key: `${range.from ? `${range.from}~${range.to}` : range.id}:${column.key}`,
             className: "bt-us-col",
-            "data-on": hover === at2 ? "" : void 0,
-            onMouseEnter: () => setHover(at2)
+            "data-on": hover === at2 && !column.future ? "" : void 0,
+            "data-future": column.future || void 0,
+            onMouseEnter: () => setHover(column.future ? null : at2)
           }, column.total > 0 ? (0, import_react81.createElement)(
             "div",
             { className: "bt-us-stack", style: { height: `${column.total / top * 100}%`, "--i": at2 } },
@@ -73164,7 +73196,7 @@ function UsagePage({ roster, actions, focusId }) {
     const columns3 = part2.buckets.map((bucket) => {
       const parts = face2 ? [["all", bucket.sum.total]] : series2.map((entry) => [entry.key, entry.key === "more" ? [...bucket.stacks].filter(([key]) => key !== "rest" && !shownKeys.has(key)).reduce((sum, [, value]) => sum + value, 0) : bucket.stacks.get(entry.key) ?? 0]);
       const tip = face2 ? PARTS.map(([key]) => [key, bucket.sum[key]]) : parts;
-      return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
+      return { key: bucket.key, future: range.id === "today" && bucket.key > view.now, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face2, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
   }, [view, rangeId, span, by, focusId, roster, modelColors]);
@@ -73402,6 +73434,7 @@ var USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-grid.bt-us-base{border-top:1px solid var(--bt-line-2)}
 .bt-us-grid span{position:absolute;right:calc(100% + 8px);top:-8px;font-size:10px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-us-cols{position:absolute;inset:0;display:flex;align-items:flex-end}
+.bt-us-col[data-future]{opacity:.45}
 .bt-us-col{position:relative;flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;justify-content:center}
 .bt-us-stack{display:flex;flex-direction:column-reverse;gap:1px;width:60%;min-width:5px;max-width:28px;border-radius:6px;overflow:hidden;transform-origin:50% 100%;animation:bt-us-grow .6s var(--bt-us-ease) backwards;animation-delay:calc(var(--i,0) * 14ms);transition:height .45s var(--bt-us-ease),opacity .18s ease}
 .bt-us-stack>i{flex:1 1 0;min-height:2px;border-radius:0;transition:flex-grow .45s var(--bt-us-ease),opacity .16s ease}

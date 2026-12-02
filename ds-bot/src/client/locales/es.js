@@ -702,6 +702,7 @@ export const ES = {
   Post: 'Publicar',
   Duration: 'Duración',
   '1 hour': '1 hora',
+  "Until the end of today": "Hasta el final del día",
   Today: 'Hoy',
   'example.com — leave empty for all sites': 'example.com — déjalo vacío para todos los sitios',
   About: 'Acerca de',

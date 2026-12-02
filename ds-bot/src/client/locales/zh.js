@@ -569,6 +569,7 @@ export const ZH = {
   Post: '发布',
   Duration: '时限',
   '1 hour': '1 小时',
+  "Until the end of today": "到今天结束",
   Today: '今天',
   'example.com — leave empty for all sites': 'example.com — 留空表示所有网站',
   About: '关于',

@@ -17,7 +17,7 @@ export function demoUsage(bots: { id: string; name: string }[], now = new Date()
   for (let back = 369; back >= 0; back -= 1) {
     if (back % 11 === 0 && back > 7) continue
     for (let owner = 0; owner < bots.length; owner += 1) {
-      for (const hour of [2, 9, 16]) {
+      for (const hour of [0, 2, 9, 16]) {
         const key = wallHour(new Date(now.getFullYear(), now.getMonth(), now.getDate() - back, hour))
         if (key > view.now) continue
         const scale = (bots.length - owner) * (3 + (back * 7 + owner * 3 + hour) % 13)

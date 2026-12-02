@@ -689,6 +689,7 @@ export const JA = {
   "Post": "投稿",
   "Duration": "期間",
   "1 hour": "1 時間",
+  "Until the end of today": "今日中",
   "Today": "今日",
   "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
   "About": "概要",

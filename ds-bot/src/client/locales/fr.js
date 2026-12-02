@@ -689,6 +689,7 @@ export const FR = {
   "Post": "Publier",
   "Duration": "Durée",
   "1 hour": "1 heure",
+  "Until the end of today": "Jusqu’à la fin de la journée",
   "Today": "Aujourd’hui",
   "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
   "About": "À propos",
