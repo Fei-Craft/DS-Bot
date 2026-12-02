@@ -351,9 +351,26 @@ export function install(rt) {
       } catch {}
     }
   }
-  function applyComputer(agent) {
+  const releasedAgents = new WeakSet()
+  const isArchivedInRegistry = (id, archivedSet) => {
+    if (archivedSet !== undefined) return archivedSet.has(id)
+    const archived = service('workspaceRegistry')?.archivedSessionIds
+    if (archived === undefined || archived === null) return false
+    return typeof archived.has === 'function' ? archived.has(id) : Array.isArray(archived) && archived.includes(id)
+  }
+  const isReleasedArchived = (agent, id, { archivedSet, ignoreArchiveFlag = false } = {}) => {
+    const archived = releasedAgents.has(agent) || (!ignoreArchiveFlag && isArchivedInRegistry(id, archivedSet))
+    if (!archived) return false
+    // A Session re-adopted back into active team ownership resumes normally.
+    if (rt.isBotSession?.(id) || rt.roomOf?.(id) !== undefined || rt.agentOf?.(id) !== undefined) {
+      releasedAgents.delete(agent)
+      return false
+    }
+    return true
+  }
+  function applyComputer(agent, options) {
     const id = agent?.session?.id ?? agent?.id
-    if (stopped || disposedAgents.has(agent) || typeof id !== 'string' || agent?.ctx === undefined) return
+    if (stopped || disposedAgents.has(agent) || typeof id !== 'string' || isReleasedArchived(agent, id, options) || agent?.ctx === undefined) return
     // DS Bot governs Bots, and any Session on the provider it mounted itself. A plain DSH
     // Session on DSH's own Computer Use plugin is not DS Bot's to touch (#1101).
     const want = maskable(agent) ? 'allow' : isBotAt(id) || mountedByUs ? 'deny' : 'leave'
@@ -396,8 +413,8 @@ export function install(rt) {
       } catch {}
     }
   }
-  const applyLiveComputer = (agent) => {
-    try { applyComputer(agent) } catch (error) { rt.warn('ds-bot: computer-use masking on %s failed: %s', agent?.session?.id, error) }
+  const applyLiveComputer = (agent, options) => {
+    try { applyComputer(agent, options) } catch (error) { rt.warn('ds-bot: computer-use masking on %s failed: %s', agent?.session?.id, error) }
   }
   let refreshing = false
   let refreshQueued = false
@@ -410,20 +427,28 @@ export function install(rt) {
     try {
       do {
         refreshQueued = false
+        const archived = service('workspaceRegistry')?.archivedSessionIds
+        const archivedSet = archived === undefined || archived === null
+          ? undefined
+          : (typeof archived.has === 'function' ? archived : new Set(archived))
         const byId = new Map()
         const extra = []
         for (const agent of service('agents')?.list?.() ?? []) {
           if (disposedAgents.has(agent)) continue
           const id = agent?.session?.id ?? agent?.id
-          if (typeof id === 'string') byId.set(id, agent)
-          else extra.push(agent)
+          if (typeof id === 'string') {
+            if (isReleasedArchived(agent, id, { archivedSet })) continue
+            byId.set(id, agent)
+          } else {
+            extra.push(agent)
+          }
         }
         for (const [id, held] of applied) {
           if (held?.agent !== undefined && !disposedAgents.has(held.agent) && !byId.has(id)) {
             byId.set(id, held.agent)
           }
         }
-        for (const agent of [...byId.values(), ...extra]) applyLiveComputer(agent)
+        for (const agent of [...byId.values(), ...extra]) applyLiveComputer(agent, { archivedSet })
       } while (refreshQueued && !stopped)
     } finally {
       refreshing = false
@@ -451,16 +476,16 @@ export function install(rt) {
       rt.warn('ds-bot: computer-use masking on agent/created failed: %s', error)
     }
   })
-  ctx.on('agent/disposed', ({ agent }) => {
-    runningAgents.delete(agent)
-    if (agent !== undefined && agent !== null) disposedAgents.add(agent)
-    const id = agent?.session?.id ?? agent?.id
+  const forgetMountedComputer = (id, agent) => {
+    if (agent !== undefined && agent !== null) runningAgents.delete(agent)
     sessionApps.delete(id)
     windowTokens.delete(id)
     winGeo.delete(id)
     if (typeof id === 'string') {
-      for (const key of sessionDecisions.keys()) {
-        if (key.endsWith(`:${id}`)) sessionDecisions.delete(key)
+      if (rt.isIdleUnloading?.(id) !== true) {
+        for (const key of sessionDecisions.keys()) {
+          if (key.endsWith(`:${id}`)) sessionDecisions.delete(key)
+        }
       }
       const prefix = `${id}|`
       lastWindowOf.delete(id)
@@ -469,9 +494,31 @@ export function install(rt) {
       }
     }
     const held = applied.get(id)
-    if (held?.agent === agent) {
+    if (held !== undefined && (agent === undefined || held.agent === agent)) {
       applied.delete(id)
       liftHeld(held)
+    }
+  }
+  ctx.on('agent/disposed', ({ agent }) => {
+    if (agent !== undefined && agent !== null) {
+      disposedAgents.add(agent)
+      releasedAgents.delete(agent)
+    }
+    const id = agent?.session?.id ?? agent?.id
+    forgetMountedComputer(id, agent)
+  })
+  const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
+    const targetAgent = agent ?? applied.get(id)?.agent ?? service('agents')?.get?.(id)
+    if (targetAgent !== undefined && targetAgent !== null) releasedAgents.add(targetAgent)
+    forgetMountedComputer(id, targetAgent)
+  })
+  const offUnarchiving = rt.onSessionUnarchiving?.((id, { agent } = {}) => {
+    const targetAgent = agent ?? service('agents')?.get?.(id)
+    if (targetAgent !== undefined && targetAgent !== null) {
+      releasedAgents.delete(targetAgent)
+      if (!stopped && !disposedAgents.has(targetAgent)) {
+        applyLiveComputer(targetAgent, { ignoreArchiveFlag: true })
+      }
     }
   })
   ctx.on('tools/change', () => {
@@ -681,7 +728,11 @@ export function install(rt) {
     }
     // The handle record stays, so a retry on it names why it was refused —
     // protected or denied — instead of looking like a revoke.
-    const refuse = (reason) => ({ app: app.name, reason, envelope: { isError: true, content: [{ type: 'text', text: `Error: ${reason}` }] } })
+    const refuse = (reason) => ({
+      app: app.name,
+      reason,
+      envelope: { isError: true, content: [{ type: 'text', text: `Error: ${reason}` }], error: { message: reason } },
+    })
     if (isProtectedApp({ name: app.name, id: app.id, path: app.path })) return refuse(`${bot.name} cannot use ${app.name}: that application is protected.`)
     if (identity.name === undefined && stableKey === undefined) return refuse(`${bot.name} cannot use an application without an identity.`)
     const decisions = decisionsOf(bot.id, sessionId)
@@ -1716,6 +1767,37 @@ export function install(rt) {
     }
   }
 
+  rt.isComputerBusy = (botId, sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      for (const call of inFlight.values()) if (call.sessionId === sessionId) return true
+      for (const ask of pendingAsks.values()) if (ask.sessionId === sessionId) return true
+    }
+    if (typeof botId === 'string' && botId !== '') {
+      if (holds.has(botId)) return true
+      if (leases.ofBot(botId).length > 0) return true
+      for (const call of inFlight.values()) if (call.botId === botId) return true
+      for (const ask of pendingAsks.values()) if (ask.botId === botId) return true
+    }
+    return false
+  }
+  const forgetSessionComputer = (id) => {
+    if (typeof id !== 'string' || id === '') return
+    sessionApps.delete(id)
+    windowTokens.delete(id)
+    winGeo.delete(id)
+    for (const key of sessionDecisions.keys()) {
+      if (key.endsWith(`:${id}`)) sessionDecisions.delete(key)
+    }
+    const prefix = `${id}|`
+    lastWindowOf.delete(id)
+    for (const key of lastWindowOf.keys()) {
+      if (key.startsWith(prefix)) lastWindowOf.delete(key)
+    }
+  }
+  rt.forgetSessionComputer = forgetSessionComputer
+  const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId }) => {
+    forgetSessionComputer(sessionId)
+  })
   const offBotDelete = typeof rt.onBotDelete === 'function'
     ? rt.onBotDelete((botId) => {
       abortCalls(botId)
@@ -1738,7 +1820,10 @@ export function install(rt) {
     clearTimeout(refreshTimer)
     refreshTimer = undefined
     runningAgents.clear()
+    offReleased?.()
+    offUnarchiving?.()
     offSaved?.()
+    offArchived?.()
     offBotDelete?.()
     leases.dispose()
     rt.closeComputerWaiters()

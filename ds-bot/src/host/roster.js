@@ -338,9 +338,11 @@ export function install(rt) {
     if (dir !== undefined && !usable) rt.warn('ds-bot: the working folder %s is gone; %s starts in the team workspace', dir, title)
     const known = usable ? await ctx.workspaceRegistry.resolveByPath(dir) : undefined
     const place = known !== undefined ? { workspaceId: known.id } : usable ? { cwd: dir } : { workspaceId: await ensureWorkspace() }
-    const { sessionId } = await ctx.sessionController.create({ ...place, ...preset })
-    const agent = await rt.resolveAgent(sessionId)
-    await ctx.sessionTitle.rename(agent.session, title)
+    const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({ ...place, ...preset })
+    await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
+      const agent = await rt.resolveAgent(sessionId)
+      await ctx.sessionTitle.rename(agent.session, title)
+    })
     return sessionId
   }
 
@@ -520,7 +522,9 @@ export function install(rt) {
       const bot = state.bots[id]
       const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}) }
       // The Bot is saved by now; a failure here must not archive it in the catch below.
-      const scopeTools = () => rt.resolveAgent(id)
+      const scopeTools = () => (rt.resolveLiveAgent !== undefined
+        ? rt.resolveLiveAgent(id).then(agent => { if (agent !== undefined) rt.hideBotUnusedTools?.(agent) })
+        : rt.resolveAgent(id))
         .catch(error => rt.warn('ds-bot: scoped tools for %s not applied: %s', cleanName, error))
       if (modelRef === undefined) {
         bot.kickoff = greeting
@@ -630,7 +634,7 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     const greeting = bot?.kickoff
     if (greeting === undefined || greeting.afterUser) return
-    if (greeting.main && (bot.blocked !== undefined || !rt.isUsable(bot.model))) greeting.afterUser = true
+    if (greeting.main && (bot.blocked != null || !rt.isUsable(bot.model))) greeting.afterUser = true
     else delete bot.kickoff
     void rt.save().catch(() => {})
   }
@@ -912,7 +916,7 @@ export function install(rt) {
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
     // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
-    if (modelChanged && bot.blocked === undefined) await releaseKickoff(bot)
+    if (modelChanged && bot.blocked == null) await releaseKickoff(bot)
     // A Session keeps the preset it was made with, so a new pick moves the Bot's own
     // chat and each of its group Sessions on to a fresh part at their next idle moment;
     // the earlier parts stay readable and input that arrives meanwhile moves along.
@@ -1113,7 +1117,8 @@ export function install(rt) {
       // A new Session starts on DSH's default, which may be a model no longer served.
       await rt.selectRoomSession(id)
       // The Session was resolved before the group owned it, so its relay tool lands now.
-      await rt.resolveAgent(id)
+      const roomAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id)
+      if (roomAgent !== undefined) rt.hideBotUnusedTools?.(roomAgent)
       if (name !== title) await retitleRoom(room)
       return room
     } catch (error) {
@@ -1319,29 +1324,35 @@ export function install(rt) {
     const partIds = (room.parts ?? []).map(segment => segment?.sessionId).filter(Boolean)
     if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
     const roomSessions = new Set([rt.sessionOfRoom(room), ...partIds].filter(Boolean))
-    for (const sid of roomSessions) {
-      delete state.switching[sid]
-      delete state.questions[sid]
-      if (state.views !== undefined) delete state.views[sid]
-      if (state.closedCards !== undefined) delete state.closedCards[sid]
-      if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sid]
-      delete state.exchangeTurns[sid]
-      rt.forgetSessionParts?.(sid)
-      rt.forgetSessionTurn?.(sid)
-      rt.forgetHeldSteps?.(sid)
-      rt.forgetSessionModel?.(sid)
+    const releaseRetains = [...roomSessions].map(sid => rt.retainLocalAgentSession?.(sid))
+    try {
+      for (const sid of roomSessions) {
+        delete state.switching[sid]
+        delete state.questions[sid]
+        if (state.views !== undefined) delete state.views[sid]
+        if (state.closedCards !== undefined) delete state.closedCards[sid]
+        if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sid]
+        delete state.exchangeTurns[sid]
+        rt.forgetSessionParts?.(sid, { keepLocalAgentBinding: true })
+        rt.forgetSessionTurn?.(sid)
+        rt.forgetHeldSteps?.(sid)
+        rt.forgetSessionModel?.(sid)
+      }
+      delete state.rooms[id]
+      rt.roomInbox.delete(id)
+      rt.dropGroupLines(id)
+      await archived
+      await Promise.allSettled(noteCleanups)
+      const failed = await saveForDelete()
+      // Armed scheduled tasks refuse a plain archive and would keep delivering into
+      // the deleted group; the session-stop that stopActivity runs removes them.
+      await ctx.workspaceRegistry.archiveSession(rt.sessionOfRoom(room), { stopActivity: true })
+        .catch(error => rt.warn('ds-bot: group chat %s not archived: %s', room.name, error))
+      for (const sid of roomSessions) rt.releaseSession?.(sid, { reason: 'room-deleted' })
+      if (failed !== undefined) throw failed
+    } finally {
+      for (const release of releaseRetains) release?.()
     }
-    delete state.rooms[id]
-    rt.roomInbox.delete(id)
-    rt.dropGroupLines(id)
-    await archived
-    await Promise.allSettled(noteCleanups)
-    const failed = await saveForDelete()
-    // Armed scheduled tasks refuse a plain archive and would keep delivering into
-    // the deleted group; the session-stop that stopActivity runs removes them.
-    await ctx.workspaceRegistry.archiveSession(rt.sessionOfRoom(room), { stopActivity: true })
-      .catch(error => rt.warn('ds-bot: group chat %s not archived: %s', room.name, error))
-    if (failed !== undefined) throw failed
   }
 
   // The shared to-do list of a group lives on the room, so every member reads the same
@@ -1471,68 +1482,76 @@ export function install(rt) {
         archiving: true,
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])
-      if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
-      delete state.bots[id]
-      rt.forgetBotRequests?.(id)
-      rt.dropBotLedgers?.(id)
-      const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
-      // The shared capability list is the user's and keeps its items; only a
-      // still-unapproved local MCP this Bot alone asked for leaves with it.
-      const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
-      if (orphanCleanup !== undefined) noteCleanups.push(orphanCleanup)
-      for (const part of parts) {
-        delete state.questions[part]
-        if (state.views !== undefined) delete state.views[part]
-        if (state.closedCards !== undefined) delete state.closedCards[part]
-        if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[part]
-        delete state.exchangeTurns[part]
-        delete state.switching[part]
-        rt.forgetSessionChanges?.(part)
-        rt.forgetSessionParts?.(part)
-        rt.forgetSessionTurn?.(part)
-        rt.forgetHeldSteps?.(part)
-        rt.forgetSessionModel?.(part)
-      }
-      const touched = []
-      for (const room of Object.values(state.rooms)) {
-        if (!room.members.includes(id)) {
-          if (room.sessions?.[id] !== undefined || room.segments?.[id] !== undefined) noteCleanups.push(rt.dropGroupSession(room, id))
-          continue
+      const releaseRetains = bot.private === true
+        ? []
+        : [...parts].map(part => rt.retainLocalAgentSession?.(part))
+      try {
+        if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
+        delete state.bots[id]
+        rt.forgetBotRequests?.(id)
+        rt.dropBotLedgers?.(id)
+        const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
+        // The shared capability list is the user's and keeps its items; only a
+        // still-unapproved local MCP this Bot alone asked for leaves with it.
+        const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
+        if (orphanCleanup !== undefined) noteCleanups.push(orphanCleanup)
+        for (const part of parts) {
+          delete state.questions[part]
+          if (state.views !== undefined) delete state.views[part]
+          if (state.closedCards !== undefined) delete state.closedCards[part]
+          if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[part]
+          delete state.exchangeTurns[part]
+          delete state.switching[part]
+          rt.forgetSessionChanges?.(part)
+          rt.forgetSessionParts?.(part, { keepLocalAgentBinding: bot.private !== true })
+          rt.forgetSessionTurn?.(part)
+          rt.forgetHeldSteps?.(part)
+          rt.forgetSessionModel?.(part)
         }
-        const wasAdmin = room.admin === id
-        room.members = room.members.filter(member => member !== id)
-        if (wasAdmin) {
-          room.admin = null
-          rt.goalAdminCleared?.(room, 'the admin was deleted')
+        const touched = []
+        for (const room of Object.values(state.rooms)) {
+          if (!room.members.includes(id)) {
+            if (room.sessions?.[id] !== undefined || room.segments?.[id] !== undefined) noteCleanups.push(rt.dropGroupSession(room, id))
+            continue
+          }
+          const wasAdmin = room.admin === id
+          room.members = room.members.filter(member => member !== id)
+          if (wasAdmin) {
+            room.admin = null
+            rt.goalAdminCleared?.(room, 'the admin was deleted')
+          }
+          rt.goalMemberRemoved?.(room, id)
+          rt.cancelMemberTasks?.(room, id, 'Bot was deleted')
+          rt.forgetSessionChanges?.(room.sessions?.[id])
+          for (const segment of room.segments?.[id] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
+          noteCleanups.push(rt.dropGroupSession(room, id))
+          touched.push(room)
         }
-        rt.goalMemberRemoved?.(room, id)
-        rt.cancelMemberTasks?.(room, id, 'Bot was deleted')
-        rt.forgetSessionChanges?.(room.sessions?.[id])
-        for (const segment of room.segments?.[id] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
-        noteCleanups.push(rt.dropGroupSession(room, id))
-        touched.push(room)
+        await Promise.allSettled(noteCleanups)
+        await rt.forgetBotRoomReports?.(id, touched)
+          .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
+        await followMemberNames(touched)
+        await rt.forgetBotSecrets(id)
+        const archivePath = await archived
+        if (closedArchive !== undefined) {
+          // No path means nothing was moved: a memory that stayed in place is a region already.
+          if (archivePath !== undefined) closedArchive.archivePath = archivePath
+          delete closedArchive.archiving
+        }
+        const failed = await saveForDelete()
+        for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+        // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
+        // Past parts are archived too: a part move can leave tasks on the old Session,
+        // which otherwise stays armed and invisible. Already-archived ids are a no-op.
+        for (const part of parts) {
+          await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
+            .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
+          rt.releaseSession?.(part, { reason: 'bot-deleted' })
+        }
+        if (failed !== undefined) throw failed
+      } finally {
+        for (const release of releaseRetains) release?.()
       }
-      await Promise.allSettled(noteCleanups)
-      await rt.forgetBotRoomReports?.(id, touched)
-        .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
-      await followMemberNames(touched)
-      await rt.forgetBotSecrets(id)
-      const archivePath = await archived
-      if (closedArchive !== undefined) {
-        // No path means nothing was moved: a memory that stayed in place is a region already.
-        if (archivePath !== undefined) closedArchive.archivePath = archivePath
-        delete closedArchive.archiving
-      }
-      const failed = await saveForDelete()
-      for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
-      // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
-      // Past parts are archived too: a part move can leave tasks on the old Session,
-      // which otherwise stays armed and invisible. Already-archived ids are a no-op.
-      for (const part of parts) {
-        await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
-          .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
-      }
-      if (failed !== undefined) throw failed
     } finally {
       deleting.delete(id)
     }
