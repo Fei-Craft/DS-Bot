@@ -1044,6 +1044,10 @@ export function install(rt) {
         case 'folder-list':
           await rt.load()
           return ok(await rt.folderEndpoint(endpoint, body, signal))
+        case 'dropped-folders':
+          if (remote || !(rt.config?.ownWindow === true || process.env.DS_BOT_APP === '1')) return fail('Could not open folder', 'bot/refused')
+          await rt.load()
+          return ok(await rt.droppedFolders({ botId: body.botId, paths: body.paths, grant: body.grant === true }))
         case 'team-workspace':
           await rt.load()
           return ok({ team: await rt.setTeamWorkspace(String(body.path ?? '')) })

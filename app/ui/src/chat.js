@@ -244,7 +244,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   const [dmWriting, setDmWriting] = useState(false)
   const sendGen = useRef(0)
   const dragDepth = useRef(0)
-  const addFilesRef = useRef(undefined)
+  const dropRef = useRef(undefined)
   const withdrawRef = useRef(undefined)
   const insertQuoteRef = useRef(undefined)
   const runningRef = useRef(false)
@@ -481,13 +481,13 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   }, [queuedRows, clearPendingUsers])
 
   const onDragEnter = (event) => {
-    if (locked || !hasFileDrag(event.dataTransfer)) return
+    if (locked || viewingSubagent || !hasFileDrag(event.dataTransfer)) return
     event.preventDefault()
     dragDepth.current += 1
     setDragging(true)
   }
   const onDragOver = (event) => {
-    if (locked || !hasFileDrag(event.dataTransfer)) return
+    if (locked || viewingSubagent || !hasFileDrag(event.dataTransfer)) return
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
   }
@@ -500,9 +500,9 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   const onDrop = (event) => {
     dragDepth.current = 0
     setDragging(false)
-    if (locked || !event.dataTransfer?.files?.length) return
+    if (locked || viewingSubagent || !(event.dataTransfer?.files?.length || hasFileDrag(event.dataTransfer))) return
     event.preventDefault()
-    addFilesRef.current?.(event.dataTransfer.files)
+    void dropRef.current?.(event.dataTransfer)
   }
 
   const activeChatId = chatOfSession(roster, activeSessionId)?.id ?? null
@@ -534,7 +534,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     onDrop,
   },
   dragging ? h('div', { className: 'dsb-dropzone', 'aria-hidden': true },
-    h('div', { className: 'dsb-dropzone-card' }, t('Drop files to attach'))) : null,
+    h('div', { className: 'dsb-dropzone-card' }, globalThis.dsBotApp?.pathForDroppedFile ? t('Drop files or folders') : t('Drop files to attach'))) : null,
   h(ChatErrorBoundary, { name: 'transcript', resetKey: viewedSessionId ?? activeSessionId, variant: 'pane', actions },
     h(Transcript, {
       sessionId,
@@ -579,7 +579,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       dmWriting,
       pendingQueue,
       composerRootRef: setComposerRootEl,
-      addFilesRef,
+      dropRef,
       withdrawRef,
       insertQuoteRef,
       runningRef,

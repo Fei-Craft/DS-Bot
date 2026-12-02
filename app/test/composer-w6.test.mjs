@@ -264,14 +264,14 @@ test('W6 PR C: attachments upload on select, show progress, support per-item ret
   }
   const sent = []
   const roster = makeRoster({ imageLimits: { maxImageBytes: 1024, maxFileBytes: 4096, maxBatchBytes: 8192 } })
-  const addFilesRef = { current: null }
+  const dropRef = { current: null }
   const inst = mount(Composer, {
     sessionId: 'b1',
     placeholder: 'Message Chief',
     disabled: false,
     running: false,
     onSend: async (text, items, opts) => { sent.push({ text, items, opts }) },
-    addFilesRef,
+    dropRef,
     actions,
     useUi: s => s({}),
     useRoster: s => s(roster),
@@ -283,14 +283,14 @@ test('W6 PR C: attachments upload on select, show progress, support per-item ret
 
   // Oversized image relative to host imageLimits (1 KB) is rejected with dynamic size label (not hardcoded 16 MB).
   const tooBig = { name: 'huge.png', type: 'image/png', size: 2048, arrayBuffer: async () => new Uint8Array(2048).buffer }
-  addFilesRef.current([tooBig])
+  dropRef.current({ files: [tooBig] })
   let tree = inst.render()
   assert.match(textOf(tree), /1 KB/)
   assert.equal(textOf(tree).includes('16 MB'), false)
 
   // Valid image starts uploading immediately on select; first attempt fails -> shows per-item Retry.
   const imgFile = { name: 'pic.png', type: 'image/png', size: 16, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer }
-  addFilesRef.current([imgFile])
+  dropRef.current({ files: [imgFile] })
   inst.render()
   await tick()
   await tick()
@@ -338,6 +338,58 @@ test('W6 PR C: attachments upload on select, show progress, support per-item ret
   inst.render()
 })
 
+test('mixed macOS drop retains native file indices while preserving ordinary attachment handling', async (t) => {
+  const dropIndices = []
+  const staged = []
+  sandbox.dsBotApp = {
+    readDroppedFile(index) {
+      dropIndices.push(index)
+      if (index === 2) return Promise.resolve('bmF0aXZl')
+      if (index === 3) return Promise.resolve('iVA=')
+      return Promise.reject(new Error('Native file unavailable'))
+    },
+  }
+  t.after(() => { delete sandbox.dsBotApp })
+  const dropRef = { current: null }
+  const roster = makeRoster({ imageLimits: { maxImageBytes: 8, maxFileBytes: 8, maxBatchBytes: 21 } })
+  const inst = mount(Composer, {
+    sessionId: 'b1',
+    dropRef,
+    actions: {
+      stageImage: async (_type, data, name) => { staged.push([name, data]); return { id: name } },
+      stageFile: async (name, data) => { staged.push([name, data]); return { id: name } },
+      canReferenceChat: () => false,
+      speech: () => null,
+      canOpenFiles: () => false,
+      canOpenTerminal: () => false,
+    },
+    useUi: s => s({}),
+    useRoster: s => s(roster),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+  })
+  const before = inst.render()
+  const file = (name, size, type = 'text/plain') => ({ name, size, type, arrayBuffer: async () => Uint8Array.of(65).buffer })
+  const unreadable = { ...file('native.txt', 6), arrayBuffer: async () => { throw new Error('The requested file could not be read') } }
+  const directory = file('Folder', 0, '')
+  const files = [file('oversized.txt', 9), directory, unreadable, { ...file('image.png', 2, 'image/png'), arrayBuffer: unreadable.arrayBuffer }, file('fallback.txt', 5), file('over-budget.txt', 8)]
+  const items = files.map(value => ({ kind: 'file', getAsFile: () => value, webkitGetAsEntry: () => {
+    if (value.name === 'fallback.txt') throw new Error('No entry')
+    return { isDirectory: value === directory }
+  } }))
+  await dropRef.current({ files, items })
+  const picker = all(before, node => node.type === 'input' && node.props.type === 'file')[0]
+  picker.props.onChange({ target: { files: [file('selected.txt', 1)] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(dropIndices, [2, 3, 4])
+  assert.deepEqual(staged.sort(), [
+    ['fallback.txt', 'QQ=='], ['image.png', 'iVA='], ['native.txt', 'bmF0aXZl'], ['selected.txt', 'QQ=='],
+  ])
+  const tree = inst.render()
+  assert.ok(all(tree, node => node.type === 'img').some(node => node.props.src === 'data:image/png;base64,iVA='))
+  for (const button of all(tree, node => node.props?.className === 'dsb-attach-x')) button.props.onClick()
+})
+
 test('W6 PR C: mid-upload send failure restores retryable attachment (never stuck uploading), remove/switch aborts upload, and stale @file response is ignored across session switch', async () => {
   const abortedSignals = []
   const rejectUploads = []
@@ -368,7 +420,7 @@ test('W6 PR C: mid-upload send failure restores retryable attachment (never stuc
     canOpenTerminal: () => false,
   }
   const roster = makeRoster()
-  const addFilesRef = { current: null }
+  const dropRef = { current: null }
   let failSend = true
   const baseProps = sid => ({
     sessionId: sid,
@@ -386,7 +438,7 @@ test('W6 PR C: mid-upload send failure restores retryable attachment (never stuc
         throw new Error('Send failed mid-upload')
       }
     },
-    addFilesRef,
+    dropRef,
     actions,
     useUi: s => s({}),
     useRoster: s => s(roster),
@@ -400,7 +452,7 @@ test('W6 PR C: mid-upload send failure restores retryable attachment (never stuc
 
   // 1. Add an image whose upload is still pending; click Send while uploading, fail upload + send -> restored chip must be 'error' (retryable), never stuck 'uploading'.
   const imgFile = { name: 'mid.png', type: 'image/png', size: 16, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }
-  addFilesRef.current([imgFile])
+  dropRef.current({ files: [imgFile] })
   inst.render()
   await tick()
   let tree = inst.render()
@@ -815,14 +867,14 @@ test('W6 PR C: FailedSendBar never stores stale uploading snapshots and Restore 
   }
   let rejectSend
   const roster = makeRoster()
-  const addFilesRef = { current: null }
+  const dropRef = { current: null }
   const inst = mount(Composer, {
     sessionId: 'b1',
     placeholder: 'Message Chief',
     disabled: false,
     running: false,
     onSend: () => new Promise((_resolve, reject) => { rejectSend = reject }),
-    addFilesRef,
+    dropRef,
     actions,
     useUi: s => s({}),
     useRoster: s => s(roster),
@@ -835,7 +887,7 @@ test('W6 PR C: FailedSendBar never stores stale uploading snapshots and Restore 
   // Add one image (will stay uploading / fail) and one file (will finish uploading before send rejects).
   const imgFile = { name: 'pending.png', type: 'image/png', size: 16, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }
   const docFile = { name: 'ready.txt', type: 'text/plain', size: 12, arrayBuffer: async () => new Uint8Array([4, 5, 6]).buffer }
-  addFilesRef.current([imgFile, docFile])
+  dropRef.current({ files: [imgFile, docFile] })
   inst.render()
   await tick()
   let tree = inst.render()

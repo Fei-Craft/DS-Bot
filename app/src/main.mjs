@@ -42,6 +42,7 @@ import { subframeNavigationAllowed } from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
 import { matchForwardedShortcut } from './shortcut-match.mjs'
 import { detectInstalledApps, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
+import { readDroppedFile } from './dropped-file.mjs'
 
 installSocketTosGuard()
 
@@ -73,6 +74,7 @@ const IPC = {
   syncShortcuts: 'ds-bot:sync-shortcuts', shortcut: 'ds-bot:shortcut',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  readDroppedFile: 'ds-bot:read-dropped-file',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
@@ -1073,6 +1075,9 @@ function handleIpc() {
     computerIndicator.update({ rows: list, labels })
     shell.setComputer(list)
   })
+  if (process.platform === 'darwin') {
+    ipcMain.handle(IPC.readDroppedFile, (event, path, size) => (fromWindow(event) ? readDroppedFile(path, size) : null))
+  }
   ipcMain.handle(IPC.idleSeconds, (event) => (fromWindow(event) ? powerMonitor.getSystemIdleTime() : 0))
   // The renderer knows which conversation is visible; focusing the window alone
   // does not mean a reply in another conversation has been seen.

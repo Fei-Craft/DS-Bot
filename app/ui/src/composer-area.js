@@ -9,7 +9,7 @@ import { chatOfSession, keepDraft, keepDraftText, readDraftText, takeDraft } fro
 import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { HandoffDock } from '../../../ds-bot/src/client/handoff-card.js'
-import { t } from '../../../ds-bot/src/client/i18n.js'
+import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, StopIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { LearningDock } from '../../../ds-bot/src/client/learning-card.js'
 import { MemberDock } from '../../../ds-bot/src/client/member-status.js'
@@ -49,6 +49,8 @@ const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
 const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
 const stagedByteCost = (size, isImage) => (isImage ? Math.ceil(size / 3) * 4 : size)
+// These bytes can be reused for upload retries and in-memory drafts after the drop ends.
+const droppedFileReads = new WeakMap()
 
 export function attachmentLimitsOf(roster) {
   const raw = roster?.imageLimits
@@ -124,6 +126,33 @@ export function withdrawQueuedText({ chatId, chatKey, sessionId, text }) {
   const merged = mergeRescuedDraft(readSavedDraftText(chatId), incoming)
   draftRevisions.set(chatId, (draftRevisions.get(chatId) ?? 0) + 1)
   keepDraftText({ chatId, part: sessionId, text: merged })
+}
+
+function droppedItems(transfer, pathForFile) {
+  const files = Array.from(transfer.files ?? [])
+  const entries = Array.from(transfer.items ?? []).filter(item => item.kind === 'file')
+  const directories = entries.map(item => {
+    try { return item.webkitGetAsEntry?.()?.isDirectory === true } catch { return false }
+  })
+  if (!directories.includes(true)) {
+    return { files: files.map((file, dropIndex) => ({ file, dropIndex })), paths: [], missingPath: false }
+  }
+
+  const attachments = []
+  const paths = []
+  let missingPath = false
+  for (const [index, item] of entries.entries()) {
+    const dropIndex = entries.length === files.length ? index : undefined
+    const file = files[dropIndex] ?? item.getAsFile()
+    if (directories[index]) {
+      const path = file && pathForFile?.(file)
+      if (path) paths.push(path)
+      else missingPath = true
+    } else if (file) {
+      attachments.push({ file, dropIndex })
+    }
+  }
+  return { files: attachments, paths, missingPath }
 }
 
 function makeUploadAbortError() {
@@ -203,6 +232,12 @@ export function bytesToBase64(bytes) {
 
 async function fileToBase64(file, signal) {
   if (signal?.aborted) throw makeUploadAbortError()
+  const droppedRead = droppedFileReads.get(file)
+  if (droppedRead) {
+    const base64 = await droppedRead
+    if (signal?.aborted) throw makeUploadAbortError()
+    if (base64 !== null) return base64
+  }
   if (typeof file?.arrayBuffer === 'function') {
     const buf = await file.arrayBuffer()
     if (signal?.aborted) throw makeUploadAbortError()
@@ -437,7 +472,7 @@ function AgentComposerPlus({ disabled, fileInput, actions }) {
     canTerminal ? h('button', { type: 'button', role: 'menuitem', onClick: openTerminal }, h(TerminalIcon), h('span', { className: 'bt-menu-label' }, t('Terminal'))) : null), document.body) : null)
 }
 
-export const Composer = memo(function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, addFilesRef, withdrawRef, insertQuoteRef, actions, feed, useUi, useRoster, useWork, useSessions, useSessionQueues, useRescuedDrafts }) {
+export const Composer = memo(function Composer({ sessionId, botId, botName, placeholder, disabled, running, onSend, onStop, dropRef, withdrawRef, insertQuoteRef, actions, feed, useUi, useRoster, useWork, useSessions, useSessionQueues, useRescuedDrafts }) {
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
@@ -460,6 +495,9 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
   const lastEscAt = useRef(0)
   useEffect(() => { lastEscAt.current = 0 }, [sessionId, running])
   const [error, setError] = useState(null)
+  const [foldersToGrant, setFoldersToGrant] = useState(EMPTY_LIST)
+  const [grantingFolders, setGrantingFolders] = useState(false)
+  const [folderGrantError, setFolderGrantError] = useState(null)
   const [commandNotice, setCommandNotice] = useState(null)
   const classicControlsRef = useRef(classicControls)
   classicControlsRef.current = classicControls
@@ -706,6 +744,18 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     uploadResultsRef.current.delete(item.id)
     patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
     let promise
+    const read = item.isImage && !item.previewUrl ? droppedFileReads.get(item.file) : undefined
+    if (read) void read.then(base64 => {
+      if (controller?.signal.aborted || chatKeyRef.current !== targetChatKey || !mountedRef.current) return
+      if (!(attachmentsRef.current ?? []).some(attachment => attachment.id === item.id)) return
+      if (base64 !== null) {
+        patchAttachment(item.id, { previewUrl: `data:${item.mediaType};base64,${base64}` })
+      } else if (typeof URL?.createObjectURL === 'function') {
+        const previewUrl = URL.createObjectURL(item.file)
+        ownedUrlsRef.current.add(previewUrl)
+        patchAttachment(item.id, { previewUrl })
+      }
+    }).catch(() => {})
     promise = stageSingleAttachment(item, actions, {
       signal: controller?.signal,
       onProgress: (progress) => {
@@ -779,7 +829,11 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
         continue
       }
       usedCost += cost
-      const previewUrl = isImage && typeof URL?.createObjectURL === 'function' ? URL.createObjectURL(file) : null
+      if (Number.isInteger(entry?.dropIndex)) {
+        const read = globalThis.dsBotApp?.readDroppedFile?.(entry.dropIndex)
+        if (read) droppedFileReads.set(file, read.catch(() => null))
+      }
+      const previewUrl = isImage && !droppedFileReads.has(file) && typeof URL?.createObjectURL === 'function' ? URL.createObjectURL(file) : null
       if (previewUrl) ownedUrlsRef.current.add(previewUrl)
       seqRef.current += 1
       const pastedText = extraMeta?.pastedText ?? entry?.pastedText
@@ -923,7 +977,48 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
     }
   }, [disabled, buildAttachmentEntries, startAttachmentUpload])
 
-  if (addFilesRef) addFilesRef.current = addFiles
+  const insertFolderPaths = (paths) => {
+    if (paths.length === 0) return
+    const refs = paths.map(path => {
+      const separator = /^(?:[A-Za-z]:\\|\\\\)/.test(path) ? '\\' : '/'
+      const folder = path.endsWith(separator) ? path : path + separator
+      return folder.includes('"') || folder.includes('\n') ? path : `@"${folder}"`
+    })
+    inputActions.insertText((textRef.current && !textRef.current.endsWith('\n') ? '\n' : '') + refs.join('\n') + '\n')
+  }
+
+  if (dropRef) dropRef.current = async (transfer) => {
+    const { files, paths, missingPath } = droppedItems(transfer, globalThis.dsBotApp?.pathForDroppedFile)
+    addFiles(files)
+    if (missingPath) setError(t('Could not get the folder path'))
+    if (paths.length === 0) return
+    try {
+      const { folders, needsGrant } = await actions.droppedFolders(paths, botId)
+      if (!mountedRef.current) return
+      insertFolderPaths(folders.filter(path => !needsGrant.includes(path)))
+      if (needsGrant.length > 0) {
+        setFolderGrantError(null)
+        setFoldersToGrant(current => [...new Set([...current, ...needsGrant])])
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(hostText(err?.message || 'Could not add the dropped folders'))
+    }
+  }
+
+  const grantDroppedFolders = async () => {
+    setGrantingFolders(true)
+    setFolderGrantError(null)
+    try {
+      const { folders } = await actions.droppedFolders(foldersToGrant, botId, true)
+      if (!mountedRef.current) return
+      setFoldersToGrant(current => current.filter(path => !foldersToGrant.includes(path)))
+      insertFolderPaths(folders)
+    } catch (err) {
+      if (mountedRef.current) setFolderGrantError(hostText(err?.message || 'Could not add the dropped folders'))
+    } finally {
+      if (mountedRef.current) setGrantingFolders(false)
+    }
+  }
 
   const removeAttachment = useCallback((id) => {
     draftEditSeqRef.current += 1
@@ -1589,6 +1684,17 @@ export const Composer = memo(function Composer({ sessionId, placeholder, disable
       onRestore: restoreFailedSend,
       onDismiss: entry => removeFailedSend(entry.id, { revoke: true }),
     }),
+    botId !== undefined && foldersToGrant.length > 0 ? h('section', {
+      className: 'dsb-approval',
+      'aria-label': t('Add to working folders'),
+      'aria-busy': grantingFolders || undefined,
+    },
+    h('span', { className: 'dsb-approval-title', role: 'status' }, t('Allow {name} to edit files here?', { name: botName })),
+    h('pre', { className: 'dsb-approval-code' }, foldersToGrant.join('\n')),
+    folderGrantError ? h('p', { className: 'dsb-approval-error', role: 'alert' }, folderGrantError) : null,
+    h('div', { className: 'dsb-approval-foot' },
+      h('button', { type: 'button', className: 'bt-q-btn', disabled: grantingFolders, onClick: () => setFoldersToGrant(EMPTY_LIST) }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-q-submit', disabled: disabled || grantingFolders, onClick: () => void grantDroppedFolders() }, t('Add to working folders')))) : null,
     error ? h('p', { className: 'dsb-composer-error', role: 'alert' }, error) : null,
     !error && commandNotice ? h('div', { className: 'dsb-composer-notice', role: 'status' },
       h('span', { className: 'dsb-composer-notice-text' }, commandNotice),
@@ -1669,7 +1775,7 @@ export const ComposerArea = memo(function ComposerArea({
   dmWriting,
   pendingQueue,
   composerRootRef,
-  addFilesRef,
+  dropRef,
   withdrawRef,
   insertQuoteRef,
   runningRef,
@@ -1737,12 +1843,14 @@ export const ComposerArea = memo(function ComposerArea({
       ? h(MemoSubagentReadOnlyBar, { onBack: popSubagent })
       : h(Composer, {
         sessionId: activeSessionId,
+        botId,
+        botName: name,
         disabled: locked,
         running,
         placeholder,
         onSend,
         onStop,
-        addFilesRef,
+        dropRef,
         withdrawRef,
         insertQuoteRef,
         actions,

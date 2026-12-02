@@ -213,7 +213,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Mounts a Bot's chat with `prefs` in the roster, types a draft, and returns the
 // send log plus the rendered tree accessor.
-const view = (prefs, ready = true, question, { ui = {} } = {}) => {
+const view = (prefs, ready = true, question, { ui = {}, actions = {} } = {}) => {
   const listeners = new Set()
   const sent = []
   const answered = []
@@ -228,6 +228,7 @@ const view = (prefs, ready = true, question, { ui = {} } = {}) => {
       canReferenceChat: () => false,
       answerQuestion: async (sessionId, id, answer) => { answered.push([sessionId, id, answer]) },
       dismissQuestion() {},
+      ...actions,
     },
     hooks: {
       useRoster: select => select(roster),
@@ -550,6 +551,45 @@ test('group chat pending dedup does not drop repeated short messages like "ç»§ç»
     assert.equal(room.rowsOf().pending.length, 0, 'second server message clears second pending entry')
   } finally {
     room.unmount()
+  }
+})
+
+test('a dropped folder is referenced only after confirming the requested working-folder grant', async () => {
+  const path = '/projects/Test folder'
+  const directory = { name: 'Test folder' }
+  const grants = []
+  const instance = view({}, true, undefined, { actions: {
+    droppedFolders: async (paths, botId, grant) => {
+      if (grant) grants.push([botId, ...paths])
+      return { folders: paths, needsGrant: grant ? [] : paths }
+    },
+  } })
+  sandbox.dsBotApp = { pathForDroppedFile: file => file === directory ? path : '' }
+  const drop = () => all(instance.tree(), node => node.props?.className === 'dsb-chat')[0].props.onDrop({
+    dataTransfer: {
+      files: [directory],
+      items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }), getAsFile: () => directory }],
+    },
+    preventDefault() {},
+  })
+  const button = label => all(instance.tree(), node => node.type === 'button' && node.props.children.includes(label))[0]
+  try {
+    drop()
+    await tick()
+    assert.equal(textarea(instance.tree()).props.value, 'hi')
+    assert.equal(all(instance.tree(), node => node.props?.className === 'dsb-attach-chip').length, 0)
+    button('Cancel').props.onClick()
+    assert.deepEqual(grants, [])
+
+    drop()
+    await tick()
+    button('Add to working folders').props.onClick()
+    await tick()
+    assert.deepEqual(grants, [['b1', path]])
+    assert.equal(textarea(instance.tree()).props.value, `hi\n@"${path}/"\n`)
+  } finally {
+    instance.unmount()
+    delete sandbox.dsBotApp
   }
 })
 
