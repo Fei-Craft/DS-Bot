@@ -221,7 +221,11 @@ test('delivered HTML and its inline link open the same file from the chat and sh
   const launched = []
   const actions = { openFile: target => opened.push(target), reportError: error => { throw error } }
   const previous = window.dsBotApp
-  window.dsBotApp = { chatFileAction: async (action, target) => { launched.push([action, target]) } }
+  let preview = false
+  window.dsBotApp = { chatFileAction: async (action, target) => {
+    launched.push([action, target])
+    return preview ? { preview: true } : undefined
+  } }
   const view = mountDom(React.createElement(React.Fragment, null,
     React.createElement(SessionTranscript, { log, sessionId: 's1', bot, roster, actions }),
     React.createElement(ChatFileMenu, { actions }),
@@ -243,6 +247,11 @@ test('delivered HTML and its inline link open the same file from the chat and sh
     }
     assert.deepEqual(plain(opened), Array(2).fill({ ...target, fromChat: true }))
     assert.deepEqual(plain(launched), Array(2).fill(['browser', target]))
+    preview = true
+    await React.act(async () => { chip.dispatchEvent(new Event('contextmenu')) })
+    const previewItem = findBtn(document.body.querySelector('[role="menu"]'), el => el.textContent === 'Open in default browser')
+    await React.act(async () => { clickEl(previewItem) })
+    assert.deepEqual(plain(opened.at(-1)), { ...target, fromChat: false })
   } finally {
     view.unmount()
     window.dsBotApp = previous

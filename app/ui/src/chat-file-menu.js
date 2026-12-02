@@ -70,7 +70,10 @@ export function ChatFileMenu({ actions }) {
     void Promise.resolve().then(action).catch(error => actions.reportError(error, 'chat-file'))
   }
   const items = [
-    html ? [t('Open in default browser'), GlobeIcon, () => nativeAction('browser', target)]
+    html ? [t('Open in default browser'), GlobeIcon, async () => {
+      const result = await nativeAction('browser', target)
+      if (result?.preview === true) return actions.openFile({ ...target, fromChat: false })
+    }]
       : [media ? t('Open in default app') : t('Open'), FileIcon, () => trigger.click()],
     canOpenNative && [t('Show in folder'), FolderIcon, () => nativeAction('reveal', target)],
     [t('Copy path'), CopyIcon, () => writeClipboard(target.path)],
