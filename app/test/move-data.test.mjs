@@ -65,10 +65,20 @@ test('picking a substituted drive root refuses the move but a folder on it is al
   const { root, from } = setup(t)
   const target = join(root, 'volume')
   mkdirSync(target)
-  const drive = [...'ZYXWVUTSRQPONMLKJIHGFED'].map(letter => `${letter}:`).find(path => !existsSync(`${path}\\`))
-  if (drive === undefined) return t.skip('no free drive letter')
+  if (!process.env.SystemRoot) return t.skip('SystemRoot is not set')
   const subst = join(process.env.SystemRoot, 'System32', 'subst.exe')
-  execFileSync(subst, [drive, target])
+  // A taken letter can look free when nothing answers there (a mapping whose folder is
+  // gone, a network drive that is away), so subst decides: it refuses a letter in use.
+  const drive = [...'ZYXWVUTSRQPONMLKJIHGFED'].map(letter => `${letter}:`).find((path) => {
+    if (existsSync(`${path}\\`)) return false
+    try {
+      execFileSync(subst, [path, target], { stdio: 'ignore' })
+      return true
+    } catch {
+      return false
+    }
+  })
+  if (drive === undefined) return t.skip('no free drive letter')
   try {
     const problem = async (path) => {
       const pick = await chosen(path, 'folder')
