@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { cleanEnv, findEngineExecutable, spawnAgent, terminateChild } from './discover.js'
 import { isMetaToolCall } from './engines.js'
+import { withLoopbackNoProxy } from './env.js'
 import { lineSplitter } from './lines.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
@@ -228,7 +229,7 @@ class ClaudeSession {
     let child
     try {
       child = this.child = spawnAgent(bin, args, {
-        env: cleanEnv(this.engine.engine.env ?? this.engine.env ?? {}),
+        env: withLoopbackNoProxy(cleanEnv(this.engine.engine.env ?? this.engine.env ?? {})),
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
 import { EFFORT_ORDER, acpMode, isMetaToolCall, sortEfforts } from './engines.js'
+import { withLoopbackNoProxy } from './env.js'
 
 const CLIENT = { name: 'ds-bot', version: '1' }
 // DS Bot's loopback MCP server, which carries the Bot's team tools.
@@ -200,7 +201,7 @@ export class AcpEngine {
     const spawnCwd = this.engine.spawnCwd && existsSync(this.engine.spawnCwd) ? this.engine.spawnCwd : undefined
     const child = spawnAgent(bin, this.engine.args ?? [], {
       ...(spawnCwd !== undefined ? { cwd: spawnCwd } : {}),
-      env: (probe ? probeEnv : cleanEnv)(this.engine.env ?? {}),
+      env: withLoopbackNoProxy((probe ? probeEnv : cleanEnv)(this.engine.env ?? {})),
       stdio: ['pipe', 'pipe', 'inherit'],
       windowsHide: true,
     })

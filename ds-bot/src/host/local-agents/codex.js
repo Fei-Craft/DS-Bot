@@ -4,6 +4,7 @@
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, probeEnv, spawnAgent, terminateChild } from './discover.js'
 import { bareToolName, isMetaToolCall, sortEfforts } from './engines.js'
+import { withLoopbackNoProxy } from './env.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
@@ -58,7 +59,7 @@ export class CodexEngine {
     const bin = findEngineExecutable(this.engine, name => this.findExecutable(name))
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
     const child = spawnAgent(bin, this.engine.args ?? [], {
-      env: (probe ? probeEnv : cleanEnv)(this.engine.env ?? {}),
+      env: withLoopbackNoProxy((probe ? probeEnv : cleanEnv)(this.engine.env ?? {})),
       stdio: ['pipe', 'pipe', 'inherit'],
       windowsHide: true,
     })
