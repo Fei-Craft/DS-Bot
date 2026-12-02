@@ -640,9 +640,17 @@ export function apply(ctx) {
       setPlain(true)
       show(sessionId)
     },
-    addAgentSessionFromBot: async (botId, engine) => {
-      const { sessionId } = await after(call('agent-session-from-bot', { botId, engine }))
-      actions.openAgentSession(sessionId)
+    openAgentDraftFromBot: (botId, engine, name) => actions.openSessionDraft({ botId, engine, name }),
+    openAgentDraft: (agentId) => {
+      const group = roster.getSnapshot().agentsById[agentId]
+      if (!group) return
+      const active = mainView()
+      const sourceSessionId = group.sessions.includes(active) ? active : latestAgentSession(agentId, ctx.sessions.list.getSnapshot())
+      actions.openSessionDraft({ agentId, name: group.name, sourceSessionId, workspaceId: workspaceOf(sourceSessionId) })
+    },
+    submitAgentDraft: async (target, text, attachments) => {
+      const { sessionId } = await actions.sendSessionDraft(target, text, attachments)
+      if (ui.getSnapshot().newChat === 'agent-draft' && ui.getSnapshot().agentDraft === target) actions.openAgentSession(sessionId)
     },
     addAgent: async () => {
       const agent = await after(call('add-agent'))

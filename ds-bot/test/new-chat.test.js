@@ -210,7 +210,7 @@ test('new sessions offer the detected agents, profiles and custom routes from Bo
   const calls = []
   const view = mount({
     mode: 'session', roster: { bots: [bot], byId: { chief: bot }, prefs: {} },
-    actions: { closeOverlay() {}, async addAgentSessionFromBot(...args) { calls.push(args) } },
+    actions: { closeOverlay() {}, openAgentDraftFromBot(...args) { calls.push(args) } },
   })
   options(view.render())[0].props.onClick()
   await tick()
@@ -218,5 +218,5 @@ test('new sessions offer the detected agents, profiles and custom routes from Bo
   assert.deepEqual(rows.map(text), ['DeepSeek Harness', 'Gemini CLI', 'Codex CLI (Work)', 'Custom ACP'])
   rows[3].props.onClick()
   await tick()
-  assert.deepEqual(calls, [['chief', 'local-acp-demo']])
+  assert.deepEqual(calls, [['chief', 'local-acp-demo', 'Custom ACP']])
 })

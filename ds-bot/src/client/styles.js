@@ -339,6 +339,10 @@ body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):ho
 .bt-nc-card textarea{flex:1;resize:none;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;padding:7px 4px;min-height:34px;max-height:140px;box-sizing:border-box}
 .bt-nc-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
 .bt-nc-send:disabled{opacity:.3;cursor:default}
+.bt-agent-draft>.bt-error{text-align:center;padding:0 16px 8px}
+.bt-agent-draft .bt-nc-plus{border:0;cursor:pointer}
+.bt-agent-draft .bt-nc-plus:disabled{cursor:default;opacity:.45}
+.bt-agent-draft-files{align-self:center;display:flex;flex-wrap:wrap;gap:6px;box-sizing:border-box;width:100%;max-width:var(--bt-chat-w,748px);padding:0 16px 8px}
 .bt-create{flex:1;display:flex;flex-direction:column;min-width:0}
 .bt-create-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:6px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
 .bt-create-gap{width:28px}

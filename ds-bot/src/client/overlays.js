@@ -3,6 +3,7 @@ import { NotificationWatcher } from './notifications.js'
 import { createPortal } from 'react-dom'
 import { CommandPalette } from './palette.js'
 import { GroupSearch } from './group-search.js'
+import { AgentSessionDraft } from './agent-session-draft.js'
 import { NewChat } from './new-chat.js'
 import { InboxPane } from './inbox.js'
 import { ExchangeDialog } from './exchange.js'
@@ -223,7 +224,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
-    }, createPortal(h(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions }), document.body)) : null,
+    }, createPortal(ui.newChat === 'agent-draft'
+      ? h(AgentSessionDraft, { key: ui.agentDraft.requestId, target: ui.agentDraft, roster, paneLeft: layout.column, actions })
+      : h(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions }), document.body)) : null,
     ui.inbox === true && !ui.newChat ? h(OverlayBoundary, {
       name: 'inbox', reset: 'inbox',
       onDismiss: () => actions.closeInbox?.(), actions,

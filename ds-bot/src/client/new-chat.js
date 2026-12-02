@@ -116,7 +116,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   })
   const options = []
   if (!group && picked.length === 0 && mode !== 'search' && !choosingSource && wanted === '') {
-    if (actions.addAgentSessionFromBot && !roster.readOnly) {
+    if (actions.openAgentDraftFromBot && !roster.readOnly) {
       options.push({ key: 'session', icon: h(FishLogo, { size: 16 }), label: t('New session'), run: () => actions.openNewChat('session') })
     }
     options.push({ key: 'new', icon: h(PlusIcon), label: t('Create new Bot'), run: createBot })
@@ -133,7 +133,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
         key: engine.route,
         icon: engine.route === 'dsh' ? h(FishLogo, { size: 16 }) : h(AgentLogo, { route: engine.route, name: engine.name, size: 20 }),
         label: engine.name,
-        run: () => run(() => actions.addAgentSessionFromBot(sourceBot.id, engine.route)),
+        run: () => actions.openAgentDraftFromBot(sourceBot.id, engine.route, engine.name),
       })
     }
   }

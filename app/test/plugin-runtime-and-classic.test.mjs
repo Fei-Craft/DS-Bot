@@ -856,7 +856,7 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const created = []
   const actions = {
     openAgentSession: () => {},
-    newAgentSession: id => { created.push(id); return Promise.resolve('s-new') },
+    openAgentDraft: id => created.push(id),
     beginAgentRename: id => renamed.push(id),
     archiveAgentSession: (aid, sid) => { archived.push([aid, sid]); return Promise.resolve() },
     openMenu: menu => openedMenus.push(menu),
@@ -884,7 +884,9 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   newBtn[0].props.onClick()
   assert.deepEqual(created, ['a1'])
 
-  findAll(sidebar(), n => n.props?.['data-agent-id'] === 'a1')[0].props.onClick()
+  const toolbar = findAll(sidebar(), n => n.props?.className === 'bt-session-list-actions')[0]
+  assert.ok(toolbar)
+  assert.equal(findAll(toolbar, n => n.props?.className === 'bt-round bt-session-list-new').length, 1)
   const rows = findAll(sidebar(), n => n.props?.role === 'listitem')
   assert.equal(rows.length, 4)
   // Blank session displays "New session" rather than raw workspace folder title.

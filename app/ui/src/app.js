@@ -379,7 +379,7 @@ export function App() {
     openSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openSession?.(...args) },
     openAgent: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgent?.(...args) },
     openAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentSession?.(...args) },
-    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.newAgentSession?.(...args) },
+    openAgentDraft: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentDraft(...args) },
     openInbox: (...args) => { closeDrawer(); return actions.openInbox?.(...args) },
     openSettings: (...args) => { closeDrawer(); return actions.openSettings(...args) },
     selectPanel: (...args) => { closeDrawer(); return actions.selectPanel(...args) },
@@ -393,7 +393,7 @@ export function App() {
       else actions.toggleLeftHidden()
     },
     openAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentSession(...args) },
-    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.newAgentSession(...args) },
+    openAgentDraft: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentDraft(...args) },
     addAgent: (...args) => { closeDrawer(); return actions.addAgent(...args) },
   }), [actions, isNarrow, closeDrawer, closeSidebarPanel])
   const useTeamUi = useMemo(

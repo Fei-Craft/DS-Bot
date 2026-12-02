@@ -102,6 +102,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   return {
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), newChat: mode, newChatSection: sectionId ?? null, inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false })) },
+    openSessionDraft: (target) => ui.set(state => ({
+      ...state, ...clearShortcutsPatch(state), newChat: 'agent-draft', newChatSection: null,
+      agentDraft: { ...target, requestId: globalThis.crypto.randomUUID() },
+      inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false,
+    })),
+    sendSessionDraft: (target, text, { images, files } = {}) => after(call('agent-session-send', { ...target, text, images, files })),
     // The inbox page sits over the conversation column like New chat (inbox.js).
     openInbox: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), inbox: true, inboxTarget: null, newChat: null, newChatSection: null, exchange: null, menu: null, palette: null, groupSearch: null, leftDrawer: false })) },
     closeInbox: () => { ui.set(state => (state.inbox ? { ...state, inbox: false, inboxTarget: null } : state)) },

@@ -397,6 +397,14 @@ export function install(rt) {
   Object.assign(rt, {
     agentOf, agentById, archivedAgentOf, agentsView, agentSessionSource, agentSessionEngine, migrateAgentGroups, renameAgentSession,
     addAgent: preset => changeAgent(() => addAgent(preset)),
+    createAgentSessionForDraft: (agentId, workspaceId, sourceSessionId) => changeAgent(async () => {
+      if (agentId === undefined) {
+        const group = agentGroupFor(undefined)
+        if (!group) return (await addAgent()).sessions[0]
+        agentId = group.id
+      }
+      return createAgentSession(agentId, workspaceId, undefined, sourceSessionId)
+    }),
     createAgentSession: (...args) => changeAgent(() => createAgentSession(...args)),
     createAgentSessionFromBot: (...args) => changeAgent(() => createAgentSessionFromBot(...args)),
     adoptAgentSession: (...args) => changeAgent(() => adoptAgentSession(...args)),

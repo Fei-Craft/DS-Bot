@@ -634,12 +634,20 @@ export function createTeam() {
         }
       })
     },
-    addAgentSessionFromBot: async (botId, engine) => {
-      const { sessionId } = await after(call('agent-session-from-bot', { botId, engine }))
-      editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
-      actions.openAgentSession(sessionId)
+    openAgentDraftFromBot: (botId, engine, name) => actions.openSessionDraft({ botId, engine, name }),
+    openAgentDraft: (agentId) => {
+      const snap = roster.getSnapshot()
+      if (snap.readOnly) return
+      const group = snap.agentsById?.[agentId]
+      if (!group && agentId !== undefined) return
+      const active = shown.getSnapshot()
+      const sourceSessionId = group?.sessions.includes(active) ? active : latestAgentSession(agentId)
+      actions.openSessionDraft({ agentId, name: group?.name ?? 'DSH Agent', sourceSessionId, workspaceId: sessions.getSnapshot().byId[sourceSessionId]?.workspaceId })
+    },
+    submitAgentDraft: async (target, text, attachments) => {
+      const { sessionId } = await actions.sendSessionDraft(target, text, attachments)
+      if (ui.getSnapshot().newChat === 'agent-draft' && ui.getSnapshot().agentDraft === target) actions.openAgentSession(sessionId)
       void refreshClassicSessions()
-      return sessionId
     },
     addAgent: async (options = {}) => {
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
@@ -756,6 +764,7 @@ export function createTeam() {
       const snap = roster.getSnapshot()
       if (snap.readOnly) return undefined
       const agent = snap.agents?.find(group => group.engine === undefined)
+      if (!options.agentPreset) return actions.openAgentDraft(agent?.id)
       return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
     },
     startPresetCreator: async () => {

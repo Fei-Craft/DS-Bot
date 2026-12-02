@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { call } from './api.js'
 import { hostText, t } from './i18n.js'
-import { ChevronLeftIcon } from './icons.js'
+import { ArchiveIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from './icons.js'
 import { reducedMotion, SPRING_SLIDE } from './motion.js'
 import { useEscape } from './overlay-hooks.js'
 
@@ -38,7 +38,7 @@ export function useArchivedSessionDeletion(sessionId) {
   return sessionId !== undefined && checked === sessionId
 }
 
-export function SessionListPage({ depth, enabled = true, children }) {
+export function SessionListPage({ depth, enabled = true, fill = false, children }) {
   const page = useRef(null)
   const previous = useRef(depth)
   useLayoutEffect(() => {
@@ -50,7 +50,7 @@ export function SessionListPage({ depth, enabled = true, children }) {
     const fade = element.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' })
     return () => { slide.cancel(); fade.cancel() }
   }, [depth, enabled])
-  return h('div', { ref: page, className: 'bt-session-list-page' }, children)
+  return h('div', { ref: page, className: 'bt-session-list-page', 'data-fill': fill || undefined }, children)
 }
 
 export function SessionListBack({ onBack }) {
@@ -60,6 +60,21 @@ export function SessionListBack({ onBack }) {
   return h('button', {
     ref: back, type: 'button', className: 'bt-round bt-session-list-back', 'aria-label': label, title: label, onClick: onBack,
   }, h(ChevronLeftIcon))
+}
+
+export function SessionListActions({ onBack, onNew, readOnly }) {
+  const label = t('New session')
+  return h('div', { className: 'bt-session-list-actions' },
+    h(SessionListBack, { onBack }),
+    onNew ? h('button', {
+      type: 'button', className: 'bt-round bt-session-list-new', disabled: Boolean(readOnly),
+      'aria-label': label, title: label, onClick: onNew,
+    }, h(PlusIcon)) : null)
+}
+
+export function SessionListArchive({ onOpen }) {
+  return h('button', { type: 'button', className: 'bt-agent-sub-row bt-session-list-archive', onClick: onOpen },
+    h(ArchiveIcon), h('span', { className: 'bt-agent-sub-title' }, t('Archived sessions')), h(ChevronRightIcon))
 }
 
 export function ArchivedSessionActions({ id, title, readOnly, disabled, canDelete, onRestore, onDeleted, onError }) {

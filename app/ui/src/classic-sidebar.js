@@ -4,7 +4,7 @@
 import { createElement as h, Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FishLogo } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { AgentBadge } from '../../../ds-bot/src/client/agent-badge.js'
-import { ArchivedSessionList, SessionListBack, SessionListPage } from '../../../ds-bot/src/client/session-archive.js'
+import { ArchivedSessionList, SessionListActions, SessionListArchive, SessionListPage } from '../../../ds-bot/src/client/session-archive.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, CheckIcon, ChevronRightIcon, DotsIcon, FolderIcon, PencilIcon, PlusIcon, SidebarIcon, SpinnerIcon } from '../../../ds-bot/src/client/icons.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
@@ -135,7 +135,6 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
 function ClassicSessionList({ agent, actions, readOnly, useSessions, useSessionStatus, useUi, onBack, onOpen }) {
   const renaming = useUi(value => value.renameAgent)
   const [showArchived, setShowArchived] = useState(false)
-  const hasArchive = Object.keys(agent.archived ?? {}).length > 0
 
   const sessionIds = agent?.sessions ?? []
   const infoKey = useSessions(list => JSON.stringify(sessionIds.map((id, order) => {
@@ -179,22 +178,16 @@ function ClassicSessionList({ agent, actions, readOnly, useSessions, useSessionS
     loading ? h('span', { className: 'bt-session-mark', 'data-status': 'running', 'aria-hidden': true }, h(SpinnerIcon)) : null,
     h(ChevronRightIcon))
   }
-  return h(SessionListPage, { depth: showArchived ? 2 : 1 },
+  return h(SessionListPage, { depth: showArchived ? 2 : 1, fill: !showArchived },
     showArchived ? h(Fragment, null,
-      h(SessionListBack, { key: 'archive', onBack: () => setShowArchived(false) }),
+      h(SessionListActions, { key: 'archive', onBack: () => setShowArchived(false) }),
       h(ArchivedSessionList, { agent, actions, readOnly }))
       : h(Fragment, null,
-      h(SessionListBack, { key: 'sessions', onBack }),
-      h('button', {
-        type: 'button', className: 'bt-agent-sub-row bt-agent-new', disabled: readOnly,
-        onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError?.(error, 'agent-session')) },
-      }, h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))),
+      h(SessionListActions, { key: 'sessions', onBack, readOnly, onNew: () => actions.openAgentDraft(agent.id) }),
       sessions.map(session => h(ClassicSessionRow, {
         key: session.id, session, agent, actions, renaming: renaming === session.id, readOnly,
       })),
-      hasArchive ? h('button', {
-        type: 'button', className: 'bt-agent-sub-row bt-agent-new', onClick: () => setShowArchived(true),
-      }, h(ArchiveIcon), h('span', { className: 'bt-agent-sub-title' }, t('Archived sessions')), h(ChevronRightIcon)) : null))
+      h(SessionListArchive, { onOpen: () => setShowArchived(true) })))
 }
 
 export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi, actions, wide, pluginRows }) {
@@ -208,11 +201,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   const readOnly = Boolean(roster.readOnly)
   const createSession = () => {
     if (readOnly) return
-    const promise = agent
-      ? Promise.resolve(actions.newAgentSession(agent.id)).then(() => agent)
-      : actions.addAgent()
-    void Promise.resolve(promise).then(group => { if (group?.id) setGroupId(group.id) })
-      .catch(error => actions.reportError?.(error, 'agent-session'))
+    if (agent) setGroupId(agent.id)
+    actions.openAgentDraft(agent?.id)
   }
 
   if (!wide) {
@@ -248,7 +238,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
     h('div', { ref: list, className: 'dsb-classic-list', role: 'region', 'aria-label': activeGroup?.name ?? t('Classic Agent mode') },
-      h(SessionListPage, { depth: activeGroup ? 1 : 0 },
+      h(SessionListPage, { depth: activeGroup ? 1 : 0, fill: Boolean(activeGroup) },
         activeGroup ? h(ClassicSessionList, { key: activeGroup.id, agent: activeGroup, useSessions, useSessionStatus, useUi, actions, readOnly, onBack: () => setGroupId(null) }) : h(Fragment, null,
         pluginRows,
         groups.length === 0

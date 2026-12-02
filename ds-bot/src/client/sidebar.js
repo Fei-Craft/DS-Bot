@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ArchiveIcon, CheckIcon, SpinnerIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, CheckIcon, SpinnerIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -23,7 +23,7 @@ import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSideba
 import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox.js'
-import { ArchivedSessionList, SessionListBack, SessionListPage } from './session-archive.js'
+import { ArchivedSessionList, SessionListActions, SessionListArchive, SessionListPage } from './session-archive.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -344,20 +344,16 @@ function AgentSessionList({ agent, actions, useSessions, useSessionStatus, useUi
   const sessions = useAgentSessions(agent, useSessions, useSessionStatus)
   const renaming = useUi(value => value.renameAgent)
   const [showArchived, setShowArchived] = useState(false)
-  return h(SessionListPage, { depth: showArchived ? 2 : 1 },
+  return h(SessionListPage, { depth: showArchived ? 2 : 1, fill: !showArchived },
     showArchived ? h(Fragment, null,
-      h(SessionListBack, { key: 'archive', onBack: () => setShowArchived(false) }),
+      h(SessionListActions, { key: 'archive', onBack: () => setShowArchived(false) }),
       h(ArchivedSessionList, { agent, readOnly: roster.readOnly, actions }))
       : h(Fragment, null,
-      h(SessionListBack, { key: 'sessions', onBack }),
-      h('button', { type: 'button', className: 'bt-agent-sub-row bt-agent-new', disabled: Boolean(roster.readOnly), onClick: () => { void actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session')) } },
-        h(PlusIcon), h('span', { className: 'bt-agent-sub-title' }, t('New session'))),
+      h(SessionListActions, { key: 'sessions', onBack, readOnly: roster.readOnly, onNew: () => actions.openAgentDraft(agent.id) }),
       sessions.map(session => h(AgentSessionRow, {
         key: session.id, session, agent, actions, renaming: renaming === session.id,
       })),
-      Object.keys(agent.archived ?? {}).length > 0 ? h('button', {
-        type: 'button', className: 'bt-agent-sub-row bt-agent-new', onClick: () => setShowArchived(true),
-      }, h(ArchiveIcon), h('span', { className: 'bt-agent-sub-title' }, t('Archived sessions')), h(ChevronRightIcon)) : null))
+      h(SessionListArchive, { onOpen: () => setShowArchived(true) })))
 }
 
 function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
@@ -1121,7 +1117,7 @@ export function TeamSidebar(props) {
       openSession: id => navigate(actions.openSession, id),
       openAgent: id => navigate(actions.openAgent, id),
       openAgentSession: id => navigate(actions.openAgentSession, id),
-      newAgentSession: id => navigate(actions.newAgentSession, id),
+      openAgentDraft: id => navigate(actions.openAgentDraft, id),
       openInbox: () => {
         const result = actions.openInbox?.()
         if (leftDrawerRef.current) actions.setLeftDrawer?.(false)
@@ -1190,7 +1186,7 @@ export function TeamSidebar(props) {
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
-      h(SessionListPage, { depth: sessionGroup ? 1 : 0, enabled: wideContent },
+      h(SessionListPage, { depth: sessionGroup ? 1 : 0, fill: Boolean(sessionGroup), enabled: wideContent },
         sessionGroup ? h(AgentSessionList, { ...rowProps, key: sessionGroup.id, agent: sessionGroup, onBack: closeSessionGroup }) : h(Fragment, null,
         sections.length > 0 && wideContent
           ? h('div', {
@@ -1742,8 +1738,14 @@ export const SIDEBAR_CSS = `
 @keyframes bt-session-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.bt-session-mark[data-status=running] svg{animation:none}}
 .bt-agent-sub-source{display:block;overflow:hidden;text-overflow:ellipsis}
-.bt-agent-new{color:var(--bt-ink-3)}
-.bt-agent-new svg{width:14px;height:14px;flex:none}
+.bt-session-list-actions{display:flex;align-items:center;gap:4px;min-height:36px;margin-bottom:3px}
+.bt-session-list-actions .bt-round{border:0;background:none;color:var(--bt-ink-2)}
+.bt-session-list-actions .bt-round:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-session-list-actions .bt-round:disabled{opacity:.4;cursor:default}
+.bt-session-list-actions svg,.bt-session-list-archive svg{width:16px;height:16px;flex:none}
+.bt-session-list-archive{margin-top:auto;min-height:36px;color:var(--bt-ink-2)}
+.bt-session-list-page[data-fill=true]{flex:1 0 auto}
+.bt-list .bt-session-list-page>.bt-agent-sub-row:not(.bt-session-list-archive){min-height:54px;padding-block:7px;color:var(--bt-ink)}
 .bt-agent-edit{padding:3px 10px 3px 4px}
 .bt-agent-edit input{width:100%;box-sizing:border-box;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;padding:2px 8px;outline:none;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 

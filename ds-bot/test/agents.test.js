@@ -262,6 +262,27 @@ test('new sessions copy the chosen same-group model, effort and permission witho
   assert.deepEqual(reads, ['chosen', chosen])
 })
 
+test('the first draft send validates input before creating a session and reuses the target on retry', async (t) => {
+  const { call, stop, rt, created } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const sent = []
+  rt.sendUser = async ({ sessionId, content }) => {
+    sent.push([sessionId, content])
+    if (sent.length === 1) throw new Error('Try again')
+  }
+  const target = { botId: 'm1', engine: 'dsh', requestId: '1d4e5fc4-a860-4134-8f0f-0aa636df62c7' }
+  const before = created.length
+  assert.equal((await call('agent-session-send', { ...target, text: '  ' })).error.code, 'bot/invalid')
+  assert.equal((await call('agent-session-send', { ...target, files: ['invalid'] })).error.code, 'bot/stale')
+  assert.equal(created.length, before)
+  assert.equal((await call('agent-session-send', { ...target, text: 'Hello' })).ok, false)
+  const result = await call('agent-session-send', { ...target, text: 'Hello' })
+  assert.equal(result.ok, true)
+  assert.equal(created.length, before + 1)
+  assert.deepEqual(sent, Array(2).fill([result.value.sessionId, [{ type: 'text', text: 'Hello' }]]))
+})
+
 test('loading a mixed legacy group moves active and archived CLI sessions without changing their IDs', async (t) => {
   const team = structuredClone(TEAM)
   team.agents = {
