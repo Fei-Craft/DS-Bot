@@ -9,7 +9,7 @@ import { chatOfSession, keepDraft, keepDraftText, readDraftText, takeDraft } fro
 import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { HandoffDock } from '../../../ds-bot/src/client/handoff-card.js'
-import { t } from '../../../ds-bot/src/client/i18n.js'
+import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, StopIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { LearningDock } from '../../../ds-bot/src/client/learning-card.js'
 import { MemberDock } from '../../../ds-bot/src/client/member-status.js'
@@ -131,7 +131,9 @@ export function withdrawQueuedText({ chatId, chatKey, sessionId, text }) {
 function droppedItems(transfer, pathForFile) {
   const files = Array.from(transfer.files ?? [])
   const entries = Array.from(transfer.items ?? []).filter(item => item.kind === 'file')
-  const directories = entries.map(item => item.webkitGetAsEntry?.()?.isDirectory === true)
+  const directories = entries.map(item => {
+    try { return item.webkitGetAsEntry?.()?.isDirectory === true } catch { return false }
+  })
   if (!directories.includes(true)) {
     return { files: files.map((file, dropIndex) => ({ file, dropIndex })), paths: [], missingPath: false }
   }
@@ -742,6 +744,18 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
     uploadResultsRef.current.delete(item.id)
     patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
     let promise
+    const read = item.isImage && !item.previewUrl ? droppedFileReads.get(item.file) : undefined
+    if (read) void read.then(base64 => {
+      if (controller?.signal.aborted || chatKeyRef.current !== targetChatKey || !mountedRef.current) return
+      if (!(attachmentsRef.current ?? []).some(attachment => attachment.id === item.id)) return
+      if (base64 !== null) {
+        patchAttachment(item.id, { previewUrl: `data:${item.mediaType};base64,${base64}` })
+      } else if (typeof URL?.createObjectURL === 'function') {
+        const previewUrl = URL.createObjectURL(item.file)
+        ownedUrlsRef.current.add(previewUrl)
+        patchAttachment(item.id, { previewUrl })
+      }
+    }).catch(() => {})
     promise = stageSingleAttachment(item, actions, {
       signal: controller?.signal,
       onProgress: (progress) => {
@@ -815,11 +829,11 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
         continue
       }
       usedCost += cost
-      if (Number.isInteger(entry?.dropIndex) && !isImage) {
+      if (Number.isInteger(entry?.dropIndex)) {
         const read = globalThis.dsBotApp?.readDroppedFile?.(entry.dropIndex)
         if (read) droppedFileReads.set(file, read.catch(() => null))
       }
-      const previewUrl = isImage && typeof URL?.createObjectURL === 'function' ? URL.createObjectURL(file) : null
+      const previewUrl = isImage && !droppedFileReads.has(file) && typeof URL?.createObjectURL === 'function' ? URL.createObjectURL(file) : null
       if (previewUrl) ownedUrlsRef.current.add(previewUrl)
       seqRef.current += 1
       const pastedText = extraMeta?.pastedText ?? entry?.pastedText
@@ -966,7 +980,8 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
   const insertFolderPaths = (paths) => {
     if (paths.length === 0) return
     const refs = paths.map(path => {
-      const folder = /[\\/]$/.test(path) ? path : path + '/'
+      const separator = /^(?:[A-Za-z]:\\|\\\\)/.test(path) ? '\\' : '/'
+      const folder = path.endsWith(separator) ? path : path + separator
       return folder.includes('"') || folder.includes('\n') ? path : `@"${folder}"`
     })
     inputActions.insertText((textRef.current && !textRef.current.endsWith('\n') ? '\n' : '') + refs.join('\n') + '\n')
@@ -977,7 +992,6 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
     addFiles(files)
     if (missingPath) setError(t('Could not get the folder path'))
     if (paths.length === 0) return
-    if (!missingPath && files.length === 0) setError(null)
     try {
       const { folders, needsGrant } = await actions.droppedFolders(paths, botId)
       if (!mountedRef.current) return
@@ -987,7 +1001,7 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
         setFoldersToGrant(current => [...new Set([...current, ...needsGrant])])
       }
     } catch (err) {
-      if (mountedRef.current) setError(err.message)
+      if (mountedRef.current) setError(hostText(err?.message || 'Could not add the dropped folders'))
     }
   }
 
@@ -1000,7 +1014,7 @@ export const Composer = memo(function Composer({ sessionId, botId, botName, plac
       setFoldersToGrant(current => current.filter(path => !foldersToGrant.includes(path)))
       insertFolderPaths(folders)
     } catch (err) {
-      if (mountedRef.current) setFolderGrantError(err.message)
+      if (mountedRef.current) setFolderGrantError(hostText(err?.message || 'Could not add the dropped folders'))
     } finally {
       if (mountedRef.current) setGrantingFolders(false)
     }

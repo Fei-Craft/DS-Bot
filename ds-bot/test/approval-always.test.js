@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, parse } from 'node:path'
 import { test } from 'node:test'
@@ -93,13 +93,14 @@ function setup(t, { privateBot = false, existingExtraDirs = [], readOnly = false
 
   let saved = 0
   const clashCalls = []
+  let callRemote
   const rt = {
     ctx,
     home,
     dshHome,
     config: {},
     readOnly: () => (readOnly ? 'This window is read-only. Close the other DS Bot window to make changes here.' : undefined),
-    phoneServe: () => {},
+    phoneServe: handler => { callRemote = handler },
     state: { version: 1, revision: 1, workspaceId: 'ws-1', bots, rooms, prefs: {} },
     chatOwners: new Map([['b1', 'b1'], ...(withRoom ? [['g-b1', 'b1']] : [])]),
     groupOwners: new Map(withRoom ? [['g-b1', { roomId: 'r1', botId: 'b1' }]] : []),
@@ -159,7 +160,7 @@ function setup(t, { privateBot = false, existingExtraDirs = [], readOnly = false
   }
 
   return {
-    root, home, ws, extraDir, rt, bots, rooms, clashCalls,
+    root, home, dshHome, ws, extraDir, rt, bots, rooms, clashCalls, callRemote,
     get saved() { return saved },
     requestApproval: req => runChain('approval/request', req),
     firePreExecute: exec => runChain('tools/pre-execute', exec),
@@ -184,6 +185,25 @@ test('a desktop folder drop grants write access only when confirmed for that Bot
   assert.deepEqual(bots.b1.extraDirs, [extraDir])
   assert.deepEqual((await callApi('dropped-folders', payload)).value.needsGrant, [])
   assert.equal((await callApi('dropped-folders', { ...payload, paths: [dshHome], grant: true })).error.code, 'bot/refused')
+})
+
+test('folder drops reject remote grants, read-only windows and a changed confirmation path', async (t) => {
+  const { callApi, callRemote, rt, bots, ws, extraDir } = setup(t)
+  rt.config.ownWindow = true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: ws } } })
+  const payload = { botId: 'b1', paths: [extraDir], grant: true }
+  assert.equal((await callRemote('dropped-folders', payload)).error.code, 'bot/refused')
+  rt.readOnly = () => 'Read-only window'
+  assert.equal((await callApi('dropped-folders', payload)).error.code, 'bot/read-only')
+  rt.readOnly = () => undefined
+  assert.deepEqual((await callApi('dropped-folders', { ...payload, grant: false })).value.needsGrant, [extraDir])
+  if (process.platform !== 'win32') {
+    const replacement = `${extraDir}-other`
+    renameSync(extraDir, replacement)
+    symlinkSync(replacement, extraDir, 'dir')
+    assert.equal((await callApi('dropped-folders', payload)).error.code, 'bot/refused')
+  }
+  assert.equal(bots.b1.extraDirs, undefined)
 })
 
 test('full-access and local-agent Bots can reference dropped folders without a DS Bot grant', async (t) => {

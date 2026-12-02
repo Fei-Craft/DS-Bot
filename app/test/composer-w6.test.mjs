@@ -344,7 +344,9 @@ test('mixed macOS drop retains native file indices while preserving ordinary att
   sandbox.dsBotApp = {
     readDroppedFile(index) {
       dropIndices.push(index)
-      return index === 2 ? Promise.resolve('bmF0aXZl') : Promise.reject(new Error('Native file unavailable'))
+      if (index === 2) return Promise.resolve('bmF0aXZl')
+      if (index === 3) return Promise.resolve('iVA=')
+      return Promise.reject(new Error('Native file unavailable'))
     },
   }
   t.after(() => { delete sandbox.dsBotApp })
@@ -370,17 +372,21 @@ test('mixed macOS drop retains native file indices while preserving ordinary att
   const file = (name, size, type = 'text/plain') => ({ name, size, type, arrayBuffer: async () => Uint8Array.of(65).buffer })
   const unreadable = { ...file('native.txt', 6), arrayBuffer: async () => { throw new Error('The requested file could not be read') } }
   const directory = file('Folder', 0, '')
-  const files = [file('oversized.txt', 9), directory, unreadable, file('image.png', 2, 'image/png'), file('fallback.txt', 5), file('over-budget.txt', 8)]
-  const items = files.map(value => ({ kind: 'file', getAsFile: () => value, webkitGetAsEntry: () => ({ isDirectory: value === directory }) }))
+  const files = [file('oversized.txt', 9), directory, unreadable, { ...file('image.png', 2, 'image/png'), arrayBuffer: unreadable.arrayBuffer }, file('fallback.txt', 5), file('over-budget.txt', 8)]
+  const items = files.map(value => ({ kind: 'file', getAsFile: () => value, webkitGetAsEntry: () => {
+    if (value.name === 'fallback.txt') throw new Error('No entry')
+    return { isDirectory: value === directory }
+  } }))
   await dropRef.current({ files, items })
   const picker = all(before, node => node.type === 'input' && node.props.type === 'file')[0]
   picker.props.onChange({ target: { files: [file('selected.txt', 1)] } })
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(dropIndices, [2, 4])
+  assert.deepEqual(dropIndices, [2, 3, 4])
   assert.deepEqual(staged.sort(), [
-    ['fallback.txt', 'QQ=='], ['image.png', 'QQ=='], ['native.txt', 'bmF0aXZl'], ['selected.txt', 'QQ=='],
+    ['fallback.txt', 'QQ=='], ['image.png', 'iVA='], ['native.txt', 'bmF0aXZl'], ['selected.txt', 'QQ=='],
   ])
   const tree = inst.render()
+  assert.ok(all(tree, node => node.type === 'img').some(node => node.props.src === 'data:image/png;base64,iVA='))
   for (const button of all(tree, node => node.props?.className === 'dsb-attach-x')) button.props.onClick()
 })
 
