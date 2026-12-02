@@ -23,7 +23,10 @@ const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', '
 
 // `args` run verbatim (no shell). `env` merges over the sanitized environment.
 // `signedIn` checks a CLI status command, a credential file (in the home
-// directory or the per-user app data folder), or a Keychain item (see probeSignIn).
+// directory or the per-user app data folder), a Keychain item, or a Windows
+// Credential Manager entry (see probeSignIn). A credential-manager target can
+// embed the account name, so `winCred` also takes a `suffix` to match
+// whichever account signed in.
 // Local-agent routes live under their own prefix. Before it they shared the
 // provider namespace, so a CLI named like a provider DSH or another plugin
 // ships (`opencode`) took that provider's name and the LLM service failed to
@@ -74,7 +77,13 @@ const CLIS = {
       },
     },
   },
-  'copilot-cli': { name: 'GitHub Copilot', kind: 'acp', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot' },
+  // `copilot login` keeps its session in Windows Credential Manager under a target that
+  // embeds the GitHub login (`https://github.com:<login>:github.copilot-cli`), so no fixed
+  // target can name it; the suffix ties the match to the CLI whichever account signed in.
+  'copilot-cli': {
+    name: 'GitHub Copilot', kind: 'acp', command: 'copilot', args: ['--acp'], version: ['--version'], signIn: 'copilot',
+    signedIn: { winCred: { suffix: ':github.copilot-cli' } },
+  },
   'gemini-cli': { name: 'Gemini CLI', kind: 'acp', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', signedIn: { file: ['.gemini', 'oauth_creds.json'] } },
   'antigravity': {
     name: 'Antigravity', kind: 'acp', command: 'agy', args: ['acp'], version: ['--version'], signIn: 'agy acp --login',
