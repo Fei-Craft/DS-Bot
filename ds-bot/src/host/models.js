@@ -4,7 +4,9 @@
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
+import { CHATGPT_PROVIDER } from './chatgpt.js'
 import { serviceOf } from './services.js'
+import { isLocalAgentRoute } from './local-agents/engines.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
@@ -515,6 +517,16 @@ export function install(rt) {
     return value
   }
 
+  function mediumDefault(ref, reasoning) {
+    if (reasoning?.efforts.some(level => level.id === 'medium') && !isLocal(ref) && splitRef(ref)?.provider !== CHATGPT_PROVIDER) return 'medium'
+  }
+
+  async function botReasoningOf(ref, scope) {
+    const reasoning = await reasoningOf(ref, scope)
+    const effort = mediumDefault(ref, reasoning)
+    return effort === undefined ? reasoning : { ...reasoning, defaultEffort: effort }
+  }
+
   // A provider's model list can change in DSH settings without any event, so a picker
   // that is about to be used asks for a `fresh` one. Entries for models a Bot uses
   // also carry their `reasoning`, so the picker can offer thinking levels.
@@ -566,7 +578,7 @@ export function install(rt) {
       for (const ref of used) if (isLocal(ref)) used.delete(ref)
     }
     await Promise.all(entries.filter(entry => used.has(entry.ref)).map(async (entry) => {
-      const reasoning = await reasoningOf(entry.ref)
+      const reasoning = await botReasoningOf(entry.ref)
       if (reasoning !== undefined) entry.reasoning = reasoning
     }))
     if (localReasoning && read < keptRead && keptRead > droppedAt) return kept()
@@ -593,7 +605,7 @@ export function install(rt) {
   }
   // A model whose provider has no key fails every turn, so no Bot is given one unasked.
   const keyed = entries => entries.filter(entry => entry.needsKey !== true)
-  const isLocal = ref => rt.isLocalAgentRef?.(ref) === true
+  const isLocal = ref => rt.isLocalAgentRef?.(ref) ?? isLocalAgentRoute(splitRef(ref)?.provider)
   // Matches DSH's attachment admission (commands.js): a model rejects images only when
   // its resolved `inputModalities` is defined and omits 'image'. When `listModels` omits
   // `inputModalities`, confirm via `resolveModelInfo` before picking the route for a room.
@@ -691,13 +703,11 @@ export function install(rt) {
     return usableOf(entries).some(entry => entry.ref === bot.appliedModel) ? bot.appliedModel : pickDefault(entries)
   }
 
-  // The thinking level a Bot asked for, when the model it runs on serves it; else the
-  // model's own default applies. A level the model does not have is ignored, never
-  // sent: an explicit effort a provider does not know is a hard refusal there.
+  // Sending a level the model does not offer can make the whole request fail.
   async function desiredEffort(bot, ref, scope = { cwd: bot.workDir }) {
-    if (bot.effort === undefined || ref === undefined) return undefined
+    if (ref === undefined || (!bot.effort && isLocal(ref))) return undefined
     const reasoning = await reasoningOf(ref, scope)
-    return reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
+    return reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : mediumDefault(ref, reasoning)
   }
 
   // A thinking level id, or a name only one level of the model has, like resolveModel.
@@ -712,15 +722,6 @@ export function install(rt) {
     if (named.length === 1) return named[0].id
     if (isLocal(ref) && scope?.prepareListingCheck) (await scope.prepareListingCheck())()
     throw new Error(`Thinking level ${wanted} is not available for ${ref}. Available: ${efforts.map(effort => effort.name).join(', ')}`)
-  }
-
-  // The profile default model's thinking level, when the model a Bot starts on
-  // serves it. A level the model does not know is ignored, like an inherited
-  // `bot.effort` — the model's own default applies instead.
-  async function defaultEffort(ref, scope) {
-    const wanted = ctx.get?.('agentDefaultModel')?.currentSelection?.()?.reasoningEffort
-    if (ref === undefined || wanted === undefined) return undefined
-    return resolveEffort(ref, wanted, scope).catch(() => undefined)
   }
 
   // DSH's selectModel also saves the selection as the profile default model, in the
@@ -1423,7 +1424,7 @@ export function install(rt) {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
-    defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
+    defaultRef, defaultModel, defaultBotModel, isUsable, resolveModel, desiredModel, reasoningOf, botReasoningOf, resolveEffort, desiredEffort,
     sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }

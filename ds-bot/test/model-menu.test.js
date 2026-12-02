@@ -115,6 +115,8 @@ test('the Thinking section always offers Default, so a picked level can be clear
   // and include a leading Default stop when the provider did not name one.
   // Array.from: the stops come from the bundle's realm, whose arrays are not this one's.
   assert.equal(effortStops({ efforts: [] }).length, 0)
+  assert.deepEqual(Array.from(effortStops({ efforts: [{ id: 'off' }, { id: 'medium' }, { id: 'max' },
+    { id: 'high', name: 'Provider choice' }], defaultEffort: 'medium' }), row => row.label), ['Off', 'Medium', 'Provider choice', 'Max'])
   assert.deepEqual(Array.from(effortStops({ efforts, defaultEffort: 'high' }), row => row.effort), ['low', 'high'])
   assert.deepEqual(Array.from(effortStops({ efforts }), row => row.effort), [undefined, 'low', 'high'])
   const picked = []
@@ -157,7 +159,7 @@ test('a reversed level list keeps the right level under the slider thumb', () =>
   const slider = nodes(bar, node => node.props.role === 'slider')[0]
   assert.equal(slider.props['aria-valuenow'], 3)
   assert.equal(slider.props['aria-valuemax'], 4)
-  assert.equal(slider.props['aria-valuetext'], 'high')
+  assert.equal(slider.props['aria-valuetext'], 'High')
 })
 
 test('nothing in the open model menu raises a native hover tooltip', () => {

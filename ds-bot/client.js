@@ -44527,18 +44527,19 @@ function useEfforts(served, ref, actions, version = 0) {
     setFetched(void 0);
     if (ref === void 0 || served?.reasoning !== void 0 || actions?.efforts === void 0) return void 0;
     let live = true;
-    if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref));
-    else void Promise.resolve(actions.efforts(ref)).then((value) => {
+    if (effortCache.has(ref)) setFetched({ ref, reasoning: lruGet(effortCache, ref) });
+    void Promise.resolve(actions.efforts(ref)).then((value) => {
+      if (!live) return;
       const reasoning = value?.efforts ? value : null;
       lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE);
-      if (live) setFetched(reasoning);
+      setFetched({ ref, reasoning });
     }).catch(() => {
     });
     return () => {
       live = false;
     };
-  }, [ref, served?.reasoning !== void 0, actions, version]);
-  return served?.reasoning ?? fetched;
+  }, [ref, served?.reasoning !== void 0, actions?.efforts, version]);
+  return served?.reasoning ?? (fetched?.ref === ref ? fetched?.reasoning : void 0);
 }
 var EFFORT_RANK = new Map(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"].map((id, rank) => [id, rank]));
 function orderedEfforts(efforts) {
@@ -44556,7 +44557,13 @@ function effortStops(reasoning) {
   const efforts = orderedEfforts(reasoning?.efforts ?? []);
   if (efforts.length === 0) return [];
   const hasDefault = efforts.some((effort) => effort.id === reasoning.defaultEffort);
-  return hasDefault ? efforts.map((effort) => ({ effort: effort.id, label: effort.name })) : [{ effort: void 0, label: t("Default") }, ...efforts.map((effort) => ({ effort: effort.id, label: effort.name }))];
+  const levels = efforts.map((effort) => ({ effort: effort.id, label: effortName(effort.name ?? effort.id) }));
+  return hasDefault ? levels : [{ effort: void 0, label: t("Default") }, ...levels];
+}
+var effortNames = new Map(["Off", "Minimal", "Low", "Medium", "High", "Max"].map((name) => [name.toLowerCase(), name]).concat([["xhigh", "Extra high"]]));
+function effortName(name) {
+  const key = effortNames.get(name?.toLowerCase());
+  return key ? t(key) : name;
 }
 var ResetIcon = () => (0, import_react25.createElement)(
   "svg",
@@ -44953,7 +44960,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const reasoning = useEfforts(served, withEfforts ? current2 : void 0, actions, opening);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
-  const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;
+  const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : effortName(reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort);
   const models2 = modelsFor(roster.models, current2);
   return {
     bot,
@@ -45172,7 +45179,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, onPick
     ),
     (0, import_react25.createElement)(
       Collapse,
-      { open: hasEfforts },
+      { key: picker.current, open: hasEfforts },
       hasEfforts ? (0, import_react25.createElement)("div", { className: "bt-model-effort" }, (0, import_react25.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null
     )
   );
@@ -62788,7 +62795,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       "div",
       { className: "bt-field" },
       (0, import_react61.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react61.createElement)(ReadingModels) : null),
-      (0, import_react61.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
+      (0, import_react61.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, inline: !local, portalRef, onPick: (ref) => {
         if (local) {
           if (ref !== agentModel) {
             setAgentModel(ref);
@@ -70287,7 +70294,7 @@ function ReasoningEditor({ value, levels, levelsOnly, disabled, onChange }) {
   const shown = levelsOnly ? levels.filter((level) => level !== "off") : levels;
   const enable = (next) => {
     if (!next) {
-      onChange(void 0);
+      onChange(false);
       return;
     }
     onChange(Object.fromEntries(starter.filter((level) => shown.includes(level)).map((level) => [level, level === "off" ? null : level])));

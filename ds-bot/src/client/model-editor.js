@@ -498,7 +498,7 @@ function ReasoningEditor({ value, levels, levelsOnly, disabled, onChange }) {
   const starter = levelsOnly ? ['low', 'medium', 'high'] : ['off', 'low', 'medium', 'high']
   const shown = levelsOnly ? levels.filter(level => level !== 'off') : levels
   const enable = (next) => {
-    if (!next) { onChange(undefined); return }
+    if (!next) { onChange(false); return }
     onChange(Object.fromEntries(starter.filter(level => shown.includes(level)).map(level => [level, level === 'off' ? null : level])))
   }
   const toggle = (level) => {
