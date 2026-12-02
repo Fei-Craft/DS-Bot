@@ -197,6 +197,19 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name{font-size:12px;line-height:16px;font-weight:500;margin-left:42px}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
+/* A working member's avatar opens a bubble with its task, its line and its clock. The
+   bubble is a row of its own above that member's message, indented to the text column: it
+   pushes the message down instead of lying over it, so no message is ever covered, and the
+   bubble is the only thing that moves when a member starts or stops working. */
+.bt-ab-row{display:flex;min-width:0;margin-left:42px}
+body[data-bt-layout=flat] .bt-ab-row{margin-left:0}
+.bt-avatar-bubble{display:flex;flex-direction:column;gap:1px;box-sizing:border-box;min-width:0;max-width:min(300px,calc(100vw - 88px));padding:5px 8px;border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-glass-shadow),inset 0 0 0 1px var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:16px;font-weight:400;text-align:start;pointer-events:none;overflow:hidden;animation:bt-ab-in .12s ease-out}
+.bt-avatar-bubble>.bt-ab-task,.bt-avatar-bubble>.bt-ab-line,.bt-avatar-bubble>.bt-ab-time{display:block;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bt-avatar-bubble>.bt-ab-task{font-weight:600;color:var(--bt-ink)}
+.bt-avatar-bubble>.bt-ab-time{color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-avatar-bubble[data-compact]{padding:4px 8px}
+.bt-avatar-bubble[data-compact]>.bt-ab-line{max-width:180px}
+@keyframes bt-ab-in{from{opacity:0;transform:translateY(-3px)}}
 .bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 body[data-bt-layout=flat] .bt-claim{margin-left:0}

@@ -35305,6 +35305,19 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name{font-size:12px;line-height:16px;font-weight:500;margin-left:42px}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
+/* A working member's avatar opens a bubble with its task, its line and its clock. The
+   bubble is a row of its own above that member's message, indented to the text column: it
+   pushes the message down instead of lying over it, so no message is ever covered, and the
+   bubble is the only thing that moves when a member starts or stops working. */
+.bt-ab-row{display:flex;min-width:0;margin-left:42px}
+body[data-bt-layout=flat] .bt-ab-row{margin-left:0}
+.bt-avatar-bubble{display:flex;flex-direction:column;gap:1px;box-sizing:border-box;min-width:0;max-width:min(300px,calc(100vw - 88px));padding:5px 8px;border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-glass-shadow),inset 0 0 0 1px var(--bt-line-2);color:var(--bt-ink-2);font-size:12px;line-height:16px;font-weight:400;text-align:start;pointer-events:none;overflow:hidden;animation:bt-ab-in .12s ease-out}
+.bt-avatar-bubble>.bt-ab-task,.bt-avatar-bubble>.bt-ab-line,.bt-avatar-bubble>.bt-ab-time{display:block;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bt-avatar-bubble>.bt-ab-task{font-weight:600;color:var(--bt-ink)}
+.bt-avatar-bubble>.bt-ab-time{color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-avatar-bubble[data-compact]{padding:4px 8px}
+.bt-avatar-bubble[data-compact]>.bt-ab-line{max-width:180px}
+@keyframes bt-ab-in{from{opacity:0;transform:translateY(-3px)}}
 .bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 body[data-bt-layout=flat] .bt-claim{margin-left:0}
@@ -53499,7 +53512,41 @@ function claimLines(claims) {
   for (const path2 of claims.missingFiles ?? []) lines.push({ kind: "file", text: t("File not found: {path}", { path: path2 }) });
   return lines;
 }
-function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+function AvatarBubble({ bubble }) {
+  if (bubble.compact) {
+    return (0, import_react43.createElement)(
+      "span",
+      { className: "bt-avatar-bubble", "data-compact": "", "aria-hidden": "true" },
+      (0, import_react43.createElement)("span", { className: "bt-ab-line" }, bubble.task ?? bubble.doing)
+    );
+  }
+  return (0, import_react43.createElement)(
+    "span",
+    { className: "bt-avatar-bubble", "aria-hidden": "true" },
+    bubble.task === void 0 ? null : (0, import_react43.createElement)("span", { className: "bt-ab-task" }, bubble.task),
+    bubble.doing === void 0 ? null : (0, import_react43.createElement)("span", { className: "bt-ab-line" }, bubble.doing),
+    bubble.since === void 0 ? null : (0, import_react43.createElement)(Elapsed, { at: bubble.since, className: "bt-ab-time", dot: false })
+  );
+}
+function avatarBubblesAt(stacked, bubbles) {
+  const at2 = /* @__PURE__ */ new Map();
+  let open;
+  for (let index = stacked.length - 1; index >= 0; index -= 1) {
+    const reply = stacked[index]?.reply;
+    if (reply?.kind !== void 0 || !bubbles.has(reply?.botId) || at2.has(reply.botId)) continue;
+    at2.set(reply.botId, index);
+    open ??= reply.botId;
+  }
+  return { at: at2, open };
+}
+var bubbleFitsRow = ({ latestRound, since, time }) => latestRound === true || Number.isFinite(since) && Number.isFinite(time) && time >= since;
+function bubbleOnRow({ at: at2, bubbles, openBubble, latestRound, botId, row, time }) {
+  if (at2.get(botId) !== row) return void 0;
+  const [task, doing, since] = bubbles.get(botId);
+  if (!bubbleFitsRow({ latestRound, since, time })) return void 0;
+  return { task: task || void 0, doing: doing || void 0, since: since || void 0, compact: botId !== openBubble };
+}
+function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText, bubble }) {
   const safeBot = bot && typeof bot === "object" ? bot : { id: "", name: t("a Bot"), color: "gray" };
   const ref = (0, import_react43.useRef)(null);
   (0, import_react43.useLayoutEffect)(() => {
@@ -53527,6 +53574,9 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
   return (0, import_react43.createElement)(
     "div",
     { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
+    // The bubble is a row of its own above the message it belongs to: it pushes the
+    // message down instead of lying over it, so nothing a member says is ever covered.
+    bubble === void 0 ? null : (0, import_react43.createElement)("div", { key: "bubble", className: "bt-ab-row" }, (0, import_react43.createElement)(AvatarBubble, { bubble })),
     (0, import_react43.createElement)(
       "span",
       { className: "bt-group-name", style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
@@ -54526,6 +54576,44 @@ function workPhrase(doing) {
   const label = toolActivity(tool, () => void 0, () => void 0)?.label ?? t("On it");
   return target ? `${label} · ${target}` : label;
 }
+function openTaskGoal(room2, botId) {
+  let goal;
+  let newest = -Infinity;
+  for (const task of Object.values(room2?.tasks ?? {})) {
+    if (!task || task.botId !== botId || task.status !== "active") continue;
+    const at2 = Number.isFinite(task.startedAt) ? task.startedAt : 0;
+    if (at2 < newest) continue;
+    const text = typeof task.goal === "string" ? task.goal.trim() : "";
+    if (text === "") continue;
+    newest = at2;
+    goal = text;
+  }
+  return goal;
+}
+function roomWorkOf(room2, work, botId) {
+  const rooms = work?.rooms ?? {};
+  const list = rooms[room2?.id] ?? rooms[room2?.sessionId];
+  const entry = Array.isArray(list) ? list.find((item) => item && item.botId === botId) : void 0;
+  return entry && typeof entry === "object" ? entry : void 0;
+}
+function avatarBubble({ room: room2, work, botId }) {
+  const entry = roomWorkOf(room2, work, botId);
+  if (entry === void 0) return void 0;
+  return {
+    task: openTaskGoal(room2, botId),
+    doing: workPhrase(entry),
+    since: Number.isFinite(entry.since) ? entry.since : void 0
+  };
+}
+function avatarBubbleKey(room2, work) {
+  const rooms = work?.rooms ?? {};
+  const list = rooms[room2?.id] ?? rooms[room2?.sessionId];
+  const ids = Array.isArray(list) ? [...new Set(list.filter((item) => item && typeof item.botId === "string").map((item) => item.botId))].sort() : [];
+  return JSON.stringify(ids.map((id) => {
+    const bubble = avatarBubble({ room: room2, work, botId: id });
+    return bubble === void 0 ? null : [id, bubble.task ?? "", bubble.doing ?? "", bubble.since ?? 0];
+  }));
+}
 function useLiveNote(actions, sessionId, id, entry) {
   const key = entry ? JSON.stringify(entry) : "";
   const active = (0, import_react43.useRef)(false);
@@ -54760,6 +54848,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     }
   }
   const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live.speaking;
+  const room2 = roster.roomsById[sessionId];
+  const bubbleKey = useWork?.((work) => avatarBubbleKey(room2, work)) ?? "[]";
+  const bubbles = (0, import_react43.useMemo)(() => new Map(JSON.parse(bubbleKey).filter(Boolean).map(([id, ...rest]) => [id, rest])), [bubbleKey]);
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
     const tool = work.bots?.[id]?.tool;
     return tool ? [tool, workPhrase(work.bots[id])] : [];
@@ -54767,9 +54858,10 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   if (replies.length === 0 && pending.length === 0) {
     return broken ? (0, import_react43.createElement)("div", { className: "bt-group-replies" }, (0, import_react43.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react43.createElement)(CellEmpty);
   }
-  const room2 = roster.roomsById[sessionId];
   const stacked = stackReplies(replies);
   const latestRound = range === void 0 || view?.open === true;
+  const { at: bubbleAt, open: openBubble } = avatarBubblesAt(stacked, bubbles);
+  const bubbleOf = (botId, row, time) => bubbleOnRow({ at: bubbleAt, bubbles, openBubble, latestRound, botId, row, time });
   let lastPausedIndex = -1;
   if (latestRound) {
     for (let at2 = stacked.length - 1; at2 >= 0; at2 -= 1) {
@@ -54816,7 +54908,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         messageId: postMessageId,
         time
       });
-      return (0, import_react43.createElement)(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts: texts2, files, openFile, room: room2, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText });
+      return (0, import_react43.createElement)(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts: texts2, files, openFile, room: room2, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText, bubble: bubbleOf(reply.botId, at2, time) });
     }),
     pending.map((id, at2) => {
       const bot = roster.byId[id];
