@@ -693,6 +693,8 @@ export const FR = {
   "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
   "About": "À propos",
   "Show less": "Voir moins",
+  "{count} at work": "{count} au travail",
+  "{name} is thinking": "{name} réfléchit",
   "Show more": "Voir plus",
   "Admin leads": "L’admin dirige",
   "The admin answers plain messages.": "Les messages sans mention reçoivent une réponse de l’admin.",

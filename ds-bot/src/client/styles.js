@@ -2,7 +2,7 @@ import { scaleCss } from './css-scale.js'
 import { INKS } from './inks.js'
 import { DEFAULT_MASK } from './characters.js'
 import { MENTION_ORIGIN } from './text.js'
-import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_STRETCH, SPRING_POP, spring } from './motion.js'
+import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_STRETCH, SPRING_POP, SPRING_DROP, spring } from './motion.js'
 import { DSH_NARROW } from './frame-layout.js'
 
 // The pill stretches for "Memory updated" on SPRING_STRETCH, and its icon pops on
@@ -140,6 +140,30 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-dot-wait{background:var(--bt-star)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}
+/* The group activity bar: outside the scroller, so it stays while messages move. */
+.bt-actbar-host{flex:none;min-width:0;margin-top:calc(54px + env(safe-area-inset-top,0px))}
+.bt-actbar{position:relative;display:flex;align-items:center;box-sizing:border-box;min-height:38px;padding:5px 16px;background:var(--bt-main);border-bottom:.5px solid var(--bt-line);flex:none;min-width:0}
+.bt-actbar-row{display:flex;align-items:center;gap:8px;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px 0}
+.bt-actbar-row::-webkit-scrollbar{display:none}
+.bt-actbar-chip{display:inline-flex;align-items:center;gap:6px;flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:26px;white-space:nowrap;cursor:pointer;max-width:280px;box-sizing:border-box}
+button.bt-actbar-chip:active{transform:scale(.98)}
+.bt-actbar-chip[data-open]{background:var(--bt-active)}
+.bt-actbar-name{font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.bt-actbar-doing{color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.bt-actbar-time{color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
+.bt-actbar-more{flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.bt-actbar-more:hover{background:var(--bt-hover)}
+.bt-actbar-chip:focus-visible,.bt-actbar-more:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-actbar-panel{position:absolute;z-index:6;top:calc(100% + 4px);left:16px;right:16px;transform-origin:var(--bt-origin,top center);box-sizing:border-box;max-height:240px;overflow:auto;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink);animation:bt-pop-drop ${SPRING_DROP.duration}ms ${SPRING_DROP.easing},bt-fade .14s ease-out}
+.bt-actbar-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--bt-ink-2);font-size:12px;line-height:20px}
+.bt-actbar-panel-x{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--bt-ink-3);cursor:pointer}
+.bt-actbar-panel-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-actbar-panel-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+@media (pointer:coarse){.bt-actbar-panel-x{width:28px;height:28px;margin:-4px -4px -4px 0}}
+@media (prefers-reduced-motion:reduce){.bt-actbar-panel{animation:bt-fade .12s ease-out}}
+.bt-actbar-panel-text{margin-top:4px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:19px;color:var(--bt-ink-2)}
+.bt-actbar-panel-meta{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;line-height:19px;color:var(--bt-ink-3)}
+.bt-actbar-panel-time{font-variant-numeric:tabular-nums;flex:none}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}

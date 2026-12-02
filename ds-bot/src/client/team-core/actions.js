@@ -484,7 +484,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
-    roomProgress: roomId => call('room-progress', { roomId }).catch(() => []),
+    // Rejects when the host cannot answer. The shared store is its only caller and
+    // backs off on the rejection, so no other call site catches it (room-progress-store.js).
+    roomProgress: (roomId, thinkingOf) => call('room-progress', { roomId, ...(typeof thinkingOf === 'string' && thinkingOf !== '' ? { thinkingOf } : {}) }),
     groupRows: (roomId, from, to, anchor) => call('group-rows', { roomId, from, ...(to === undefined ? {} : { to }), ...(anchor === undefined ? {} : { anchor }) }).catch(() => null),
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call('earlier', { sessionId, cursor: cursor ?? null, ...(deliverables ? { deliverables: true } : {}) }),

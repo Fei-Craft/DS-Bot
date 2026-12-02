@@ -1041,6 +1041,11 @@ body[data-bt-effects=off] :is(.dsb-conn-banner,.dsb-tool-head,.dsb-tool-action,.
 .dsb-scroll{padding:calc(64px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) 16px calc(16px + env(safe-area-inset-left,0px))}
 .dsb-head{padding-top:calc(6px + env(safe-area-inset-top,0px))}
 .dsb-main[data-classic] .dsb-head{padding-top:env(safe-area-inset-top,0px)}
+/* The group activity bar mounts in flow above the transcript, so the clearance this
+   chaser keeps for the floating header is wasted while it is there. The bar's host
+   sets the attribute on mount and drops it on unmount; a plain attribute selector
+   keeps the streaming frames from re-walking the tree the way `:has()` would. */
+.dsb-main[data-bt-actbar] .dsb-scroll{padding-top:16px}
 .dsb-main[data-classic] .dsb-scroll{padding:20px calc(16px + env(safe-area-inset-right,0px)) 24px calc(16px + env(safe-area-inset-left,0px))}
 
 @media (max-width:768px){
