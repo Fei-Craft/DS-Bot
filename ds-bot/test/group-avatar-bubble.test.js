@@ -126,6 +126,14 @@ test('the bubble carries the task, the line and the clock, in that order', () =>
   const folded = bubblesIn({ bubble: { ...bubble, compact: true } })
   assert.equal(folded.length, 1)
   assert.equal(folded[0].props['data-compact'], '')
+  // One line is one child: the compact card drops the task row and the clock, and the
+  // line it keeps is the task when the member claimed one, the working line otherwise.
+  const foldedRows = folded[0].children.map(child => child?.props?.className)
+  assert.deepEqual(foldedRows, ['bt-ab-line'])
+  assert.deepEqual(folded[0].children[0].children, ['Ship the avatar bubble'])
+  // The open card keeps all three, in that order, so the two branches cannot drift.
+  const whole = bubblesIn({ bubble })
+  assert.deepEqual(whole[0].children.map(child => child?.props?.className), ['bt-ab-task', 'bt-ab-line', 'bt-ab-time'])
 })
 
 test('the bubble is a row of its own, above the message, not laid over it', () => {
