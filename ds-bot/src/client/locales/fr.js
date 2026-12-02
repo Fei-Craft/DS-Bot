@@ -2188,7 +2188,7 @@ export const FR = {
   "Computer use": "Contrôle de l’ordinateur",
   "Allow all apps": "Autoriser toutes les applications",
   "App access": "Accès aux applications",
-  "Batch app access": "Configurer les accès par lot",
+  "App permissions": "Autorisations des applications",
   "Clear selection": "Effacer la sélection",
   "Ask for new apps": "Demander pour les nouvelles applications",
   "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Ignore les demandes d’accès aux applications. Le niveau de contrôle de l’ordinateur et les restrictions des applications protégées restent en vigueur.",

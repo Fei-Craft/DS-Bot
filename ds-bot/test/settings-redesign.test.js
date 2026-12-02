@@ -334,6 +334,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       ['phone', 'Connect', 'Phone'],
       ['api', 'Connect', 'API'],
       ['computer', 'Tools', 'Computer use'],
+      ['app-permissions', 'Tools', 'App permissions'],
       ['browser', 'Tools', 'Browser'],
       ['capabilities', 'Tools', 'Capabilities'],
       ['secrets', 'Tools', 'Secrets'],
@@ -351,6 +352,14 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       const partSections = findAll(tree, n => n.props?.className === 'bt-set-part')
       assert.ok(partSections.some(n => n.props['data-part'] === page), `page "${page}" should render its scrolling section`)
     }
+
+    const toolsParts = findAll(renderPage('app-permissions'), n => n.props?.className === 'bt-set-part')
+    const computerPart = toolsParts.find(n => n.props['data-part'] === 'computer')
+    const permissionsPart = toolsParts.find(n => n.props['data-part'] === 'app-permissions')
+    assert.ok(findAll(computerPart, n => n.props?.['aria-label'] === 'Computer use level').length > 0)
+    assert.equal(findAll(permissionsPart, n => n.props?.['aria-label'] === 'Computer use level').length, 0)
+    assert.equal(findAll(computerPart, n => n.type === 'input' && n.props.type === 'checkbox').length, 0)
+    assert.ok(findAll(permissionsPart, n => n.type === 'input' && n.props.type === 'checkbox').length > 0)
 
     // Team renders Bots, Group chats, and Scheduled tasks stacked without duplicate outer headings on Groups/Schedules.
     const teamParts = findAll(renderPage('bots'), n => n.props?.className === 'bt-set-part')
@@ -430,7 +439,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(textOf(findAll(toolsTree, n => n.type === 'h2')[0]), 'Tools')
     assert.deepEqual(
       findAll(anchorsOf(toolsTree), n => n.type === 'button').map(textOf),
-      ['Computer use', 'Browser', 'Web search', 'Capabilities', 'Secrets'],
+      ['Computer use', 'App permissions', 'Browser', 'Web search', 'Capabilities', 'Secrets'],
     )
     assert.ok(desktopSlotCalls.some(c => c.name === 'settings.section' && c.opts.only === 'web-search'))
 

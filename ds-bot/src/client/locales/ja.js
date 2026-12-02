@@ -2188,7 +2188,7 @@ export const JA = {
   "Computer use": "コンピュータ操作",
   "Allow all apps": "すべてのアプリを許可",
   "App access": "アプリへのアクセス",
-  "Batch app access": "アプリへのアクセスを一括設定",
+  "App permissions": "アプリの権限設定",
   "Clear selection": "選択を解除",
   "Ask for new apps": "新しいアプリは確認する",
   "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "アプリへのアクセス確認を省略します。コンピューター操作レベルと保護されたアプリの制限は引き続き適用されます。",

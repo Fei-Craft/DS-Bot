@@ -134,7 +134,7 @@ The embedded browser panel is available in the desktop app and DSH Desktop (not 
 
 ### Computer use
 
-Enable **Settings → Tools → Computer use** to let bots operate desktop apps within your limits. Set a per-bot access level (view only, background, or foreground) and allowed apps, or enable **Allow all apps** in that Bot’s **Control** settings to skip individual app prompts. An on-screen indicator lets you pause or take over at any time; sensitive apps such as system settings and password managers are never granted.
+Enable **Settings → Tools → Computer use** to let bots operate desktop apps within your limits. Set a per-bot access level (view only, background, or foreground) and allowed apps, or enable **Allow all apps** in that Bot’s **Control** settings to skip individual app prompts. Use **Settings → Tools → App permissions** to grant or restore app approvals for multiple Bots together. An on-screen indicator lets you pause or take over at any time; sensitive apps such as system settings and password managers are never granted.
 
 All bots share your desktop, so only one bot can hold an app or the foreground pointer at a time. On Windows, Chrome/Electron apps often need **foreground** and elevated apps cannot be controlled; macOS requires macOS 14+ with Accessibility and Screen Recording permissions; Linux supports X11 (Wayland is limited).
 

@@ -25,6 +25,7 @@ import {
   AboutPage,
   ApiPage,
   AppearancePage,
+  AppPermissionsPage,
   BotModelsPage,
   BotSettingsForm,
   BrowserPage,
@@ -88,7 +89,7 @@ const NAV_GROUPS = [
     id: 'tools',
     label: 'Tools',
     icon: 'capabilities',
-    pages: [['computer', 'Computer use'], ['browser', 'Browser'], ['web-search', 'Web search'], ['capabilities', 'Capabilities'], ['secrets', 'Secrets']],
+    pages: [['computer', 'Computer use'], ['app-permissions', 'App permissions'], ['browser', 'Browser'], ['web-search', 'Web search'], ['capabilities', 'Capabilities'], ['secrets', 'Secrets']],
     section: 'main',
   },
   { id: 'plugins', label: 'Plugins', icon: 'plugins', pages: [['plugins', 'Plugins']], section: 'main' },
@@ -1040,6 +1041,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       case 'phone': return h(PhonePage, { roster, actions, Section: SetSection, Row: SetRow })
       case 'api': return h(ApiPage, { roster, actions, Section: SetSection, Row: SetRow })
       case 'computer': return h(ComputerPage, { roster, actions, run, Section: SetSection, Row: SetRow, Switch })
+      case 'app-permissions': return h(AppPermissionsPage, { roster, actions, run, Section: SetSection, Row: SetRow })
       case 'browser': return h(BrowserPage, { roster, actions, run, Section: SetSection, Row: SetRow })
       case 'web-search': return hasWebSearch ? dsh.renderSlot('settings.section', { close }, { only: 'web-search' }) : null
       case 'capabilities': return h(CapabilitiesPage, { roster, actions, run })
