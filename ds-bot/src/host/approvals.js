@@ -782,6 +782,11 @@ export function install(rt) {
     }
     return false
   }
+  const hasPendingApproval = sessionId => [...pending.values()].some(
+    entry => entry.sessionId === sessionId
+      || entry.ownerSessionId === sessionId
+      || entry.lineageSessionIds?.includes(sessionId),
+  )
   function answerApproval(id, choice) {
     const key = String(id ?? '')
     const entry = pending.get(key)
@@ -983,5 +988,5 @@ export function install(rt) {
     }
     return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.', completion: entry.secondReview.completion }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, authorizePendingEscalation })
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, authorizePendingEscalation })
 }
