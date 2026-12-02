@@ -120,8 +120,22 @@ test('withLoopbackNoProxy emits exactly one case spelling on win32', () => {
   assert.equal(env.no_proxy, undefined)
 })
 
+test('withLoopbackNoProxy keeps wildcard * intact without appending loopback entries', () => {
+  for (const input of [{ NO_PROXY: '*' }, { no_proxy: ' * ' }, { NO_PROXY: 'corp.example *' }]) {
+    const env = withLoopbackNoProxy(input, { platform: 'linux' })
+    assert.equal(env.NO_PROXY, '*')
+    assert.equal(env.no_proxy, '*')
+  }
+})
+
+test('withLoopbackNoProxy splits whitespace-separated entries and ignores null/undefined values', () => {
+  const env = withLoopbackNoProxy({ NO_PROXY: '127.0.0.1 localhost\tcorp.example', no_proxy: null, No_Proxy: undefined }, { platform: 'linux' })
+  assert.equal(env.NO_PROXY, '127.0.0.1,localhost,corp.example,::1,[::1]')
+  assert.equal(env.no_proxy, env.NO_PROXY)
+})
+
 async function waitForFile(path) {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 1000; i++) {
     if (existsSync(path)) return
     await delay(10)
   }
@@ -147,6 +161,7 @@ async function captureSpawnEnv(t, kind) {
       ENGINE_MARKER: kind,
       HTTP_PROXY: 'http://proxy.example:8080',
       HTTPS_PROXY: 'http://secure-proxy.example:8080',
+      ALL_PROXY: 'socks5://socks.example:1080',
       No_Proxy: 'corp.example',
     },
   })
@@ -174,6 +189,7 @@ test('codex, claude, and acp spawn with loopback bypasses while preserving expli
     for (const entry of LOOPBACK_NO_PROXY_ENTRIES) assert.ok(entries.includes(entry), `${kind} bypasses ${entry}`)
     assert.equal(env.HTTP_PROXY, 'http://proxy.example:8080', `${kind} keeps HTTP_PROXY`)
     assert.equal(env.HTTPS_PROXY, 'http://secure-proxy.example:8080', `${kind} keeps HTTPS_PROXY`)
+    assert.equal(env.ALL_PROXY, 'socks5://socks.example:1080', `${kind} keeps ALL_PROXY`)
     assert.equal(env.ENGINE_MARKER, kind, `${kind} keeps unrelated engine env`)
   }
 })

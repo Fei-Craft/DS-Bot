@@ -4,7 +4,7 @@
 export const LOOPBACK_NO_PROXY_ENTRIES = ['127.0.0.1', 'localhost', '::1', '[::1]']
 
 function addNoProxyEntries(entries, seen, value) {
-  for (const part of String(value ?? '').split(',')) {
+  for (const part of String(value ?? '').split(/[,\s]+/u)) {
     const entry = part.trim()
     if (entry === '') continue
     const key = entry.toLowerCase()
@@ -18,6 +18,7 @@ export function mergedLoopbackNoProxy(values) {
   const entries = []
   const seen = new Set()
   for (const value of values) addNoProxyEntries(entries, seen, value)
+  if (seen.has('*')) return '*'
   for (const entry of LOOPBACK_NO_PROXY_ENTRIES) addNoProxyEntries(entries, seen, entry)
   return entries.join(',')
 }
@@ -27,7 +28,7 @@ export function withLoopbackNoProxy(env = {}, { platform = process.platform } = 
   const values = []
   for (const [key, value] of Object.entries(env ?? {})) {
     if (key.toUpperCase() === 'NO_PROXY') {
-      if (value !== undefined) values.push(String(value))
+      if (value !== undefined && value !== null) values.push(String(value))
       continue
     }
     next[key] = value
