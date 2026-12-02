@@ -1882,7 +1882,7 @@ function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false
 const MAX_SETTLED_ROWS = 120
 export const settledRows = new Map()
 
-function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
+export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
   const [live, setLive] = useState({ replies: [], speaking: [] })
   // The group Session rotates parts; the room id is what the activity bar keys on, so
   // both subscribe to the same store and a part switch cannot start a second poll.

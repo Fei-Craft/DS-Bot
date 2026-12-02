@@ -51,6 +51,10 @@ export function springEasing(stiffness, damping) {
 // tighter one (ω=30, ζ=0.8) answers the press.
 export const SPRING_SHAPE = springEasing(400, 31.2)
 export const SPRING_TAP = springEasing(900, 48)
+// A dropdown drops in 200 ms — inside the 150–250 ms a popover may take. SPRING_TAP
+// settles at 290 ms, paced for a press and too slow for a layer over the page:
+// ω=43, ζ=0.8.
+export const SPRING_DROP = springEasing(1849, 68.8)
 // Rows of a list move to new places on ω=22, ζ=0.8.
 export const SPRING_LIST = springEasing(484, 35.2)
 // A looser spring (ω≈18, ζ≈0.56) that overshoots a little, for a surface that stretches

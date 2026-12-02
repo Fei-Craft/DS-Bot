@@ -34503,6 +34503,7 @@ function springEasing(stiffness, damping) {
 }
 var SPRING_SHAPE = springEasing(400, 31.2);
 var SPRING_TAP = springEasing(900, 48);
+var SPRING_DROP = springEasing(1849, 68.8);
 var SPRING_LIST = springEasing(484, 35.2);
 var SPRING_STRETCH = springEasing(320, 20);
 var SPRING_POP = springEasing(500, 22);
@@ -35084,13 +35085,13 @@ button.bt-actbar-chip:active{transform:scale(.98)}
 .bt-actbar-more{flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
 .bt-actbar-more:hover{background:var(--bt-hover)}
 .bt-actbar-chip:focus-visible,.bt-actbar-more:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-actbar-panel{position:absolute;z-index:6;top:calc(100% + 4px);left:16px;right:16px;box-sizing:border-box;max-height:240px;overflow:auto;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .14s ease-out}
+.bt-actbar-panel{position:absolute;z-index:6;top:calc(100% + 4px);left:16px;right:16px;transform-origin:var(--bt-origin,top center);box-sizing:border-box;max-height:240px;overflow:auto;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink);animation:bt-pop-drop ${SPRING_DROP.duration}ms ${SPRING_DROP.easing},bt-fade .14s ease-out}
 .bt-actbar-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--bt-ink-2);font-size:12px;line-height:20px}
 .bt-actbar-panel-x{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--bt-ink-3);cursor:pointer}
 .bt-actbar-panel-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-actbar-panel-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 @media (pointer:coarse){.bt-actbar-panel-x{width:28px;height:28px;margin:-4px -4px -4px 0}}
-@media (prefers-reduced-motion:reduce){.bt-actbar-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-actbar-panel{animation:bt-fade .12s ease-out}}
 .bt-actbar-panel-text{margin-top:4px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:19px;color:var(--bt-ink-2)}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
@@ -77962,6 +77963,15 @@ function useBarHost(active, sessionId) {
   }, [active, sessionId]);
   return host;
 }
+function originOf(el) {
+  const bar = el?.closest?.(".bt-actbar");
+  if (bar == null || typeof el.getBoundingClientRect !== "function") return "top center";
+  const chip = el.getBoundingClientRect();
+  const base = bar.getBoundingClientRect();
+  const width = Math.max(0, base.width - 32);
+  const x = chip.left - base.left + chip.width / 2 - 16;
+  return `top ${Math.round(Math.min(Math.max(x, 0), width))}px`;
+}
 function Chip2({ chip, open, onOpen }) {
   const text = activityText(chip.activity);
   const children = [
@@ -77978,7 +77988,7 @@ function Chip2({ chip, open, onOpen }) {
     "data-open": open || void 0,
     "aria-expanded": open,
     title: chip.thinking,
-    onClick: () => onOpen(chip)
+    onClick: (event) => onOpen(chip, event.currentTarget)
   }, children);
 }
 function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, useUi, away }) {
@@ -78016,17 +78026,18 @@ function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, 
   (0, import_react88.useEffect)(() => {
     if (covered) closePanel();
   }, [covered, closePanel]);
-  const open = (0, import_react88.useCallback)((chip) => {
+  const open = (0, import_react88.useCallback)((chip, el) => {
     if (panel?.id === chip.botId) {
       closePanel();
       return;
     }
     const token = {};
+    const origin = originOf(el);
     pending.current = token;
     void fetchRoomThinking(actions, room2.id, chip.botId).then((text) => {
       if (pending.current !== token) return;
       pending.current = null;
-      if (text !== "") setPanel({ id: chip.botId, text });
+      if (text !== "") setPanel({ id: chip.botId, text, origin });
     });
   }, [actions, room2.id, panel, closePanel]);
   if (covered || chips.length === 0 || host === null) return null;
@@ -78047,7 +78058,7 @@ function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, 
     ),
     panel === null ? null : (0, import_react88.createElement)(
       "div",
-      { className: "bt-actbar-panel", role: "region", "aria-label": t("{name} is thinking", { name: panelBot?.name ?? "" }) },
+      { className: "bt-actbar-panel", role: "region", "aria-label": t("{name} is thinking", { name: panelBot?.name ?? "" }), style: { "--bt-origin": panel.origin } },
       (0, import_react88.createElement)(
         "div",
         { className: "bt-actbar-panel-head" },

@@ -64,6 +64,20 @@ function useBarHost(active, sessionId) {
   return host
 }
 
+// The panel drops from the chip that opened it, the way a popover grows out of its
+// trigger. It is inset 16px on each side of the bar, so its x=0 sits 16px in from the
+// bar's left edge; the chip's centre moves in by that much too. Falls back to the
+// middle when the chip has no layout box (measured before the first paint).
+function originOf(el) {
+  const bar = el?.closest?.('.bt-actbar')
+  if (bar == null || typeof el.getBoundingClientRect !== 'function') return 'top center'
+  const chip = el.getBoundingClientRect()
+  const base = bar.getBoundingClientRect()
+  const width = Math.max(0, base.width - 32)
+  const x = chip.left - base.left + chip.width / 2 - 16
+  return `top ${Math.round(Math.min(Math.max(x, 0), width))}px`
+}
+
 function Chip({ chip, open, onOpen }) {
   const text = activityText(chip.activity)
   const children = [
@@ -80,7 +94,7 @@ function Chip({ chip, open, onOpen }) {
     'data-open': open || undefined,
     'aria-expanded': open,
     title: chip.thinking,
-    onClick: () => onOpen(chip),
+    onClick: event => onOpen(chip, event.currentTarget),
   }, children)
 }
 
@@ -123,14 +137,15 @@ export function GroupActivityBar({ room, sessionId, roster, actions, useRoster, 
     if (covered) closePanel()
   }, [covered, closePanel])
 
-  const open = useCallback((chip) => {
+  const open = useCallback((chip, el) => {
     if (panel?.id === chip.botId) { closePanel(); return }
     const token = {}
+    const origin = originOf(el)
     pending.current = token
     void fetchRoomThinking(actions, room.id, chip.botId).then(text => {
       if (pending.current !== token) return
       pending.current = null
-      if (text !== '') setPanel({ id: chip.botId, text })
+      if (text !== '') setPanel({ id: chip.botId, text, origin })
     })
   }, [actions, room.id, panel, closePanel])
 
@@ -149,7 +164,7 @@ export function GroupActivityBar({ room, sessionId, roster, actions, useRoster, 
         : expanded && chips.length > CHIP_LIMIT
           ? h('button', { type: 'button', className: 'bt-actbar-more', onClick: () => setExpanded(false) }, t('Show less'))
           : null),
-    panel === null ? null : h('div', { className: 'bt-actbar-panel', role: 'region', 'aria-label': t('{name} is thinking', { name: panelBot?.name ?? '' }) },
+    panel === null ? null : h('div', { className: 'bt-actbar-panel', role: 'region', 'aria-label': t('{name} is thinking', { name: panelBot?.name ?? '' }), style: { '--bt-origin': panel.origin } },
       h('div', { className: 'bt-actbar-panel-head' },
         h('span', null, t('{name} is thinking', { name: panelBot?.name ?? '' })),
         h('button', { type: 'button', className: 'bt-actbar-panel-x', 'aria-label': t('Close'), title: t('Close'), onClick: closePanel }, h(CloseIcon))),
