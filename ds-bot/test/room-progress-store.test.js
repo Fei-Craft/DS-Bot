@@ -126,3 +126,31 @@ test('the last subscriber leaving drops the group entry, so a later visit starts
   assert.deepEqual(again, [[], ['c5']])
   off2()
 })
+
+test('a reply that only grew files or changes still publishes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 })
+  // A member that posts a file (or a changes card) without writing more text: the row's
+  // sequence and text length hold still, so only these counts can tell the cell.
+  const row = { roomSeq: 7, text: 'done', files: [], changes: [] }
+  const actions = { roomProgress: async () => [{ callId: 'c7', replies: [{ ...row, files: [...row.files], changes: [...row.changes] }], speaking: [], speakingInfo: {} }] }
+  const seen = []
+  const off = subscribeRoomProgress(actions, 'room-files', (snapshot) => {
+    const drawn = snapshot.entries?.[0]?.replies ?? []
+    seen.push(drawn.map(item => `${item.files.length}/${item.changes.length}`).join(','))
+  }, { replay: false })
+  await flush()
+  assert.deepEqual(seen, ['0/0'])
+  row.files.push('report.pdf')
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(seen, ['0/0', '1/0'])
+  row.changes.push({ path: 'a.js' })
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(seen, ['0/0', '1/0', '1/1'])
+  // Nothing changed: no publish.
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(seen, ['0/0', '1/0', '1/1'])
+  off()
+})

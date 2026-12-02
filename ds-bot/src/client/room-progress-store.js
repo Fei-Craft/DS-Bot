@@ -33,7 +33,9 @@ function repliesKey(replies) {
   const parts = []
   for (const row of replies) {
     const seq = row?.roomSeq ?? row?.seq
-    parts.push(`${seq ?? ''}:${typeof row?.text === 'string' ? row.text.length : 0}`)
+    const files = Array.isArray(row?.files) ? row.files.length : 0
+    const changes = Array.isArray(row?.changes) ? row.changes.length : 0
+    parts.push(`${seq ?? ''}:${typeof row?.text === 'string' ? row.text.length : 0}:${files}:${changes}`)
   }
   return parts.join(',')
 }

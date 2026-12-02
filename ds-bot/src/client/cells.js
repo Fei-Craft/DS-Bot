@@ -1888,19 +1888,23 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   // both subscribe to the same store and a part switch cannot start a second poll.
   const progressId = roster?.roomsById?.[sessionId]?.id ?? sessionId
   // The bar and every open round share one poll per group; this round only reads its
-  // own entry, and keeps the last one once the round leaves the progress.
+  // own entry, and keeps the last one once the round leaves the progress. A subscriber
+  // reads the last answer as soon as it mounts: a round that is already on screen must
+  // show its rows at once, not wait for the group's next poll. The entry is matched by
+  // call id alone — falling back to the newest entry would draw another round's rows
+  // here (or nothing) whenever this round has no live entry yet.
   useEffect(() => {
     if (done) return undefined
     let seen = ''
     return subscribeRoomProgress(actions, progressId, (snapshot) => {
       if (!snapshot.ok) return
-      const entry = snapshot.entries.find(item => item.callId === callId) ?? snapshot.entries[0]
+      const entry = callId ? snapshot.entries.find(item => item.callId === callId) : snapshot.entries[0]
       if (entry === undefined) return
       const key = JSON.stringify([entry.replies, entry.speaking])
       if (key === seen) return
       seen = key
       setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() })
-    }, { replay: false })
+    })
   }, [done, progressId, callId, actions])
   // A settled round names where its rows are in the group's book; one from before
   // the ledger carries them in its result.

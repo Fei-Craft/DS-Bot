@@ -35084,11 +35084,13 @@ button.bt-actbar-chip:active{transform:scale(.98)}
 .bt-actbar-more{flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
 .bt-actbar-more:hover{background:var(--bt-hover)}
 .bt-actbar-chip:focus-visible,.bt-actbar-more:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-actbar-panel{position:absolute;z-index:6;top:calc(100% + 4px);left:16px;right:16px;box-sizing:border-box;max-height:240px;overflow:auto;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink)}
+.bt-actbar-panel{position:absolute;z-index:6;top:calc(100% + 4px);left:16px;right:16px;box-sizing:border-box;max-height:240px;overflow:auto;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink);animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .14s ease-out}
 .bt-actbar-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--bt-ink-2);font-size:12px;line-height:20px}
 .bt-actbar-panel-x{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--bt-ink-3);cursor:pointer}
 .bt-actbar-panel-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-actbar-panel-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+@media (pointer:coarse){.bt-actbar-panel-x{width:28px;height:28px;margin:-4px -4px -4px 0}}
+@media (prefers-reduced-motion:reduce){.bt-actbar-panel{animation:none}}
 .bt-actbar-panel-text{margin-top:4px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:19px;color:var(--bt-ink-2)}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
@@ -39028,7 +39030,9 @@ function repliesKey(replies) {
   const parts = [];
   for (const row of replies) {
     const seq = row?.roomSeq ?? row?.seq;
-    parts.push(`${seq ?? ""}:${typeof row?.text === "string" ? row.text.length : 0}`);
+    const files = Array.isArray(row?.files) ? row.files.length : 0;
+    const changes = Array.isArray(row?.changes) ? row.changes.length : 0;
+    parts.push(`${seq ?? ""}:${typeof row?.text === "string" ? row.text.length : 0}:${files}:${changes}`);
   }
   return parts.join(",");
 }
@@ -54540,13 +54544,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let seen = "";
     return subscribeRoomProgress(actions, progressId, (snapshot) => {
       if (!snapshot.ok) return;
-      const entry = snapshot.entries.find((item) => item.callId === callId) ?? snapshot.entries[0];
+      const entry = callId ? snapshot.entries.find((item) => item.callId === callId) : snapshot.entries[0];
       if (entry === void 0) return;
       const key = JSON.stringify([entry.replies, entry.speaking]);
       if (key === seen) return;
       seen = key;
       setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
-    }, { replay: false });
+    });
   }, [done, progressId, callId, actions]);
   const resultText = done ? contentText(content) : "";
   const range = done ? relayRange(resultText) : void 0;
@@ -77905,7 +77909,7 @@ function visibleChips(chips, expanded = false) {
 // src/client/group-activity-bar.js
 var import_react88 = require("react");
 var import_react_dom15 = require("react-dom");
-function useBarHost(active) {
+function useBarHost(active, sessionId) {
   const [host, setHost] = (0, import_react88.useState)(null);
   (0, import_react88.useEffect)(() => {
     if (!active) {
@@ -77916,31 +77920,46 @@ function useBarHost(active) {
     let tries = 0;
     let made = null;
     let main = null;
-    const find = () => {
+    const make = () => {
       const scroller = document.querySelector("[data-bt-scroll]");
       const parent = scroller?.parentElement;
-      if (parent != null) {
-        made = document.createElement("div");
-        made.className = "bt-actbar-host";
-        parent.insertBefore(made, scroller);
-        main = made.closest(".dsb-main");
-        main?.setAttribute("data-bt-actbar", "");
-        setHost(made);
-        return;
-      }
+      if (parent == null) return false;
+      made = document.createElement("div");
+      made.className = "bt-actbar-host";
+      parent.insertBefore(made, scroller);
+      main = made.closest(".dsb-main");
+      main?.setAttribute("data-bt-actbar", "");
+      setHost(made);
+      return true;
+    };
+    const drop = () => {
+      main?.removeAttribute("data-bt-actbar");
+      made?.remove();
+      made = null;
+      main = null;
+    };
+    const find = () => {
+      if (make()) return;
       if (tries < 240) {
         tries += 1;
         frame3 = requestAnimationFrame(find);
       }
     };
     find();
+    const watch2 = setInterval(() => {
+      if (made !== null && !made.isConnected) {
+        drop();
+        tries = 0;
+        find();
+      }
+    }, 1e3);
     return () => {
+      clearInterval(watch2);
       cancelAnimationFrame(frame3);
-      main?.removeAttribute("data-bt-actbar");
-      made?.remove();
+      drop();
       setHost(null);
     };
-  }, [active]);
+  }, [active, sessionId]);
   return host;
 }
 function Chip2({ chip, open, onOpen }) {
@@ -77962,12 +77981,12 @@ function Chip2({ chip, open, onOpen }) {
     onClick: () => onOpen(chip)
   }, children);
 }
-function GroupActivityBar({ room: room2, roster, actions, useRoster, useUi, away }) {
+function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, useUi, away }) {
   const progress = useRoomProgress(actions, room2.id);
   const chips = progress.ok ? chipsOf(progress.entries, roster) : [];
   const details = useUi?.((state) => Boolean(state.details)) ?? false;
   const covered = away === true || details;
-  const host = useBarHost(!covered && chips.length > 0);
+  const host = useBarHost(!covered && chips.length > 0, sessionId);
   const [expanded, setExpanded] = (0, import_react88.useState)(false);
   const [panel, setPanel] = (0, import_react88.useState)(null);
   const pending = (0, import_react88.useRef)(null);
@@ -77993,14 +78012,10 @@ function GroupActivityBar({ room: room2, roster, actions, useRoster, useUi, away
     const chip = chips.find((item) => item.botId === panel.id);
     if (chip === void 0 || chip.thinking === "") closePanel();
   }, [chips, panel, closePanel]);
+  useEscape(closePanel, panel !== null, { priority: ESCAPE_PRIORITY.MENU });
   (0, import_react88.useEffect)(() => {
-    if (panel === null) return void 0;
-    const onKey = (event) => {
-      if (event.key === "Escape") closePanel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [panel, closePanel]);
+    if (covered) closePanel();
+  }, [covered, closePanel]);
   const open = (0, import_react88.useCallback)((chip) => {
     if (panel?.id === chip.botId) {
       closePanel();
@@ -78251,7 +78266,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     }, (0, import_react89.createElement)(SearchIcon)) : null,
     (0, import_react89.createElement)(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     (0, import_react89.createElement)(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive: useLive2, useWork, actions }),
-    room2 !== void 0 ? (0, import_react89.createElement)(GroupActivityBar, { key: `actbar:${room2.id}`, room: room2, roster, actions, useRoster, useUi, away }) : null
+    room2 !== void 0 ? (0, import_react89.createElement)(GroupActivityBar, { key: `actbar:${room2.id}`, room: room2, sessionId, roster, actions, useRoster, useUi, away }) : null
   );
 }
 function pinWatch() {

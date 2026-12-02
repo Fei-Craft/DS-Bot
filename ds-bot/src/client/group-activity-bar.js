@@ -9,11 +9,12 @@ import { CloseIcon } from './icons.js'
 import { CHIP_LIMIT, activityText, chipsOf, visibleChips } from './activity-phrase.js'
 import { fetchRoomThinking, useRoomProgress, wakeRoomProgress } from './room-progress-store.js'
 import { t } from './i18n.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 
 // The bar lives between the header and the transcript, outside the scroller, so it
 // stays put while messages move. The shell's own header is the only anchor both
 // surfaces share: the scroll container is a sibling of it in each.
-function useBarHost(active) {
+function useBarHost(active, sessionId) {
   const [host, setHost] = useState(null)
   useEffect(() => {
     if (!active) { setHost(null); return undefined }
@@ -21,32 +22,45 @@ function useBarHost(active) {
     let tries = 0
     let made = null
     let main = null
-    const find = () => {
+    const make = () => {
       const scroller = document.querySelector('[data-bt-scroll]')
       const parent = scroller?.parentElement
-      if (parent != null) {
-        made = document.createElement('div')
-        made.className = 'bt-actbar-host'
-        parent.insertBefore(made, scroller)
-        // The desktop shell's transcript keeps room for its floating header. With the
-        // bar in flow above it that room is wasted, so the mounted bar marks the view
-        // and one CSS rule drops the padding. An attribute, not `:has()`: the latter
-        // re-walks everything under `.dsb-main` on every streamed frame.
-        main = made.closest('.dsb-main')
-        main?.setAttribute('data-bt-actbar', '')
-        setHost(made)
-        return
-      }
+      if (parent == null) return false
+      made = document.createElement('div')
+      made.className = 'bt-actbar-host'
+      parent.insertBefore(made, scroller)
+      // The desktop shell's transcript keeps room for its floating header. With the
+      // bar in flow above it that room is wasted, so the mounted bar marks the view
+      // and one CSS rule drops the padding. An attribute, not `:has()`: the latter
+      // re-walks everything under `.dsb-main` on every streamed frame.
+      main = made.closest('.dsb-main')
+      main?.setAttribute('data-bt-actbar', '')
+      setHost(made)
+      return true
+    }
+    const drop = () => {
+      main?.removeAttribute('data-bt-actbar')
+      made?.remove()
+      made = null
+      main = null
+    }
+    const find = () => {
+      if (make()) return
       if (tries < 240) { tries += 1; frame = requestAnimationFrame(find) }
     }
     find()
+    // A part switch rebuilds the transcript and the host goes with it; the bar would
+    // keep portalling into a detached node and vanish. Put it back above the new
+    // scroller — once a second, only while the bar is up, and only when the host the
+    // component holds is no longer in the document.
+    const watch = setInterval(() => { if (made !== null && !made.isConnected) { drop(); tries = 0; find() } }, 1000)
     return () => {
+      clearInterval(watch)
       cancelAnimationFrame(frame)
-      main?.removeAttribute('data-bt-actbar')
-      made?.remove()
+      drop()
       setHost(null)
     }
-  }, [active])
+  }, [active, sessionId])
   return host
 }
 
@@ -70,14 +84,14 @@ function Chip({ chip, open, onOpen }) {
   }, children)
 }
 
-export function GroupActivityBar({ room, roster, actions, useRoster, useUi, away }) {
+export function GroupActivityBar({ room, sessionId, roster, actions, useRoster, useUi, away }) {
   const progress = useRoomProgress(actions, room.id)
   const chips = progress.ok ? chipsOf(progress.entries, roster) : []
   // The details view replaces the chat on DSH and covers it with a drawer on the
   // desktop; neither keeps the bar. `away` alone misses the desktop drawer.
   const details = useUi?.(state => Boolean(state.details)) ?? false
   const covered = away === true || details
-  const host = useBarHost(!covered && chips.length > 0)
+  const host = useBarHost(!covered && chips.length > 0, sessionId)
   const [expanded, setExpanded] = useState(false)
   const [panel, setPanel] = useState(null)
   // Answers to an earlier open must not open a panel the user already closed or
@@ -100,12 +114,14 @@ export function GroupActivityBar({ room, roster, actions, useRoster, useUi, away
     const chip = chips.find(item => item.botId === panel.id)
     if (chip === undefined || chip.thinking === '') closePanel()
   }, [chips, panel, closePanel])
+  // Escape goes through the shared layer stack: a menu or dialog opened on top of the
+  // panel takes the key first, instead of the panel and the menu both closing.
+  useEscape(closePanel, panel !== null, { priority: ESCAPE_PRIORITY.MENU })
+  // The panel belongs to the chat: leaving it for the details view, or away, closes it
+  // rather than keeping a card over a transcript that is no longer on screen.
   useEffect(() => {
-    if (panel === null) return undefined
-    const onKey = (event) => { if (event.key === 'Escape') closePanel() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [panel, closePanel])
+    if (covered) closePanel()
+  }, [covered, closePanel])
 
   const open = useCallback((chip) => {
     if (panel?.id === chip.botId) { closePanel(); return }
