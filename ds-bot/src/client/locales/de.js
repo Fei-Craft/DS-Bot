@@ -2221,10 +2221,10 @@ export const DE = {
   // Computer use
   'Computer use': 'Computersteuerung',
   "Allow all apps": "Alle Apps erlauben",
-  "App access": "App-Zugriff",
   "App permissions": "App-Berechtigungen",
-  "Clear selection": "Auswahl aufheben",
-  "Ask for new apps": "Bei neuen Apps nachfragen",
+  "Allow all apps for {name}": "Alle Apps für {name} erlauben",
+  "Authorized apps ({count})": "Erlaubte Apps ({count})",
+  "No authorized apps": "Keine erlaubten Apps",
   "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Überspringt die Abfragen zum App-Zugriff. Die Stufe der Computersteuerung und die Einschränkungen für geschützte Apps gelten weiterhin.",
   'Computer': 'Computer',
   'Control': 'Steuerung',

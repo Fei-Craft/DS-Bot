@@ -37,7 +37,7 @@ export const SEARCH_ENTRIES = [
   { id: 'phone', label: 'Phone', group: 'Connect', page: 'phone', icon: 'phone', keywords: 'mobile app qr relay android ios remote 手机 二维码 远控 配对' },
   { id: 'api', label: 'API', group: 'Connect', page: 'api', icon: 'api', keywords: 'token port client external agent mcp api 端口 令牌' },
   { id: 'computer', label: 'Computer use', group: 'Tools', page: 'computer', icon: 'computer', keywords: 'screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能' },
-  { id: 'app-permissions', label: 'App permissions', group: 'Tools', page: 'app-permissions', icon: 'computer', keywords: 'desktop applications approvals grants batch 应用权限 应用授权 批量' },
+  { id: 'app-permissions', label: 'App permissions', group: 'Tools', page: 'app-permissions', icon: 'computer', keywords: 'desktop applications approvals grants allow all apps 应用权限 应用授权' },
   { id: 'browser', label: 'Browser', group: 'Tools', page: 'browser', icon: 'browser', keywords: 'grants site web interactive cookies import login 浏览器 权限 网站 导入 登录' },
   { id: 'web-search', label: 'Web search', group: 'Tools', page: 'web-search', icon: 'web-search', keywords: 'web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据' },
   { id: 'capabilities', label: 'Capabilities', group: 'Tools', page: 'capabilities', icon: 'capabilities', keywords: 'shared mcp skill pack 能力 技能 包' },

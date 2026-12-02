@@ -2221,10 +2221,10 @@ export const KO = {
   // Computer use
   'Computer use': '컴퓨터 제어',
   "Allow all apps": "모든 앱 허용",
-  "App access": "앱 접근",
   "App permissions": "앱 권한 설정",
-  "Clear selection": "선택 해제",
-  "Ask for new apps": "새 앱 확인 요청",
+  "Allow all apps for {name}": "{name}에게 모든 앱 허용",
+  "Authorized apps ({count})": "허용된 앱 ({count}개)",
+  "No authorized apps": "허용된 앱 없음",
   "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "앱 접근 확인을 건너뜁니다. 컴퓨터 사용 수준과 보호된 앱 제한은 계속 적용됩니다.",
   'Computer': '컴퓨터',
   'Control': '제어',

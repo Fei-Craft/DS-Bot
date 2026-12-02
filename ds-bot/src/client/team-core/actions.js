@@ -365,7 +365,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerSetEnabled: enabled => after(call('computer-set-enabled', { enabled })),
     computerSetLevel: (botId, level) => after(call('computer-set-level', { botId, level })),
     computerSetAllowAllApps: (botId, allow) => after(call('computer-set-allow-all-apps', { botId, allow })),
-    computerSetAllowAllAppsBatch: (botIds, allow) => after(call('computer-set-allow-all-apps-batch', { botIds, allow })),
     computerRevokeApp: (botId, appKey) => after(call('computer-revoke-app', { botId, appKey })),
     computerProviderRetry: () => after(call('computer-provider-retry', {})),
     computerSystemStatus: () => call('computer-system-status', {}),

@@ -3191,10 +3191,10 @@ const HOST_ZH = {
   // Computer use
   'Computer use': '电脑操控',
   'Allow all apps': '允许使用所有应用',
-  "App access": "应用授权",
   "App permissions": "应用权限配置",
-  "Clear selection": "取消全选",
-  "Ask for new apps": "新应用需确认",
+  "Allow all apps for {name}": "允许 {name} 使用所有应用",
+  "Authorized apps ({count})": "已授权 {count} 个应用",
+  "No authorized apps": "无已授权应用",
   'Skip app access prompts. Your computer use level and protected app restrictions still apply.': '跳过应用授权提示。操控档位和受保护应用限制仍然生效。',
   'Computer': '电脑',
   'Control': '操控',

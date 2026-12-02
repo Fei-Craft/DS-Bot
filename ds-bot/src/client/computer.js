@@ -92,45 +92,46 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
   ]
 }
 
-function computerBotLabel(bot, checkbox) {
-  return h(checkbox ? 'label' : 'span', { className: 'bt-comp-bot' },
-    checkbox,
+function computerBotLabel(bot) {
+  return h('span', { className: 'bt-comp-bot' },
     h(BotAvatar, { bot, size: 22, badge: false, live: false }),
     h('span', null, bot.name))
 }
 
-export function AppPermissionsPage({ roster, actions, run, Section, Row }) {
-  const [selection, setSelection] = useState(() => new Set())
+function appGrantRows(bot, apps, actions, run, Row, disabled) {
+  return apps.map(([key, app]) => h(Row, { key, label: app.name },
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => { if (!disabled) void run(actions.computerRevokeApp(bot.id, key)) } }, t('Revoke'))))
+}
+
+function BotAppPermissions({ bot, actions, run, Row, Switch, readOnly }) {
+  const [expanded, setExpanded] = useState(false)
   const [saving, setSaving] = useState(false)
-  const readOnly = Boolean(roster.readOnly)
-  const selected = roster.bots.filter(bot => selection.has(bot.id)).map(bot => bot.id)
-  const allSelected = selected.length === roster.bots.length
-  const disabled = readOnly || saving
-  const toggleBot = (id, checked) => setSelection(previous => {
-    const next = new Set(previous)
-    if (checked) next.add(id)
-    else next.delete(id)
-    return next
-  })
-  const apply = async (allow) => {
+  const listId = useId()
+  const allowAllApps = bot.computer?.allowAllApps === true
+  const apps = Object.entries(bot.computer?.apps ?? {})
+  const showGrants = !allowAllApps && apps.length > 0
+  const setAllow = async allow => {
     setSaving(true)
     try {
-      if (await run(actions.computerSetAllowAllAppsBatch(selected, allow))) setSelection(new Set())
+      await run(actions.computerSetAllowAllApps(bot.id, allow))
     } finally {
       setSaving(false)
     }
   }
-  return h(Section, null,
-    h(Row, { label: t('{count} selected', { count: selected.length }) },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || allSelected, onClick: () => setSelection(new Set(roster.bots.map(bot => bot.id))) }, t('Select all')),
-      selected.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => setSelection(new Set()) }, t('Clear selection')) : null),
-    roster.bots.map(bot => h(Row, {
-      key: bot.id,
-      label: computerBotLabel(bot, h('input', { type: 'checkbox', 'aria-label': bot.name, checked: selection.has(bot.id), disabled, onChange: event => toggleBot(bot.id, event.currentTarget.checked) })),
-    }, h('span', { className: 'bt-set-hint' }, t(bot.computer?.allowAllApps === true ? 'Allow all apps' : 'Ask for new apps')))),
-    h(Row, { label: t('App access') },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || selected.length === 0, onClick: () => void apply(false) }, t('Ask for new apps')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || selected.length === 0, onClick: () => void apply(true) }, t('Allow all apps'))))
+  return h('div', null,
+    h(Row, { label: computerBotLabel(bot), hint: !allowAllApps && !showGrants ? t('No authorized apps') : null },
+      h('span', { className: 'bt-set-hint' }, t('Allow all apps')),
+      h(Switch, { label: t('Allow all apps for {name}', { name: bot.name }), on: allowAllApps, disabled: readOnly || saving, onChange: setAllow })),
+    showGrants ? h('div', { className: 'bt-comp-grants' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': expanded, 'aria-controls': listId, onClick: () => setExpanded(!expanded) },
+        t('Authorized apps ({count})', { count: apps.length })),
+      h('div', { id: listId, hidden: !expanded }, expanded ? appGrantRows(bot, apps, actions, run, Row, readOnly) : null)) : null)
+}
+
+export function AppPermissionsPage({ roster, actions, run, Section, Row, Switch }) {
+  return h(Section, null, roster.bots.map(bot => h(BotAppPermissions, {
+    key: bot.id, bot, actions, run, Row, Switch, readOnly: Boolean(roster.readOnly),
+  })))
 }
 
 export function BotComputerCard({ bot, roster, actions, run, Card, Row, SwitchRow, disabled = false }) {
@@ -153,8 +154,7 @@ export function BotComputerCard({ bot, roster, actions, run, Card, Row, SwitchRo
             disabled,
             onChange: allow => run(actions.computerSetAllowAllApps(bot.id, allow)),
           }),
-          !allowAllApps && apps.map(([key, app]) => h(Row, { key, label: app.name },
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => { if (!disabled) void run(actions.computerRevokeApp(bot.id, key)) } }, t('Revoke')))),
+          !allowAllApps && appGrantRows(bot, apps, actions, run, Row, disabled),
         ])
 }
 
@@ -396,6 +396,7 @@ export function ComputerIndicator({ useComputer, useRoster, actions }) {
 
 export const COMPUTER_CSS = `
 .bt-comp-bot{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.bt-comp-grants{padding:0 16px 8px 46px}
 .bt-sel.bt-level-pick{max-width:200px}
 .bt-perm-state{font-size:13px;color:var(--bt-ink-2);margin-right:8px}
 .bt-perm-state[data-on]{color:var(--bt-green)}
