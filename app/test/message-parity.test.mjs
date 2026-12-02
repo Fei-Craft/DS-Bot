@@ -576,6 +576,10 @@ test('file and folder references parse cleanly with no false positives and open 
   assert.equal(parseFileTarget('file:///repo/src/main.js')?.path, '/repo/src/main.js')
   const turnMentions = new Map([['src/foo.js', { path: 'src/foo.js' }], ['foo.js', { path: 'src/foo.js' }]])
   assert.equal(matchFileMention('foo.js:5', turnMentions)?.path, 'src/foo.js')
+  const windowsFile = { path: String.raw`C:\work\report.html`, seq: 8, index: 2 }
+  const windowsMentions = new Map([[windowsFile.path, windowsFile]])
+  const windowsTarget = parseLocalFileHref('file:///C:/work/report.html')
+  assert.deepEqual({ ...matchFileMention(windowsTarget.display, windowsMentions) }, { ...windowsFile, line: undefined })
   assert.equal(matchFileMention('other/foo.js', turnMentions), null, 'explicit different path must not resolve to delivered basename')
 
   // User refs: `@"quoted"`, `@path`, `@README.md:42`, relative/absolute, no plain words or `/help`.

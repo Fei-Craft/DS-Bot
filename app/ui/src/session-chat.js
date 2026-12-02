@@ -699,6 +699,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     revealedSecrets,
     onToggleSecret: toggleSecret,
     onOpenBot: actions?.openSession,
+    sessionId,
     onOpenFile,
     onRevealFolder,
   })
@@ -1554,9 +1555,10 @@ export function SessionTranscript({
     revealedSecrets,
     onToggleSecret,
     onOpenBot: actions?.openSession,
+    sessionId,
     onOpenFile: openSessionFile,
     onRevealFolder: revealSessionFolder,
-  }), [earlierMentionBots, actions, openSessionFile, revealSessionFolder])
+  }), [earlierMentionBots, actions, sessionId, openSessionFile, revealSessionFolder])
   const renderEarlierDeliverables = useCallback(row => h(DeliverablesRow, {
     row,
     sessionId: row.sessionId,

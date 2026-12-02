@@ -1583,6 +1583,7 @@ function handleIpc() {
     if (action === 'reveal') {
       electronShell.showItemInFolder(resolved.target)
     } else if (action === 'browser' && !resolved.isDirectory && /\.html?$/iu.test(resolved.target)) {
+      if (process.platform === 'linux') return { preview: true }
       const browser = await app.getApplicationInfoForProtocol('https://example.com')
       if (!isAbsolute(browser.path)) throw new Error('Could not find the default browser')
       const kind = process.platform === 'darwin' ? 'mac-bundle' : 'browser-exe'

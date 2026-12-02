@@ -821,7 +821,12 @@ export function createTeam() {
       const nativeTarget = { path: target, sessionId: fileSessionId, ...(presented ? { seq: path.seq, index: path.index } : {}) }
       if (nativeAction && fileSessionId && path?.fromChat === true && fileLine === null) {
         const action = isHtmlFile(target) ? 'browser' : isMediaFile(target) ? 'open' : null
-        if (action) return nativeAction(action, nativeTarget).catch(error => actions.reportError(error, 'chat-file'))
+        if (action) return nativeAction(action, nativeTarget).then(result => {
+          if (result?.preview === true) return actions.openFile({ ...path, fromChat: false })
+        }, error => {
+          if (typeof path.onUnavailable === 'function') throw error
+          actions.reportError(error, 'chat-file')
+        })
       }
       const fileFallback = typeof path?.onUnavailable === 'function' ? path.onUnavailable : null
       const currentPanel = ui.getSnapshot().rightPanel

@@ -130,6 +130,7 @@ export function UserMessageText({
   onToggleSecret,
   onOpenBot,
   onOpenFile,
+  sessionId,
   onRevealFolder,
   interactive = true,
 }) {
@@ -165,7 +166,7 @@ export function UserMessageText({
     if (seg.kind === 'file') {
       return h(FileRefChip, {
         key: `f:${index}`,
-        target: seg.target,
+        target: { ...seg.target, sessionId },
         onOpenFile,
         onRevealFolder,
       })

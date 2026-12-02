@@ -257,15 +257,17 @@ export function matchFileMention(raw, fileMentions) {
   if (!fileMentions || typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (trimmed === '') return null
-  const direct = typeof fileMentions.get === 'function' ? fileMentions.get(trimmed) : fileMentions[trimmed]
+  const lookup = key => typeof fileMentions.get === 'function' ? fileMentions.get(key) : fileMentions[key]
+  const direct = lookup(trimmed)
   if (direct) return direct
   const parsed = parseFileTarget(trimmed)
   if (!parsed) return null
-  const byPath = typeof fileMentions.get === 'function' ? fileMentions.get(parsed.path) : fileMentions[parsed.path]
+  const windowsPath = WINDOWS_DRIVE_RE.test(parsed.path) ? parsed.path.replaceAll('/', '\\') : null
+  const byPath = lookup(parsed.path) ?? (windowsPath === null ? null : lookup(windowsPath))
   if (byPath) return { ...byPath, line: parsed.line ?? byPath.line }
   const base = basenameOf(parsed.path)
   if (parsed.path !== base) return null
-  const byBase = typeof fileMentions.get === 'function' ? fileMentions.get(base) : fileMentions[base]
+  const byBase = lookup(base)
   if (byBase) return { ...byBase, line: parsed.line ?? byBase.line }
   return null
 }

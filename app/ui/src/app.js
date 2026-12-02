@@ -303,6 +303,7 @@ export function App() {
     surfaceMode,
     localeVersion,
     onRestoredSession: () => actions.refreshClassicSessions?.(),
+    onOpenClassicSession: actions.openAgentSession,
     onStartPresetCreator: () => actions.startPresetCreator?.(),
   })
   const isNarrow = useNarrowViewport()
