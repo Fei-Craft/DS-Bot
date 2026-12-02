@@ -233,7 +233,7 @@ const agentSessionTitle = session => (session.title === '' ? t('New session') : 
 
 // One session row: title, relative stamp, rename field, and a
 // context menu for rename/archive.
-function AgentSessionRow({ session, agent, actions, renaming }) {
+function AgentSessionRow({ session, agent, actions, renaming, readOnly }) {
   const input = useRef(null)
   useLayoutEffect(() => {
     if (!renaming) return
@@ -269,7 +269,7 @@ function AgentSessionRow({ session, agent, actions, renaming }) {
   return h('button', {
     type: 'button', className: 'bt-agent-sub-row', 'aria-current': session.active ? 'page' : undefined,
     onClick: () => actions.openAgentSession(session.id),
-    onContextMenu: (event) => {
+    onContextMenu: readOnly ? undefined : (event) => {
       event.preventDefault()
       event.stopPropagation()
       actions.openMenu({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
@@ -309,7 +309,7 @@ function useAgentSessions(agent, useSessions, useSessionStatus) {
   }, [info, statusInfo])
 }
 
-function AgentRow({ agent, actions, useSessions, useSessionStatus, wide, marked, onDragStart, openSessionGroup }) {
+function AgentRow({ agent, actions, useSessions, useSessionStatus, wide, marked, onDragStart, openSessionGroup, roster }) {
   const sessions = useAgentSessions(agent, useSessions, useSessionStatus)
   const active = sessions.some(session => session.active)
   const running = sessions.some(session => session.running)
@@ -325,7 +325,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, wide, marked,
       draggable: wide && onDragStart ? true : undefined,
       onDragStart: wide && onDragStart ? event => onDragStart(event, agent.id) : undefined,
       onClick: () => openSessionGroup(agent.id),
-      onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
+      onContextMenu: roster.readOnly ? undefined : (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
     },
     h('span', { className: 'bt-agent-ava' }, agent.engine
       ? h(AgentBadge, { engine: agent.engine, size: wide ? 22 : 24 })
@@ -351,7 +351,7 @@ function AgentSessionList({ agent, actions, useSessions, useSessionStatus, useUi
       : h(Fragment, null,
       h(SessionListActions, { key: 'sessions', onBack, readOnly: roster.readOnly, onNew: () => actions.openAgentDraft(agent.id) }),
       sessions.map(session => h(AgentSessionRow, {
-        key: session.id, session, agent, actions, renaming: renaming === session.id,
+        key: session.id, session, agent, actions, renaming: renaming === session.id && !roster.readOnly, readOnly: roster.readOnly,
       })),
       h(SessionListArchive, { onOpen: () => setShowArchived(true) })))
 }
@@ -1763,7 +1763,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-sec-chev{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;color:var(--bt-ink-3);transition:transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},color .12s ease}
 .bt-sec-head-wrap:hover .bt-sec-chev{color:var(--bt-ink-2)}
-.bt-sec[data-collapsed=false] .bt-sec-chev,.bt-agent > .bt-row[aria-expanded=true] .bt-sec-chev{transform:rotate(90deg)}
+.bt-sec[data-collapsed=false] .bt-sec-chev{transform:rotate(90deg)}
 .bt-sec-chev svg{width:12px;height:12px}
 .bt-sec-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;flex:none}
 .bt-sec-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}

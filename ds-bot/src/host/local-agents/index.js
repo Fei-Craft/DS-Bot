@@ -431,10 +431,13 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
   const llm = () => serviceOf(ctx, 'llm')
   const supported = () => typeof llm()?.registerAdapter === 'function'
   const usedRefs = () => [...new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel]).filter(Boolean))]
-  // A route a Bot runs on stays registered when its CLI goes away: the turn then fails
-  // with the repair card, and nothing moves the Bot to another run mode by itself.
+  // Keep routes used by Bots and session groups registered when their CLI goes away
+  // so turns still reach the adapter and report the missing CLI.
   const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute))
-  const servedRoutes = () => [...new Set([...found.keys(), ...activeProfileRoutes(), ...customRouteId(), ...usedRefs().map(ref => splitRef(ref)?.provider).filter(isLocalAgentRoute)])]
+  const servedRoutes = () => [...new Set([
+    ...found.keys(), ...activeProfileRoutes(), ...customRouteId(), ...usedRefs().map(ref => splitRef(ref)?.provider).filter(isLocalAgentRoute),
+    ...Object.values(state.agents ?? {}).map(agent => agent.engine).filter(isLocalAgentRoute),
+  ])]
   function applyRoutes() {
     if (!supported()) return
     const candidates = servedRoutes()

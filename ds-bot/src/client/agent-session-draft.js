@@ -17,6 +17,7 @@ export function AgentSessionDraft({ target, roster, paneLeft, actions }) {
   const [error, setError] = useState('')
   const filePicker = useRef(null)
   const sending = useRef(false)
+  const staged = useRef(new WeakMap())
   const close = () => actions.closeNewChat()
   useEscape(close, !busy)
   const readOnly = Boolean(roster.readOnly)
@@ -42,12 +43,19 @@ export function AgentSessionDraft({ target, roster, paneLeft, actions }) {
       }
       if (total > maxBatch) throw sizeError(maxBatch)
       for (const { file, image } of picked) {
-        const data = base64Of(new Uint8Array(await file.arrayBuffer()))
-        if (image) images.push((await actions.stageImage(file.type, data, file.name)).id)
-        else attachments.push((await actions.stageFile(file.name, data, file.type)).id)
+        let id = staged.current.get(file)
+        if (id === undefined) {
+          const data = base64Of(new Uint8Array(await file.arrayBuffer()))
+          const receipt = image ? await actions.stageImage(file.type, data, file.name) : await actions.stageFile(file.name, data, file.type)
+          id = receipt.id
+          staged.current.set(file, id)
+        }
+        if (image) images.push(id)
+        else attachments.push(id)
       }
       await actions.submitAgentDraft(target, text.trim(), { images, files: attachments })
     } catch (failure) {
+      if (failure?.code === 'bot/stale') staged.current = new WeakMap()
       setError(failure?.message ?? String(failure))
     } finally {
       sending.current = false

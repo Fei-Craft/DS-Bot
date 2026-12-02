@@ -323,6 +323,55 @@ test('loading a mixed legacy group moves active and archived CLI sessions withou
   assert.deepEqual(saved[claude.id].sessions, ['claude-chat'])
 })
 
+test('removing a CLI group hides it but retains its archived sessions and source instructions across restart', async (t) => {
+  const team = structuredClone(TEAM)
+  team.bots.m1.instructions = 'Follow the project style.'
+  const engine = 'local-codex-cli'
+  const env = start(team)
+  let again
+  t.after(async () => { await env.stop(); await again?.stop() })
+  await env.call('state', {})
+  rt.isLocalAgentAvailable = () => true
+  rt.selectSessionModel = async () => {}
+  const { sessionId } = (await env.call('agent-session-from-bot', { botId: 'm1', engine })).value
+  const [group] = (await env.call('state', {})).value.agents
+  assert.equal((await env.call('remove-agent', { agentId: group.id })).ok, true)
+  assert.deepEqual((await env.call('state', {})).value.agents, [])
+  again = start(JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8')))
+  again.ctx.workspaceRegistry.archivedSessionIds = [sessionId]
+  again.ctx.workspaceRegistry.unarchiveSession = async id => assert.equal(id, sessionId)
+  assert.deepEqual((await again.call('state', {})).value.agents, [])
+  const restored = await again.call('engine-archived-unarchive', { sessionId })
+  assert.equal(restored.value.adoptedAgentId, group.id)
+  const [restoredGroup] = (await again.call('state', {})).value.agents
+  assert.equal(restoredGroup.engine, engine)
+  assert.deepEqual(restoredGroup.sessions, [sessionId])
+  assert.match(again.ctx.sections.get('bot-identity').text({ agent: { id: sessionId } }), /Follow the project style/)
+})
+
+test('restoring an unowned CLI session uses its saved route, which a DSH session cannot inherit', async (t) => {
+  const team = structuredClone(TEAM)
+  team.agents = { dsh: { id: 'dsh', name: 'DSH Agent', sessions: ['legacy'], createdAt: 1 } }
+  const { call, stop, ctx, rt } = start(team)
+  t.after(stop)
+  await call('state', {})
+  const provider = 'local-codex-cli@work'
+  rt.observeSession = async (id, read) => ['legacy', 'external'].includes(id)
+    ? read({ projections: { values: { modelSelection: { next: { provider, model: 'codex-model' } } } } })
+    : undefined
+  rt.selectSessionModel = async () => assert.fail('the saved CLI model must not be copied or changed')
+  ctx.workspaceRegistry.archivedSessionIds = ['external']
+  ctx.workspaceRegistry.unarchiveSession = async () => {}
+  const wrong = await call('agent-adopt', { agentId: 'dsh', sessionId: 'external' })
+  assert.match(wrong.error.message, /different engine/)
+  const restored = await call('engine-archived-unarchive', { sessionId: 'external' })
+  assert.equal(restored.ok, true)
+  assert.equal(rt.agentOf('external').id, restored.value.adoptedAgentId)
+  assert.equal(rt.agentSessionEngine('external'), provider)
+  assert.equal((await call('agent-session', { agentId: 'dsh', sourceSessionId: 'legacy' })).ok, true)
+  assert.deepEqual(rt.agentOf('external').sessions, ['external'])
+})
+
 test('agent-chat pages the newest Session of the DSH Agent and refuses an unknown one', async (t) => {
   const { call, stop, ctx } = start(TEAM)
   t.after(stop)
@@ -465,6 +514,32 @@ test('a permanent-delete notification drops the reference, once, and it stays go
   assert.deepEqual((await again.call('state', {})).value.agents[0].sessions, agent.sessions)
 })
 
+test('permanent deletion waits for an in-progress group update', async (t) => {
+  const { call, stop, ctx, rt } = start(TEAM)
+  t.after(stop)
+  await call('state', {})
+  const agent = await rt.addAgent()
+  const [sessionId] = agent.sessions
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  ctx.workspaceRegistry.archiveSession = async () => {
+    entered.resolve()
+    await resume.promise
+  }
+  const removal = rt.removeAgent(agent.id)
+  await entered.promise
+  const deletion = ctx.emitAsync('session-manager/session-deleted', { sessionId })
+  try {
+    await flush()
+    assert.deepEqual(agent.sessions, [sessionId])
+  } finally {
+    resume.resolve()
+    await Promise.all([removal, deletion])
+  }
+  assert.equal(rt.archivedAgentOf(sessionId), undefined)
+  assert.equal(rt.agentById(agent.id), undefined)
+})
+
 test('a failed save keeps the reference and its Agent index for a retry', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const { call, stop, home, ctx, rt } = start(TEAM)
   t.after(async () => { chmodSync(home, 0o700); await stop() })
@@ -541,7 +616,7 @@ test('remove-agent keeps the Agent with the Sessions it could not archive', asyn
   assert.equal((await call('state', {})).value.agents.length, 0)
 })
 
-test('remove-agent archives every Session and drops the record', async (t) => {
+test('remove-agent archives every Session and hides the group', async (t) => {
   const { call, stop, archived } = start(TEAM)
   t.after(stop)
   await call('state', {})

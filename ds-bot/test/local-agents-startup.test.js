@@ -48,6 +48,19 @@ test('startup skips a taken CLI route and registers the other routes (#1390)', a
   assert.ok(warnings.some(args => args.join(' ').includes('local-opencode')))
 })
 
+test('a route used only by a session group stays registered when its CLI is missing', async (t) => {
+  const { llm, rt } = await localHost(t)
+  const base = 'local-codex-cli'
+  const engine = `${base}@work`
+  const command = `${process.execPath}.does-not-exist`
+  ENGINES[base] = { ...ENGINES[base], command, commands: [command] }
+  rt.state.agents = { work: { engine, sessions: ['s1'] } }
+  install(rt)
+  await setImmediate()
+  assert.equal(rt.isLocalAgentAvailable(base), false)
+  assert.ok(llm.listProviders().some(provider => provider.id === engine))
+})
+
 test('OpenCode provider and detected local OpenCode CLI coexist (#1390)', async (t) => {
   const { llm, rt } = await localHost(t)
   llm.registerAdapter(['opencode'], new LlmAdapter())

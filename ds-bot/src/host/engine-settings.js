@@ -1208,16 +1208,11 @@ export function install(rt) {
         }
         await ctx.workspaceRegistry.unarchiveSession(sessionId)
         dropPassiveCache()
-        let adoptedAgentId = null
-        const ownedByAgent = rt.agentOf?.(sessionId) !== undefined
-        if (!ownedByAgent && body.adopt !== false) {
-          const agent = Object.values(state.agents ?? {}).find(agent => agent.engine === undefined)
-          if (agent !== undefined && typeof rt.adoptAgentSession === 'function') {
-            try {
-              await rt.adoptAgentSession(agent.id, sessionId)
-              adoptedAgentId = agent.id
-            } catch { /* keep unarchived even if adoption declines */ }
-          }
+        let adoptedAgentId
+        if (rt.agentOf?.(sessionId) === undefined && body.adopt !== false) {
+          try {
+            adoptedAgentId = await rt.adoptRestoredAgentSession?.(sessionId)
+          } catch { /* keep unarchived even if adoption declines */ }
         }
         return { sessionId, restored: true, ...(adoptedAgentId ? { adoptedAgentId } : {}) }
       }

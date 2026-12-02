@@ -662,7 +662,7 @@ export function apply(ctx) {
       if (agent === undefined) return
       const list = ctx.sessions.list.getSnapshot()
       const latest = latestAgentSession(agentId, list)
-      if (latest === undefined) return actions.newAgentSession(agentId)
+      if (latest === undefined) return actions.openAgentDraft(agentId)
       actions.openAgentSession(latest)
     },
     newAgentSession: async (agentId) => {

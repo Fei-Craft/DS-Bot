@@ -546,14 +546,8 @@ export function createTeam() {
         if (agent) {
           const latest = latestAgentSession(agent.id)
           if (latest) { actions.openAgentSession(latest); return }
-          if (!snap.readOnly) {
-            try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
-          }
-          return
         }
-        if (!snap.readOnly) {
-          try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
-        }
+        if (!snap.readOnly) actions.openAgentDraft(agent?.id)
         return
       }
       const targetTeam = lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)
@@ -660,7 +654,7 @@ export function createTeam() {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const latest = latestAgentSession(agentId)
-      if (latest === undefined) return actions.newAgentSession(agentId)
+      if (latest === undefined) return actions.openAgentDraft(agentId)
       actions.openAgentSession(latest)
       return latest
     },

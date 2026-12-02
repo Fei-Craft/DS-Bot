@@ -95,7 +95,7 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
     className: 'dsb-classic-btn',
     'aria-current': session.active ? 'page' : undefined,
     onClick: () => actions.openAgentSession(session.id),
-    onContextMenu: (event) => {
+    onContextMenu: readOnly ? undefined : (event) => {
       event.preventDefault()
       event.stopPropagation()
       actions.openMenu?.({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
@@ -197,11 +197,30 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   const [groupId, setGroupId] = useState(null)
   const activeGroup = groups.find(group => group.id === groupId)
   const list = useRef(null)
-  useLayoutEffect(() => { if (list.current) list.current.scrollTop = 0 }, [activeGroup?.id])
+  const rootScroll = useRef(0)
+  const returnedGroup = useRef(null)
+  const openGroup = id => {
+    rootScroll.current = list.current?.scrollTop ?? 0
+    setGroupId(id)
+  }
+  const closeGroup = () => {
+    returnedGroup.current = groupId
+    setGroupId(null)
+  }
+  useLayoutEffect(() => {
+    const element = list.current
+    if (element === null) return
+    if (activeGroup) element.scrollTop = 0
+    else if (returnedGroup.current !== null) {
+      element.scrollTop = rootScroll.current
+      Array.from(element.querySelectorAll('[data-agent-id]')).find(row => row.dataset.agentId === returnedGroup.current)?.focus({ preventScroll: true })
+      returnedGroup.current = null
+    }
+  }, [activeGroup?.id])
   const readOnly = Boolean(roster.readOnly)
   const createSession = () => {
     if (readOnly) return
-    if (agent) setGroupId(agent.id)
+    if (agent) openGroup(agent.id)
     actions.openAgentDraft(agent?.id)
   }
 
@@ -239,7 +258,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
     h('div', { ref: list, className: 'dsb-classic-list', role: 'region', 'aria-label': activeGroup?.name ?? t('Classic Agent mode') },
       h(SessionListPage, { depth: activeGroup ? 1 : 0, fill: Boolean(activeGroup) },
-        activeGroup ? h(ClassicSessionList, { key: activeGroup.id, agent: activeGroup, useSessions, useSessionStatus, useUi, actions, readOnly, onBack: () => setGroupId(null) }) : h(Fragment, null,
+        activeGroup ? h(ClassicSessionList, { key: activeGroup.id, agent: activeGroup, useSessions, useSessionStatus, useUi, actions, readOnly, onBack: closeGroup }) : h(Fragment, null,
         pluginRows,
         groups.length === 0
           ? h('div', { className: 'dsb-classic-empty' },
@@ -247,7 +266,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
             h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet')))
           : null,
         groups.map(group => h(ClassicSessionList, {
-          key: group.id, agent: group, useSessions, useSessionStatus, useUi, actions, readOnly, onOpen: () => setGroupId(group.id),
+          key: group.id, agent: group, useSessions, useSessionStatus, useUi, actions, readOnly, onOpen: () => openGroup(group.id),
         }))))))
 }
 

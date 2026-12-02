@@ -90,10 +90,11 @@ function makeHarness({ readOnly = undefined, services = {}, workspaceRegistry, s
     selfOf: () => undefined,
     agentOf: sid => Object.values(state.agents).find(a => a.sessions?.includes(sid)),
     pastOwners: new Map(),
-    adoptAgentSession: async (agentId, sessionId) => {
+    adoptRestoredAgentSession: async (sessionId) => {
+      const agentId = 'a1'
       adopted.push({ agentId, sessionId })
       state.agents[agentId].sessions.push(sessionId)
-      return sessionId
+      return agentId
     },
     noteFailure: () => {},
   }
