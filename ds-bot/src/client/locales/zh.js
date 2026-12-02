@@ -3190,6 +3190,8 @@ const HOST_ZH = {
   'DS Bot is shutting down': 'DS Bot 正在关闭',
   // Computer use
   'Computer use': '电脑操控',
+  'Allow all apps': '允许使用所有应用',
+  'Skip app access prompts. Your computer use level and protected app restrictions still apply.': '跳过应用授权提示。操控档位和受保护应用限制仍然生效。',
   'Computer': '电脑',
   'Control': '操控',
   'Let Bots use the computer': '允许 Bot 使用电脑',

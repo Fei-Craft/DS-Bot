@@ -2186,6 +2186,8 @@ export const FR = {
   "This host keeps no Bot data folder, so it has no avatar library.": "Cet hôte ne conserve aucun dossier de données Bot et n’a donc pas de bibliothèque d’avatars.",
   "DS Bot is shutting down": "DS Bot est en train de s’arrêter",
   "Computer use": "Contrôle de l’ordinateur",
+  "Allow all apps": "Autoriser toutes les applications",
+  "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Ignore les demandes d’accès aux applications. Le niveau de contrôle de l’ordinateur et les restrictions des applications protégées restent en vigueur.",
   "Computer": "Ordinateur",
   "Control": "Contrôle",
   "Let Bots use the computer": "Autoriser les Bots à utiliser l’ordinateur",

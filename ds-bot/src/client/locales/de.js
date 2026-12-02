@@ -2220,6 +2220,8 @@ export const DE = {
   'DS Bot is shutting down': 'DS Bot wird heruntergefahren',
   // Computer use
   'Computer use': 'Computersteuerung',
+  "Allow all apps": "Alle Apps erlauben",
+  "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Überspringt die Abfragen zum App-Zugriff. Die Stufe der Computersteuerung und die Einschränkungen für geschützte Apps gelten weiterhin.",
   'Computer': 'Computer',
   'Control': 'Steuerung',
   'Let Bots use the computer': 'Bots die Nutzung des Computers erlauben',

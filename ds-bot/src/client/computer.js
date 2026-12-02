@@ -94,10 +94,10 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
   ]
 }
 
-// The Bot's own card in its settings: its level and the apps the user Always allows.
-export function BotComputerCard({ bot, roster, actions, run, Card, Row, disabled = false }) {
+export function BotComputerCard({ bot, roster, actions, run, Card, Row, SwitchRow, disabled = false }) {
   const computer = roster.computer ?? { enabled: false }
   const apps = Object.entries(bot.computer?.apps ?? {})
+  const allowAllApps = bot.computer?.allowAllApps === true
   return h(Card, { title: t('Control') },
     !computer.enabled
       ? h(Row, { label: t('Computer use'), hint: t('Off') },
@@ -106,7 +106,15 @@ export function BotComputerCard({ bot, roster, actions, run, Card, Row, disabled
             : null)
       : [
           h(Row, { key: 'level', label: t('Computer use'), hint: providerWorks(computer.provider ?? { state: 'loading' }) ? undefined : t('Bots get no computer tools until the provider is ready.') }, h(LevelPicker, { bot, actions, run, disabled })),
-          apps.map(([key, app]) => h(Row, { key, label: app.name },
+          h(SwitchRow, {
+            key: 'allow-all-apps',
+            label: t('Allow all apps'),
+            hint: t('Skip app access prompts. Your computer use level and protected app restrictions still apply.'),
+            on: allowAllApps,
+            disabled,
+            onChange: allow => run(actions.computerSetAllowAllApps(bot.id, allow)),
+          }),
+          !allowAllApps && apps.map(([key, app]) => h(Row, { key, label: app.name },
             h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => { if (!disabled) void run(actions.computerRevokeApp(bot.id, key)) } }, t('Revoke')))),
         ])
 }

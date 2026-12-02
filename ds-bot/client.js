@@ -3242,6 +3242,8 @@ var init_zh = __esm({
       "DS Bot is shutting down": "DS Bot 正在关闭",
       // Computer use
       "Computer use": "电脑操控",
+      "Allow all apps": "允许使用所有应用",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "跳过应用授权提示。操控档位和受保护应用限制仍然生效。",
       "Computer": "电脑",
       "Control": "操控",
       "Let Bots use the computer": "允许 Bot 使用电脑",
@@ -5717,6 +5719,8 @@ var init_ja = __esm({
       "This host keeps no Bot data folder, so it has no avatar library.": "このホストには Bot データフォルダがないため、アバターライブラリはありません。",
       "DS Bot is shutting down": "DS Bot を終了しています",
       "Computer use": "コンピュータ操作",
+      "Allow all apps": "すべてのアプリを許可",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "アプリへのアクセス確認を省略します。コンピューター操作レベルと保護されたアプリの制限は引き続き適用されます。",
       "Computer": "コンピュータ",
       "Control": "操作",
       "Let Bots use the computer": "Bot にコンピュータの操作を許可",
@@ -9698,6 +9702,8 @@ var init_ko = __esm({
       "DS Bot is shutting down": "DS Bot을 종료하는 중입니다",
       // Computer use
       "Computer use": "컴퓨터 제어",
+      "Allow all apps": "모든 앱 허용",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "앱 접근 확인을 건너뜁니다. 컴퓨터 사용 수준과 보호된 앱 제한은 계속 적용됩니다.",
       "Computer": "컴퓨터",
       "Control": "제어",
       "Let Bots use the computer": "Bot의 컴퓨터 사용 허용",
@@ -13680,6 +13686,8 @@ var init_es = __esm({
       "DS Bot is shutting down": "DS Bot se está cerrando",
       // Computer use
       "Computer use": "Uso del ordenador",
+      "Allow all apps": "Permitir todas las aplicaciones",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Omite las solicitudes de acceso a aplicaciones. El nivel de uso del ordenador y las restricciones de las aplicaciones protegidas siguen vigentes.",
       "Computer": "Ordenador",
       "Control": "Control",
       "Let Bots use the computer": "Permitir que los Bots usen el ordenador",
@@ -17618,6 +17626,8 @@ var init_fr = __esm({
       "This host keeps no Bot data folder, so it has no avatar library.": "Cet hôte ne conserve aucun dossier de données Bot et n’a donc pas de bibliothèque d’avatars.",
       "DS Bot is shutting down": "DS Bot est en train de s’arrêter",
       "Computer use": "Contrôle de l’ordinateur",
+      "Allow all apps": "Autoriser toutes les applications",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Ignore les demandes d’accès aux applications. Le niveau de contrôle de l’ordinateur et les restrictions des applications protégées restent en vigueur.",
       "Computer": "Ordinateur",
       "Control": "Contrôle",
       "Let Bots use the computer": "Autoriser les Bots à utiliser l’ordinateur",
@@ -21599,6 +21609,8 @@ var init_de = __esm({
       "DS Bot is shutting down": "DS Bot wird heruntergefahren",
       // Computer use
       "Computer use": "Computersteuerung",
+      "Allow all apps": "Alle Apps erlauben",
+      "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "Überspringt die Abfragen zum App-Zugriff. Die Stufe der Computersteuerung und die Einschränkungen für geschützte Apps gelten weiterhin.",
       "Computer": "Computer",
       "Control": "Steuerung",
       "Let Bots use the computer": "Bots die Nutzung des Computers erlauben",
@@ -32251,6 +32263,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
     computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
     computerSetLevel: (botId, level) => after(call2("computer-set-level", { botId, level })),
+    computerSetAllowAllApps: (botId, allow) => after(call2("computer-set-allow-all-apps", { botId, allow })),
     computerRevokeApp: (botId, appKey) => after(call2("computer-revoke-app", { botId, appKey })),
     computerProviderRetry: () => after(call2("computer-provider-retry", {})),
     computerSystemStatus: () => call2("computer-system-status", {}),
@@ -42672,9 +42685,10 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
     )
   ];
 }
-function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Row4, disabled = false }) {
+function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Row4, SwitchRow: SwitchRow2, disabled = false }) {
   const computer = roster.computer ?? { enabled: false };
   const apps = Object.entries(bot.computer?.apps ?? {});
+  const allowAllApps = bot.computer?.allowAllApps === true;
   return (0, import_react21.createElement)(
     Card3,
     { title: t("Control") },
@@ -42684,7 +42698,15 @@ function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Ro
       actions.openSettings ? (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("computer") }, t("Turn on")) : null
     ) : [
       (0, import_react21.createElement)(Row4, { key: "level", label: t("Computer use"), hint: providerWorks(computer.provider ?? { state: "loading" }) ? void 0 : t("Bots get no computer tools until the provider is ready.") }, (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled })),
-      apps.map(([key, app]) => (0, import_react21.createElement)(
+      (0, import_react21.createElement)(SwitchRow2, {
+        key: "allow-all-apps",
+        label: t("Allow all apps"),
+        hint: t("Skip app access prompts. Your computer use level and protected app restrictions still apply."),
+        on: allowAllApps,
+        disabled,
+        onChange: (allow) => run2(actions.computerSetAllowAllApps(bot.id, allow))
+      }),
+      !allowAllApps && apps.map(([key, app]) => (0, import_react21.createElement)(
         Row4,
         { key, label: app.name },
         (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => {
@@ -49236,7 +49258,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
       )
     ),
     (0, import_react35.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: Card2, disabled: readOnly }),
-    (0, import_react35.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: Card2, Row, disabled: readOnly }),
+    (0, import_react35.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: Card2, Row, SwitchRow, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react35.createElement)(MemoryCard, { bot, actions }),
     (0, import_react35.createElement)(BotSchedules, { bot, roster, actions }),
     (0, import_react35.createElement)(

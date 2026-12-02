@@ -2186,6 +2186,8 @@ export const JA = {
   "This host keeps no Bot data folder, so it has no avatar library.": "このホストには Bot データフォルダがないため、アバターライブラリはありません。",
   "DS Bot is shutting down": "DS Bot を終了しています",
   "Computer use": "コンピュータ操作",
+  "Allow all apps": "すべてのアプリを許可",
+  "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "アプリへのアクセス確認を省略します。コンピューター操作レベルと保護されたアプリの制限は引き続き適用されます。",
   "Computer": "コンピュータ",
   "Control": "操作",
   "Let Bots use the computer": "Bot にコンピュータの操作を許可",

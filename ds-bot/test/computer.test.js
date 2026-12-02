@@ -220,6 +220,85 @@ test('cua-driver consent: first call asks, This time lasts the session, Deny ref
   assert.equal((await denied).kind, 'deny')
 })
 
+test('allow all apps applies only to the selected Bot and restores individual grants when off', { timeout: 5000 }, async (t) => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  const setAll = allow => rt.computerEndpoint('set-allow-all-apps', { botId: 'w1', allow })
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const call = (id, method, pid) => gate({ name: `cua_driver_native__${method}`, arguments: { pid }, agent: { id } }, async () => 'allowed')
+  const windows = [
+    { pid: 42, name: 'Notes', path: '/Applications/Notes.app' },
+    { pid: 43, name: 'Mail' },
+    { pid: 44, name: 'System Settings' },
+  ]
+  for (const id of ['w1', 'm1']) {
+    await track({ name: 'cua_driver_native__list_windows', arguments: {}, agent: { id } }, async () => ({ windows }))
+  }
+  assert.equal(rt.computerView().bots.w1.allowAllApps, false)
+  await assert.rejects(setAll('true'), /boolean/)
+  const first = call('w1', 'get_window_state', 42)
+  await new Promise(resolve => setImmediate(resolve))
+  const [firstAsk] = Object.values(rt.computerLive().asks)
+  await rt.computerEndpoint('app-answer', { id: firstAsk.id, answer: 'always' })
+  assert.equal(await first, 'allowed')
+
+  const pending = call('w1', 'get_window_state', 43)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(Object.values(rt.computerLive().asks)[0]?.appName, 'Mail')
+  await setAll(true)
+  assert.equal(await pending, 'allowed')
+  assert.equal(rt.computerView().bots.w1.allowAllApps, true)
+  assert.equal(rt.computerView().bots.m1.allowAllApps, false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.w1.computer.allowAllApps, true)
+  assert.equal(await call('w1', 'get_window_state', 43), 'allowed')
+  assert.match((await call('w1', 'get_window_state', 44)).reason, /protected/)
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'view' })
+  assert.match((await call('w1', 'click', 43)).reason, /view only/)
+  assert.deepEqual(rt.computerLive().asks, {})
+
+  await setAll(false)
+  assert.equal(await call('w1', 'get_window_state', 42), 'allowed')
+  const requests = [call('w1', 'get_window_state', 43), call('m1', 'get_window_state', 43)]
+  await new Promise(resolve => setImmediate(resolve))
+  const asks = Object.values(rt.computerLive().asks)
+  assert.deepEqual(asks.map(ask => ask.botId).sort(), ['m1', 'w1'])
+  for (const ask of asks) await rt.computerEndpoint('app-answer', { id: ask.id, answer: 'deny' })
+  for (const request of requests) assert.equal((await request).kind, 'deny')
+})
+
+test('allow all apps covers macOS consent while protecting the resolved application', { timeout: 5000 }, async (t) => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('set-allow-all-apps', { botId: 'w1', allow: true })
+  const consent = ctx.listeners.get('user-questions/request').find(fn => fn.name === 'computerConsent')
+  const track = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+  const agent = { id: 'w1' }
+  const ask = question => consent({ agent, questions: [{ id: 'cua-app-access', ...question }] }, async () => assert.fail('expected DS Bot consent'))
+  assert.equal((await ask({ intent: { subject: { name: 'Mail' } } })).answers[0].selected[0], 'Allow for this session')
+  assert.equal((await ask({ intent: { subject: { name: 'Alias', id: 'com.apple.passwords' } } })).answers[0].selected[0], 'Deny')
+  const getApp = (selector, value, run) => track({ name: 'cua', arguments: { method: 'getApp', params: { selector } }, agent, callId: selector }, async () => {
+    await run?.()
+    return { isError: false, value }
+  })
+  const result = await getApp('Notes', { appHandle: 'notes', name: 'Notes', bundleId: 'com.apple.Notes' }, async () => {
+    const legacy = await ask({
+      question: 'Allow Computer Use to launch if needed, read, capture, and control Notes?',
+      detail: 'Application: /System/Applications/Notes.app/Contents/MacOS/Notes\nTask access applies to the selected application instance.',
+      options: [{ label: 'Allow for this task' }, { label: 'Deny' }],
+    })
+    assert.equal(legacy.answers[0].selected[0], 'Allow for this task')
+  })
+  assert.equal(result.isError, false)
+  assert.match((await getApp('Alias', { appHandle: 'protected', name: 'Alias', bundleId: 'com.apple.passwords' })).error.message, /protected/)
+  assert.deepEqual(rt.computerView().bots.w1.apps, {})
+  assert.deepEqual(rt.computerLive().asks, {})
+})
+
 test('macOS consent answerer: grants allow, the card answers, Always records only stable identities, DSH Always is never returned', async (t) => {
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })

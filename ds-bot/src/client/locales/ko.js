@@ -2220,6 +2220,8 @@ export const KO = {
   'DS Bot is shutting down': 'DS Bot을 종료하는 중입니다',
   // Computer use
   'Computer use': '컴퓨터 제어',
+  "Allow all apps": "모든 앱 허용",
+  "Skip app access prompts. Your computer use level and protected app restrictions still apply.": "앱 접근 확인을 건너뜁니다. 컴퓨터 사용 수준과 보호된 앱 제한은 계속 적용됩니다.",
   'Computer': '컴퓨터',
   'Control': '제어',
   'Let Bots use the computer': 'Bot의 컴퓨터 사용 허용',

@@ -193,6 +193,7 @@ export function install(rt) {
   let stopped = false
 
   const enabled = () => state.computer?.enabled === true
+  const allowsAllApps = bot => bot?.computer?.allowAllApps === true
   const levelOf = bot => (LEVELS.includes(bot?.computer?.level) ? bot.computer.level : 'background')
   const grantsOf = (bot) => {
     const raw = bot?.computer?.apps
@@ -735,10 +736,12 @@ export function install(rt) {
     })
     if (isProtectedApp({ name: app.name, id: app.id, path: app.path })) return refuse(`${bot.name} cannot use ${app.name}: that application is protected.`)
     if (identity.name === undefined && stableKey === undefined) return refuse(`${bot.name} cannot use an application without an identity.`)
+    if (exec.signal?.aborted) return refuse('The application approval was cancelled.')
+    if (allowsAllApps(bot)) return undefined
     const decisions = decisionsOf(bot.id, sessionId)
     const decision = decisions.get(app.key)
     if (decision === 'deny') return refuse(`The user did not allow ${bot.name} to use ${app.name}.`)
-    if (flightConsent !== undefined && !exec.signal?.aborted) {
+    if (flightConsent !== undefined) {
       if (flightConsent.answer === 'deny') {
         decisions.set(app.key, 'deny')
         return refuse(`The user did not allow ${bot.name} to use ${app.name}.`)
@@ -757,7 +760,7 @@ export function install(rt) {
       return undefined
     }
     if (decision === 'once' || grantFor(bot, app) !== undefined) return undefined
-    const verdict = await driverConsent(exec, bot, sessionId, app, stableKey !== undefined)
+    const verdict = await driverConsent(exec, bot, sessionId, app)
     if (verdict.allowed !== true) return refuse(verdict.reason)
     return verdict.notice !== undefined ? { notice: verdict.notice } : undefined
   }
@@ -963,7 +966,7 @@ export function install(rt) {
   }
   // App-access prompt card. Group-session asks carry `roomId` so the group header
   // island and details panel can answer them in place instead of sending the user to
-  // the Bot's own chat (#1623). Resolves 'always' | 'once' | 'deny'.
+  // the Bot's own chat (#1623). 'all-apps' is only resolved by the settings switch.
   const askAppAccess = ({ botId, sessionId, callId, app, signal }) => new Promise((resolve) => {
     if (signal?.aborted) { resolve('deny'); return }
     const id = randomUUID()
@@ -1040,6 +1043,7 @@ export function install(rt) {
     app.key = appKeyOf(app)
     if (!normName(app.name) || (legacy && flight?.sessionId !== sessionId)) return deny()
     if (isProtectedApp(app)) return deny()
+    if (allowsAllApps(bot)) return allow()
     const stable = hasStableIdentity(app)
     // Legacy DSH can launch the app before returning its bundle ID. A matching
     // path alone cannot authorize that launch.
@@ -1051,6 +1055,7 @@ export function install(rt) {
     }
     const call = flight?.sessionId === sessionId ? flight : [...inFlight.values()].find(item => item.sessionId === sessionId)
     const answer = await askAppAccess({ botId: bot.id, sessionId, callId: call?.callId, app, signal: request.signal })
+    if (answer === 'all-apps') return allowsAllApps(bot) && !request.signal?.aborted ? allow() : deny()
     if (legacy) {
       flight.consent = { answer, path: app.path, legacy: true }
       return answer === 'deny' ? deny() : allow()
@@ -1071,15 +1076,20 @@ export function install(rt) {
   }, { prepend: true })
   // Windows/Linux (and fallback macOS consent): no consent inside the provider, so
   // the first call that targets an app asks through the same card.
-  const driverConsent = async (exec, bot, sessionId, app, persist = hasStableIdentity(app)) => {
+  const driverConsent = async (exec, bot, sessionId, app) => {
+    if (allowsAllApps(bot)) return { allowed: true, allApps: true }
     if (grantFor(bot, app) !== undefined) return { allowed: true }
     const decisions = decisionsOf(bot.id, sessionId)
     const before = decisions.get(app.key)
     if (before === 'once') return { allowed: true }
     if (before === 'deny') return { allowed: false, reason: `The user did not allow ${bot.name} to use ${app.name} in this conversation.` }
     const answer = await askAppAccess({ botId: bot.id, sessionId, callId: exec.callId, app, signal: exec.signal })
-    const canPersist = persist && hasStableIdentity(app)
-    if (answer === 'always' && canPersist) {
+    if (answer === 'all-apps') {
+      return allowsAllApps(bot) && !exec.signal?.aborted
+        ? { allowed: true, allApps: true }
+        : { allowed: false, reason: 'The application approval was cancelled.' }
+    }
+    if (answer === 'always' && hasStableIdentity(app)) {
       await recordGrant(bot, app)
       return { allowed: true }
     }
@@ -1121,23 +1131,20 @@ export function install(rt) {
       return { kind: 'deny', reason: `${bot.name} cannot use ${app.name}: that application is protected.` }
     }
     // Every refusal is decided before a lease is taken.
+    let usedAllApps = false
     if (call.provider === 'cua' && app !== undefined && app.tentative !== true) {
       if (app.unknown === true) {
         return { kind: 'deny', reason: `Access to ${app.name} was revoked. Select it again with getApp.` }
       }
-      // macOS: DS Bot requires its own Always grant or a "This time" for this
-      // Session, so a revoke bites at once. A saved DSH decision can let getApp
-      // through without asking here; then the first real call asks by card.
-      const decisions = decisionsOf(bot.id, sessionId)
-      const decision = decisions.get(app.key)
-      if (decision === 'deny') {
+      // DSH can retain a getApp decision for the Session. DS Bot still checks
+      // its own consent before operating the recorded handle.
+      if (!allowsAllApps(bot) && decisionsOf(bot.id, sessionId).get(app.key) === 'deny') {
         return { kind: 'deny', reason: `The user did not allow ${bot.name} to use ${app.name}.` }
       }
-      if (decision !== 'once' && grantFor(bot, app) === undefined) {
-        const verdict = await driverConsent(exec, bot, sessionId, app, hasStableIdentity(app))
-        if (verdict.allowed !== true) return { kind: 'deny', reason: verdict.reason }
-        if (verdict.notice !== undefined) notePendingNotice(exec.callId, verdict.notice)
-      }
+      const verdict = await driverConsent(exec, bot, sessionId, app)
+      if (verdict.allowed !== true) return { kind: 'deny', reason: verdict.reason }
+      usedAllApps = verdict.allApps === true
+      if (verdict.notice !== undefined) notePendingNotice(exec.callId, verdict.notice)
     }
     if (call.provider === 'cua-driver') {
       if (DRIVER_REFUSED.has(call.method)) {
@@ -1155,14 +1162,16 @@ export function install(rt) {
       } else if (app.unknown === true) {
         return { kind: 'deny', reason: `${bot.name} does not know ${app.name}. List the windows or apps first.` }
       } else {
-        const verdict = await driverConsent(exec, bot, sessionId, app, hasStableIdentity(app))
+        const verdict = await driverConsent(exec, bot, sessionId, app)
         if (verdict.allowed !== true) return { kind: 'deny', reason: verdict.reason }
+        usedAllApps = verdict.allApps === true
         if (verdict.notice !== undefined) notePendingNotice(exec.callId, verdict.notice)
       }
       injectDriverSession(exec, call, bot.id)
       await ensureDriverSession(exec, call)
       await ensureDriverCursorOff(exec, bot.id)
     }
+    if (usedAllApps && !allowsAllApps(bot)) return { kind: 'deny', reason: 'Access to all applications was turned off. Try again to request access.' }
     if (call.kind !== 'observe' && app !== undefined) {
       const held = leases.holderOfApp(app.key)
       if (held !== undefined && held.botId !== bot.id) {
@@ -1232,7 +1241,7 @@ export function install(rt) {
       // A successful getApp returns its handle whether or not the provider's own
       // consent ran (its session decisions persist for the Bot's whole Session,
       // so a revoked app never asks again). DS Bot decides here by its own rules:
-      // protected, an earlier deny, a This time or a grant, else the same card.
+      // protected, the Bot's current app access, or the same card.
       if (getApp && payload !== null && typeof payload === 'object') {
         const consent = await consentAfterGetApp(exec, payload, flight.consent)
         if (consent?.envelope !== undefined) {
@@ -1512,6 +1521,47 @@ export function install(rt) {
     refreshComputer()
     return true
   }
+  const setAllowAllApps = async (botId, allow) => {
+    await rt.load()
+    const readOnly = rt.readOnly()
+    if (readOnly !== undefined) throw new Error(readOnly)
+    const bot = rt.botOf(botId)
+    if (bot === undefined) throw new Error('Unknown Bot')
+    if (typeof allow !== 'boolean') throw new Error('Expected a boolean for access to all applications')
+    const update = () => {
+      if (allow) {
+        bot.computer ??= {}
+        bot.computer.allowAllApps = true
+      } else if (bot.computer !== undefined) {
+        delete bot.computer.allowAllApps
+      }
+    }
+    await rt.save({
+      required: true,
+      stage: () => {
+        const previous = bot.computer
+        const previousAllow = previous?.allowAllApps
+        update()
+        return () => {
+          if (previous === undefined) delete bot.computer
+          else if (previousAllow === undefined) delete previous.allowAllApps
+          else previous.allowAllApps = previousAllow
+        }
+      },
+      commit: () => {
+        update()
+        if (!allow) {
+          abortCalls(botId)
+          leases.releaseBot(botId)
+          settleControl(botId)
+        } else if (enabled() && levelOf(bot) !== 'off') {
+          for (const ask of pendingAsks.values()) if (ask.botId === botId) ask.resolve('all-apps')
+        }
+      },
+    })
+    refreshComputer()
+    return true
+  }
   const revokeApp = async (botId, appKey) => {
     await rt.load()
     const readOnly = rt.readOnly()
@@ -1644,6 +1694,8 @@ export function install(rt) {
       }
       case 'set-level':
         return setLevel(String(body.botId ?? ''), String(body.level ?? ''))
+      case 'set-allow-all-apps':
+        return setAllowAllApps(String(body.botId ?? ''), body.allow)
       case 'revoke-app':
         return revokeApp(String(body.botId ?? ''), String(body.appKey ?? ''))
       case 'provider-retry':
@@ -1731,7 +1783,7 @@ export function install(rt) {
     enabled: enabled(),
     provider: providerStatus,
     macos: process.platform === 'darwin',
-    bots: Object.fromEntries(Object.values(state.bots).map(bot => [bot.id, { level: levelOf(bot), apps: grantsOf(bot) }])),
+    bots: Object.fromEntries(Object.values(state.bots).map(bot => [bot.id, { level: levelOf(bot), apps: grantsOf(bot), allowAllApps: allowsAllApps(bot) }])),
   })
   rt.computerLive = () => ({
     bots: Object.fromEntries([...control.entries()].map(([id, entry]) => [id, {
