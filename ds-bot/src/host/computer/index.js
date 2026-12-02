@@ -1531,7 +1531,8 @@ export function install(rt) {
       const computer = { ...bot.computer }
       if (allow) computer.allowAllApps = true
       else delete computer.allowAllApps
-      bot.computer = computer
+      if (Object.keys(computer).length) bot.computer = computer
+      else delete bot.computer
     }
     await rt.save({
       required: true,

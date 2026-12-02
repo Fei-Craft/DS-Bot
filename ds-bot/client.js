@@ -42718,38 +42718,52 @@ function computerBotLabel(bot) {
     (0, import_react21.createElement)("span", null, bot.name)
   );
 }
+var allAppsHint = () => t("Skip app access prompts. Your computer use level and protected app restrictions still apply.");
+function savedAppGrants(bot, roster) {
+  const apps = roster.computer?.bots?.[bot.id]?.apps ?? bot.computer?.apps;
+  if (!apps || typeof apps !== "object" || Array.isArray(apps)) return [];
+  return Object.entries(apps).filter(([key, app]) => key.trim() && app && typeof app === "object" && !Array.isArray(app));
+}
 function appGrantRows(bot, apps, actions, run2, Row4, disabled) {
   return apps.map(([key, app]) => (0, import_react21.createElement)(
     Row4,
-    { key, label: app.name },
+    { key, label: typeof app.name === "string" && app.name.trim() ? app.name : key },
     (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: () => {
       if (!disabled) void run2(actions.computerRevokeApp(bot.id, key));
     } }, t("Revoke"))
   ));
 }
-function BotAppPermissions({ bot, actions, run: run2, Row: Row4, Switch: Switch3, readOnly }) {
-  const [expanded, setExpanded] = (0, import_react21.useState)(false);
+function useAllowAllApps(bot, actions, run2, disabled) {
+  const pending = (0, import_react21.useRef)(false);
   const [saving, setSaving] = (0, import_react21.useState)(false);
-  const listId = (0, import_react21.useId)();
-  const allowAllApps = bot.computer?.allowAllApps === true;
-  const apps = Object.entries(bot.computer?.apps ?? {});
-  const showGrants = !allowAllApps && apps.length > 0;
-  const setAllow = async (allow) => {
+  const on = bot.computer?.allowAllApps === true;
+  const onChange = async (allow) => {
+    if (disabled || pending.current || allow === on) return;
+    pending.current = true;
     setSaving(true);
     try {
       await run2(actions.computerSetAllowAllApps(bot.id, allow));
     } finally {
+      pending.current = false;
       setSaving(false);
     }
   };
+  return { on, disabled: disabled || saving, onChange };
+}
+function BotAppPermissions({ bot, roster, actions, run: run2, Row: Row4, Switch: Switch3, readOnly }) {
+  const [expanded, setExpanded] = (0, import_react21.useState)(false);
+  const listId = (0, import_react21.useId)();
+  const allowAll = useAllowAllApps(bot, actions, run2, readOnly);
+  const apps = savedAppGrants(bot, roster);
+  const showGrants = !allowAll.on && apps.length > 0;
   return (0, import_react21.createElement)(
     "div",
     null,
     (0, import_react21.createElement)(
       Row4,
-      { label: computerBotLabel(bot), hint: !allowAllApps && !showGrants ? t("No authorized apps") : null },
+      { label: computerBotLabel(bot), hint: !allowAll.on && !showGrants ? t("No authorized apps") : null },
       (0, import_react21.createElement)("span", { className: "bt-set-hint" }, t("Allow all apps")),
-      (0, import_react21.createElement)(Switch3, { label: t("Allow all apps for {name}", { name: bot.name }), on: allowAllApps, disabled: readOnly || saving, onChange: setAllow })
+      (0, import_react21.createElement)(Switch3, { label: t("Allow all apps for {name}", { name: bot.name }), ...allowAll })
     ),
     showGrants ? (0, import_react21.createElement)(
       "div",
@@ -42764,20 +42778,26 @@ function BotAppPermissions({ bot, actions, run: run2, Row: Row4, Switch: Switch3
   );
 }
 function AppPermissionsPage({ roster, actions, run: run2, Section: Section2, Row: Row4, Switch: Switch3 }) {
-  return (0, import_react21.createElement)(Section2, null, roster.bots.map((bot) => (0, import_react21.createElement)(BotAppPermissions, {
-    key: bot.id,
-    bot,
-    actions,
-    run: run2,
-    Row: Row4,
-    Switch: Switch3,
-    readOnly: Boolean(roster.readOnly)
-  })));
+  return (0, import_react21.createElement)(
+    Section2,
+    null,
+    (0, import_react21.createElement)("div", { className: "bt-set-row" }, (0, import_react21.createElement)("span", { className: "bt-set-hint" }, allAppsHint())),
+    roster.bots.map((bot) => (0, import_react21.createElement)(BotAppPermissions, {
+      key: bot.id,
+      bot,
+      roster,
+      actions,
+      run: run2,
+      Row: Row4,
+      Switch: Switch3,
+      readOnly: Boolean(roster.readOnly)
+    }))
+  );
 }
 function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Row4, SwitchRow: SwitchRow2, disabled = false }) {
   const computer = roster.computer ?? { enabled: false };
-  const apps = Object.entries(bot.computer?.apps ?? {});
-  const allowAllApps = bot.computer?.allowAllApps === true;
+  const apps = savedAppGrants(bot, roster);
+  const allowAll = useAllowAllApps(bot, actions, run2, disabled);
   return (0, import_react21.createElement)(
     Card3,
     { title: t("Control") },
@@ -42787,15 +42807,13 @@ function BotComputerCard({ bot, roster, actions, run: run2, Card: Card3, Row: Ro
       actions.openSettings ? (0, import_react21.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("computer") }, t("Turn on")) : null
     ) : [
       (0, import_react21.createElement)(Row4, { key: "level", label: t("Computer use"), hint: providerWorks(computer.provider ?? { state: "loading" }) ? void 0 : t("Bots get no computer tools until the provider is ready.") }, (0, import_react21.createElement)(LevelPicker, { bot, actions, run: run2, disabled })),
-      (0, import_react21.createElement)(SwitchRow2, {
+      SwitchRow2 ? (0, import_react21.createElement)(SwitchRow2, {
         key: "allow-all-apps",
         label: t("Allow all apps"),
-        hint: t("Skip app access prompts. Your computer use level and protected app restrictions still apply."),
-        on: allowAllApps,
-        disabled,
-        onChange: (allow) => run2(actions.computerSetAllowAllApps(bot.id, allow))
-      }),
-      !allowAllApps && appGrantRows(bot, apps, actions, run2, Row4, disabled)
+        hint: allAppsHint(),
+        ...allowAll
+      }) : null,
+      !allowAll.on && appGrantRows(bot, apps, actions, run2, Row4, disabled)
     ]
   );
 }

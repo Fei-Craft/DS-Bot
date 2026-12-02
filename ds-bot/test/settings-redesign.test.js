@@ -371,7 +371,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     const drawPermissions = (allowAllApps, readOnly) => harness.render(harness.React.createElement(SettingsDialog, {
       page: 'app-permissions', actions: appActions,
       roster: { ...baseRoster, readOnly, bots: [
-        { ...baseRoster.bots[0], computer: { allowAllApps, apps: { notes: { name: 'Notes' } } } },
+        { ...baseRoster.bots[0], computer: { allowAllApps, apps: { notes: { name: 'Notes' }, broken: null, list: [] } } },
         baseRoster.bots[1],
       ] },
     }))
@@ -379,6 +379,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     const grantsControl = tree => findAll(tree, n => n.type === 'button' && textOf(n) === 'Authorized apps (1)')
     const revoke = tree => findAll(tree, n => n.type === 'button' && textOf(n) === 'Revoke')
     let permissions = drawPermissions(false)
+    assert.match(textOf(permissions), /protected app restrictions still apply/)
     assert.equal(revoke(permissions).length, 0)
     grantsControl(permissions)[0].props.onClick()
     permissions = drawPermissions(false)

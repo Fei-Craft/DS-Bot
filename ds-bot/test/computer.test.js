@@ -267,6 +267,10 @@ test('allow all apps applies only to the selected Bot and restores individual gr
   assert.deepEqual(asks.map(ask => ask.botId).sort(), ['m1', 'w1'])
   for (const ask of asks) await rt.computerEndpoint('app-answer', { id: ask.id, answer: 'deny' })
   for (const request of requests) assert.equal((await request).kind, 'deny')
+
+  await rt.computerEndpoint('set-allow-all-apps', { botId: 'm1', allow: true })
+  await rt.computerEndpoint('set-allow-all-apps', { botId: 'm1', allow: false })
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.m1.computer, undefined)
 })
 
 test('allow all apps covers macOS consent while protecting the resolved application', { timeout: 5000 }, async (t) => {
