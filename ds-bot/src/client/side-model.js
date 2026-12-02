@@ -34,7 +34,7 @@ export function sideChatSummary(chats) {
   let latest = null
   let latestAnswering = null
   for (const chat of chats) {
-    const newerThan = other => !other || (chat.updatedAt ?? 0) > (other.updatedAt ?? 0)
+    const newerThan = other => !other || (chat.updatedAt ?? 0) >= (other.updatedAt ?? 0)
     if (newerThan(latest)) latest = chat
     if (!sideChatAnswering(chat)) continue
     answering += 1
