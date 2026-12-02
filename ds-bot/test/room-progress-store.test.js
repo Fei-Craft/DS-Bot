@@ -72,3 +72,57 @@ test('30 seconds with no speaking change slow the poll to 5s; a wake makes it 1s
 test('waking a group nobody watches is harmless', () => {
   assert.doesNotThrow(() => wakeRoomProgress('room-nobody'))
 })
+
+test('a round whose activity phrase holds still still publishes when its replies grow', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 3_000_000 })
+  // A member with no reasoning stream: `speaking` and `speakingInfo` never move, so the
+  // rows are the only thing that can tell the cell it has something new to draw.
+  const info = { b1: { phrase: 'writing', tool: null } }
+  const rows = []
+  const actions = { roomProgress: async () => [{ callId: 'c3', replies: rows.map(row => ({ ...row })), speaking: ['b1'], speakingInfo: info }] }
+  const seen = []
+  const off = subscribeRoomProgress(actions, 'room-replies', (snapshot) => {
+    const drawn = snapshot.entries?.[0]?.replies ?? []
+    seen.push(drawn.map(row => `${row.roomSeq}:${String(row.text ?? '').length}`).join(','))
+  }, { replay: false })
+  await flush()
+  assert.deepEqual(seen, [''])
+  rows.push({ roomSeq: 1, text: 'one' })
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(seen, ['', '1:3'])
+  // The same row, still being written: longer text, same sequence.
+  rows[0].text = 'one, still writing'
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(seen, ['', '1:3', '1:18'])
+  // Nothing changed at all: no publish, the cell keeps the frame it has.
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(seen, ['', '1:3', '1:18'])
+  off()
+})
+
+test('the last subscriber leaving drops the group entry, so a later visit starts fresh', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 4_000_000 })
+  const calls = []
+  let round = [{ callId: 'c4', replies: [{ roomSeq: 1, text: 'old' }], speaking: [], speakingInfo: {} }]
+  const actions = { roomProgress: async () => { calls.push(Date.now()); return round } }
+  const seen = []
+  const off = subscribeRoomProgress(actions, 'room-fresh', snapshot => seen.push(snapshot.entries.length), { replay: true })
+  await flush()
+  assert.deepEqual(seen, [0, 1])
+  off()
+  t.mock.timers.tick(10_000)
+  await flush()
+  assert.equal(calls.length, 1)
+  round = [{ callId: 'c5', replies: [], speaking: [], speakingInfo: {} }]
+  const again = []
+  const off2 = subscribeRoomProgress(actions, 'room-fresh', snapshot => again.push(snapshot.entries.map(entry => entry.callId)), { replay: true })
+  // The replay is the empty snapshot, not the previous visit's finished round; the fresh
+  // poll fills it in.
+  assert.deepEqual(again, [[]])
+  await flush()
+  assert.deepEqual(again, [[], ['c5']])
+  off2()
+})

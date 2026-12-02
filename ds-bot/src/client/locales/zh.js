@@ -573,7 +573,7 @@ export const ZH = {
   'example.com — leave empty for all sites': 'example.com — 留空表示所有网站',
   About: '关于',
   'Show less': '收起',
-  '{count} at work': '{count} 家在做',
+  '{count} at work': '{count} 位在忙',
   '{name} is thinking': '{name} 正在想',
   'Show more': '展开',
   'Admin leads': '管理员主持',

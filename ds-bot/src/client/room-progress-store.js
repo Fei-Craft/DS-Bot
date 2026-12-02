@@ -23,6 +23,21 @@ export function roomProgressDelay({ hidden = false, quietMs = 0, failures = 0 } 
 const EMPTY = { entries: [], ok: true }
 const stores = new Map()
 
+// A round's rows are the reply lines `GroupReplies` draws. Their identity is the
+// book sequence, and a row that is still being written shows up as a longer text,
+// so both go into the fingerprint: a member that posts while its activity phrase
+// holds still (no reasoning, or reasoning already at its cap) still wakes the
+// subscribers instead of freezing until the next status change.
+function repliesKey(replies) {
+  if (!Array.isArray(replies)) return ''
+  const parts = []
+  for (const row of replies) {
+    const seq = row?.roomSeq ?? row?.seq
+    parts.push(`${seq ?? ''}:${typeof row?.text === 'string' ? row.text.length : 0}`)
+  }
+  return parts.join(',')
+}
+
 function snapshotOf(sessionId) {
   return stores.get(sessionId)?.snapshot ?? EMPTY
 }
@@ -56,7 +71,7 @@ function createStore(actions, sessionId) {
       return
     }
     store.failures = 0
-    const key = JSON.stringify(result.map(entry => [entry?.callId, entry?.speaking, entry?.speakingInfo]))
+    const key = JSON.stringify(result.map(entry => [entry?.callId, entry?.speaking, entry?.speakingInfo, repliesKey(entry?.replies)]))
     const changed = key !== store.seen
     if (changed) {
       store.seen = key
@@ -114,10 +129,15 @@ export function subscribeRoomProgress(actions, sessionId, listener, { replay = t
   return () => {
     if (!store.listeners.delete(listener)) return
     store.refs -= 1
-    if (store.refs === 0 && store.timer) {
+    if (store.refs > 0) return
+    if (store.timer) {
       clearTimeout(store.timer)
       store.timer = 0
     }
+    // Nobody is reading this group any more: drop the whole entry. Keeping it would
+    // let a later visit replay a finished round — a second count that keeps running
+    // and replies that are no longer there.
+    if (stores.get(sessionId) === store) stores.delete(sessionId)
   }
 }
 

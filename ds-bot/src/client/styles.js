@@ -153,10 +153,12 @@ button.bt-actbar-chip:active{transform:scale(.98)}
 .bt-actbar-time{color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
 .bt-actbar-more{flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
 .bt-actbar-more:hover{background:var(--bt-hover)}
+.bt-actbar-chip:focus-visible,.bt-actbar-more:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-actbar-panel{position:absolute;z-index:6;top:calc(100% + 4px);left:16px;right:16px;box-sizing:border-box;max-height:240px;overflow:auto;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink)}
 .bt-actbar-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--bt-ink-2);font-size:12px;line-height:20px}
 .bt-actbar-panel-x{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--bt-ink-3);cursor:pointer}
 .bt-actbar-panel-x:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-actbar-panel-x:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-actbar-panel-text{margin-top:4px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:19px;color:var(--bt-ink-2)}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}

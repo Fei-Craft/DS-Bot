@@ -223,7 +223,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       : null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }),
-    room !== undefined ? h(GroupActivityBar, { room, roster, actions, useRoster, useUi, away }) : null)
+    room !== undefined ? h(GroupActivityBar, { key: `actbar:${room.id}`, room, roster, actions, useRoster, useUi, away }) : null)
 }
 
 // Checks whether the scroller is currently unpinned from the bottom using DS Bot's

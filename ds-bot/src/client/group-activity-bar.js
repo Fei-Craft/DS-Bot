@@ -1,7 +1,7 @@
 // One bar above a group's messages: who is working, what each is doing, and how long
 // it has been at it. Both shells render this same component; only the element it
 // portals into and the room it leaves for the header differ.
-import { createElement as h, useCallback, useEffect, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { Elapsed } from './cells.js'
@@ -20,6 +20,7 @@ function useBarHost(active) {
     let frame = 0
     let tries = 0
     let made = null
+    let main = null
     const find = () => {
       const scroller = document.querySelector('[data-bt-scroll]')
       const parent = scroller?.parentElement
@@ -27,6 +28,12 @@ function useBarHost(active) {
         made = document.createElement('div')
         made.className = 'bt-actbar-host'
         parent.insertBefore(made, scroller)
+        // The desktop shell's transcript keeps room for its floating header. With the
+        // bar in flow above it that room is wasted, so the mounted bar marks the view
+        // and one CSS rule drops the padding. An attribute, not `:has()`: the latter
+        // re-walks everything under `.dsb-main` on every streamed frame.
+        main = made.closest('.dsb-main')
+        main?.setAttribute('data-bt-actbar', '')
         setHost(made)
         return
       }
@@ -35,6 +42,7 @@ function useBarHost(active) {
     find()
     return () => {
       cancelAnimationFrame(frame)
+      main?.removeAttribute('data-bt-actbar')
       made?.remove()
       setHost(null)
     }
@@ -72,36 +80,62 @@ export function GroupActivityBar({ room, roster, actions, useRoster, useUi, away
   const host = useBarHost(!covered && chips.length > 0)
   const [expanded, setExpanded] = useState(false)
   const [panel, setPanel] = useState(null)
+  // Answers to an earlier open must not open a panel the user already closed or
+  // replaced; each open carries a token and only the newest one may land.
+  const pending = useRef(null)
+  const closePanel = useCallback(() => { pending.current = null; setPanel(null) }, [])
   // A message landing in the group is a reason to look again now, not in 5 s.
   const seq = useRoster?.(state => state.roomsById?.[room.id]?.seq)
   useEffect(() => {
     if (seq !== undefined) wakeRoomProgress(room.id)
   }, [seq, room.id])
+  useEffect(() => () => { pending.current = null }, [])
   useEffect(() => {
-    if (chips.length === 0) { setExpanded(false); setPanel(null) }
-  }, [chips.length])
+    if (chips.length === 0) { setExpanded(false); closePanel() }
+  }, [chips.length, closePanel])
+  // With two members working at once, the one who stops (or moves to a step without
+  // reasoning) would leave its panel hanging over the next member's chip.
+  useEffect(() => {
+    if (panel === null) return
+    const chip = chips.find(item => item.botId === panel.id)
+    if (chip === undefined || chip.thinking === '') closePanel()
+  }, [chips, panel, closePanel])
+  useEffect(() => {
+    if (panel === null) return undefined
+    const onKey = (event) => { if (event.key === 'Escape') closePanel() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [panel, closePanel])
 
   const open = useCallback((chip) => {
-    if (panel?.id === chip.botId) { setPanel(null); return }
+    if (panel?.id === chip.botId) { closePanel(); return }
+    const token = {}
+    pending.current = token
     void fetchRoomThinking(actions, room.id, chip.botId).then(text => {
+      if (pending.current !== token) return
+      pending.current = null
       if (text !== '') setPanel({ id: chip.botId, text })
     })
-  }, [actions, room.id, panel])
+  }, [actions, room.id, panel, closePanel])
 
   if (covered || chips.length === 0 || host === null) return null
   const { shown, hidden } = visibleChips(chips, expanded)
   const panelBot = panel === null ? undefined : roster?.byId?.[panel.id]
-  return createPortal(h('div', { className: 'bt-actbar', role: 'status' },
+  const label = t('{count} at work', { count: chips.length })
+  return createPortal(h('div', { className: 'bt-actbar', role: 'region', 'aria-label': label },
+    // The summary is the only thing announced, and it is stable while the bar redraws
+    // its seconds; the chips are buttons and must not sit inside the live region.
+    h('span', { className: 'bt-sr', role: 'status' }, label),
     h('div', { className: 'bt-actbar-row' },
       shown.map(chip => h(Chip, { key: chip.botId, chip, open: panel?.id === chip.botId, onOpen: open })),
       hidden > 0
-        ? h('button', { type: 'button', className: 'bt-actbar-more', onClick: () => setExpanded(true) }, t('{count} at work', { count: chips.length }))
+        ? h('button', { type: 'button', className: 'bt-actbar-more', onClick: () => setExpanded(true) }, label)
         : expanded && chips.length > CHIP_LIMIT
           ? h('button', { type: 'button', className: 'bt-actbar-more', onClick: () => setExpanded(false) }, t('Show less'))
           : null),
-    panel === null ? null : h('div', { className: 'bt-actbar-panel', role: 'region' },
+    panel === null ? null : h('div', { className: 'bt-actbar-panel', role: 'region', 'aria-label': t('{name} is thinking', { name: panelBot?.name ?? '' }) },
       h('div', { className: 'bt-actbar-panel-head' },
         h('span', null, t('{name} is thinking', { name: panelBot?.name ?? '' })),
-        h('button', { type: 'button', className: 'bt-actbar-panel-x', 'aria-label': t('Close'), title: t('Close'), onClick: () => setPanel(null) }, h(CloseIcon))),
+        h('button', { type: 'button', className: 'bt-actbar-panel-x', 'aria-label': t('Close'), title: t('Close'), onClick: closePanel }, h(CloseIcon))),
       h('div', { className: 'bt-actbar-panel-text' }, panel.text))), host)
 }

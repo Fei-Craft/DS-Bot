@@ -1884,12 +1884,15 @@ export const settledRows = new Map()
 
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
   const [live, setLive] = useState({ replies: [], speaking: [] })
-  // The bar and every open round share one poll per group Session; this round only
-  // reads its own entry, and keeps the last one once the round leaves the progress.
+  // The group Session rotates parts; the room id is what the activity bar keys on, so
+  // both subscribe to the same store and a part switch cannot start a second poll.
+  const progressId = roster?.roomsById?.[sessionId]?.id ?? sessionId
+  // The bar and every open round share one poll per group; this round only reads its
+  // own entry, and keeps the last one once the round leaves the progress.
   useEffect(() => {
     if (done) return undefined
     let seen = ''
-    return subscribeRoomProgress(actions, sessionId, (snapshot) => {
+    return subscribeRoomProgress(actions, progressId, (snapshot) => {
       if (!snapshot.ok) return
       const entry = snapshot.entries.find(item => item.callId === callId) ?? snapshot.entries[0]
       if (entry === undefined) return
@@ -1898,7 +1901,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       seen = key
       setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() })
     }, { replay: false })
-  }, [done, sessionId, callId, actions])
+  }, [done, progressId, callId, actions])
   // A settled round names where its rows are in the group's book; one from before
   // the ledger carries them in its result.
   const resultText = done ? contentText(content) : ''
