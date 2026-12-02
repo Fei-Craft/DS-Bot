@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, win32 } from 'node:path'
 import { bareToolName, metaToolName, metaToolTextName } from '../../shared/meta-tools.js'
+import { probeAntigravityQuota } from './quota.js'
 import { isInjectedGitConfigEnvKey } from '../git-config-env.js'
 
 export const KINDS = ['acp', 'codex', 'claude']
@@ -77,6 +78,7 @@ const CLIS = {
   'gemini-cli': { name: 'Gemini CLI', kind: 'acp', command: 'gemini', args: ['--acp'], version: ['--version'], signIn: 'gemini', signedIn: { file: ['.gemini', 'oauth_creds.json'] } },
   'antigravity': {
     name: 'Antigravity', kind: 'acp', command: 'agy', args: ['acp'], version: ['--version'], signIn: 'agy acp --login',
+    quota: { minVersion: '1.5.20', probe: probeAntigravityQuota },
     // Antigravity stores OAuth credentials via go-keyring: macOS Keychain
     // (`gemini` / `antigravity`) on macOS and Windows Credential Manager
     // (`gemini:antigravity`) on Windows. When the OS keyring is unavailable or
@@ -103,6 +105,10 @@ const CLIS = {
     // models.availableModels. The ACP reply can be a partial snapshot while the CLI
     // is still fetching its catalog (#2145), so the probe merges both sources.
     modelsArgs: ['models'],
+    // Dynamic ACP MCP servers in agy hit a 16 KiB eager schema ceiling and hard-
+    // disable tools past the cap (#2212). Keeping tools/list under 13.5 KiB leaves
+    // headroom for Go JSON escaping while exposing deferred tools progressively.
+    mcpSchemaBudget: 13_500,
     cwdPerProcess: true,
     modes: {
       'read-only': ['default'],
@@ -114,7 +120,7 @@ const CLIS = {
   'cline': { name: 'Cline', kind: 'acp', command: 'cline', args: ['--acp'], version: ['--version'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' } },
   'kilo': { name: 'Kilo CLI', kind: 'acp', command: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], version: ['--version'], signIn: 'kilo auth' },
   'goose': { name: 'Goose', kind: 'acp', command: 'goose', args: ['acp'], version: ['--version'], signIn: 'goose configure' },
-  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok' },
+  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', signedIn: { grokAuth: true } },
   'kimi-cli': { name: 'Kimi CLI', kind: 'acp', command: 'kimi', args: ['acp'], version: ['--version'], signIn: 'kimi login' },
   'qwen-code': { name: 'Qwen Code', kind: 'acp', command: 'qwen', args: ['--acp'], version: ['--version'], signIn: 'qwen', signedIn: { file: ['.qwen', 'oauth_creds.json'] } },
   'codebuddy': {
