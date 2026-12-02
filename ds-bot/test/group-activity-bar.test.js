@@ -71,11 +71,11 @@ const roster = { byId: { a: chief, b: writer }, roomsById: { r1: { id: 'r1' }, s
 const useRoster = selector => selector({ roomsById: { r1: { seq: 1 }, s1: { id: 'r1' } }, revision: 0 })
 
 // One `room-progress` answer: a single entry naming the member that is working.
-const answer = (callId, bot, thinking) => [{
+const answer = (callId, bot, thinking, since = 0) => [{
   callId,
   replies: [],
   speaking: [bot.id],
-  speakingInfo: { [bot.id]: { botId: bot.id, since: 0, activity: 'files', thinking } },
+  speakingInfo: { [bot.id]: { botId: bot.id, since, activity: 'files', thinking } },
 }]
 
 // A store is dropped as soon as its last reader leaves, so a test that wants the
@@ -156,6 +156,8 @@ test('a chip opens its own panel under itself, and Escape closes it through the 
   assert.ok(chip, 'a member with reasoning is a button')
   // A chip 60px wide whose left edge sits 120px into a 400px bar: its centre is at
   // 150px, and the panel starts 16px inside the bar, so the origin lands at 34px.
+  // The length comes first because `transform-origin: top 34px` is invalid and Chrome
+  // drops it (CSS.supports false); `34px top` is the accepted form.
   const barNode = { getBoundingClientRect: () => ({ left: 100, width: 400 }) }
   const chipNode = { closest: () => barNode, getBoundingClientRect: () => ({ left: 120, width: 60 }) }
   chip.props.onClick({ currentTarget: chipNode })
@@ -165,7 +167,13 @@ test('a chip opens its own panel under itself, and Escape closes it through the 
   const panels = all(tree, byClass('bt-actbar-panel'))
   assert.equal(panels.length, 1, 'the panel is open')
   assert.match(textOf(tree), /Looking through the diff/)
-  assert.equal(panels[0].props.style['--bt-origin'], 'top 34px', 'it scales from the chip that opened it')
+  // A browser drops an invalid transform-origin without an error, which is how
+  // `top 34px` shipped dead while a string comparison stayed green. Let a CSS parser
+  // judge the value: jsdom empties `top 34px` and keeps `34px top`, the same split
+  // Chrome shows (`CSS.supports('transform-origin', 'top 34px')` is false).
+  const probe = dom.window.document.createElement('div')
+  probe.style.transformOrigin = panels[0].props.style['--bt-origin']
+  assert.equal(probe.style.transformOrigin, '34px top', 'the browser keeps the origin it is handed')
   assert.equal(topEscapePriority(), ESCAPE_PRIORITY.MENU, 'the panel sits on the shared stack at menu priority')
 
   dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -173,6 +181,65 @@ test('a chip opens its own panel under itself, and Escape closes it through the 
   assert.equal(all(tree, byClass('bt-actbar-panel')).length, 0, 'Escape closed the panel')
   assert.equal(topEscapePriority(), -Infinity, 'its layer left the stack')
   assert.equal(all(tree, byClass('bt-actbar-chip')).length, 1, 'the bar itself stayed')
+})
+
+test('the panel origin stays inside the bar when the chip sits at either edge', async (t) => {
+  shell()
+  const actions = { roomProgress: async (id, botId) => (botId === undefined ? answer('c1', writer, 'Reading the plan') : { thinking: 'Looking through the diff' }) }
+  const stop = await keepStore(actions)
+  t.after(() => { unmount(); stop() })
+
+  // The same 400px bar each time; only the chip moves. The panel is 16px inset on
+  // both sides, so its own coordinate space is 368px wide.
+  const originFor = async (chipLeft, chipWidth) => {
+    let tree = mountBar(barElement(actions))
+    const [chip] = all(tree, node => node.props?.className === 'bt-actbar-chip' && node.type === 'button')
+    const close = () => dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    const barNode = { getBoundingClientRect: () => ({ left: 100, width: 400 }) }
+    chip.props.onClick({ currentTarget: { closest: () => barNode, getBoundingClientRect: () => ({ left: chipLeft, width: chipWidth }) } })
+    await flush()
+    tree = render(barElement(actions))
+    const origin = all(tree, byClass('bt-actbar-panel'))[0].props.style['--bt-origin']
+    close()
+    await flush()
+    return origin
+  }
+
+  // Hanging off the left edge would be -26px; it clamps to 0 instead of scaling from
+  // outside the panel. Past the right edge would be 454px; it clamps to 368.
+  assert.equal(await originFor(80, 20), '0px top', 'a chip left of the bar clamps to its edge')
+  assert.equal(await originFor(520, 100), '368px top', 'a chip past the right edge clamps to the far edge')
+})
+
+test('a chip without reasoning is still a button and its panel says the task and the clock', async (t) => {
+  shell()
+  // A member running a long tool has no reasoning line at that moment, and that is
+  // when someone wants the panel: the chip must stay clickable and the panel must
+  // still say what the member is doing and for how long.
+  const since = Date.now() - 5000
+  const actions = {
+    roomProgress: async (id, botId) => (botId === undefined
+      ? answer('c1', writer, '', since)
+      : { thinking: '' }),
+  }
+  const stop = await keepStore(actions)
+  t.after(() => { unmount(); stop() })
+  let tree = mountBar(barElement(actions))
+
+  const [chip] = all(tree, byClass('bt-actbar-chip'))
+  assert.equal(chip.type, 'button', 'a chip without reasoning is still a button')
+  assert.equal(chip.props['aria-expanded'], false, 'and it is closed to start with')
+
+  chip.props.onClick({ currentTarget: { closest: () => null } })
+  await flush()
+  tree = render(barElement(actions))
+
+  assert.equal(all(tree, byClass('bt-actbar-panel')).length, 1, 'the panel opened with no reasoning text')
+  assert.match(textOf(tree), /Looking through files/, 'the panel says what the member is doing, not "nothing yet"')
+  const meta = all(tree, byClass('bt-actbar-panel-meta'))
+  assert.equal(meta.length, 1, 'the task line is there')
+  assert.match(textOf(meta[0]), /\d+s$/, 'and carries the elapsed seconds')
+  assert.equal(all(tree, byClass('bt-actbar-chip'))[0].props['aria-expanded'], true, 'the chip reports the panel it opened')
 })
 
 test('a covered chat closes the panel and does not bring it back when it returns', async (t) => {

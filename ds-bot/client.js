@@ -35093,6 +35093,8 @@ button.bt-actbar-chip:active{transform:scale(.98)}
 @media (pointer:coarse){.bt-actbar-panel-x{width:28px;height:28px;margin:-4px -4px -4px 0}}
 @media (prefers-reduced-motion:reduce){.bt-actbar-panel{animation:bt-fade .12s ease-out}}
 .bt-actbar-panel-text{margin-top:4px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:19px;color:var(--bt-ink-2)}
+.bt-actbar-panel-meta{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;line-height:19px;color:var(--bt-ink-3)}
+.bt-actbar-panel-time{font-variant-numeric:tabular-nums;flex:none}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
@@ -77970,7 +77972,7 @@ function originOf(el) {
   const base = bar.getBoundingClientRect();
   const width = Math.max(0, base.width - 32);
   const x = chip.left - base.left + chip.width / 2 - 16;
-  return `top ${Math.round(Math.min(Math.max(x, 0), width))}px`;
+  return `${Math.round(Math.min(Math.max(x, 0), width))}px top`;
 }
 function Chip2({ chip, open, onOpen }) {
   const text = activityText(chip.activity);
@@ -77980,14 +77982,13 @@ function Chip2({ chip, open, onOpen }) {
     text === "" ? null : (0, import_react88.createElement)("span", { key: "doing", className: "bt-actbar-doing" }, text),
     chip.since > 0 ? (0, import_react88.createElement)(Elapsed, { key: "time", at: chip.since, className: "bt-actbar-time" }) : null
   ];
-  if (chip.thinking === "") return (0, import_react88.createElement)("span", { key: chip.botId, className: "bt-actbar-chip" }, children);
   return (0, import_react88.createElement)("button", {
     key: chip.botId,
     type: "button",
     className: "bt-actbar-chip",
     "data-open": open || void 0,
     "aria-expanded": open,
-    title: chip.thinking,
+    title: chip.thinking === "" ? text : chip.thinking,
     onClick: (event) => onOpen(chip, event.currentTarget)
   }, children);
 }
@@ -78019,8 +78020,7 @@ function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, 
   }, [chips.length, closePanel]);
   (0, import_react88.useEffect)(() => {
     if (panel === null) return;
-    const chip = chips.find((item) => item.botId === panel.id);
-    if (chip === void 0 || chip.thinking === "") closePanel();
+    if (!chips.some((item) => item.botId === panel.id)) closePanel();
   }, [chips, panel, closePanel]);
   useEscape(closePanel, panel !== null, { priority: ESCAPE_PRIORITY.MENU });
   (0, import_react88.useEffect)(() => {
@@ -78037,12 +78037,16 @@ function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, 
     void fetchRoomThinking(actions, room2.id, chip.botId).then((text) => {
       if (pending.current !== token) return;
       pending.current = null;
-      if (text !== "") setPanel({ id: chip.botId, text, origin });
+      setPanel({ id: chip.botId, text, origin });
     });
   }, [actions, room2.id, panel, closePanel]);
   if (covered || chips.length === 0 || host === null) return null;
   const { shown, hidden } = visibleChips(chips, expanded);
-  const panelBot = panel === null ? void 0 : roster?.byId?.[panel.id];
+  const panelChip = panel === null ? void 0 : chips.find((item) => item.botId === panel.id);
+  const panelName = panelChip?.bot?.name ?? "";
+  const panelDoing = panelChip === void 0 ? "" : activityText(panelChip.activity);
+  const panelText = panel?.text ?? "";
+  const panelTitle = panelText === "" ? panelName : t("{name} is thinking", { name: panelName });
   const label = t("{count} at work", { count: chips.length });
   return (0, import_react_dom15.createPortal)((0, import_react88.createElement)(
     "div",
@@ -78056,16 +78060,22 @@ function GroupActivityBar({ room: room2, sessionId, roster, actions, useRoster, 
       shown.map((chip) => (0, import_react88.createElement)(Chip2, { key: chip.botId, chip, open: panel?.id === chip.botId, onOpen: open })),
       hidden > 0 ? (0, import_react88.createElement)("button", { type: "button", className: "bt-actbar-more", onClick: () => setExpanded(true) }, label) : expanded && chips.length > CHIP_LIMIT ? (0, import_react88.createElement)("button", { type: "button", className: "bt-actbar-more", onClick: () => setExpanded(false) }, t("Show less")) : null
     ),
-    panel === null ? null : (0, import_react88.createElement)(
+    panelChip === void 0 ? null : (0, import_react88.createElement)(
       "div",
-      { className: "bt-actbar-panel", role: "region", "aria-label": t("{name} is thinking", { name: panelBot?.name ?? "" }), style: { "--bt-origin": panel.origin } },
+      { className: "bt-actbar-panel", role: "region", "aria-label": panelTitle, style: { "--bt-origin": panel.origin } },
       (0, import_react88.createElement)(
         "div",
         { className: "bt-actbar-panel-head" },
-        (0, import_react88.createElement)("span", null, t("{name} is thinking", { name: panelBot?.name ?? "" })),
+        (0, import_react88.createElement)("span", null, panelTitle),
         (0, import_react88.createElement)("button", { type: "button", className: "bt-actbar-panel-x", "aria-label": t("Close"), title: t("Close"), onClick: closePanel }, (0, import_react88.createElement)(CloseIcon))
       ),
-      (0, import_react88.createElement)("div", { className: "bt-actbar-panel-text" }, panel.text)
+      panelText === "" ? null : (0, import_react88.createElement)("div", { className: "bt-actbar-panel-text" }, panelText),
+      panelDoing === "" && !(panelChip.since > 0) ? null : (0, import_react88.createElement)(
+        "div",
+        { className: "bt-actbar-panel-meta" },
+        panelDoing === "" ? null : (0, import_react88.createElement)("span", { key: "doing" }, panelDoing),
+        panelChip.since > 0 ? (0, import_react88.createElement)(Elapsed, { key: "time", at: panelChip.since, className: "bt-actbar-panel-time", dot: false }) : null
+      )
     )
   ), host);
 }

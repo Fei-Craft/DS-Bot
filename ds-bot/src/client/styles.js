@@ -162,6 +162,8 @@ button.bt-actbar-chip:active{transform:scale(.98)}
 @media (pointer:coarse){.bt-actbar-panel-x{width:28px;height:28px;margin:-4px -4px -4px 0}}
 @media (prefers-reduced-motion:reduce){.bt-actbar-panel{animation:bt-fade .12s ease-out}}
 .bt-actbar-panel-text{margin-top:4px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:19px;color:var(--bt-ink-2)}
+.bt-actbar-panel-meta{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;line-height:19px;color:var(--bt-ink-3)}
+.bt-actbar-panel-time{font-variant-numeric:tabular-nums;flex:none}
 .bt-pill{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;min-width:0;height:40px;padding:7.5px 13.5px 7.5px 7.5px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;cursor:pointer;max-width:70%;box-sizing:border-box;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}

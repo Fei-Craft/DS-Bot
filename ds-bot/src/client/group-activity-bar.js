@@ -68,6 +68,9 @@ function useBarHost(active, sessionId) {
 // trigger. It is inset 16px on each side of the bar, so its x=0 sits 16px in from the
 // bar's left edge; the chip's centre moves in by that much too. Falls back to the
 // middle when the chip has no layout box (measured before the first paint).
+// The length must come first: `transform-origin: top 103px` is invalid CSS and the
+// browser drops it, so the panel would scale from its own centre instead (measured
+// with CSS.supports, Chrome: false for `top 103px`, true for `103px top`).
 function originOf(el) {
   const bar = el?.closest?.('.bt-actbar')
   if (bar == null || typeof el.getBoundingClientRect !== 'function') return 'top center'
@@ -75,7 +78,7 @@ function originOf(el) {
   const base = bar.getBoundingClientRect()
   const width = Math.max(0, base.width - 32)
   const x = chip.left - base.left + chip.width / 2 - 16
-  return `top ${Math.round(Math.min(Math.max(x, 0), width))}px`
+  return `${Math.round(Math.min(Math.max(x, 0), width))}px top`
 }
 
 function Chip({ chip, open, onOpen }) {
@@ -86,14 +89,16 @@ function Chip({ chip, open, onOpen }) {
     text === '' ? null : h('span', { key: 'doing', className: 'bt-actbar-doing' }, text),
     chip.since > 0 ? h(Elapsed, { key: 'time', at: chip.since, className: 'bt-actbar-time' }) : null,
   ]
-  if (chip.thinking === '') return h('span', { key: chip.botId, className: 'bt-actbar-chip' }, children)
+  // Always a button. A member running a long tool often has no reasoning text at
+  // that moment, and that is exactly when someone wants to open the panel; the
+  // panel has a fallback for the empty case instead of the chip going dead.
   return h('button', {
     key: chip.botId,
     type: 'button',
     className: 'bt-actbar-chip',
     'data-open': open || undefined,
     'aria-expanded': open,
-    title: chip.thinking,
+    title: chip.thinking === '' ? text : chip.thinking,
     onClick: event => onOpen(chip, event.currentTarget),
   }, children)
 }
@@ -121,12 +126,12 @@ export function GroupActivityBar({ room, sessionId, roster, actions, useRoster, 
   useEffect(() => {
     if (chips.length === 0) { setExpanded(false); closePanel() }
   }, [chips.length, closePanel])
-  // With two members working at once, the one who stops (or moves to a step without
-  // reasoning) would leave its panel hanging over the next member's chip.
+  // With two members working at once, the one who stops would leave its panel
+  // hanging over the next member's chip. A member still working whose reasoning
+  // emptied keeps its panel: the fallback inside says what it is doing.
   useEffect(() => {
     if (panel === null) return
-    const chip = chips.find(item => item.botId === panel.id)
-    if (chip === undefined || chip.thinking === '') closePanel()
+    if (!chips.some(item => item.botId === panel.id)) closePanel()
   }, [chips, panel, closePanel])
   // Escape goes through the shared layer stack: a menu or dialog opened on top of the
   // panel takes the key first, instead of the panel and the menu both closing.
@@ -142,16 +147,26 @@ export function GroupActivityBar({ room, sessionId, roster, actions, useRoster, 
     const token = {}
     const origin = originOf(el)
     pending.current = token
+    // Ask even when the chip has no summary: the summary is one clipped line from a
+    // snapshot that can be a poll behind, so an empty one does not mean the host has
+    // nothing newer. The answer decides the body, not whether the panel opens.
     void fetchRoomThinking(actions, room.id, chip.botId).then(text => {
       if (pending.current !== token) return
       pending.current = null
-      if (text !== '') setPanel({ id: chip.botId, text, origin })
+      setPanel({ id: chip.botId, text, origin })
     })
   }, [actions, room.id, panel, closePanel])
 
   if (covered || chips.length === 0 || host === null) return null
   const { shown, hidden } = visibleChips(chips, expanded)
-  const panelBot = panel === null ? undefined : roster?.byId?.[panel.id]
+  // The body is the reasoning the host handed back; the meta line under it is the
+  // member's current task and how long it has been at it. With no reasoning, that
+  // meta line is the whole body — never an empty shell or a "nothing here" note.
+  const panelChip = panel === null ? undefined : chips.find(item => item.botId === panel.id)
+  const panelName = panelChip?.bot?.name ?? ''
+  const panelDoing = panelChip === undefined ? '' : activityText(panelChip.activity)
+  const panelText = panel?.text ?? ''
+  const panelTitle = panelText === '' ? panelName : t('{name} is thinking', { name: panelName })
   const label = t('{count} at work', { count: chips.length })
   return createPortal(h('div', { className: 'bt-actbar', role: 'region', 'aria-label': label },
     // The summary is the only thing announced, and it is stable while the bar redraws
@@ -164,9 +179,12 @@ export function GroupActivityBar({ room, sessionId, roster, actions, useRoster, 
         : expanded && chips.length > CHIP_LIMIT
           ? h('button', { type: 'button', className: 'bt-actbar-more', onClick: () => setExpanded(false) }, t('Show less'))
           : null),
-    panel === null ? null : h('div', { className: 'bt-actbar-panel', role: 'region', 'aria-label': t('{name} is thinking', { name: panelBot?.name ?? '' }), style: { '--bt-origin': panel.origin } },
+    panelChip === undefined ? null : h('div', { className: 'bt-actbar-panel', role: 'region', 'aria-label': panelTitle, style: { '--bt-origin': panel.origin } },
       h('div', { className: 'bt-actbar-panel-head' },
-        h('span', null, t('{name} is thinking', { name: panelBot?.name ?? '' })),
+        h('span', null, panelTitle),
         h('button', { type: 'button', className: 'bt-actbar-panel-x', 'aria-label': t('Close'), title: t('Close'), onClick: closePanel }, h(CloseIcon))),
-      h('div', { className: 'bt-actbar-panel-text' }, panel.text))), host)
+      panelText === '' ? null : h('div', { className: 'bt-actbar-panel-text' }, panelText),
+      panelDoing === '' && !(panelChip.since > 0) ? null : h('div', { className: 'bt-actbar-panel-meta' },
+        panelDoing === '' ? null : h('span', { key: 'doing' }, panelDoing),
+        panelChip.since > 0 ? h(Elapsed, { key: 'time', at: panelChip.since, className: 'bt-actbar-panel-time', dot: false }) : null))), host)
 }
