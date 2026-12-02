@@ -1,0 +1,129 @@
+// The bubble a working member's avatar carries in a group: what it says, when it is
+// drawn at all, and why it does not make the group redraw every second.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const MarkdownText = () => null
+const bundle = await build({
+  stdin: {
+    contents: "export { GroupMessage, avatarBubble, avatarBubbleKey, avatarBubblesAt, openTaskGoal } from './src/client/cells.js'",
+    resolveDir: root,
+  },
+  bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+const module = { exports: {} }
+runInNewContext(bundle.outputFiles[0].text, {
+  module, exports: module.exports, AbortController, fetch,
+  require: (name) => {
+    const platform = {
+      react: {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+        useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+        useEffect: () => {}, useLayoutEffect: () => {}, useRef: current => ({ current }),
+        useMemo: make => make(), useCallback: fn => fn, useId: () => 'id',
+        useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+        createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
+        useContext: ctx => ctx.value, Fragment: 'fragment',
+      },
+      'react-dom': { createPortal: node => node },
+      '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText, projectUserText: text => text },
+    }
+    if (!(name in platform)) throw new Error(`no platform module ${name}`)
+    return platform[name]
+  },
+})
+const { GroupMessage, avatarBubble, avatarBubbleKey, avatarBubblesAt, openTaskGoal } = module.exports
+
+// The cells below GroupMessage are functions of props; drawing them makes the avatar
+// button, and the bubble inside it, plain elements this test can look at.
+const renderers = ['GroupMessage', 'Bubbles', 'Bubble', 'AvatarBubble', 'Elapsed', 'BotMark', 'PresentedFiles']
+const expand = (node) => {
+  if (Array.isArray(node)) return node.flatMap(expand)
+  if (node === null || typeof node !== 'object') return node
+  if (renderers.includes(node.type?.name)) return expand(node.type({ ...node.props, children: node.children }))
+  return { ...node, children: (node.children ?? []).map(expand) }
+}
+const findAll = (node, match) => {
+  if (Array.isArray(node)) return node.flatMap(child => findAll(child, match))
+  if (node === null || typeof node !== 'object') return []
+  return [...(match(node) ? [node] : []), ...findAll(node.children ?? [], match)]
+}
+const withClass = (node, name) => Boolean(node.props?.className?.split(' ').includes(name))
+
+const bot = { id: 'b', name: 'Writer', color: 'blue' }
+const roster = { bots: [bot], byId: { b: bot }, roomsById: {}, prefs: {} }
+const room = { id: 'room', members: ['b'], tasks: {} }
+const actions = { openSession: () => {}, reportError: () => {} }
+const bubblesIn = (props = {}) => findAll(expand(GroupMessage({
+  bot, texts: ['Hello'], room, sessionId: 'room', roster, actions, msgKey: 'k', ...props,
+})), node => withClass(node, 'bt-avatar-bubble'))
+const linesIn = (props = {}) => findAll(expand(GroupMessage({
+  bot, texts: ['Hello'], room, sessionId: 'room', roster, actions, msgKey: 'k', ...props,
+})), node => node.type === 'span' && ['bt-ab-task', 'bt-ab-line', 'bt-ab-time'].some(name => withClass(node, name)))
+
+test('a member with no work in this group shows no bubble, and no placeholder', () => {
+  // No work entry for this room: there is nothing to say, so nothing is drawn.
+  assert.equal(avatarBubble({ room, work: { rooms: {} }, botId: 'b' }), undefined)
+  // Work in another group does not count: the member is not working here.
+  assert.equal(avatarBubble({ room, work: { rooms: { elsewhere: [{ botId: 'b', since: 1 }] } }, botId: 'b' }), undefined)
+  // And no row carries an empty bubble while the member is idle.
+  assert.deepEqual(bubblesIn(), [])
+})
+
+test('one bubble per member, on the last of its messages', () => {
+  const stacked = [
+    { reply: { botId: 'b' } },
+    { reply: { botId: 'b' } },
+    { reply: { botId: 'c' } },
+  ]
+  const bubbles = new Map([['b', ['Ship the bar', 'Running shell commands', 5]], ['c', ['', 'Thinking about it', 0]]])
+  const { at, open } = avatarBubblesAt(stacked, bubbles)
+  // The member's earlier message in its chain hides its avatar, so the bubble sits on
+  // the last one; the other member keeps its own single bubble.
+  assert.equal(at.get('b'), 1)
+  assert.equal(at.get('c'), 2)
+  assert.equal(at.size, 2)
+  // The member who spoke last is the one whose card is open; the other folds to a line.
+  assert.equal(open, 'c')
+  // A member working twice in a row still draws one card, not one per message.
+  assert.equal([...at.values()].filter(index => index < 2).length, 1)
+})
+
+test('a bubble is drawn again only when it would say something else', () => {
+  const tasks = { t1: { id: 't1', botId: 'b', goal: 'Ship the avatar bubble', status: 'active', startedAt: 1 } }
+  const work = { rooms: { room: [{ botId: 'b', since: 10, tool: 'bash', note: 'Running the suite' }] } }
+  const key = avatarBubbleKey(room, work, ['b'])
+  // What the tail activity row reads (work.bots) is not what the bubble reads.
+  assert.equal(avatarBubbleKey(room, { ...work, bots: { b: { tool: 'bash' } } }, ['b']), key)
+  // The line it is working on is.
+  assert.notEqual(avatarBubbleKey(room, { rooms: { room: [{ botId: 'b', since: 10, tool: 'read' }] } }, ['b']), key)
+  // The task line comes from the group's board, from an open task this member opened.
+  assert.equal(openTaskGoal({ tasks }, 'b'), 'Ship the avatar bubble')
+  assert.equal(openTaskGoal({ tasks: { ...tasks, t1: { ...tasks.t1, status: 'done' } } }, 'b'), undefined)
+  assert.equal(openTaskGoal({ tasks }, 'c'), undefined)
+  assert.notEqual(avatarBubbleKey({ ...room, tasks }, work, ['b']), key)
+  // The clock is drawn by Elapsed inside the bubble, so its seconds are not in the key.
+  const bubble = avatarBubble({ room, work, botId: 'b' })
+  assert.equal(bubble.doing, 'Running the suite')
+  assert.equal(bubble.since, 10)
+  assert.deepEqual(Object.keys(bubble).sort(), ['doing', 'since', 'task'])
+})
+
+test('the bubble carries the task, the line and the clock, in that order', () => {
+  const bubble = { task: 'Ship the avatar bubble', doing: 'Running the suite', since: Date.now() - 5000 }
+  const rows = linesIn({ bubble })
+  assert.deepEqual(rows.map(node => node.props.className), ['bt-ab-task', 'bt-ab-line', 'bt-ab-time'])
+  // A member that claimed no task keeps its other lines and shows no empty first one.
+  const plain = linesIn({ bubble: { doing: 'Thinking about it' } })
+  assert.deepEqual(plain.map(node => node.props.className), ['bt-ab-line'])
+  // Folded to a line while another member is the one open, it says one thing only.
+  const folded = bubblesIn({ bubble: { ...bubble, compact: true } })
+  assert.equal(folded.length, 1)
+  assert.equal(folded[0].props['data-compact'], '')
+})

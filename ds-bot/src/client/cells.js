@@ -670,7 +670,38 @@ export function claimLines(claims) {
   return lines
 }
 
-export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+// A member's avatar opens a bubble while it works in the group: the task it claimed,
+// the line it is on, and how long it has run. It lives inside the avatar's own button
+// as phrasing content, so it follows the avatar in every layout without a wrapper
+// around it, and it takes no click of its own: the avatar still opens the member's chat.
+export function AvatarBubble({ bubble }) {
+  if (bubble.compact) {
+    return h('span', { className: 'bt-avatar-bubble', 'data-compact': '', 'aria-hidden': 'true' },
+      h('span', { className: 'bt-ab-line' }, bubble.task ?? bubble.doing))
+  }
+  return h('span', { className: 'bt-avatar-bubble', 'aria-hidden': 'true' },
+    bubble.task === undefined ? null : h('span', { className: 'bt-ab-task' }, bubble.task),
+    bubble.doing === undefined ? null : h('span', { className: 'bt-ab-line' }, bubble.doing),
+    bubble.since === undefined ? null : h(Elapsed, { at: bubble.since, className: 'bt-ab-time', dot: false }))
+}
+
+// One bubble per member, on the last of its messages: a member's earlier messages in a
+// chain hide their avatar, so a bubble there would hang off nothing. One bubble is open
+// at a time too, the member who spoke last, because two cards over the same rows would
+// fight for the same space; the others fold to a single line.
+export function avatarBubblesAt(stacked, bubbles) {
+  const at = new Map()
+  let open
+  for (let index = stacked.length - 1; index >= 0; index -= 1) {
+    const reply = stacked[index]?.reply
+    if (reply?.kind !== undefined || !bubbles.has(reply?.botId) || at.has(reply.botId)) continue
+    at.set(reply.botId, index)
+    open ??= reply.botId
+  }
+  return { at, open }
+}
+
+export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText, bubble }) {
   const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
   const ref = useRef(null)
   useLayoutEffect(() => {
@@ -683,7 +714,8 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
     return () => scheduleGroupChains(flow)
   }, [safeBot.id])
   const lead = h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
-    h(BotMark, { bot: safeBot, size: 22 }))
+    h(BotMark, { bot: safeBot, size: 22 }),
+    bubble === undefined ? null : h(AvatarBubble, { bubble }))
   const flat = layoutOf(roster?.prefs) === 'flat'
   const took = Number.isFinite(duration) && duration >= 1000 ? elapsedLabel(duration) : undefined
   // The Reply tool quotes into the composer of the chat on screen: a group that has split
@@ -1774,6 +1806,56 @@ export function workPhrase(doing) {
   return target ? `${label} · ${target}` : label
 }
 
+// The task a member claimed in this group's board: the newest one it still has open.
+// The board also holds other members' tasks, and tasks it already finished.
+export function openTaskGoal(room, botId) {
+  let goal
+  let newest = -Infinity
+  for (const task of Object.values(room?.tasks ?? {})) {
+    if (!task || task.botId !== botId || task.status !== 'active') continue
+    const at = Number.isFinite(task.startedAt) ? task.startedAt : 0
+    if (at < newest) continue
+    const text = typeof task.goal === 'string' ? task.goal.trim() : ''
+    if (text === '') continue
+    newest = at
+    goal = text
+  }
+  return goal
+}
+
+// The work a member holds in this group, and nothing about work it holds elsewhere:
+// the same rule the group's own details follow, so a member busy in another group
+// never shows a bubble here.
+export function roomWorkOf(room, work, botId) {
+  const rooms = work?.rooms ?? {}
+  const list = rooms[room?.id] ?? rooms[room?.sessionId]
+  const entry = Array.isArray(list) ? list.find(item => item && item.botId === botId) : undefined
+  return entry && typeof entry === 'object' ? entry : undefined
+}
+
+// What a member's avatar bubble says, from what the host already sends: the task it
+// claimed in this group, the line it is working on, and how long it has run. Without a
+// live work entry there is no bubble at all, and no placeholder for one.
+export function avatarBubble({ room, work, botId }) {
+  const entry = roomWorkOf(room, work, botId)
+  if (entry === undefined) return undefined
+  return {
+    task: openTaskGoal(room, botId),
+    doing: workPhrase(entry),
+    since: Number.isFinite(entry.since) ? entry.since : undefined,
+  }
+}
+
+// The bubble redraws only when it would say something else. The work store hands this
+// string to React as the selected value, so a group whose members are working does not
+// re-render its rows for the clock: Elapsed counts inside the bubble on its own.
+export function avatarBubbleKey(room, work, botIds) {
+  return JSON.stringify(botIds.map((id) => {
+    const bubble = avatarBubble({ room, work, botId: id })
+    return bubble === undefined ? null : [id, bubble.task ?? '', bubble.doing ?? '', bubble.since ?? 0]
+  }))
+}
+
 // Transcript rows report what is in flight to the one activity row at the tail.
 function useLiveNote(actions, sessionId, id, entry) {
   const key = entry ? JSON.stringify(entry) : ''
@@ -1978,6 +2060,11 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   // Every member answering in the round is typing; what each is doing comes as text,
   // so the cell redraws only when that changes.
   const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
+  const room = roster.roomsById[sessionId]
+  // The avatar bubble a member's messages carry while it works here. Its key is the
+  // whole of what the bubble says, so a tick of its clock never redraws a row.
+  const bubbleKey = useWork?.(work => avatarBubbleKey(room, work, pending)) ?? '[]'
+  const bubbles = useMemo(() => new Map(JSON.parse(bubbleKey).filter(Boolean).map(([id, ...rest]) => [id, rest])), [bubbleKey])
   const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
     const tool = work.bots?.[id]?.tool
     return tool ? [tool, workPhrase(work.bots[id])] : []
@@ -1987,8 +2074,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     // empty turn, which reads as a blank gap on a narrow first paint.
     return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)
   }
-  const room = roster.roomsById[sessionId]
   const stacked = stackReplies(replies)
+  const { at: bubbleAt, open: openBubble } = avatarBubblesAt(stacked, bubbles)
+  const bubbleOf = (botId, at) => {
+    if (bubbleAt.get(botId) !== at) return undefined
+    const [task, doing, since] = bubbles.get(botId)
+    return { task: task || undefined, doing: doing || undefined, since: since || undefined, compact: botId !== openBubble }
+  }
   const latestRound = range === undefined || view?.open === true
   let lastPausedIndex = -1
   if (latestRound) {
@@ -2027,7 +2119,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         messageId: postMessageId,
         time,
       })
-      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText })
+      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText, bubble: bubbleOf(reply.botId, at) })
     }),
     pending.map((id, at) => {
       const bot = roster.byId[id]
