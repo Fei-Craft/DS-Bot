@@ -539,9 +539,10 @@ test('paintMode syncs data-ds-dark-theme and html[data-ds-theme-source] for Elec
   assert.match(indexHtml, /img-src 'self' data: blob: https: http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/)
 })
 
-test('setSurface clears stale shown in read-only Classic mode, reports errors, closes deleted-bot panel, and scopes stopAgent', async () => {
+test('setSurface clears stale shown in read-only Classic mode, opens a draft, closes deleted-bot panel, and scopes stopAgent', async () => {
   const calls = []
   let botsList = [{ id: 'b1', name: 'Alpha', sessionId: 'b1', parts: ['b1'] }]
+  let agentsList = []
   let rosterRevision = 1
   let readOnly = 'Another dsh holds this team'
   const bridge = createMockBridge()
@@ -555,13 +556,12 @@ test('setSurface clears stale shown in read-only Classic mode, reports errors, c
         mainBotIds: botsList[0] ? [botsList[0].id] : [],
         bots: botsList,
         rooms: [],
-        agents: [],
+        agents: agentsList,
         browser: true,
         readOnly,
         prefs: {},
       }
     }
-    if (endpoint === 'add-agent') throw new Error('host refused')
     if (endpoint === 'browser-wait') {
       return new Promise((_resolve, reject) => {
         if (signal?.aborted) { reject(new Error('aborted')); return }
@@ -584,7 +584,7 @@ test('setSurface clears stale shown in read-only Classic mode, reports errors, c
     assert.equal(readHook(team.hooks.useSurface).mode, 'agent')
     assert.equal(readHook(team.hooks.useShown), null)
 
-    // Writable switch when add-agent rejects reports error through toast instead of throwing unhandled rejection.
+    // A writable switch with no sessions opens a draft without writing a Session.
     readOnly = null
     rosterRevision = 2
     await team.actions.refreshLocale()
@@ -592,14 +592,24 @@ test('setSurface clears stale shown in read-only Classic mode, reports errors, c
     assert.equal(readHook(team.hooks.useShown), 'b1')
     await team.actions.setSurface('agent')
     assert.equal(readHook(team.hooks.useShown), null)
-    assert.ok(readHook(team.hooks.useUi).toast, 'failed addAgent surfaces error toast')
+    assert.equal(readHook(team.hooks.useUi).newChat, 'agent-draft')
+    assert.equal(readHook(team.hooks.useUi).agentDraft.name, 'DSH Agent')
+    team.actions.closeNewChat()
+
+    agentsList = [{ id: 'codex', engine: 'local-codex-cli', name: 'Codex CLI', sessions: [], archived: { old: 'Archived chat' } }]
+    rosterRevision = 3
+    await team.actions.refreshLocale()
+    await team.actions.openAgent('codex')
+    assert.equal(readHook(team.hooks.useUi).newChat, 'agent-draft')
+    assert.equal(readHook(team.hooks.useUi).agentDraft.agentId, 'codex')
+    assert.ok(calls.every(([ep]) => ep !== 'add-agent' && ep !== 'agent-session'))
 
     // Deleting a Bot while right panel is open on its details/browser without workspace tabs closes the panel.
     await team.actions.setSurface('bot')
     team.actions.openBrowser('b1')
     assert.equal(readHook(team.hooks.useUi).details, 'b1')
     botsList = []
-    rosterRevision = 3
+    rosterRevision = 4
     await team.actions.refreshLocale()
     await tick()
     assert.equal(readHook(team.hooks.useUi).details, null, 'deleted Bot with no workspace closes BotPanel cleanly')
