@@ -70,6 +70,27 @@ function textOf(node) {
   return (node.children ?? []).map(textOf).join('')
 }
 
+
+test('renderer-only drafts and retries use bounded LRU maps and cancel their repeat timers', () => {
+  const providerPage = readFileSync(join(clientDir, 'providers-page.js'), 'utf8')
+  assert.match(providerPage, /MAX_PROVIDER_DRAFTS = 64/)
+  assert.match(providerPage, /lruSet\(drafts, memoryKey,/)
+  const learningCard = readFileSync(join(clientDir, 'learning-card.js'), 'utf8')
+  assert.match(learningCard, /MAX_FAILED_ANSWERS = 128/)
+  assert.equal((learningCard.match(/lruSet\(failedAnswers,/g) ?? []).length, 2)
+  const composerArea = readFileSync(join(repoRoot, 'app', 'ui', 'src', 'composer-area.js'), 'utf8')
+  assert.match(composerArea, /MAX_DRAFT_REVISIONS = 256/)
+  assert.match(composerArea, /let draftRevisionSeq = 0/)
+  assert.match(composerArea, /const nextDraftRevision = \(\) => \+\+draftRevisionSeq/)
+  assert.match(composerArea, /lruSet\(draftRevisions,/)
+  const index = readFileSync(join(clientDir, 'index.js'), 'utf8')
+  assert.match(index, /cancelChangesReview\(\)[\s\S]*setInterval/)
+  assert.match(index, /ctx\.effect\(\(\) => cancelChangesReview, 'ds-bot: changes review'\)/)
+  assert.match(index, /setPinnedPicture\(pictureOwner, undefined\)\s*disposePictureCache\(\)/)
+  assert.match(index, /openAgentSession: \(sessionId\) => \{\s*nav\.bumpNavSeq\(\)\s*cancelMessageJump\?\.\(\)\s*cancelMessageJump = null/)
+  assert.match(index, /clearTimeout\(switchTimer\)[\s\S]*setTimeout\(\(\) =>/)
+})
+
 test('zh-tw dictionary translates Revoke as 撤銷, Undo as 復原, and 划 as 劃', async () => {
   const { convertDict, toTraditional } = await import('../src/client/locales/zh-tw.js')
   const dict = convertDict({ Revoke: '撤销', Undo: '撤销', Plan: '计划' })
@@ -873,6 +894,51 @@ test('room-chat adapter renders distinct group members and round events in ChatR
     assert.match(textOf(events[1]), /Beta stopped:/)
     assert.match(textOf(events[2]), /Scheduled task: Daily digest/)
     assert.doesNotMatch(fullText, /Message from/, 'group events must never misrender as 1:1 "Message from"')
+
+    // Group failure rows surface HTTP status, extracted provider reason, and expandable technical details.
+    const detailedItems = adaptRoomItems([
+      {
+        id: 'f1', kind: 'event', event: 'failed', botId: 'b2', name: 'Beta', color: 'green',
+        code: 'INVALID_REQUEST', status: 400, requestId: 'req-group-400',
+        text: '400 {"error":{"message":"messages.3: invalid parameter temperature"}}', time: 1600,
+      },
+      {
+        id: 'f2', kind: 'event', event: 'failed', botId: 'b1', name: 'Alpha', color: 'blue',
+        code: 'AUTH', status: 401, text: 'Bearer sk-should-never-appear', time: 1700,
+      },
+    ])
+    let detailTree = harness.render(harness.React.createElement(ChatRows, {
+      items: detailedItems,
+      sessionId: 'r1',
+      roster,
+      actions: { openSession() {}, showDetails() {}, quote() {} },
+      clock: false,
+    }))
+    const hasClass = (node, name) => typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes(name)
+    const failRows = findAll(detailTree, n => hasClass(n, 'bt-fail-row'))
+    assert.equal(failRows.length, 2)
+    assert.match(textOf(failRows[0]), /The model service refused the request \(400\)/)
+    const inlineReason = findAll(failRows[0], n => n.props?.['data-provider-reason'] !== undefined)
+    assert.equal(inlineReason.length, 1)
+    assert.equal(textOf(inlineReason[0]), 'messages.3: invalid parameter temperature')
+    assert.match(textOf(failRows[1]), /The API key was rejected \(401\)\. Check its model API key in Settings\./)
+    assert.doesNotMatch(textOf(failRows[1]), /sk-should-never-appear/)
+
+    const [detailsBtn] = findAll(failRows[0], n => n.type === 'button' && hasClass(n, 'bt-fail-row-toggle'))
+    assert.ok(detailsBtn, 'group failure row must offer a Details toggle')
+    detailsBtn.props.onClick()
+    detailTree = harness.render(harness.React.createElement(ChatRows, {
+      items: detailedItems,
+      sessionId: 'r1',
+      roster,
+      actions: { openSession() {}, showDetails() {}, quote() {} },
+      clock: false,
+    }))
+    const [expandedRow] = findAll(detailTree, n => hasClass(n, 'bt-fail-row'))
+    const expandedText = textOf(expandedRow)
+    assert.match(expandedText, /INVALID_REQUEST/)
+    assert.match(expandedText, /req-group-400/)
+    assert.match(expandedText, /Hide details/)
     harness.unmount()
   } finally {
     globalThis.window = origWin

@@ -91,15 +91,31 @@ async function resolveSafeSessionRoot(rt, ctx, sessionId) {
   return realRoot
 }
 
-async function listSafeWorkspaceFiles(rt, realRoot, query, signal) {
+async function resolveSafeSessionRoots(rt, ctx, sessionId) {
+  if (typeof rt.resolveWorkspaceRoots === 'function') {
+    const roots = await rt.resolveWorkspaceRoots(sessionId)
+    return Array.isArray(roots) ? roots : []
+  }
+  const single = await resolveSafeSessionRoot(rt, ctx, sessionId)
+  return single === null ? [] : [{ path: single, name: '', primary: true }]
+}
+
+async function listSafeWorkspaceFiles(rt, realRoot, query, signal, {
+  maxResults = LIST_FILES_MAX_RESULTS,
+  maxWalked = LIST_FILES_MAX_WALKED,
+  absolutePrefix = '',
+  matchPrefix = '',
+} = {}) {
   const needle = query.trim().toLowerCase().replaceAll('\\', '/')
   const wantDot = needle.startsWith('.') || needle.includes('/.')
   const matches = []
   const visitedDirs = new Set([realRoot])
   const queue = [{ dir: realRoot, relPrefix: '' }]
   let walked = 0
+  const normAbs = absolutePrefix ? absolutePrefix.split(sep).join('/').replace(/\/+$/, '') : ''
+  const normMatchPrefix = matchPrefix ? `${matchPrefix.toLowerCase().replace(/\/+$/, '')}/` : ''
 
-  while (queue.length > 0 && walked < LIST_FILES_MAX_WALKED && matches.length < LIST_FILES_MAX_RESULTS) {
+  while (queue.length > 0 && walked < maxWalked && matches.length < maxResults) {
     if (signal?.aborted) break
     const { dir, relPrefix } = queue.shift()
     let entries
@@ -110,7 +126,7 @@ async function listSafeWorkspaceFiles(rt, realRoot, query, signal) {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (let offset = 0; offset < entries.length; offset += LIST_FILES_BATCH_SIZE) {
-      if (signal?.aborted || walked >= LIST_FILES_MAX_WALKED || matches.length >= LIST_FILES_MAX_RESULTS) break
+      if (signal?.aborted || walked >= maxWalked || matches.length >= maxResults) break
       const batch = entries.slice(offset, offset + LIST_FILES_BATCH_SIZE)
       const resolvedBatch = await Promise.all(batch.map(async (entry) => {
         const name = entry.name
@@ -139,9 +155,14 @@ async function listSafeWorkspaceFiles(rt, realRoot, query, signal) {
         if (!item) continue
         walked += 1
         const relLower = item.rel.toLowerCase()
-        if (needle === '' || relLower.includes(needle)) {
-          matches.push({ path: item.rel, kind: item.isDir ? 'directory' : 'file' })
-          if (matches.length >= LIST_FILES_MAX_RESULTS) break
+        const fullOut = normAbs ? `${normAbs}/${item.rel}` : item.rel
+        const matched = needle === ''
+          || relLower.includes(needle)
+          || (normMatchPrefix !== '' && `${normMatchPrefix}${relLower}`.includes(needle))
+          || (normAbs !== '' && fullOut.toLowerCase().includes(needle))
+        if (matched) {
+          matches.push({ path: fullOut, kind: item.isDir ? 'directory' : 'file', realPath: item.realEntry })
+          if (matches.length >= maxResults) break
         }
         if (item.isDir && !visitedDirs.has(item.realEntry)) {
           visitedDirs.add(item.realEntry)
@@ -197,12 +218,13 @@ function serializeSource(source) {
   }
 }
 
-function serializeQueueRows(nextTurn) {
+function serializeQueueRows(nextTurn, project = message => message) {
   if (!Array.isArray(nextTurn) || nextTurn.length === 0) return []
   const out = []
-  for (const message of nextTurn) {
-    if (!message || typeof message !== 'object' || typeof message.id !== 'string') continue
-    if (!OWN_QUEUE_KINDS.has(message.source?.kind)) continue
+  for (const queued of nextTurn) {
+    if (!queued || typeof queued !== 'object' || typeof queued.id !== 'string') continue
+    if (!OWN_QUEUE_KINDS.has(queued.source?.kind)) continue
+    const message = project(queued)
     out.push({
       id: message.id,
       content: serializeContent(message.content),
@@ -563,6 +585,8 @@ export function install(rt) {
     return list
   }
 
+  const queueView = (id, nextTurn) => serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+
   function sessionQueuesView() {
     const queues = {}
     const seen = new Set()
@@ -571,7 +595,7 @@ export function install(rt) {
       const id = agent?.session?.id ?? agent?.id
       if (!id || !isOwnedSession(id)) continue
       seen.add(id)
-      const rows = serializeQueueRows(agent.inbox?.nextTurn)
+      const rows = queueView(id, agent.inbox?.nextTurn)
       if (rows.length > 0) queues[id] = rows
     }
     // Check retained non-live sessions with pending durable inbox entries if projections are available.
@@ -582,7 +606,7 @@ export function install(rt) {
         if (!session?.id || seen.has(session.id) || !isOwnedSession(session.id)) continue
         try {
           const inbox = projections.snapshot(session, ['inbox']).values?.inbox
-          const rows = serializeQueueRows(inbox?.['next-turn'])
+          const rows = queueView(session.id, inbox?.['next-turn'])
           if (rows.length > 0) queues[session.id] = rows
         } catch { /* ignore unreadable projections */ }
       }
@@ -688,9 +712,8 @@ export function install(rt) {
       available: isPlanAvailable(liveAgent, projValues),
     }
 
-    const queue = liveAgent !== undefined
-      ? serializeQueueRows(liveAgent.inbox?.nextTurn)
-      : serializeQueueRows(projValues?.inbox?.['next-turn'])
+    await rt.loadSecrets()
+    const queue = queueView(sessionId, liveAgent !== undefined ? liveAgent.inbox?.nextTurn : projValues?.inbox?.['next-turn'])
 
     // Surface persisted `continued` questions for cold sessions too, and remember them for `live()`
     // so `ClassicQuestionDock` sees them immediately without waking the cold Agent.
@@ -879,12 +902,18 @@ export function install(rt) {
     const liveAgent = classic ? serviceOf(ctx, 'agents')?.get?.(sessionId) : undefined
     const refs = liveAgent !== undefined ? serviceOf(ctx, 'fileReferences') : undefined
     let realRoot = null
+    let extraRoots = []
     try {
-      realRoot = classic
-        ? await resolveClassicSessionRoot(rt, ctx, sessionId, liveAgent, effectiveSignal)
-        : await resolveSafeSessionRoot(rt, ctx, sessionId)
+      if (classic) {
+        realRoot = await resolveClassicSessionRoot(rt, ctx, sessionId, liveAgent, effectiveSignal)
+      } else {
+        const roots = await resolveSafeSessionRoots(rt, ctx, sessionId)
+        realRoot = roots[0]?.path ?? null
+        extraRoots = roots.slice(1)
+      }
     } catch {
       realRoot = null
+      extraRoots = []
     }
 
     if (liveAgent !== undefined && typeof refs?.list === 'function') {
@@ -912,7 +941,46 @@ export function install(rt) {
 
     if (realRoot === null) return { files: [] }
     try {
-      const files = await listSafeWorkspaceFiles(rt, realRoot, query, effectiveSignal)
+      const stripInternal = entry => ({ path: entry.path, kind: entry.kind })
+      if (extraRoots.length === 0) {
+        const files = await listSafeWorkspaceFiles(rt, realRoot, query, effectiveSignal)
+        return { files: files.map(stripInternal) }
+      }
+      const rootCount = 1 + extraRoots.length
+      const perRootWalked = Math.max(500, Math.floor(LIST_FILES_MAX_WALKED / rootCount))
+      const buckets = await Promise.all([
+        listSafeWorkspaceFiles(rt, realRoot, query, effectiveSignal, {
+          maxResults: LIST_FILES_MAX_RESULTS,
+          maxWalked: perRootWalked,
+        }),
+        ...extraRoots.map(extra => listSafeWorkspaceFiles(rt, extra.path, query, effectiveSignal, {
+          maxResults: LIST_FILES_MAX_RESULTS,
+          maxWalked: perRootWalked,
+          absolutePrefix: extra.path,
+          matchPrefix: extra.name,
+        })),
+      ])
+      // Interleave results round-robin across all roots so a large primary folder can never
+      // starve extra project folders, and deduplicate overlapping/nested roots by real path.
+      const files = []
+      const seenReal = new Set()
+      const cursors = buckets.map(() => 0)
+      while (files.length < LIST_FILES_MAX_RESULTS) {
+        let progressed = false
+        for (let i = 0; i < buckets.length && files.length < LIST_FILES_MAX_RESULTS; i += 1) {
+          const bucket = buckets[i]
+          while (cursors[i] < bucket.length) {
+            const candidate = bucket[cursors[i]++]
+            const key = process.platform === 'win32' ? candidate.realPath.toLowerCase() : candidate.realPath
+            if (seenReal.has(key)) continue
+            seenReal.add(key)
+            files.push(stripInternal(candidate))
+            progressed = true
+            break
+          }
+        }
+        if (!progressed) break
+      }
       return { files }
     } catch {
       return { files: [] }
