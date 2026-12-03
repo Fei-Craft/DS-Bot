@@ -361,7 +361,7 @@ export function install(rt) {
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
     if (posted?.paused === true) {
-      return { receipt: `Paused in "${room.name}": no progress detected on this chain. The call to ${target.name} waits until the user continues or writes in the group.` }
+      return { paused: true, receipt: `Paused in "${room.name}": no progress detected on this chain. The call to ${target.name} waits until the user continues or writes in the group.` }
     }
     // A fully duplicate post woke nobody: the exact same task is already executing, so no
     // group child work exists and NO result can ever come back. The reply must say exactly
@@ -501,11 +501,12 @@ export function install(rt) {
   }
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
-  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
+  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request, trace }) {
     const status = rt.statusOf(target.id)
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
+      trace('too-long')
       return tooLong(text)
     }
     const exchangeId = randomUUID()
@@ -562,6 +563,7 @@ export function install(rt) {
             wake: true,
           })
         }
+        trace('inbox-admitted', { work: fgTarget.workId, exchange: exchangeId })
         void Promise.resolve(rt.recordPairExchange?.({
           id: exchangeId,
           from: sender.id,
@@ -631,6 +633,8 @@ export function install(rt) {
         throw error
       }
 
+      const ids = { work: created.workId, ref: created.workRef, exchange: exchangeId }
+      trace('created', ids)
       const boundSessionId = targetChat
 
       try {
@@ -650,12 +654,14 @@ export function install(rt) {
         })
       } catch (error) {
         rt.dropWork?.(created.workId)
+        trace('exchange-record-failed', ids)
         throw error
       }
 
       try {
         await rt.kickScheduler({ botId: target.id, workId: created.workId, throwOnError: true })
       } catch (error) {
+        trace('scheduler-error', ids)
         if (error?.code !== 'EIO') {
           const w = rt.coordDb?.getWork?.(created.workId)
           if (error?.delivered !== true && w !== undefined && w.status !== 'running' && w.status !== 'needs_verification' && w.activeDeliveryKey === null) {
@@ -773,14 +779,19 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const sender = callerBot(exec)
-      if (sender === undefined) return 'Only Bots on the team can use delegate_work.'
-      const target = rt.findBot(args.to)
-      if (target === undefined) return `No Bot named ${args.to}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
-      if (target.id === sender.id) return 'You cannot delegate work to yourself.'
+      let target, request
+      const trace = (outcome, ids) => rt.traceDelegation?.(exec.agent?.id, exec.callId, outcome, {
+        target: target?.id, requestKey: request?.key, ...ids,
+      })
+      const declined = (reason, receipt) => { trace(reason); return receipt }
+      if (sender === undefined) return declined('unknown-caller', 'Only Bots on the team can use delegate_work.')
+      target = rt.findBot(args.to)
+      if (target === undefined) return declined('unknown-target', `No Bot named ${args.to}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`)
+      if (target.id === sender.id) return declined('self', 'You cannot delegate work to yourself.')
       const rawGoal = String(args.goal ?? args.message ?? '')
-      if (rawGoal.trim() === '') return 'Specify a concrete goal or question to delegate.'
+      if (rawGoal.trim() === '') return declined('empty-goal', 'Specify a concrete goal or question to delegate.')
       const name = typeof args.request_id === 'string' ? args.request_id.trim() : ''
-      if (name.length > NAME_MAX) return `The request_id is ${name.length} characters long; a request name is at most ${NAME_MAX}.`
+      if (name.length > NAME_MAX) return declined('invalid-request-id', `The request_id is ${name.length} characters long; a request name is at most ${NAME_MAX}.`)
       const text = absoluteLinks(rawGoal, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
       const taskRoomId = rt.taskOwners?.get(exec.agent?.id)?.roomId
       if (taskRoomId !== undefined) {
@@ -792,7 +803,7 @@ export function install(rt) {
       const trigger = rt.live.get(exec.agent?.id)?.info
       const resultRef = trigger?.resultRef ?? (trigger?.role === 'reply' ? trigger.workRef ?? rt.workRefOf?.(trigger.replyTo) ?? trigger.replyTo : undefined)
       const followUp = String(args.follow_up_to ?? '').trim().replace(/^#/, '').toUpperCase()
-      const request = name === '' ? undefined : rt.requestIdentity({
+      request = name === '' ? undefined : rt.requestIdentity({
         caller: sender.id,
         context: room === undefined ? 'chat' : `room:${room.id}`,
         name,
@@ -805,6 +816,7 @@ export function install(rt) {
         },
       })
       const answer = (outcome) => {
+        if (['replay', 'conflict', 'uncertain', 'expired', 'readonly'].includes(outcome.status)) trace(outcome.status)
         if (outcome.status === 'replay') return outcome.receipt
         if (outcome.status === 'conflict') refuse(`Not sent: request_id "${name}" was already used for a different request. A request_id names one request; send this one under a new name.`)
         if (outcome.status === 'uncertain') refuse(`Not sent again: the outcome of request_id "${name}" is not known (the delivery failed, or DS Bot restarted while it was in flight), so it was not sent again. Check whether ${target.name} got it before sending it under a new name.`)
@@ -846,6 +858,7 @@ export function install(rt) {
             ...(parentWorkId ? { parentWorkId } : {}),
             ...(retAddr ? { returnAddress: retAddr } : {}),
           })
+          trace(outcome?.duplicate ? 'group-duplicate' : outcome?.paused ? 'group-paused' : 'group-posted')
           // A duplicate woke nobody and opened no call: it is never recorded as an
           // explicit delegation of this turn.
           if (outcome?.duplicate !== true) rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
@@ -857,7 +870,7 @@ export function install(rt) {
       const postedIn = posted !== undefined && posted.turn === turnOf(exec) ? posted.calls.get(target.id) : undefined
       if (postedIn !== undefined) refuse(`Not sent: you called ${target.name} in "${postedIn}" in this turn, and it works on that there. Send each task one way only; to add to it, post in that group.`)
       const works = worksOf(exec)
-      if (rt.upstreamOf(works).has(target.id)) return upstreamRefusal(exec, sender, target, text.trim(), { reply_to: deliverTo, when })
+      if (rt.upstreamOf(works).has(target.id)) return declined('upstream', upstreamRefusal(exec, sender, target, text.trim(), { reply_to: deliverTo, when }))
       const send = async () => {
         const toUser = deliverTo === 'user'
         const parentWorkId = toUser ? undefined : (works[0] ?? rt.resolveWorkForSession?.(exec.agent?.id)?.workId)
@@ -875,6 +888,15 @@ export function install(rt) {
           toUser,
           when,
           request,
+          trace,
+        }).catch(error => {
+          if (error?.code === 'coordination/duplicate_goal') {
+            const details = error.details
+            trace(details?.merged ? 'revision-merged' : 'duplicate-unsent', {
+              work: details?.existingWorkId, ref: details?.existingWorkRef,
+            })
+          }
+          throw error
         })
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))

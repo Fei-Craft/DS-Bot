@@ -52,12 +52,21 @@ export function install(rt) {
   const tag = value => typeof value === 'string' && value ? createHmac('sha256', key).update(value).digest('hex').slice(0, 20) : undefined
   const turns = new Map()
   const row = (state, event, fields) => log.add({ session: state.session, turn: state.turn, step: state.step, request: state.request || undefined, event, ...fields })
+  rt.traceDelegation = (sessionId, callId, outcome, { target, requestKey, work, ref, exchange } = {}) => {
+    try {
+      const state = turns.get(sessionId)
+      if (state) row(state, 'delegation', {
+        outcome, call: tag(callId), target: tag(target), requestKey: tag(requestKey),
+        work: tag(work), ref: workRef(ref), exchange: tag(exchange),
+      })
+    } catch { /* diagnostics cannot interrupt delegation */ }
+  }
   function observe(session, event) {
     const id = session?.id
     const d = event.data ?? {}
     if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') return
     if (event.type === 'turn/start' && rt.isBotSession?.(id) && rt.readOnly?.() === undefined) {
-      turns.set(id, { session: tag(id), turn: integer(d.turn), request: 0 })
+      turns.set(id, { session: tag(id), turn: integer(d.turn), nextRequest: 0 })
     }
     const state = turns.get(id)
     if (!state) return
@@ -74,7 +83,13 @@ export function install(rt) {
         })
         break
       }
-      case 'step/start': state.step = integer(d.step); break
+      case 'step/start':
+        state.step = integer(d.step)
+        state.request = undefined
+        break
+      case 'llm/retry-started':
+        state.request = undefined
+        break
       case 'tool/call':
         row(state, 'tool-call', { call: tag(d.callId), tool: choice(d.name, tools) ?? 'other', toolKey: tag(d.name) })
         break
@@ -89,7 +104,11 @@ export function install(rt) {
         const finish = chunks.findLast(frame => frame?.chunk?.type === 'finish')?.chunk
         const usage = d.usage ?? usageChunk(chunks)
         const blocks = Array.isArray(d.message?.content) ? d.message.content : []
+        const step = integer(d.step) ?? state.step
+        const turn = integer(d.turn) ?? state.turn
+        const request = step !== undefined && step === state.step && turn === state.turn ? state.request : undefined
         row(state, 'response', {
+          step, turn, request, requestObserved: request !== undefined,
           finish: choice(finish?.reason?.kind, ['stop', 'tool-calls', 'length', 'error', 'aborted', 'content-filter']),
           text: blocks.some(b => b?.type === 'text'), toolCalls: blocks.filter(b => b?.type === 'tool-call').length,
           inputTokens: integer(usage?.inputTokens), cacheReadTokens: integer(usage?.cacheReadTokens),
@@ -105,17 +124,20 @@ export function install(rt) {
     try {
       const state = turns.get(rt.originalSessionId?.(options) ?? options.sessionId)
       if (state && options.purpose === undefined && !rt.ownRequest?.(options)) {
-        state.request++
+        state.request = undefined
+        const request = ++state.nextRequest
         const messages = Array.isArray(options.messages) ? options.messages : []
         const names = (options.tools ?? []).map(tool => tool?.name).filter(name => typeof name === 'string').sort()
         const match = state.userMessage ? messages.findLastIndex(msg => msg?.id === state.userMessage) : undefined
         row(state, 'request', {
+          request,
           modelKey: tag(JSON.stringify([options.provider, options.model, options.reasoningEffort])),
           toolSet: tag(JSON.stringify(names)), toolCount: names.length, delegateAvailable: names.includes('delegate_work'),
           toolChoice: choice(options.toolChoice, ['auto', 'none', 'required']), messageCount: messages.length,
           userMessage: tag(state.userMessage), userIndex: match,
           tailRoles: messages.slice(-8).map(msg => choice(msg?.role, roles) ?? 'other'),
         })
+        if (state.step !== undefined) state.request = request
       }
     } catch { /* preserve request dispatch even for unfamiliar option shapes */ }
     return next()
