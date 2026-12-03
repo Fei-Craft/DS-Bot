@@ -14,22 +14,23 @@ import { OverlayBoundary } from './overlay-boundary.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
+import { frameLayout } from './frame-layout.js'
 
 // -------------------------------------------------------------------------
 // Conversation header
 
-function sideChatButton(roster, bot, sessionId, expanded, actions) {
+function sideChatButton(roster, bot, sessionId, sideOpen, folded, selectedChat, actions) {
   const { count, answering, target } = sideChatSummary(sideChatsOf(roster, bot.id))
   if (!target || typeof actions.openSideChat !== 'function') return null
   const total = t('Side chats: {count}', { count })
   const status = answering > 0 ? t('{count} answering', { count: answering }) : null
   const label = status ? `${total} · ${status}` : total
-  const panelVisible = expanded && !actions.isPanelFolded?.('side')
+  const panelVisible = sideOpen && !folded
   return h('button', {
     type: 'button', className: 'bt-soft bt-soft-sm bt-head-side', 'aria-label': label, title: label, 'aria-expanded': panelVisible,
     onClick: () => {
-      if (panelVisible) actions.closePanel()
-      else actions.openSideChat(sessionId, target)
+      if (sideOpen && !actions.isPanelFolded?.('side')) actions.closePanel()
+      else actions.openSideChat(sessionId, selectedChat ?? target)
     },
   }, h(SideIcon), h('span', { className: 'bt-head-side-count', 'aria-hidden': true }, count),
   h('span', { className: 'bt-head-side-label', 'aria-hidden': true }, total),
@@ -95,7 +96,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useBrowserHolds, useComputer, useStore, useConversationViews, selectView, actions, PendingLearning, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useBrowserHolds, useComputer, useStore, useFrame, useSidebarPref, useConversationViews, selectView, actions, PendingLearning, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -170,7 +171,15 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const subjectId = bot?.id ?? room?.id ?? sessionId
   const detailsOpen = useUi(state => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
   const sideOpen = useUi(state => state.view === 'side') && detailsOpen
-  const sideButton = bot && !room && !away ? sideChatButton(roster, bot, sessionId, sideOpen, actions) : null
+  const selectedSideChat = useUi(state => state.view === 'side' ? state.side : null)
+  const yielded = useUi(state => state.panelYield === true)
+  const drawer = useUi(state => state.leftDrawer === true)
+  const frame = useFrame?.(state => state)
+  const pref = useSidebarPref?.(value => value)
+  const sideFolded = sideOpen && frame !== undefined && frameLayout({
+    viewport: frame.viewport, sidebarWidth: frame.sidebarWidth, pref, drawer, panel: { view: 'side', yielded },
+  }).panel === 'folded'
+  const sideButton = bot && !room && !away ? sideChatButton(roster, bot, sessionId, sideOpen, sideFolded, sideOpen ? selectedSideChat : null, actions) : null
   const name = bot?.name ?? room?.name ?? ''
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []

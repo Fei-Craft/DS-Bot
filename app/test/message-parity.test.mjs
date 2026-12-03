@@ -36,6 +36,7 @@ const entryCode = `
   export { ChatRows } from '../ds-bot/src/client/cells.js'
   export { BtwCardView } from '../ds-bot/src/client/btw.js'
   export { SideChatView } from '../ds-bot/src/client/side-chat.js'
+  export { HeaderPill } from '../ds-bot/src/client/header.js'
   export { hasEscapeLayer } from '../ds-bot/src/client/overlay-hooks.js'
   export { QueueDock } from '../ds-bot/src/client/queue-dock.js'
 `
@@ -170,6 +171,7 @@ const {
   ChatRows,
   BtwCardView,
   SideChatView,
+  HeaderPill,
   hasEscapeLayer,
   QueueDock,
 } = mod.exports
@@ -201,6 +203,48 @@ const reactProps = (el) => {
 }
 const clickEl = el => reactProps(el).onClick?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el })
 const submitForm = el => reactProps(el).onSubmit?.({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el })
+
+test('the side chat header follows a frame-only fold and opens the same chat', () => {
+  const bot = { id: 'chief', sessionId: 'chief', name: 'Chief' }
+  const roster = {
+    byId: { chief: bot }, roomsById: {}, bots: [bot],
+    sideChats: { chief: [{ id: 'newer', updatedAt: 2 }, { id: 'selected', updatedAt: 1 }] },
+  }
+  const ui = { details: 'chief', view: 'side', side: 'selected' }
+  const calls = []
+  const listeners = new Set()
+  let frame = { viewport: 1280, sidebarWidth: 280 }
+  const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener) }
+  const hook = value => select => select(value)
+  const empty = hook({})
+  const mounted = mountDom(React.createElement(HeaderPill, {
+    sessionId: 'chief', useRoster: hook(roster), useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()), useSession: empty, useActivity: empty,
+    useTurnClock: empty, useUi: hook(ui), useLive: empty,
+    useFrame: select => React.useSyncExternalStore(subscribe, () => select(frame)),
+    useSidebarPref: hook('open'),
+    actions: {
+      beginVisit() {}, endVisit() {}, clearLive() {},
+      isPanelFolded: () => frame.viewport === 800,
+      closePanel: () => assert.fail('a folded panel should reopen'),
+      openSideChat: (...args) => calls.push(args),
+    },
+  }))
+  try {
+    const button = mounted.host.querySelector('.bt-head-side')
+    const resize = viewport => React.act(() => {
+      frame = { ...frame, viewport }
+      for (const listener of listeners) listener()
+    })
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+    resize(800)
+    assert.equal(button.getAttribute('aria-expanded'), 'false')
+    clickEl(button)
+    assert.deepEqual(calls, [['chief', 'selected']])
+    resize(1280)
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+  } finally { mounted.unmount() }
+})
 
 test('expanding a desktop group post links an attachment-only mention under the Bot’s current name', async () => {
   const chief = { id: 'chief', name: 'Chief' }

@@ -77098,13 +77098,13 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) 
 // src/client/header.js
 var import_react87 = require("react");
 var import_react_dom15 = require("react-dom");
-function sideChatButton(roster, bot, sessionId, expanded, actions) {
+function sideChatButton(roster, bot, sessionId, sideOpen, folded, selectedChat, actions) {
   const { count, answering, target } = sideChatSummary(sideChatsOf(roster, bot.id));
   if (!target || typeof actions.openSideChat !== "function") return null;
   const total = t("Side chats: {count}", { count });
   const status = answering > 0 ? t("{count} answering", { count: answering }) : null;
   const label = status ? `${total} · ${status}` : total;
-  const panelVisible = expanded && !actions.isPanelFolded?.("side");
+  const panelVisible = sideOpen && !folded;
   return (0, import_react87.createElement)(
     "button",
     {
@@ -77114,8 +77114,8 @@ function sideChatButton(roster, bot, sessionId, expanded, actions) {
       title: label,
       "aria-expanded": panelVisible,
       onClick: () => {
-        if (panelVisible) actions.closePanel();
-        else actions.openSideChat(sessionId, target);
+        if (sideOpen && !actions.isPanelFolded?.("side")) actions.closePanel();
+        else actions.openSideChat(sessionId, selectedChat ?? target);
       }
     },
     (0, import_react87.createElement)(SideIcon),
@@ -77201,7 +77201,7 @@ function followsCleanPart(owner, parts, sessionId) {
   const index = sessionId === owner.sessionId ? parts.length : parts.indexOf(sessionId);
   return index > 0 && owner.cleanParts.includes(parts[index - 1]);
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useBrowserHolds, useComputer, useStore, useConversationViews, selectView, actions, PendingLearning: PendingLearning2, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useBrowserHolds, useComputer, useStore, useFrame, useSidebarPref, useConversationViews, selectView, actions, PendingLearning: PendingLearning2, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -77256,7 +77256,19 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const subjectId = bot?.id ?? room2?.id ?? sessionId;
   const detailsOpen = useUi((state) => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId));
   const sideOpen = useUi((state) => state.view === "side") && detailsOpen;
-  const sideButton = bot && !room2 && !away ? sideChatButton(roster, bot, sessionId, sideOpen, actions) : null;
+  const selectedSideChat = useUi((state) => state.view === "side" ? state.side : null);
+  const yielded = useUi((state) => state.panelYield === true);
+  const drawer = useUi((state) => state.leftDrawer === true);
+  const frame3 = useFrame?.((state) => state);
+  const pref = useSidebarPref?.((value) => value);
+  const sideFolded = sideOpen && frame3 !== void 0 && frameLayout({
+    viewport: frame3.viewport,
+    sidebarWidth: frame3.sidebarWidth,
+    pref,
+    drawer,
+    panel: { view: "side", yielded }
+  }).panel === "folded";
+  const sideButton = bot && !room2 && !away ? sideChatButton(roster, bot, sessionId, sideOpen, sideFolded, sideOpen ? selectedSideChat : null, actions) : null;
   const name = bot?.name ?? room2?.name ?? "";
   const useNews = useMemoryNews ?? noNews;
   const memoryIds = bot ? [bot.id] : room2 ? [room2.id, ...room2.members] : [];

@@ -65,13 +65,12 @@ test('side chat header counts only this Bot and toggles the panel using existing
   const older = { id: 'older', updatedAt: 10, entries: [{ status: 'answering' }] }
   const other = { id: 'other', updatedAt: 40, entries: [{ status: 'answering' }] }
   const opens = []
-  const panelChecks = []
   let closes = 0
   let folded = false
   const actions = {
     openSideChat: (...args) => opens.push(args),
     closePanel: () => { closes += 1 },
-    isPanelFolded: (view) => { panelChecks.push(view); return folded },
+    isPanelFolded: (view) => { assert.equal(view, 'side'); return folded },
     newSideChat: () => assert.fail('must not create a chat'),
   }
   const output = (sessionId, aChats, ui = {}, nav = {}) => {
@@ -91,18 +90,26 @@ test('side chat header counts only this Bot and toggles the panel using existing
   assert.equal(active.props['aria-expanded'], false)
   active.props.onClick()
   assert.deepEqual(opens, [['a', 'running']])
-  const expanded = output('old', [older, done, running], { details: 'a', view: 'side' })
+  const ui = { details: 'a', view: 'side', side: 'older' }
+  const frame = { viewport: 1280, sidebarWidth: 280 }
+  const layout = { useFrame: select => select(frame), useSidebarPref: hook('open') }
+  const renderOpen = () => output('old', [older, done, running], ui, layout)
+  const expanded = renderOpen()
   assert.equal(expanded.props['aria-expanded'], true)
   expanded.props.onClick()
   assert.equal(closes, 1)
   assert.deepEqual(opens, [['a', 'running']])
   folded = true
-  const hidden = output('old', [older, done, running], { details: 'a', view: 'side' })
-  assert.equal(hidden.props['aria-expanded'], false)
-  hidden.props.onClick()
+  frame.viewport = 800
+  // A click can arrive after layout folds but before React commits the new header.
+  expanded.props.onClick()
   assert.equal(closes, 1)
-  assert.deepEqual(opens, [['a', 'running'], ['old', 'running']])
-  assert.deepEqual(panelChecks, ['side', 'side'])
+  assert.deepEqual(opens, [['a', 'running'], ['old', 'older']])
+  const hidden = renderOpen()
+  assert.equal(hidden.props['aria-expanded'], false)
+  ui.panelYield = true
+  folded = false
+  assert.equal(renderOpen().props['aria-expanded'], true)
   output('a', [older, done, running], { details: 'a', view: 'details' }).props.onClick()
   assert.deepEqual(opens.at(-1), ['a', 'running'])
   assert.equal(output('old', [older, done, running]).props['aria-label'], active.props['aria-label'])
