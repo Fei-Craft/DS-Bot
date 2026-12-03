@@ -336,7 +336,10 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
   assert.equal(posts.length, 1)
   assert.equal(posts[0].params.msg_type, 'post')
-  assert.deepEqual(JSON.parse(posts[0].params.content).zh_cn.content, [[{ tag: 'md', text: 'first\n\nsecond' }]])
+  const body = JSON.parse(posts[0].params.content)
+  assert.deepEqual(Object.keys(body).sort(), ['en_us', 'zh_cn'], 'both locales are present')
+  assert.deepEqual(body.zh_cn, body.en_us, 'both locales carry the same content')
+  assert.deepEqual(body.zh_cn.content, [[{ tag: 'md', text: 'first\n\nsecond' }]])
 })
 
 test('a dropped socket rediscovers the endpoint while OpenAPI calls still renew expired tokens', async (t) => {
