@@ -109,6 +109,14 @@ async function start(seed = team()) {
     }
   }
   const tool = (name, args, sessionId, exec = {}) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId }, ...exec })
+  // A guarded tool asks first: the first call returns the impact list and a receipt, and
+  // the call only runs when the receipt comes back.
+  const confirmed = async (name, args, sessionId, exec = {}) => {
+    const shown = await tool(name, args, sessionId, exec)
+    const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+    if (receipt === undefined) return shown
+    return tool(name, { ...args, confirm: receipt }, sessionId, exec)
+  }
   const fire = (name, payload) => Promise.all((ctx.listeners.get(name) ?? []).map(listener => listener(payload, () => Promise.resolve(undefined))))
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
@@ -119,7 +127,7 @@ async function start(seed = team()) {
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
   await tool('list_bots', {}, 'a')
-  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, stop }
+  return { rt, ctx, agents, agentOf, emit, fire, tool, confirmed, call, exchanges, home, stop }
 }
 
 const settled = async (pred, timeoutMs = 5000, label = 'condition did not settle') => {
@@ -342,7 +350,7 @@ test('a Bot that asked back shows as waiting since it asked, not since the work 
 })
 
 test('cancel_work and stop_bot cancel silently via dispatchNote without waking the target or echoing back', async (t) => {
-  const { rt, agents, emit, tool, stop } = await start()
+  const { rt, agents, emit, tool, confirmed, stop } = await start()
   t.after(stop)
 
   await tool('delegate_work', { to: 'Writer', goal: 'update sidebar' }, 'a')
@@ -350,7 +358,7 @@ test('cancel_work and stop_bot cancel silently via dispatchNote without waking t
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: req.content, source: req.source })
 
-  const out = await tool('cancel_work', { target: 'Writer', reason: '手机端边栏不用改了' }, 'a')
+  const out = await confirmed('cancel_work', { target: 'Writer', reason: '手机端边栏不用改了' }, 'a')
   assert.match(out, /Cancelled #W1 silently/)
   assert.deepEqual(agents.get('b').calls.map(([kind]) => kind), ['followup', 'cancel'])
 
@@ -367,7 +375,7 @@ test('cancel_work and stop_bot cancel silently via dispatchNote without waking t
 
   // stop_bot also stops without waking the stopped Bot to reply, recording a silent stopped note.
   emit('c', 'turn/start', { turn: 1 })
-  const stopped = await tool('stop_bot', { bot: 'Reviewer', reason: '别动备份' }, 'a')
+  const stopped = await confirmed('stop_bot', { bot: 'Reviewer', reason: '别动备份' }, 'a')
   assert.match(stopped, /not woken to reply/)
   assert.deepEqual(agents.get('c').calls.map(([kind]) => kind), ['cancel'])
   emit('c', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
@@ -709,7 +717,7 @@ test('P0 #2: delegated work stays need_input on ask_back and receives answer_wor
 })
 
 test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot wake waiting parent, and cancelled joined request is not re-delivered', async (t) => {
-  const { rt, agentOf, emit, tool, stop } = await start()
+  const { rt, agentOf, emit, tool, confirmed, stop } = await start()
   t.after(stop)
 
   // 1) Concurrent resumePausedWork dispatches only once.
@@ -750,7 +758,7 @@ test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot w
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   // Chief (Main Bot) cancels Reviewer's child work while Writer is idle waiting for it.
   const writerBefore = agentOf('b').calls.length
-  await tool('cancel_work', { target: childRef, reason: 'skip reviewer step' }, 'a')
+  await confirmed('cancel_work', { target: childRef, reason: 'skip reviewer step' }, 'a')
   await settled(() => agentOf('b').calls.length === writerBefore + 1)
   assert.equal(agentOf('b').calls.length, writerBefore + 1, 'waiting parent Writer must be woken when child is cancelled')
   const parentWake = agentOf('b').calls.at(-1)[1]
@@ -790,7 +798,7 @@ test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot w
   await tool('delegate_work', { to: 'Reviewer', goal: 'will be cancelled mid-turn' }, 'a')
   const joinedReq = agentOf('c').calls.at(-1)[1]
   emit('c', 'user/message', { content: joinedReq.content, source: joinedReq.source })
-  await tool('cancel_work', { target: joinedReq.source.workRef, reason: 'no longer needed' }, 'a')
+  await confirmed('cancel_work', { target: joinedReq.source.workRef, reason: 'no longer needed' }, 'a')
   const cCallsBeforeEnd = agentOf('c').calls.length
   emit('c', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
   await delay(30)

@@ -1911,10 +1911,14 @@ describe('dsh-adapter cross-module production regressions', () => {
 
       const dmBFollowupsBefore = dmB.followups.length
 
-      // Main Bot A calls `stop_bot` on Bot B.
+      // Main Bot A calls `stop_bot` on Bot B. The tool is guarded, so the first call
+      // shows what would be stopped and returns a receipt; the call runs when it comes back.
       const stopBotTool = rt.teamTools.find(t => t.name === 'stop_bot')
       assert.ok(stopBotTool, 'stop_bot tool must be registered')
-      const out = await stopBotTool.execute({ bot: botB.name, reason: 'abort open delegation' }, { agent: dmA })
+      const asked = await stopBotTool.execute({ bot: botB.name, reason: 'abort open delegation' }, { agent: dmA })
+      const receipt = String(asked).match(/confirm: "([^"]+)"/)?.[1]
+      assert.ok(receipt, 'stop_bot asks first and names the confirmation to send back')
+      const out = await stopBotTool.execute({ bot: botB.name, reason: 'abort open delegation', confirm: receipt }, { agent: dmA })
       assert.match(out, new RegExp(`Stopped ${botB.name}`))
 
       assert.equal(rt.coordDb.getWork(handoffWork.workId).status, 'stopped', 'coordDb delegated work must be stopped')
