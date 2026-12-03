@@ -126,6 +126,58 @@ export const targetOf = (args) => {
   return JSON.stringify(Object.keys(rest).sort().map(key => [key, rest[key]]))
 }
 
+// Authorization comes before the impact list, never after it. The impact list names
+// what is running in a group, and a member who may not stop anything must not be able
+// to read that by asking to. Each entry answers with the same refusal the tool itself
+// would give, or `undefined` when the caller may proceed.
+//
+// `describeImpact` is reached only once this returns `undefined`, so a refusal never
+// carries a list and no receipt is issued for a call that cannot run.
+export const authorizeOf = (rt, tool, args, exec) => {
+  const sessionId = exec?.agent?.id
+  const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
+  if (tool === 'group_goal') {
+    const member = self === undefined ? undefined : rt.botOf?.(self)
+    if (member === undefined) return 'Only Bots on the team can use group_goal.'
+    // The room is resolved the way the tool resolves it: the caller's own group first,
+    // then the name in the arguments.
+    const ownRoomId = rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId
+    let room = rt.roomOf?.(ownRoomId)
+    if (room === undefined) {
+      const named = String(args?.group ?? '').trim()
+      if (named === '') return 'group is required.'
+      const picked = rt.pickRoom?.(args.group, self)
+      if (picked?.error !== undefined) return picked.error
+      room = picked?.room
+    }
+    if (room === undefined) return 'No such group.'
+    if (rt.isMain?.(self) !== true && rt.isAdminOf?.(room, self) !== true) {
+      // The wording is the tool's own, so a caller gets the same answer either side of
+      // the gate and cannot tell whether a receipt was issued.
+      const admin = room.members?.map(id => rt.botOf?.(id)).filter(Boolean).find(bot => rt.isAdminOf?.(room, bot.id))
+      return admin !== undefined
+        ? `Only ${admin.name}, the admin of "${room.name}", or a Main Bot changes its goal. Tell the admin in the group.`
+        : `Only a Main Bot changes the goal of "${room.name}".`
+    }
+    return undefined
+  }
+  if (tool === 'stop_bot') {
+    const sender = self === undefined ? undefined : rt.botOf?.(self)
+    if (sender === undefined || rt.isMain?.(sender.id) !== true) return 'Only a Main Bot can stop other Bots.'
+    return undefined
+  }
+  if (tool === 'delete_group') {
+    const sender = self === undefined ? undefined : rt.botOf?.(self)
+    if (sender === undefined || rt.isMain?.(sender.id) !== true) return 'Only a Main Bot can delete group chats.'
+    return undefined
+  }
+  if (tool === 'cancel_work') {
+    if (self === undefined) return 'Only Bots on the team can use cancel_work.'
+    return undefined
+  }
+  return undefined
+}
+
 const receiptLine = (receipt, lines) => [
   'This will do more than it looks like it does.',
   '',
@@ -152,6 +204,24 @@ const receiptLine = (receipt, lines) => [
 // counts as guarded.
 export const GUARDED = Symbol.for('ds-bot.tool-guard.guarded')
 
+// `confirm` has to be in the schema, or the model never learns the field exists and a
+// strict client strips it before `execute` sees it — which would make the gate a loop
+// the caller cannot leave. The property is optional: a call without it is the first
+// call, and that one is supposed to arrive without a receipt.
+const CONFIRM_FIELD = {
+  type: 'string',
+  description: 'The one-use receipt this tool returned instead of acting. Send it back to run the call.',
+}
+
+export const withConfirmParameter = (parameters) => {
+  if (parameters === undefined || parameters === null || typeof parameters !== 'object') return parameters
+  if (Array.isArray(parameters)) return parameters
+  const properties = parameters.properties
+  if (properties === undefined || properties === null || typeof properties !== 'object') return parameters
+  if (properties.confirm !== undefined) return parameters
+  return { ...parameters, properties: { ...properties, confirm: CONFIRM_FIELD } }
+}
+
 export const guardTool = (rt, def) => {
   const policy = NEEDS_RECEIPT.get(def?.name)
   if (policy === undefined) return def
@@ -160,9 +230,15 @@ export const guardTool = (rt, def) => {
   if (typeof original !== 'function') return def
   return {
     ...def,
+    parameters: withConfirmParameter(def.parameters),
     [GUARDED]: true,
     async execute(args, exec) {
       if (policy.when(args) !== true) return original.call(def, args, exec)
+      // Refuse before showing anything: the impact list is group state, and a caller
+      // who cannot run this call must not be able to read it by asking for a receipt.
+      await rt.load?.()
+      const denied = authorizeOf(rt, def.name, args, exec)
+      if (denied !== undefined) return denied
       const now = Date.now()
       pruneExpired(now)
       const lines = describeImpact(rt, def.name, args, exec)
