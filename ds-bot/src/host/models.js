@@ -482,6 +482,41 @@ export function install(rt) {
     try { return (await describe(credentials))?.configured !== false } catch { return true }
   }
 
+  async function chatModelChoices(botId) {
+    const available = (await catalog()).filter(({ ref, provider }) => !rt.isLocalAgentRef(ref) || rt.isLocalAgentInstalled(provider))
+    const scoped = new Map()
+    let folder
+    for (const entry of available) {
+      if (!rt.isLocalAgentRef(entry.ref) || entry.id !== 'default') continue
+      folder ??= await rt.chatModelFolder(botId)
+      const models = workspaceModels(entry.ref, { cwd: folder, discoverDefault: true })
+      if (models !== undefined) scoped.set(entry.provider, models)
+    }
+    const entries = (await Promise.all(available.map(async (entry) => {
+      const models = scoped.get(entry.provider)
+      if (models === undefined) return [entry]
+      if (entry.id !== 'default') return []
+      return [entry, ...(await models).filter(model => model.id !== 'default').map(model => ({
+        ...entry, ref: `${entry.provider}/${model.id}`, id: model.id, name: model.name ?? model.id,
+      }))]
+    }))).flat()
+    const choices = await Promise.all(entries.map(async ({ ref, provider, providerName, id, name, input, needsKey }) => {
+      const local = rt.isLocalAgentRef?.(ref) === true
+      const info = local ? undefined : await llm()?.resolveModelInfo?.(provider, id).catch(() => undefined)
+      const modalities = info?.inputModalities ?? input
+      const capabilities = local ? rt.localAgentModelCapabilities(provider, id) : {
+        vision: modalities === undefined ? null : modalities.includes('image'),
+        tools: info?.toolUpdate === undefined ? null : true,
+        contextWindow: info?.context?.contextWindow ?? null,
+      }
+      return { ref, provider, providerName, name, needsKey: needsKey === true, ...capabilities }
+    }))
+    return {
+      models: choices.filter(choice => !rt.isLocalAgentRef?.(choice.ref)),
+      localAgents: choices.filter(choice => rt.isLocalAgentRef?.(choice.ref)),
+    }
+  }
+
   function workspaceModels(ref, scope) {
     if (scope === undefined || rt.localAgentWorkspaceModels === undefined) return undefined
     const route = splitRef(ref)
@@ -880,7 +915,7 @@ export function install(rt) {
   function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
-      if (llm() === undefined || readOnly()) return
+      if (llm() === undefined || readOnly() || rt.pendingChatModel?.(sessionId) !== undefined || rt.deferredTaskModel?.(sessionId) !== undefined) return
       const route = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (!force) {
         const witnessed = state.sessionModelSelections?.[sessionId]
@@ -991,7 +1026,7 @@ export function install(rt) {
   // model picker can move the Session without telling this plugin. `forceSessions` does
   // the same for the named Sessions only, which is how a retry touches nothing else
   // (#2002 review).
-  async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false } = {}) {
+  async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false, skipSessions } = {}) {
     if (llm() === undefined || readOnly()) return undefined
     const ref = await desiredModel(bot)
     if (ref === undefined) {
@@ -1047,6 +1082,11 @@ export function install(rt) {
       }
     }
     for (const sessionId of own) {
+      if (skipSessions?.has(sessionId) || rt.pendingChatModel?.(sessionId) !== undefined) continue
+      if (rt.deferredTaskModel?.(sessionId, bot) !== undefined) {
+        sessionRetry.delete(sessionId)
+        continue
+      }
       // A Session the library no longer holds cannot take a model, and retrying it
       // would repeat the same not-found on every sync. The Bot keeps the marker so the
       // client can offer a new Session, and a fresh part that replaces the lost one
@@ -1091,6 +1131,10 @@ export function install(rt) {
     // cannot take it keeps its own record, so the Bot's retry looks done only when every
     // Session it wrote did succeed (#1937, #2002 review).
     for (const sessionId of groups) {
+      if (skipSessions?.has(sessionId) || rt.pendingChatModel?.(sessionId) !== undefined) {
+        sessionRetry.delete(sessionId)
+        continue
+      }
       if (goneParts.has(sessionId)) {
         sessionRetry.delete(sessionId)
         continue
@@ -1100,7 +1144,7 @@ export function install(rt) {
         const owner = rt.groupOwners?.get(sessionId)
         const fallback = owner === undefined ? modelScope : { cwd: rt.workDirOf?.(owner) }
         const picked = await botSessionRoute(bot, ref, sessionId, fallback, destination)
-        if (picked === undefined) continue
+        if (picked === undefined || rt.pendingChatModel?.(sessionId) !== undefined) continue
         const applied = sessionSelections.get(sessionId)
         if (!sessionForced && applied !== undefined && sameSelection(applied, picked.route)) { settleSessionRetry(sessionId, false); continue }
         await selectSessionModel(sessionId, picked.route, { force: sessionForced, modelScope: picked.modelScope })
@@ -1483,4 +1527,5 @@ export function install(rt) {
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
     sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
+  rt.chatModelChoices = chatModelChoices
 }

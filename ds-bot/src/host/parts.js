@@ -2747,6 +2747,7 @@ export function install(rt) {
   // waits, and engineWakes wakes them for the next try.
   const engineRetry = new Map()
   const engineWakes = new Map()
+  const chatModelWakes = new Map()
 
   const placeOf = (sessionId) => {
     const botId = rt.chatOwners.get(sessionId)
@@ -3663,19 +3664,21 @@ export function install(rt) {
     if (typeof id === 'string' && id !== '') autoSwitchChains.delete(id)
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, chatModel = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
+    if (chatModel && rt.pendingChatModel?.(agent.id) === undefined) return false
     if (idle && !isAgentIdle(agent)) return false
-    if (idle && (!hard || manualClean)) {
+    if (chatModel || (idle && (!hard || manualClean))) {
       const liveSignals = activeWorkSignals(agent)
       if (liveSignals.hasLiveActivity) {
         ctx.logger.info('ds-bot: deferring idle part switch for %s while live activity is active (%s)', agent.id, liveSignals.reasons.join(', '))
+        if (chatModel) retryChatModel(agent)
         return false
       }
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, chatModel, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -3717,7 +3720,7 @@ export function install(rt) {
           return
         }
         if (folder) folderRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
-        if (job.engine) engineRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
+        if (job.engine && !job.activityDeferred) engineRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
         if (!job.noteFailed) partBase.set(agent.id, sizeOf(agent.session) ?? 0)
         const orphanPending = await retireOrphanFresh(agent.id, state.switching[agent.id])
         const clearSwitching = () => {
@@ -3924,6 +3927,17 @@ export function install(rt) {
     }
   }
 
+  const freshPartFolder = async dir => dir !== undefined && await rt.isFolder(dir) ? dir : rt.teamFolder()
+  rt.chatModelFolder = async botId => await freshPartFolder(rt.workDirOf({ botId })) ?? rt.defaultTeamFolder()
+
+  async function groupPickServed(ref, place) {
+    if (!rt.isLocalAgentRef?.(ref)) return true
+    if (rt.isLocalAgentAvailable?.(splitRef(ref).provider) === false) return false
+    const cwd = await freshPartFolder(rt.workDirOf(place))
+    const models = rt.workspaceModels?.(ref, { cwd })
+    return models === undefined || (await models).some(model => model.id === splitRef(ref).model)
+  }
+
   // A fresh part runs on its Bot's model. A Bot without a model of its own keeps the
   // earlier part's route. That route is what its last request used, which misses a model
   // the user picked since. A group's own Session has no Bot: see selectRoomSession.
@@ -3951,8 +3965,19 @@ export function install(rt) {
   // cannot take the other side's history. This also catches a part saved from before
   // this rule, an earlier part opened again and a fresh part whose route did not apply.
   const engineOfRoute = route => (route?.provider && route?.model ? rt.engineOf?.(`${route.provider}/${route.model}`) : undefined)
+  function deferredEngineMove(agent, wanted) {
+    const held = rt.deferredTaskModel?.(agent.id)
+    if (held === undefined) return undefined
+    const provider = splitRef(held.previousRef)?.provider
+    return provider !== undefined && rt.isLocalAgentRef?.(held.previousRef) === true
+      && (rt.isLocalAgentAvailable?.(provider) === false || rt.isLocalAgentConfigured?.(provider) === false)
+      && wanted !== undefined && wanted !== rt.engineOf?.(held.previousRef)
+  }
   function offEngine(agent, place, selection) {
+    if (rt.pendingChatModel?.(agent.id) !== undefined) return false
     const wanted = place?.botId === undefined ? undefined : rt.engineOfBot?.(rt.botOf(place.botId))
+    const deferred = deferredEngineMove(agent, wanted)
+    if (deferred !== undefined) return deferred
     if (wanted === undefined) return false
     return [agent.session.requestHeader?.()?.config, selection].some(route => engineOfRoute(route) !== undefined && engineOfRoute(route) !== wanted)
   }
@@ -3979,6 +4004,8 @@ export function install(rt) {
   ctx.effect(() => () => {
     for (const timer of engineWakes.values()) clearTimeout(timer)
     engineWakes.clear()
+    for (const timer of chatModelWakes.values()) clearTimeout(timer)
+    chatModelWakes.clear()
   }, 'ds-bot: wake parts that wait for their run mode')
 
   // The card's call stays in the old part: the fresh part raises it in the
@@ -3999,6 +4026,11 @@ export function install(rt) {
 
   async function moveOn(agent, job, signal) {
     job.started = true
+    if (job.chatModel && activeWorkSignals(agent).hasLiveActivity) {
+      job.activityDeferred = true
+      retryChatModel(agent)
+      return
+    }
     const bot = job.botId === undefined ? undefined : rt.botOf(job.botId)
     const room = rt.roomOf(job.roomId)
     if (bot === undefined ? room === undefined
@@ -4006,6 +4038,15 @@ export function install(rt) {
     // A background part's thread has its own current part and its own earlier parts.
     const thread = bot === undefined || room !== undefined ? undefined : threadOf(bot, agent.id)
     if (bot !== undefined && room === undefined && thread === undefined) return
+    const pendingModel = rt.pendingChatModel?.(agent.id)
+    if (job.chatModel && room !== undefined && !await groupPickServed(bot.model, job)) return
+    const botOnHeldRoute = held => held !== undefined
+      ? { ...bot, model: held.previousRef ?? undefined, appliedModel: held.previousRef ?? undefined, effort: held.previousEffort }
+      : bot
+    const groupPick = id => room === undefined ? undefined : bot?.groupModelPending?.[id]
+    const heldAt = id => room === undefined ? pendingModel : groupPick(id)
+    const routeBotForMove = () => job.chatModel ? bot : botOnHeldRoute(heldAt(agent.id))
+    let routeBot = routeBotForMove()
     // A switch for another reason that lands on a moved part makes no request either.
     job.engine ||= engineMoved(agent, job)
     const name = bot?.name ?? room?.name ?? agent.id
@@ -4029,7 +4070,7 @@ export function install(rt) {
     // reserve trim or drop any message, a summary note is still required.
     let fittedForWhole
     if (job.folder && carried !== undefined) {
-      const previewWindow = await targetWindowTokensOf(bot, session, lines?.window)
+      const previewWindow = await targetWindowTokensOf(routeBot, session, lines?.window)
       const previewWholeSegment = { fallback: 'whole', ...(earlierNote.note !== undefined ? { note: earlierNote.note, noteFrom: earlierNote.noteFrom } : {}) }
       const previewHeld = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
       fittedForWhole = applyHandoffBudget(carried, {
@@ -4090,9 +4131,10 @@ export function install(rt) {
     const dir = taskEntry?.workDir !== undefined
       ? (taskEntry.workDir ?? undefined)
       : rt.workDirOf(effectiveRoom !== undefined && job.roomId === undefined ? { ...job, roomId: effectiveRoom.id } : job)
-    const intended = dir !== undefined && await rt.isFolder(dir) ? dir : rt.teamFolder()
+    const intended = await freshPartFolder(dir)
     const presetAtCreation = bot?.agentPreset
-    const freshId = await rt.createSession(effectiveRoom === undefined ? name : bot === undefined ? effectiveRoom.name : `${name} · ${effectiveRoom.name}`, { dir, bot })
+    routeBot = routeBotForMove()
+    const freshId = await rt.createSession(effectiveRoom === undefined ? name : bot === undefined ? effectiveRoom.name : `${name} · ${effectiveRoom.name}`, { dir, bot: routeBot })
     if (state.switching[agent.id] !== undefined) {
       state.switching[agent.id].freshId = freshId
       await rt.save()
@@ -4100,8 +4142,11 @@ export function install(rt) {
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
-    const picked = bot === undefined ? undefined : await freshRoute(bot, session, freshId, intended)
-    if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+    routeBot = routeBotForMove()
+    const picked = routeBot === undefined ? undefined : await freshRoute(routeBot, session, freshId, intended)
+    const selected = picked !== undefined && await selectRoute({ name }, freshId, picked)
+    if (job.chatModel && !selected) throw new Error('The chosen model could not be applied to the new part')
+    if (!selected && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
     if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
@@ -4201,8 +4246,10 @@ export function install(rt) {
         room.segments ??= {}
         ;(room.segments[bot.id] ??= []).push(segment)
         room.sessions[bot.id] = freshId
+        publishChatModel()
       } else if (!foregroundRecovery) {
         pushThreadPart(bot, agent.id, freshId, segment)
+        publishChatModel()
         // Read the thread again: a part the user opened meanwhile turned this one into a
         // background thread, whose successor must be recorded for its own thread.
         const successor = successorOfMovedPart(bot, freshId)
@@ -4221,6 +4268,21 @@ export function install(rt) {
         movePendingCards(agent.id, freshId)
       }
       writeSwitchingMove()
+    }
+    const publishChatModel = () => {
+      if (room !== undefined) {
+        const held = groupPick(agent.id)
+        if (held === undefined) return
+        const groups = { ...bot.groupModelPending }
+        delete groups[agent.id]
+        if (!job.chatModel) groups[freshId] = { ...held, sessionId: freshId, turn: undefined }
+        if (Object.keys(groups).length === 0) delete bot.groupModelPending
+        else bot.groupModelPending = groups
+        return
+      }
+      if (pendingModel === undefined || bot.chatModelPending !== pendingModel) return
+      if (job.chatModel) delete bot.chatModelPending
+      else bot.chatModelPending = { ...pendingModel, sessionId: freshId, turn: undefined }
     }
     const snapshotValue = (object, key, { array = false } = {}) => {
       const had = Object.hasOwn(object, key)
@@ -4266,6 +4328,8 @@ export function install(rt) {
         }
       }
       if (!foregroundRecovery && bot !== undefined) snap(bot, 'agentPresetDefaultPending', { array: true })
+      if (room !== undefined) snap(bot, 'groupModelPending')
+      else if (pendingModel !== undefined) snap(bot, 'chatModelPending')
       if (bot !== undefined && !job.contentBlocked) {
         snap(state.questions, agent.id)
         snap(state.questions, freshId)
@@ -4313,6 +4377,7 @@ export function install(rt) {
       const publish = () => {
         bot.segments = [...(bot.segments ?? []), segment]
         bot.sessionId = freshId
+        publishChatModel()
         bot.foregroundNoteGeneration = freshId
         if (bot.agentPresetDefaultPending?.includes(agent.id)) {
           bot.agentPresetDefaultPending = [...bot.agentPresetDefaultPending]
@@ -4337,7 +4402,7 @@ export function install(rt) {
           required: true,
           stage() {
             if (isGoneOrStale()) throw new Error('The conversation part changed before recovery could be saved')
-            const keys = ['segments', 'sessionId', 'foregroundNoteGeneration', 'agentPresetDefaultPending']
+            const keys = ['segments', 'sessionId', 'foregroundNoteGeneration', 'agentPresetDefaultPending', 'chatModelPending']
             const previous = keys.map(key => bot[key])
             publish()
             return () => {
@@ -4424,7 +4489,8 @@ export function install(rt) {
     // Bot's; from here on a change goes to the fresh one. A refresh failure must not
     // abort a committed move or drop handoff delivery.
     try {
-      const now = bot === undefined ? undefined : await freshRoute(bot, session, freshId, intended)
+      routeBot = job.chatModel ? bot : botOnHeldRoute(heldAt(freshId))
+      const now = routeBot === undefined ? undefined : await freshRoute(routeBot, session, freshId, intended)
       if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) await selectRoute({ name }, freshId, now)
     } catch (error) {
       rt.warn('ds-bot: route refresh for the fresh part of %s failed: %s', name, error)
@@ -4474,7 +4540,7 @@ export function install(rt) {
       }
       if (!job.manualClean) {
         const engine = job.engine ? rt.engineNameOf?.(bot.model ?? bot.appliedModel) : undefined
-        const targetWindow = await targetWindowTokensOf(bot, session, lines?.window)
+        const targetWindow = await targetWindowTokensOf(routeBot, session, lines?.window)
         // When runtime-lost recovery will forward unread requests verbatim (with
         // full text and attachments), reserve budget for those originals instead of
         // pinning a second clipped transcript copy in the handoff body.
@@ -4651,9 +4717,14 @@ export function install(rt) {
     if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
       return { kind: 'reject' }
     }
-    const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
+    const pendingModel = rt.pendingChatModel?.(agent.id)
+    const nextChatTurn = pendingModel !== undefined && payload.step === 1 && rt.liveOf(agent.id)?.carried !== true
+      && (pendingModel.turn === undefined || pendingModel.turn !== payload.turn)
+    const heldModel = pendingModel ?? rt.deferredTaskModel?.(agent.id)
+    const local = heldModel === undefined ? rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id))) : heldModel.previousRef
     const route = splitRef(local)?.provider
-    if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
+    const recoveringTask = heldModel !== undefined && pendingModel === undefined && offEngine(agent, placeOf(agent.id), payload.modelSelection)
+    if (!nextChatTurn && !recoveringTask && route !== undefined && rt.isLocalAgentRef?.(local) && rt.isLocalAgentAvailable?.(route) === false) {
       throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')
     }
     const past = rt.pastOwners.get(agent.id)
@@ -4686,6 +4757,16 @@ export function install(rt) {
     adoptCompaction(agent)
     const job = switches.get(agent.id)
     if (job !== undefined) return joinSwitch(agent, job, payload)
+    if (!readOnly() && nextChatTurn && !activeWorkSignals(agent).hasLiveActivity) {
+      const coolingDown = Date.now() < (engineRetry.get(agent.id) ?? 0)
+      if (place.roomId === undefined) {
+        if (coolingDown) return holdStep(agent, payload)
+        return switchBeforeStep(agent, payload, { engine: true, chatModel: true })
+      }
+      if (!coolingDown && await groupPickServed(rt.botOf(place.botId)?.model, place)) {
+        return switchBeforeStep(agent, payload, { engine: true, chatModel: true })
+      }
+    }
     const fresh = freshParts.get(agent.id)
     if (fresh !== undefined) {
       freshParts.delete(agent.id)
@@ -4844,7 +4925,8 @@ export function install(rt) {
       }
       return takeOverStep(agent, payload)
     }
-    startSwitch(agent, { resume: midTurn, carry, carriedIds, info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined, ...options })
+    const started = startSwitch(agent, { resume: midTurn, carry, carriedIds, info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined, ...options })
+    if (!started && options.chatModel && carry.length > 0) restore(agent, carry)
     return takeOverStep(agent, payload)
   }
 
@@ -4969,6 +5051,31 @@ export function install(rt) {
       }
     }
   }
+
+  async function followChatModel(bot) {
+    await Promise.all([rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)].map(async id => {
+      if (rt.pendingChatModel?.(id) === undefined || readOnly()) return
+      try {
+        const agent = await rt.resolveAgent(id)
+        if (rt.groupOwners?.has(id)) engineRetry.delete(id)
+        startSwitch(agent, { idle: true, engine: true, chatModel: true })
+      } catch (error) {
+        rt.warn('ds-bot: %s could not move on to the picked model: %s', bot.name, error)
+      }
+    }))
+  }
+  function retryChatModel(agent) {
+    if (chatModelWakes.has(agent.id)) return
+    const timer = setTimeout(() => {
+      chatModelWakes.delete(agent.id)
+      if (rt.pendingChatModel?.(agent.id) !== undefined && Date.now() >= (engineRetry.get(agent.id) ?? 0)) {
+        startSwitch(agent, { idle: true, engine: true, chatModel: true })
+      }
+    }, 1_000)
+    timer.unref?.()
+    chatModelWakes.set(agent.id, timer)
+  }
+  rt.followChatModel = followChatModel
 
   ctx.on('agent/request-error', async (payload, next) => {
     const failure = payload.failure
@@ -5370,6 +5477,8 @@ export function install(rt) {
       releaseRescued(agent)
       const end = lastTurnEnd(agent)
       releaseToolHistoryRecovery(agent, end)
+      if (rt.pendingChatModel?.(agent.id) !== undefined && Date.now() >= (engineRetry.get(agent.id) ?? 0)
+        && startSwitch(agent, { idle: true, engine: true, chatModel: true }) !== false) return
       if (end?.data?.reason?.kind === 'error') {
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
@@ -6288,6 +6397,8 @@ export function install(rt) {
     tails.delete(sessionId)
     clearTimeout(engineWakes.get(sessionId))
     engineWakes.delete(sessionId)
+    clearTimeout(chatModelWakes.get(sessionId))
+    chatModelWakes.delete(sessionId)
     return rt.closeLocalAgentSession?.(sessionId, 'session unloaded')
   }
   const forgetSessionPartsPermanently = (sessionId, { keepLocalAgentBinding = false } = {}) => {
@@ -6322,6 +6433,8 @@ export function install(rt) {
     engineRetry.delete(sessionId)
     clearTimeout(engineWakes.get(sessionId))
     engineWakes.delete(sessionId)
+    clearTimeout(chatModelWakes.get(sessionId))
+    chatModelWakes.delete(sessionId)
     autoSwitchChains.delete(sessionId)
     return cliClose
   }

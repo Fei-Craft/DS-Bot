@@ -9,6 +9,7 @@ import { createRuntime } from '../index.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { probeSignIn } from '../src/host/local-agents/discover.js'
+import { profileRoute } from '../src/host/local-agents/engines.js'
 import { agentAvatar, badgeOf, isLocalRoute, modelsFor } from '../src/client/agent-routes.js'
 import { avatarAfter, createPayload, runModeNotes, startModel } from '../src/client/bot-draft.js'
 import { fakeContext } from './fake-ctx.js'
@@ -72,7 +73,8 @@ function fakeLlm() {
       if (!routes.has(provider)) throw new Error(`no adapter for ${provider}`)
       return routes.get(provider).listModels(provider)
     },
-    resolveModelInfo: async (provider, model) => (routes.has(provider) ? routes.get(provider).resolveModel(provider, model) : {}),
+    resolveModelInfo: async (provider, model) => (routes.has(provider) ? routes.get(provider).resolveModel(provider, model)
+      : model === 'pro' ? { inputModalities: ['text', 'image'], context: { contextWindow: 100_000 }, toolUpdate: 'in-history' } : {}),
     registerAdapter(list, adapter) {
       const put = (next) => { routes.clear(); for (const route of next) routes.set(route, adapter) }
       put(list)
@@ -191,8 +193,8 @@ async function start(t, { saved = team(), presets } = {}) {
   }))).json()
   const tool = (name, args, sessionId) => rt.teamTools.find(def => def.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
   // `modelSelection`: where the step is about to go, as DSH captured it for the step.
-  const preStep = (sessionId, messages = [], step = 1, modelSelection) => ctx.listeners.get('agent/pre-step').at(-1)(
-    { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000), ...(modelSelection === undefined ? {} : { modelSelection }) }, async () => 'next')
+  const preStep = (sessionId, messages = [], step = 1, modelSelection, turn) => ctx.listeners.get('agent/pre-step').at(-1)(
+    { agent: agentOf(sessionId), messages, step, turn, signal: AbortSignal.timeout(60_000), ...(modelSelection === undefined ? {} : { modelSelection }) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   const handoffOf = sessionId => agentOf(sessionId).calls.filter(([kind, message]) => kind === 'followup' && message.source?.role === 'handoff').map(([, message]) => textOf(message)).at(-1)
   const startCount = () => (existsSync(starts) ? readFileSync(starts, 'utf8').trim().split('\n').length : 0)
@@ -417,6 +419,377 @@ test('a running turn moves on at its next step and keeps its input', async (t) =
   const fresh = env.state().bots.b.sessionId
   await until(() => env.agentOf(fresh).calls.some(([, message]) => textOf(message) === 'still needed'), 'the carried input')
   assert.match(env.handoffOf(fresh) ?? '', /./)
+})
+
+test('a composer engine choice saves now but hands off only after the running turn', async (t) => {
+  const env = await start(t, { saved: { ...team(), rooms: {} } })
+  const agent = env.agentOf('b')
+  const oldRoute = { provider: 'ds', model: 'flash' }
+  env.lastRoute.set('b', oldRoute)
+  agent.status = 'running'
+  env.rt.liveOf('b').turn = 4
+
+  const refused = await env.call('chat-model-select', { sessionId: 'b', ref: CLI })
+  assert.equal(refused.error.code, 'bot/confirm-engine')
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: CLI, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  assert.equal(env.state().bots.b.model, CLI)
+  assert.equal((await env.call('chat-model-choices', { sessionId: 'b' })).value.pendingRef, CLI)
+  assert.equal(await env.preStep('b', [], 1, oldRoute, 4), 'next')
+  assert.equal(await env.preStep('b', [], 2, oldRoute, 4), 'next')
+  assert.equal(env.created.length, 0)
+  assert.ok(!env.selected.some(([id, ref]) => id === 'b' && ref === CLI))
+
+  const queued = createUserMessage({ content: [{ type: 'text', text: 'queued for the successor' }], source: { kind: 'user' } })
+  agent.inbox.nextTurn.push(queued)
+  agent.status = 'idle'
+  delete env.rt.liveOf('b').turn
+  env.ctx.emit('agent/status', { agent, status: 'idle' })
+  await until(() => env.archived.some(([id]) => id === 'b'), 'the finished old part')
+  const fresh = env.state().bots.b.sessionId
+  assert.notEqual(fresh, 'b')
+  assert.equal(env.created.length, 1)
+  assert.ok(env.selected.some(([id, ref]) => id === fresh && ref === CLI))
+  assert.equal(env.agentOf(fresh).calls.filter(([, message]) => textOf(message) === 'queued for the successor').length, 1)
+  assert.equal((await env.call('chat-model-choices', { sessionId: fresh })).value.pendingRef, null)
+})
+
+for (const ref of ['ds/pro', CLI]) {
+  test(`a composer pick of ${ref} waits for the running group turn to finish`, async (t) => {
+    const env = await start(t)
+    const agent = env.agentOf('gb')
+    const oldRoute = { provider: 'ds', model: 'flash' }
+    env.lastRoute.set('gb', oldRoute)
+    env.lastRoute.set('gb2', oldRoute)
+    agent.status = 'running'
+    env.rt.liveOf('gb').turn = 4
+
+    const picked = await env.call('chat-model-select', { sessionId: 'b', ref, confirm: ref === CLI })
+    assert.equal(picked.ok, true, JSON.stringify(picked))
+    assert.equal(await env.preStep('gb', [], 2, oldRoute, 4), 'next')
+    assert.ok(!env.selected.some(([id, next]) => id === 'gb' && next === ref))
+    assert.equal(env.state().rooms.r1.sessions.b, 'gb')
+    await until(() => env.archived.some(([id]) => id === 'gb2'), 'the idle group rollover')
+    assert.ok(env.selected.some(([id, next]) => id === env.state().rooms.r2.sessions.b && next === ref))
+
+    const queued = createUserMessage({ content: [{ type: 'text', text: 'next group turn' }], source: { kind: 'user' } })
+    agent.inbox.nextTurn.push(queued)
+    agent.status = 'idle'
+    delete env.rt.liveOf('gb').turn
+    env.ctx.emit('agent/status', { agent, status: 'idle' })
+    await until(() => env.archived.some(([id]) => id === 'gb'), 'the finished group part')
+    const room = env.state().rooms.r1
+    const fresh = room.sessions.b
+    assert.notEqual(fresh, 'gb')
+    assert.deepEqual(room.segments.b.map(part => part.sessionId), ['gb'])
+    assert.ok(env.selected.some(([id, next]) => id === fresh && next === ref))
+    assert.equal(env.agentOf(fresh).calls.filter(([, message]) => textOf(message) === 'next group turn').length, 1)
+  })
+}
+
+test('a group keeps answering when its workspace does not serve the composer pick', async (t) => {
+  const env = await start(t)
+  const folder = join(env.root, 'group-workspace')
+  mkdirSync(folder)
+  env.rt.roomOf('r1').workDir = folder
+  const oldRoute = { provider: 'ds', model: 'flash' }
+  const agent = env.agentOf('gb')
+  agent.session.header.cwd = folder
+  agent.status = 'running'
+  env.lastRoute.set('gb', oldRoute)
+  env.rt.liveOf('gb').turn = 4
+  env.rt.localAgentWorkspaceModels = (provider, _model, cwd) => provider === 'local-acp-fake'
+    ? Promise.resolve(cwd === folder ? [] : [{ id: 'default' }])
+    : undefined
+  const create = env.ctx.sessionController.create
+  env.ctx.sessionController.create = async options => {
+    const fresh = await create(options)
+    if (options.cwd !== undefined) env.agentOf(fresh.sessionId).session.header.cwd = options.cwd
+    return fresh
+  }
+  const select = env.ctx.sessionController.selectModel
+  env.ctx.sessionController.selectModel = options => {
+    if (options.provider === 'local-acp-fake' && env.agentOf(options.sessionId).session.header.cwd === folder) {
+      throw new Error('the selected model is not served in this workspace')
+    }
+    return select(options)
+  }
+
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: CLI, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  assert.equal(await env.preStep('gb', [], 2, oldRoute, 4), 'next')
+  env.rt.liveOf('gb').turn = 5
+  const input = createUserMessage({ content: [{ type: 'text', text: 'keep answering here' }], source: { kind: 'user' } })
+  assert.equal(await env.preStep('gb', [input], 1, oldRoute, 5), 'next')
+  assert.equal(env.state().rooms.r1.sessions.b, 'gb')
+})
+
+test('a composer pick during group recovery waits for the resumed turn to finish', async (t) => {
+  const env = await start(t)
+  const agent = env.agentOf('gb')
+  const oldRoute = { provider: 'ds', model: 'flash' }
+  env.lastRoute.set('gb', oldRoute)
+  agent.status = 'running'
+  env.rt.liveOf('gb').turn = 4
+  const create = env.rt.createSession
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  env.rt.createSession = async (title, options) => {
+    if (title.endsWith(' · Ops')) {
+      entered.resolve()
+      await release.promise
+    }
+    return create(title, options)
+  }
+
+  const onError = env.ctx.listeners.get('agent/request-error').reduceRight(
+    (next, hook) => payload => hook(payload, () => next(payload)), async () => undefined)
+  await onError({ agent, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' }, signal: AbortSignal.timeout(60_000) })
+  await entered.promise
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: CLI, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  release.resolve()
+
+  await until(() => env.archived.some(([id]) => id === 'gb'), 'the recovered group part')
+  const fresh = env.state().rooms.r1.sessions.b
+  assert.notEqual(fresh, 'gb')
+  assert.deepEqual(env.selected.filter(([id]) => id === fresh).map(([, ref]) => ref), [DS])
+  assert.equal(await env.preStep(fresh, [], 2, oldRoute, 1), 'next')
+
+  env.ctx.emit('agent/status', { agent: env.agentOf(fresh), status: 'idle' })
+  await until(() => env.archived.some(([id]) => id === fresh), 'the post-recovery rollover')
+  const next = env.state().rooms.r1.sessions.b
+  assert.ok(env.selected.some(([id, ref]) => id === next && ref === CLI))
+})
+
+test('an idle composer rollover waits for work owned by the current part', async (t) => {
+  const env = await start(t, { saved: { ...team(), rooms: {} } })
+  const agent = env.agentOf('b')
+  const oldRoute = { provider: 'ds', model: 'flash' }
+  env.lastRoute.set('b', oldRoute)
+  let working = true
+  env.rt.runningJobs = id => id === 'b' && working ? [{}] : []
+
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: 'ds/pro' })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  await settle()
+  assert.equal(env.created.length, 0)
+  assert.equal(await env.preStep('b', [], 1, oldRoute, 1), 'next')
+  assert.equal(env.created.length, 0)
+  assert.equal(env.archived.length, 0)
+
+  working = false
+  env.ctx.emit('agent/status', { agent, status: 'idle' })
+  await until(() => env.archived.some(([id]) => id === 'b'), 'a rollover after work finishes')
+  assert.ok(env.selected.some(([id, ref]) => id === env.state().bots.b.sessionId && ref === 'ds/pro'))
+})
+
+test('a composer choice leaves the current background part on its model', async (t) => {
+  const env = await start(t)
+  const bot = env.rt.botOf('b')
+  const { sessionId: taskId, task } = await env.rt.openTaskPart(bot, 'b', { id: 'work', title: 'Work', status: 'running' }, { fork: false })
+  assert.ok(env.selected.some(([id, ref]) => id === taskId && ref === DS))
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  env.lastRoute.set(taskId, { provider: 'ds', model: 'flash' })
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: 'ds/pro' })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  assert.ok(!env.selected.some(([id, ref]) => id === taskId && ref === 'ds/pro'))
+  await until(() => env.archived.some(([id]) => id === 'b'), 'foreground rollover')
+  await env.rt.reapplyModel(bot, taskId)
+  assert.ok(!env.selected.some(([id, ref]) => id === taskId && ref === 'ds/pro'))
+  task.workDir = join(env.root, 'task-work')
+  mkdirSync(task.workDir)
+  assert.deepEqual(await env.preStep(taskId), { kind: 'enter', messages: [] })
+  await until(() => env.archived.some(([id]) => id === taskId), 'background rollover')
+  assert.notEqual(task.sessionId, taskId)
+  assert.ok(env.selected.some(([id, ref]) => id === task.sessionId && ref === 'ds/pro'))
+})
+
+test('a background part moves on when its deferred local profile is removed', async (t) => {
+  const saved = team()
+  const baseRoute = 'local-codex-cli'
+  const profileId = 'work'
+  const provider = profileRoute(baseRoute, profileId)
+  const local = `${provider}/default`
+  saved.localAgents.profiles = [{ baseRoute, id: profileId, name: 'Work' }]
+  Object.assign(saved.bots.b, { model: local, appliedModel: local })
+  const env = await start(t, { saved })
+  const bot = env.rt.botOf('b')
+  const { sessionId: taskId, task } = await env.rt.openTaskPart(bot, 'b', { id: 'work', title: 'Work', status: 'running' }, { fork: false })
+  assert.ok(env.selected.some(([id, ref]) => id === taskId && ref === local))
+  const oldRoute = { provider, model: 'default' }
+  env.lastRoute.set('b', oldRoute)
+  env.lastRoute.set(taskId, oldRoute)
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: DS, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  await until(() => env.archived.some(([id]) => id === 'b'), 'foreground rollover')
+  assert.equal(await env.preStep(taskId, [], 1, oldRoute), 'next')
+
+  const removed = await env.call('local-agent-profile-remove', { baseRoute, id: profileId })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  assert.deepEqual(await env.preStep(taskId, [], 1, oldRoute), { kind: 'enter', messages: [] })
+  await until(() => env.archived.some(([id]) => id === taskId), 'replacement of the removed local route')
+  assert.ok(env.selected.some(([id, ref]) => id === task.sessionId && ref === DS))
+})
+
+test('the scheduler keeps a deferred local task out of a busy workspace', async (t) => {
+  const saved = team()
+  Object.assign(saved.bots.b, { model: CLI, appliedModel: CLI })
+  const env = await start(t, { saved })
+  const bot = env.rt.botOf('b')
+  const task = await env.rt.openTaskPart(bot, 'b', { id: 'local-work', title: 'Local work', status: 'running' }, { fork: false })
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: DS, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  await until(() => env.archived.some(([id]) => id === 'b'), 'foreground rollover')
+  const other = await env.rt.openTaskPart(bot, bot.sessionId, { id: 'api-work', title: 'API work', status: 'running' }, { fork: false })
+  const db = env.rt.coordDb
+  const { work: local } = db.createWork({ kind: 'task', botId: bot.id, sessionId: task.sessionId, workspaceDir: env.root, workspaceMode: 'read' })
+  const { work: api } = db.createWork({ kind: 'task', botId: bot.id, sessionId: other.sessionId, workspaceDir: env.root, workspaceMode: 'read' })
+
+  db.receiveMessage({ workId: api.workId, kind: 'request', bodyPreview: 'Work in the shared folder', wake: true })
+  await env.rt.kickScheduler({ workId: api.workId })
+  assert.equal(db.getWork(api.workId).status, 'running')
+  db.receiveMessage({ workId: local.workId, kind: 'request', bodyPreview: 'Work in the same folder', wake: true })
+  await env.rt.kickScheduler({ workId: local.workId })
+  assert.equal(db.getWork(local.workId).status, 'queued')
+  assert.equal(env.agentOf(task.sessionId).calls.length, 0)
+})
+
+test('reselecting the active composer model cancels a pending rollover', async (t) => {
+  const env = await start(t, { saved: { ...team(), rooms: {} } })
+  const agent = env.agentOf('b')
+  const oldRoute = { provider: 'ds', model: 'flash' }
+  env.lastRoute.set('b', oldRoute)
+  agent.status = 'running'
+  env.rt.liveOf('b').turn = 4
+
+  assert.equal((await env.call('chat-model-select', { sessionId: 'b', ref: 'ds/pro' })).value.pendingRef, 'ds/pro')
+  const writes = env.selected.length
+  const reverted = await env.call('chat-model-select', { sessionId: 'b', ref: DS })
+  assert.equal(reverted.value.pendingRef, null)
+  assert.equal(reverted.value.contextWarning, null)
+  assert.equal(env.state().bots.b.model, DS)
+  assert.equal(env.state().bots.b.chatModelPending, undefined)
+  assert.ok(!env.selected.slice(writes).some(([id]) => id === 'b'))
+
+  agent.status = 'idle'
+  delete env.rt.liveOf('b').turn
+  env.ctx.emit('agent/status', { agent, status: 'idle' })
+  assert.equal(await env.preStep('b', [], 1, oldRoute, 5), 'next')
+  assert.equal(env.created.length, 0)
+})
+
+test('a running local turn keeps its approval tool after a composer switch', async (t) => {
+  const saved = team()
+  saved.rooms = {}
+  Object.assign(saved.bots.b, { model: CLI, appliedModel: CLI })
+  const env = await start(t, { saved })
+  const agent = env.agentOf('b')
+  const names = new Set()
+  agent.ctx = { tools: { register({ name }) {
+    names.add(name)
+    return () => names.delete(name)
+  } } }
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  agent.status = 'running'
+  env.rt.liveOf('b').turn = 1
+  await env.rt.resolveAgent('b')
+  assert.ok(names.has('approve_agent_action'))
+
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: DS, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  await env.rt.resolveAgent('b')
+  assert.ok(names.has('approve_agent_action'))
+  assert.equal(env.created.length, 0)
+})
+
+test('the composer hides and refuses local agents with missing executables', async (t) => {
+  const saved = team()
+  const ref = 'local-acp-missing/default'
+  saved.localAgents.custom.push({ id: 'missing', name: 'Missing Agent', command: join(process.execPath, 'missing') })
+  const env = await start(t, { saved })
+  assert.ok((await env.rt.catalog()).some(choice => choice.ref === ref))
+  const choices = await env.call('chat-model-choices', { sessionId: 'b' })
+  assert.ok(choices.value.localAgents.some(choice => choice.ref === CLI))
+  assert.ok(!choices.value.localAgents.some(choice => choice.ref === ref))
+
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref, confirm: true })
+  assert.equal(picked.error.code, 'bot/refused')
+  assert.equal(env.state().bots.b.model, DS)
+  assert.equal(env.created.length, 0)
+})
+
+test('the composer lists and validates local models in the fresh part folder', async (t) => {
+  const saved = team()
+  Object.assign(saved.bots.b, { model: CLI, appliedModel: CLI })
+  const env = await start(t, { saved })
+  const route = 'local-acp-fake'
+  const cwd = join(env.root, 'project')
+  const subfolder = join(cwd, 'subfolder')
+  mkdirSync(subfolder, { recursive: true })
+  env.rt.botOf('b').workDir = cwd
+  env.rt.localAgentSessionCwd = id => id === 'b' ? subfolder : undefined
+  env.lastRoute.set('b', { provider: route, model: 'default' })
+  const create = env.ctx.sessionController.create
+  env.ctx.sessionController.create = async options => {
+    const fresh = await create(options)
+    if (options.cwd !== undefined) env.agentOf(fresh.sessionId).session.header.cwd = options.cwd
+    return fresh
+  }
+  const listModels = env.llm.listModels
+  env.llm.listModels = async provider => provider === route
+    ? [...await listModels(provider), { id: 'subfolder/model', name: 'Subfolder model' }]
+    : listModels(provider)
+  env.rt.dropCatalog()
+  const calls = []
+  env.rt.localAgentWorkspaceModels = (provider, model, folder, options) => {
+    if (provider !== route) return undefined
+    calls.push({ model, folder, discoverDefault: options.discoverDefault })
+    if (folder !== cwd) return Promise.resolve([{ id: 'subfolder/model', name: 'Subfolder model' }])
+    return Promise.resolve([{ id: 'default' }, { id: 'project/model', name: 'Project model' }])
+  }
+
+  const choices = await env.call('chat-model-choices', { sessionId: 'b' })
+  assert.deepEqual(choices.value.localAgents.filter(choice => choice.provider === route).map(choice => choice.ref), [CLI, `${route}/project/model`])
+  assert.ok(calls.some(call => call.model === 'default' && call.folder === cwd && call.discoverDefault))
+  const refused = await env.call('chat-model-select', { sessionId: 'b', ref: `${route}/subfolder/model`, confirm: true })
+  assert.equal(refused.error.code, 'bot/refused')
+  assert.equal(env.state().bots.b.model, CLI)
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: `${route}/project/model`, confirm: true })
+  assert.equal(picked.ok, true, JSON.stringify(picked))
+  await until(() => env.archived.some(([id]) => id === 'b'), 'the previous part')
+  assert.equal(env.created[0].cwd, cwd)
+  assert.ok(env.selected.some(([id, ref]) => id === env.state().bots.b.sessionId && ref === `${route}/project/model`))
+})
+
+test('a composer model choice rolls an idle chat, even within the same engine', async (t) => {
+  const env = await start(t, { saved: { ...team(), rooms: {} } })
+  const choices = (await env.call('chat-model-choices', { sessionId: 'b' })).value
+  assert.equal(choices.currentRef, DS)
+  assert.equal(choices.pendingRef, null)
+  assert.deepEqual(choices.models.find(row => row.ref === 'ds/pro'), {
+    ref: 'ds/pro', provider: 'ds', providerName: 'DS', name: 'Pro', needsKey: false, vision: true, tools: true, contextWindow: 100_000,
+  })
+  assert.equal(choices.models.find(row => row.ref === DS).vision, null)
+  assert.equal(choices.localAgents.find(row => row.ref === CLI).contextWindow, null)
+  assert.equal(env.startCount(), 0)
+
+  const noChange = await env.call('chat-model-select', { sessionId: 'b', ref: DS })
+  assert.equal(noChange.value.contextWarning, null)
+  assert.equal(env.created.length, 0)
+  const picked = await env.call('chat-model-select', { sessionId: 'b', ref: 'ds/pro' })
+  assert.equal(picked.value.notice, 'Future messages will use Pro from the next part.')
+  assert.match(picked.value.contextWarning, /Earlier messages remain readable/)
+  await until(() => env.archived.some(([id]) => id === 'b'), 'the idle old part')
+  assert.equal(env.created.length, 1)
+  assert.equal(env.state().bots.b.model, 'ds/pro')
+  assert.ok(!env.selected.some(([id, ref]) => id === 'b' && ref === 'ds/pro'))
+  const fresh = env.state().bots.b.sessionId
+  assert.ok(env.selected.some(([id, ref]) => id === fresh && ref === 'ds/pro'))
+  assert.equal((await env.call('chat-model-choices', { sessionId: fresh })).value.currentRef, 'ds/pro')
+  assert.equal((await env.call('chat-model-select', { sessionId: 'gb', ref: CLI, confirm: true })).error.code, 'bot/not-found')
 })
 
 test('coming back to the same run mode moves on again, in both directions', async (t) => {

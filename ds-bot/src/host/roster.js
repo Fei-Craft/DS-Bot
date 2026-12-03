@@ -1,6 +1,6 @@
 // Roster: creating, changing, and deleting Bots and group chats, the Main Bot role, and
 // the first Main Bot of a new team.
-import { isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
+import { activeTasksOf, isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds, taskOfSession } from './threads.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../client/agent-routes.js'
@@ -864,7 +864,30 @@ export function install(rt) {
     })
   }
 
-  async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
+  function pendingChatModel(sessionId) {
+    const group = rt.groupOwners?.get(sessionId)
+    if (group !== undefined) return liveBot(group.botId)?.groupModelPending?.[sessionId]
+    const pending = liveBot(rt.chatOwners?.get(sessionId))?.chatModelPending
+    return pending?.sessionId === sessionId ? pending : undefined
+  }
+
+  function modelBeforePick(bot, sessionId) {
+    const recorded = state.sessionModelSelections?.[sessionId]
+    const route = recorded?.resolved ?? recorded
+    return {
+      sessionId,
+      previousRef: route?.provider && route?.model ? `${route.provider}/${route.model}` : (bot.appliedModel ?? bot.model ?? null),
+      previousEffort: route?.reasoningEffort ?? bot.appliedEffort,
+      turn: rt.live?.get(sessionId)?.turn,
+    }
+  }
+
+  function deferredTaskModel(sessionId, bot = liveBot(rt.taskOwners?.get(sessionId)?.botId)) {
+    const deferred = taskOfSession(bot, sessionId)?.deferredModel
+    return deferred?.sessionId === sessionId ? deferred : undefined
+  }
+
+  async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess, { chatSessionId } = {}) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     const checkAccess = () => {
@@ -920,7 +943,9 @@ export function install(rt) {
       }
     }
     const folderScope = { cwd: moving ? workDir ?? rt.teamFolder?.() : bot.workDir }
-    const modelScope = moving ? folderScope
+    const modelScope = chatSessionId !== undefined && rt.isLocalAgentRef?.(patch.model?.trim())
+      ? { cwd: await rt.chatModelFolder(id) }
+      : moving ? folderScope
       : await rt.sessionModelScope?.(rt.chatOf(id), folderScope, patch.model || bot.model || bot.appliedModel) ?? folderScope
     const lookupScope = { ...modelScope, prepareListingCheck: prepareLookupAccess }
     const modelRef = patch.model === undefined ? undefined
@@ -933,6 +958,9 @@ export function install(rt) {
     if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
     const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
     if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
+    if (engineChanged && chatSessionId !== undefined && patch.changeEngine !== true) {
+      throw Object.assign(new Error(`Confirm changing what ${bot.name} runs on.`), { code: 'bot/confirm-engine' })
+    }
     if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
     const avatar = cleanAvatar(patch.avatar, {
       previousImage: bot.avatar?.image,
@@ -1005,6 +1033,7 @@ export function install(rt) {
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
+    const skipSessions = new Set()
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
       else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
@@ -1014,6 +1043,44 @@ export function install(rt) {
       else delete bot.avatar
     }
     if (patch.model !== undefined) {
+      if (chatSessionId !== undefined) {
+        if (rt.chatOf(id) !== chatSessionId || rt.isSwitchingPart?.(chatSessionId)) {
+          throw Object.assign(new Error('The current part changed. Refresh the model choices and try again.'), { code: 'bot/stale' })
+        }
+        if (bot.sessionMissing === chatSessionId) {
+          throw Object.assign(new Error('Recover the missing part before choosing a model.'), { code: 'bot/stale' })
+        }
+        const pending = pendingChatModel(chatSessionId)
+        if (pending !== undefined && modelRef === pending.previousRef) {
+          delete bot.chatModelPending
+          skipSessions.add(chatSessionId)
+        } else {
+          if (modelRef === bot.model) return bot
+          bot.chatModelPending = pending ?? modelBeforePick(bot, chatSessionId)
+        }
+        const groups = new Map()
+        for (const sessionId of rt.groupSessionsOf(id)) {
+          const held = pendingChatModel(sessionId) ?? modelBeforePick(bot, sessionId)
+          if (modelRef === held.previousRef) skipSessions.add(sessionId)
+          else groups.set(sessionId, held)
+        }
+        if (groups.size === 0) delete bot.groupModelPending
+        else bot.groupModelPending = Object.fromEntries(groups)
+      } else {
+        delete bot.groupModelPending
+      }
+      for (const task of activeTasksOf(bot)) {
+        if (task.sessionId === undefined) continue
+        if (chatSessionId === undefined) delete task.deferredModel
+        else if (deferredTaskModel(task.sessionId, bot) === undefined) {
+          const recorded = state.sessionModelSelections?.[task.sessionId]
+          const route = recorded?.resolved ?? recorded
+          task.deferredModel = {
+            sessionId: task.sessionId,
+            previousRef: route?.provider && route?.model ? `${route.provider}/${route.model}` : (bot.appliedModel ?? bot.model ?? null),
+          }
+        }
+      }
       // A failure that blocked the Bot was its old model's (turns.js).
       if ((modelRef ?? undefined) !== bot.model) delete bot.blocked
       if (modelRef === null) delete bot.model
@@ -1064,6 +1131,7 @@ export function install(rt) {
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
+    if (chatSessionId !== undefined) void rt.followChatModel?.(bot)
     if (permissionRestarts !== undefined) await permissionRestarts
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with
@@ -1085,8 +1153,8 @@ export function install(rt) {
     }
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
-    if (modelChanged) await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
-    if (engineChanged) void rt.followEngine(bot.id)
+    if (modelChanged) await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved, skipSessions })
+    if (engineChanged && chatSessionId === undefined) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
     // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
@@ -1783,7 +1851,7 @@ export function install(rt) {
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
     onBotDelete: hook => { botDeleteHooks.unshift(hook) },
-    ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
+    ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, pendingChatModel, deferredTaskModel, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom,
