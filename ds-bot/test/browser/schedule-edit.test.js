@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import { build } from 'esbuild'
+import { chromium } from 'playwright-core'
+
+const { outputFiles } = await build({
+  stdin: {
+    resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+    contents: `
+      import { createElement as h } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { BotSchedules, SchedulesPage } from './src/client/schedules.js'
+      import { SHELL_CSS, botOwnCss } from './src/client/styles.js'
+
+      const bot = { id: 'chief', name: 'Chief' }
+      const root = document.getElementById('root')
+      const roster = {
+        bots: [bot], byId: { chief: bot }, rooms: [], roomsById: {},
+        readOnly: root.hasAttribute('data-read-only'),
+      }
+      const schedule = {
+        id: 'weekly', botId: 'chief', sessionId: 'part-7', status: 'active',
+        title: 'Ops handoff', prompt: 'List what needs review.', kind: 'weekly',
+        time: '09:25:30.000', timeZone: 'Asia/Shanghai', weekdays: [2, 4],
+        scheduledAt: '2080-01-02T01:25:30.000Z', updatedAt: '2079-12-31T07:00:00.000Z',
+      }
+      const legacy = {
+        ...schedule, id: 'custom', title: '  Status reminder  ', kind: 'cron',
+        expression: '25 9 * * 2', status: 'paused', updatedAt: undefined,
+      }
+      const once = { ...schedule, id: 'once', title: 'One-off reminder', kind: 'after' }
+      let view = {
+        available: true, canPause: true, canEdit: !root.hasAttribute('data-no-edit'),
+        tasks: [schedule, once, legacy, { ...legacy, id: 'masked', title: 'Masked reminder', canEdit: false }],
+      }
+      window.scheduleEdits = []
+      window.scheduleCreate = []
+      const actions = {
+        schedules: async () => view,
+        scheduleEdit: async (body) => {
+          window.scheduleEdits.push(body)
+          if (body.id === 'weekly' && window.scheduleEdits.length === 1) throw new Error('The schedule service is temporarily unavailable.')
+          if (body.id === 'once' && window.scheduleEdits.length === 1) {
+            view = { ...view, tasks: view.tasks.map(task => task.id === 'once'
+              ? { ...task, title: 'Updated one-off reminder', updatedAt: '2079-12-31T07:01:00.000Z' } : task) }
+          }
+          const current = view.tasks.find(task => task.id === body.id)
+          if ((current.updatedAt ?? null) !== body.expectedUpdatedAt) {
+            throw Object.assign(new Error('The task just changed. Try again.'), { code: 'bot/conflict' })
+          }
+          view = { ...view, tasks: view.tasks.map(task => task.id === body.id ? {
+            ...task, ...(body.title === undefined ? {} : { title: body.title }),
+            ...(body.prompt === undefined ? {} : { prompt: body.prompt }),
+            ...(body.when === undefined ? {} : { time: body.when.time, scheduledAt: body.when.at ?? '2080-01-04T01:45:15.000Z' }),
+          } : task) }
+          return view
+        },
+        scheduleCreate: async (body) => { window.scheduleCreate.push(body); return view },
+      }
+      const style = document.createElement('style')
+      style.textContent = botOwnCss(SHELL_CSS) + '*{animation:none!important;transition:none!important}'
+      document.head.append(style)
+      createRoot(root).render(h(root.hasAttribute('data-bot-settings') ? BotSchedules : SchedulesPage, { roster, actions, bot }))
+    `,
+  },
+  bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
+})
+
+test('scheduled tasks can be edited without changing their target or deleting a task', async (t) => {
+  const executablePath = process.env.BROWSER_EXECUTABLE_PATH
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
+  t.after(() => browser.close())
+  const open = async (attrs = '') => {
+    const page = await browser.newPage({ timezoneId: 'America/Los_Angeles', viewport: { width: 700, height: 650 } })
+    page.setDefaultTimeout(2500)
+    await page.setContent(`<div class="bt-settings-page" id="root" ${attrs}></div>`)
+    await page.addScriptTag({ content: outputFiles[0].text })
+    await page.getByText('Ops handoff', { exact: true }).waitFor()
+    return page
+  }
+  const row = (page, text) => page.locator('.bt-task').filter({ has: page.getByText(text, { exact: true }) })
+
+  await t.test('prefill weekly fields, retain the draft on failure, and render the refreshed next run', async () => {
+    const page = await open()
+    try {
+      const task = row(page, 'Ops handoff')
+      const before = await task.locator('.bt-task-next').innerText()
+      const edit = task.getByRole('button', { name: 'Edit task' })
+      await edit.focus()
+      await page.keyboard.press('Enter')
+      const name = page.getByLabel('Name', { exact: true })
+      await name.waitFor()
+      assert.equal(await name.inputValue(), 'Ops handoff')
+      assert.equal(await name.evaluate(element => element === document.activeElement), true)
+      assert.equal(await page.getByLabel('What to do').inputValue(), 'List what needs review.')
+      assert.equal(await page.getByRole('button', { name: 'Send to' }).count(), 0)
+      assert.equal(await page.getByLabel('Time', { exact: true }).inputValue(), '09:25:30')
+      assert.equal(await page.getByRole('group', { name: 'Days' }).locator('[aria-pressed=true]').count(), 2)
+
+      await name.fill('Weekly Ops handoff')
+      await page.getByLabel('Time', { exact: true }).fill('09:45:15')
+      await page.getByRole('button', { name: 'Save changes' }).click()
+      await page.getByRole('alert').getByText('The schedule service is temporarily unavailable.').waitFor()
+      assert.equal(await name.inputValue(), 'Weekly Ops handoff')
+      assert.equal(await page.getByLabel('Time', { exact: true }).inputValue(), '09:45:15')
+      await page.getByRole('button', { name: 'Save changes' }).click()
+      const updated = row(page, 'Weekly Ops handoff')
+      await updated.waitFor()
+      assert.notEqual(await updated.locator('.bt-task-next').innerText(), before)
+      assert.equal(await name.count(), 0)
+      assert.equal(await updated.getByRole('button', { name: 'Edit task' }).evaluate(element => element === document.activeElement), true)
+      const payload = {
+        sessionId: 'part-7', id: 'weekly', expectedUpdatedAt: '2079-12-31T07:00:00.000Z',
+        title: 'Weekly Ops handoff', when: { kind: 'weekly', time: '09:45:15', timeZone: 'Asia/Shanghai', weekdays: [2, 4] },
+      }
+      assert.deepEqual(await page.evaluate(() => window.scheduleEdits), [payload, payload])
+    } finally { await page.close() }
+  })
+
+  await t.test('edit the prompt of a paused custom schedule from Bot settings', async () => {
+    const page = await open('data-bot-settings')
+    try {
+      const task = row(page, 'Status reminder')
+      await task.getByRole('button', { name: 'Edit task' }).click()
+      const form = page.getByRole('form', { name: 'Edit task' })
+      assert.equal(await form.getByRole('button', { name: 'Once', exact: true }).count(), 0)
+      assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), '  Status reminder  ')
+      await form.getByLabel('What to do').fill('Summarize open questions.')
+      await form.getByRole('button', { name: 'Save changes' }).click()
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await task.getByRole('button', { name: 'Resume task' }).count(), 1)
+      assert.deepEqual(await page.evaluate(() => window.scheduleEdits), [{
+        sessionId: 'part-7', id: 'custom', expectedUpdatedAt: null, prompt: 'Summarize open questions.',
+      }])
+      assert.equal(await row(page, 'Masked reminder').getByRole('button', { name: 'Edit task' }).count(), 0)
+    } finally { await page.close() }
+  })
+
+  await t.test('retain a one-time edit on conflict and load the new version when reopened', async () => {
+    const page = await open()
+    try {
+      await page.setViewportSize({ width: 390, height: 600 })
+      const task = row(page, 'One-off reminder')
+      const edit = task.getByRole('button', { name: 'Edit task' })
+      const form = page.getByRole('form', { name: 'Edit task' })
+      await edit.click()
+      const time = form.getByLabel('Date and time')
+      assert.equal(await time.inputValue(), '2080-01-01T17:25:30')
+      const save = form.getByRole('button', { name: 'Save changes' })
+      assert.equal(await save.isEnabled(), false)
+      await time.fill('2027-03-14T02:30')
+      assert.equal(await time.inputValue(), '2027-03-14T02:30')
+      assert.equal(await save.isEnabled(), false)
+      await form.getByRole('alert').getByText('This time does not exist in your time zone.').waitFor()
+      assert.deepEqual(await page.evaluate(() => window.scheduleEdits), [])
+      await time.fill('2080-01-02T20:00:25')
+      await save.click()
+      await form.getByRole('alert').getByText('The task changed. Close the editor and open it again.').waitFor()
+      assert.equal(await time.inputValue(), '2080-01-02T20:00:25')
+      assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), 'One-off reminder')
+      const updated = row(page, 'Updated one-off reminder')
+      await updated.waitFor()
+      await form.getByRole('button', { name: 'Cancel' }).click()
+      const reopen = updated.getByRole('button', { name: 'Edit task' })
+      assert.equal(await reopen.evaluate(element => element === document.activeElement), true)
+      await reopen.click()
+      assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), 'Updated one-off reminder')
+      assert.equal(await time.inputValue(), '2080-01-01T17:25:30')
+      await time.fill('2080-01-02T20:00:25')
+      await form.getByRole('button', { name: 'Save changes' }).click()
+      await form.waitFor({ state: 'detached' })
+      assert.deepEqual(await page.evaluate(() => window.scheduleEdits), ['07:00', '07:01'].map(revision => ({
+        sessionId: 'part-7', id: 'once', expectedUpdatedAt: `2079-12-31T${revision}:00.000Z`,
+        when: { kind: 'at', at: '2080-01-03T04:00:25.000Z' },
+      })))
+    } finally { await page.close() }
+  })
+
+  await t.test('read-only or older hosts cannot edit and the create flow still sends a target', async () => {
+    const old = await open('data-no-edit')
+    const readOnly = await open('data-read-only')
+    try {
+      assert.equal(await old.getByRole('button', { name: 'Edit task' }).count(), 0)
+      assert.equal(await readOnly.getByRole('button', { name: 'Edit task', disabled: false }).count(), 0)
+      await old.getByRole('button', { name: 'New task' }).click()
+      assert.equal(await old.getByRole('button', { name: 'Send to' }).count(), 1)
+      await old.getByLabel('Name', { exact: true }).fill('New reminder')
+      await old.getByLabel('What to do').fill('Check reminders.')
+      await old.getByRole('button', { name: 'Create task' }).click()
+      await old.getByRole('button', { name: 'New task' }).waitFor()
+      assert.equal(await old.evaluate(() => window.scheduleCreate[0].target), 'chief')
+    } finally {
+      await old.close()
+      await readOnly.close()
+    }
+  })
+})

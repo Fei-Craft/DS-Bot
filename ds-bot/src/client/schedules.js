@@ -3,7 +3,7 @@
 // sends its prompt to the Bot's chat when it is due.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
-import { ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon } from './icons.js'
+import { ClockIcon, PauseIcon, PencilIcon, PlusIcon, ResumeIcon, TrashIcon } from './icons.js'
 import { Segmented, reducedMotion } from './motion.js'
 import { SelectMenu } from './select-menu.js'
 import { dateLocale, hostText, t } from './i18n.js'
@@ -141,11 +141,17 @@ export const nextText = (task) => {
 const lateOnce = task => (task.kind === 'at' || task.kind === 'after') && Date.parse(task.scheduledAt) <= Date.now()
 const canPauseTask = task => (task.status === 'active' || task.status === 'paused') && !lateOnce(task)
 
-function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
+function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) {
   const readOnly = Boolean(roster?.readOnly)
   const [confirming, setConfirming] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [editTask, setEditTask] = useState(null)
+  const editButton = useRef(null)
+  const closeEdit = () => {
+    setEditTask(null)
+    editButton.current?.focus()
+  }
   useEffect(() => {
     if (!confirming) return undefined
     const timer = setTimeout(() => setConfirming(false), 3000)
@@ -170,6 +176,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
     })
   }
   const pausable = canPause && canPauseTask(task)
+  const editable = canEdit && task.canEdit !== false && (task.status === 'active' || task.status === 'paused')
   const room = task.roomId ? roster.roomsById[task.roomId] : undefined
   // The reason a pause or resume failed goes on a line of its own: not inside the row's
   // expand button, and not dimmed with a paused row.
@@ -180,73 +187,131 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
       h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : ''].filter(Boolean).join(' · ')),
       task.prompt && task.prompt !== task.title ? h('span', { className: 'bt-task-prompt', 'data-open': expanded || undefined }, task.prompt) : null),
     h('span', { className: 'bt-task-next', 'data-state': task.state === 'overdue' ? 'overdue' : undefined }, nextText(task)),
+    editable ? h('button', {
+      ref: editButton, type: 'button', className: 'bt-mini bt-task-remove', disabled: busy || readOnly,
+      'aria-expanded': editTask !== null, 'aria-label': t('Edit task'), title: t('Edit task'),
+      onClick: () => {
+        if (editTask !== null || readOnly) return
+        setConfirming(false)
+        setEditTask(task)
+      },
+    }, h(PencilIcon)) : null,
     pausable ? h('button', {
-      type: 'button', className: 'bt-mini bt-task-remove bt-task-pause', disabled: busy || readOnly,
+      type: 'button', className: 'bt-mini bt-task-remove bt-task-pause', disabled: busy || readOnly || editTask !== null,
       'aria-label': task.status === 'active' ? t('Pause task') : t('Resume task'), title: task.status === 'active' ? t('Pause task') : t('Resume task'), onClick: toggle,
     }, task.status === 'active' ? h(PauseIcon) : h(ResumeIcon)) : null,
     h('button', {
-      type: 'button', className: 'bt-mini bt-task-remove', 'data-confirm': confirming || undefined, disabled: busy || readOnly,
+      type: 'button', className: 'bt-mini bt-task-remove', 'data-confirm': confirming || undefined, disabled: busy || readOnly || editTask !== null,
       'aria-label': confirming ? t('Click again to delete') : t('Delete task'), title: confirming ? undefined : t('Delete task'), onClick: remove,
     }, confirming ? t('Delete') : h(TrashIcon))),
-  failed ? h('div', { className: 'bt-set-row bt-task-failed', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, failed)) : null)
+  failed ? h('div', { className: 'bt-set-row bt-task-failed', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, failed)) : null,
+  editTask !== null && !readOnly ? h(TaskForm, { roster, actions, task: editTask, onCancel: closeEdit, onDone: next => { closeEdit(); onView(next) } }) : null)
 }
 
 const pad = number => String(number).padStart(2, '0')
+function localDateTime(date) {
+  const year = String(date.getFullYear()).padStart(4, '0')
+  const seconds = date.getSeconds()
+  return `${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}${seconds === 0 ? '' : `:${pad(seconds)}`}`
+}
 function inAnHour() {
   const date = new Date(Date.now() + 3600_000)
   date.setMinutes(0, 0, 0)
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`
+  return localDateTime(date)
 }
 const KINDS = [['at', 'Once'], ['daily', 'Every day'], ['weekly', 'Every week'], ['every', 'Repeat']]
 const UNITS = [['minutes', 1, 'minutes'], ['hours', 60, 'hours'], ['days', 1440, 'days']]
+const asMinutes = (count, unit) => Math.round(Number(count) * UNITS.find(([id]) => id === unit)[1])
 
-function TaskForm({ roster, actions, start, onDone, onCancel }) {
+function initialTiming(task) {
+  let kind = task?.kind === 'after' ? 'at' : (task?.kind ?? 'daily')
+  const scheduled = kind === 'at' ? new Date(task.scheduledAt) : null
+  const interval = task?.everySeconds >= 60
+    ? UNITS.findLast(([, minutes]) => task.everySeconds % (minutes * 60) === 0) : undefined
+  if (!KINDS.some(([id]) => id === kind) || (kind === 'every' && interval === undefined)
+    || (scheduled !== null && (!Number.isFinite(scheduled.getTime()) || scheduled.getMilliseconds() !== 0))
+    || ((kind === 'daily' || kind === 'weekly') && /\.\d*[1-9]/.test(task?.time ?? ''))) kind = null
+  return {
+    kind,
+    at: kind === 'at' ? localDateTime(scheduled) : inAnHour(),
+    time: clock(task?.time ?? '09:00'),
+    weekdays: task?.weekdays ?? [1, 2, 3, 4, 5],
+    count: interval === undefined ? 1 : task.everySeconds / (interval[1] * 60),
+    unit: interval?.[0] ?? 'hours',
+  }
+}
+
+function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
   // A task goes to a Bot's chat or to a group chat, where it reads as your message.
   const [target, setTarget] = useState(start ?? roster.bots[0]?.id ?? '')
-  const [title, setTitle] = useState('')
-  const [prompt, setPrompt] = useState('')
-  const [kind, setKind] = useState('daily')
-  const [at, setAt] = useState(inAnHour)
-  const [time, setTime] = useState('09:00')
-  const [weekdays, setWeekdays] = useState([1, 2, 3, 4, 5])
-  const [count, setCount] = useState(1)
-  const [unit, setUnit] = useState('hours')
+  const [initial] = useState(() => initialTiming(task))
+  const [title, setTitle] = useState(task?.title ?? '')
+  const [prompt, setPrompt] = useState(task?.prompt ?? '')
+  const [kind, setKind] = useState(initial.kind)
+  const [at, setAt] = useState(initial.at)
+  const [time, setTime] = useState(initial.time)
+  const [weekdays, setWeekdays] = useState(initial.weekdays)
+  const [count, setCount] = useState(initial.count)
+  const [unit, setUnit] = useState(initial.unit)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const formRef = useRef(null)
   useEffect(() => { formRef.current?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }) }, [])
-  const validAt = kind !== 'at' || (at !== '' && Number.isFinite(Date.parse(at)))
+  const editing = task !== undefined
+  const clockTime = kind === 'daily' || kind === 'weekly'
+  const timeZone = task?.timeZone ?? localZone()
+  const minutes = asMinutes(count, unit)
+  const atInput = at.replace(/(:\d\d):00$/, '$1')
+  const atDate = kind === 'at' ? new Date(at) : null
+  // Date shifts a nonexistent wall time forward through a daylight-saving gap.
+  const validAt = atDate === null || (Number.isFinite(atDate.getTime()) && localDateTime(atDate) === atInput)
+  const invalidTime = kind === 'at' && at !== '' && !validAt
+  const whenChanged = kind !== initial.kind
+    || (kind === 'at' && atInput !== initial.at)
+    || (kind === 'every' && minutes !== asMinutes(initial.count, initial.unit))
+    || (clockTime && clock(time) !== initial.time)
+    || (kind === 'weekly' && weekdays.join() !== initial.weekdays.join())
+  const titleChanged = editing && title.trim() !== (task.title ?? '').trim()
+  const promptChanged = editing && prompt.trim() !== (task.prompt ?? '').trim()
   const validDays = kind !== 'weekly' || weekdays.length > 0
-  const validEvery = kind !== 'every' || (Number.isFinite(Number(count)) && Number(count) >= 1)
+  const validEvery = kind !== 'every' || (Number.isFinite(minutes) && Number(count) >= 1)
+  const hasChanges = editing ? titleChanged || promptChanged || whenChanged : Boolean(target)
+  const valid = hasChanges && (editing && !titleChanged || title.trim() !== '') && (editing && !promptChanged || prompt.trim() !== '')
+    && validAt && validDays && validEvery && (!clockTime || time !== '')
   const timing = () => {
-    if (kind === 'at') {
-      const parsed = new Date(at)
-      if (!Number.isFinite(parsed.getTime())) throw new Error('invalid date')
-      return { kind, at: parsed.toISOString() }
-    }
-    if (kind === 'every') {
-      const minutes = Math.round(Number(count) * UNITS.find(([id]) => id === unit)[1])
-      if (!Number.isFinite(minutes) || minutes < 1) throw new Error('invalid interval')
-      return { kind, minutes }
-    }
-    if (kind === 'weekly' && weekdays.length === 0) throw new Error('pick a day')
-    return { kind, time, timeZone: localZone(), ...(kind === 'weekly' ? { weekdays } : {}) }
+    if (atDate !== null) return { kind, at: atDate.toISOString() }
+    if (kind === 'every') return { kind, minutes }
+    return { kind, time, timeZone, ...(kind === 'weekly' ? { weekdays } : {}) }
   }
   const submit = (event) => {
     event.preventDefault()
-    if (busy) return
+    if (busy || !valid) return
     setBusy(true)
     setError('')
-    let when
-    try { when = timing() } catch { setError(kind === 'weekly' ? t('Pick at least one day') : t('Pick a date and time')); setBusy(false); return }
-    void actions.scheduleCreate({ target, title, prompt, when })
-      .then(onDone, (failure) => { setError(hostText(failure?.message ?? String(failure))); setBusy(false) })
+    const update = editing
+      ? actions.scheduleEdit({
+          sessionId: task.sessionId, id: task.id, expectedUpdatedAt: task.updatedAt ?? null,
+          ...(titleChanged ? { title } : {}), ...(promptChanged ? { prompt } : {}), ...(whenChanged ? { when: timing() } : {}),
+        })
+      : actions.scheduleCreate({ target, title, prompt, when: timing() })
+    void update.then(onDone, async (failure) => {
+      if (editing && failure?.code === 'bot/conflict') {
+        setError(t('The task changed. Close the editor and open it again.'))
+        const seq = publishSeq
+        const next = await actions.schedules?.().catch(() => undefined)
+        if (next !== undefined && publishSeq === seq) publish(next)
+      } else {
+        setError(hostText(failure?.message ?? String(failure)))
+      }
+      setBusy(false)
+    })
   }
   const toggleDay = day => setWeekdays(days => (days.includes(day) ? days.filter(item => item !== day) : [...days, day].sort()))
-  return h('form', { ref: formRef, className: 'bt-set-card bt-task-form', onSubmit: submit },
+  const targetName = editing ? (roster.roomsById?.[task.roomId]?.name ?? roster.byId?.[task.botId]?.name) : undefined
+  return h('form', { ref: formRef, className: 'bt-set-card bt-task-form', 'data-edit': editing || undefined, 'aria-label': editing ? t('Edit task') : undefined, onSubmit: submit },
     h('div', { className: 'bt-set-row bt-bs-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Send to'))),
-      h(SelectMenu, {
+      editing ? h('span', { className: 'bt-set-hint' }, targetName) : h(SelectMenu, {
         className: 'bt-task-bot',
         'aria-label': t('Send to'),
         value: target,
@@ -258,33 +323,39 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
       })),
     h('label', { className: 'bt-set-row bt-bs-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Name'))),
-      h('input', { className: 'bt-bs-input', value: title, maxLength: 120, placeholder: t('Morning briefing'), autoFocus: true, onChange: event => setTitle(event.target.value) })),
+      h('input', { className: 'bt-bs-input', value: title, maxLength: 120, placeholder: t('Morning briefing'), readOnly: busy, autoFocus: true, onChange: event => setTitle(event.target.value) })),
     h('label', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('What to do'))),
-      h('textarea', { className: 'bt-bs-input bt-bs-area', value: prompt, rows: 3, placeholder: t('Sum up what changed since yesterday and what needs me today.'), onChange: event => setPrompt(event.target.value) })),
+      h('textarea', { className: 'bt-bs-input bt-bs-area', value: prompt, rows: 3, placeholder: t('Sum up what changed since yesterday and what needs me today.'), readOnly: busy, onChange: event => setPrompt(event.target.value) })),
     h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('When'))),
-      h(Segmented, { label: t('When'), value: kind }, KINDS.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': kind === id, onClick: () => setKind(id) }, t(label)))),
-      h('div', { key: kind, className: 'bt-task-when bt-veil' },
-        kind === 'at' ? h('input', { className: 'bt-input', type: 'datetime-local', value: at, 'aria-label': t('Date and time'), onChange: event => setAt(event.target.value) }) : null,
-        kind === 'weekly' ? h('div', { className: 'bt-task-days', role: 'group', 'aria-label': t('Days') }, [1, 2, 3, 4, 5, 6, 7].map(day => h('button', {
-          key: day, type: 'button', className: 'bt-task-day', 'aria-pressed': weekdays.includes(day), onClick: () => toggleDay(day),
-        }, when(Date.UTC(2024, 0, day), { weekday: 'narrow', timeZone: 'UTC' })))) : null,
-        kind === 'daily' || kind === 'weekly' ? h('input', { className: 'bt-input bt-task-time', type: 'time', value: time, 'aria-label': t('Time'), onChange: event => setTime(event.target.value) }) : null,
-        kind === 'every' ? h(Fragment, null,
-          h('span', { className: 'bt-task-every' }, t('Every')),
-          h('input', { className: 'bt-input bt-task-count', type: 'number', min: 1, value: count, 'aria-label': t('How many'), onChange: event => setCount(event.target.value) }),
-          h(SelectMenu, {
-            className: 'bt-task-unit',
-            'aria-label': t('Unit'),
-            value: unit,
-            options: UNITS.map(([id, , label]) => ({ value: id, label: t(label) })),
-            onChange: setUnit,
-          })) : null)),
-    error ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-danger bt-set-hint' }, error)) : null,
+      kind === null ? h('span', { className: 'bt-set-hint' }, timingText(task)) : h(Fragment, null,
+        h(Segmented, { label: t('When'), value: kind }, KINDS.map(([id, label]) => h('button', { key: id, type: 'button', disabled: busy, 'aria-pressed': kind === id, onClick: () => setKind(id) }, t(label)))),
+        h('div', { key: kind, className: 'bt-task-when bt-veil' },
+          kind === 'at' ? h('input', { className: 'bt-input', type: 'datetime-local', value: at, step: editing ? 1 : undefined, readOnly: busy, 'aria-label': t('Date and time'), 'aria-invalid': invalidTime || undefined, onChange: event => setAt(event.target.value) }) : null,
+          invalidTime ? h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, t('This time does not exist in your time zone.')) : null,
+          kind === 'weekly' ? h('div', { className: 'bt-task-days', role: 'group', 'aria-label': t('Days') }, [1, 2, 3, 4, 5, 6, 7].map(day => h('button', {
+            key: day, type: 'button', className: 'bt-task-day', disabled: busy, 'aria-pressed': weekdays.includes(day), onClick: () => toggleDay(day),
+          }, when(Date.UTC(2024, 0, day), { weekday: 'narrow', timeZone: 'UTC' })))) : null,
+          clockTime ? h('input', { className: 'bt-input bt-task-time', type: 'time', value: time, step: editing ? 1 : undefined, readOnly: busy, 'aria-label': t('Time'), onChange: event => setTime(event.target.value) }) : null,
+          editing && clockTime && timeZone !== localZone() ? h('span', { className: 'bt-set-hint' }, timeZone) : null,
+          kind === 'every' ? h(Fragment, null,
+            h('span', { className: 'bt-task-every' }, t('Every')),
+            h('input', { className: 'bt-input bt-task-count', type: 'number', min: 1, value: count, readOnly: busy, 'aria-label': t('How many'), onChange: event => setCount(event.target.value) }),
+            h(SelectMenu, {
+              className: 'bt-task-unit',
+              'aria-label': t('Unit'),
+              value: unit,
+              disabled: busy,
+              options: UNITS.map(([id, , label]) => ({ value: id, label: t(label) })),
+              onChange: setUnit,
+            })) : null))),
+    error ? h('div', { className: 'bt-set-row', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, error)) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onCancel }, t('Cancel')),
-      h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: busy || !target || title.trim() === '' || prompt.trim() === '' || !validAt || !validDays || !validEvery }, busy ? t('Creating…') : t('Create task'))))
+      editing ? h('span', { className: 'bt-set-hint bt-task-edit-note' }, t('Changes apply to future runs.')) : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy && editing, onClick: onCancel }, t('Cancel')),
+      h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: busy || !valid },
+        editing ? (busy ? t('Saving…') : t('Save changes')) : (busy ? t('Creating…') : t('Create task')))))
 }
 
 // Settings has no schedule service to show: either the DSH schedule plugin is off
@@ -390,7 +461,7 @@ export function SchedulesPage({ roster, actions, start }) {
           index === 0
             ? h('div', { className: 'bt-la-sec-head' }, h('h3', { className: 'bt-task-head' }, avatar, name), addBar)
             : h('h3', { className: 'bt-task-head' }, avatar, name),
-          h('div', { className: 'bt-set-card' }, tasks.map(task => h(TaskRow, { key: task.id, task, actions, roster, canPause: view.canPause === true, onView: publish }))))),
+          h('div', { className: 'bt-set-card' }, tasks.map(task => h(TaskRow, { key: task.id, task, actions, roster, canPause: view.canPause === true, canEdit: view.canEdit === true && typeof actions.scheduleEdit === 'function', onView: publish }))))),
   ]
 }
 
@@ -442,7 +513,7 @@ export function BotSchedules({ bot, roster, actions }) {
             enableError ? h('div', { key: 'err', className: 'bt-set-row bt-task-failed', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, enableError)) : null,
           ]
         : [
-            ...tasks.map(task => h(TaskRow, { key: task.id, task, actions, roster, canPause: view.canPause === true, onView: publish })),
+            ...tasks.map(task => h(TaskRow, { key: task.id, task, actions, roster, canPause: view.canPause === true, canEdit: view.canEdit === true && typeof actions.scheduleEdit === 'function', onView: publish })),
             h('button', { key: 'new', type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', disabled: readOnly, onClick: () => { if (!readOnly) actions.openSettings('schedules', bot.id) } }, h(PlusIcon), t('New task')),
           ]))
 }
@@ -480,6 +551,8 @@ export const SCHEDULE_CSS = `
 .bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-task-head{display:flex;align-items:center;gap:6px}
 .bt-task-form{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-set-card>.bt-task-form[data-edit]{border-inline:0;border-bottom:0;border-radius:0;box-shadow:none}
+.bt-task-edit-note{margin-inline-end:auto}
 .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px;max-width:58%}
 .bt-sel.bt-task-bot{width:auto;min-width:min(220px,58%);max-width:58%}
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
