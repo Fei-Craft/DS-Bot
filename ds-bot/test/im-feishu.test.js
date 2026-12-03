@@ -335,8 +335,8 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   await handle.send({ key: 'oc_1', kind: 'direct' }, { text: '\n\nfirst\n\nsecond\n\n' })
   const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
   assert.equal(posts.length, 1)
-  assert.equal(posts[0].params.msg_type, 'text')
-  assert.equal(JSON.parse(posts[0].params.content).text, 'first\n\nsecond')
+  assert.equal(posts[0].params.msg_type, 'post')
+  assert.deepEqual(JSON.parse(posts[0].params.content).zh_cn.content, [[{ tag: 'md', text: 'first\n\nsecond' }]])
 })
 
 test('a dropped socket rediscovers the endpoint while OpenAPI calls still renew expired tokens', async (t) => {

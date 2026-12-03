@@ -468,11 +468,14 @@ export default {
         let messageId
         for (const [index, chunk] of chunks.entries()) {
           const interactive = buttons !== undefined && index === chunks.length - 1
+          // Feishu parses Markdown only in a rich-text post (`md` element) or a card.
+          // A plain text message shows the raw ** and ` markers, so non-button replies
+          // go out as post+md.
           const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
             body: {
               receive_id: chat.key,
-              msg_type: interactive ? 'interactive' : 'text',
-              content: interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk }),
+              msg_type: interactive ? 'interactive' : 'post',
+              content: interactive ? card(chunk, buttons) : JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text: chunk }]] } }),
             },
           })
           messageId = String(sent?.data?.message_id ?? messageId ?? '')
