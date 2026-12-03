@@ -362,21 +362,33 @@ export function findExecutable(name, { platform = process.platform, env = proces
     return fileExists(path) ? path : undefined
   }
   const pathExt = env.PATHEXT === undefined ? allowedExt : env.PATHEXT.split(';').map(ext => ext.toLowerCase()).filter(ext => allowedExt.includes(ext))
-  const extensions = windows && !hasExtension ? pathExt : ['']
+  const defaultExt = windows ? pathExt : ['']
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
   const dirs = windows ? [...(env[pathKey] ?? '').split(';').filter(Boolean), ...(platform === process.platform ? searchDirs() : [])] : searchDirs()
-  const seen = windows ? new Set() : undefined
-  for (const dir of dirs) {
-    if (seen !== undefined) {
-      if (!win32.isAbsolute(dir)) continue
-      const key = win32.normalize(dir).replace(/\\+$/u, '')
-      if (seen.has(key)) continue
-      seen.add(key)
+  const scan = (base, extensions) => {
+    const seen = windows ? new Set() : undefined
+    for (const dir of dirs) {
+      if (seen !== undefined) {
+        if (!win32.isAbsolute(dir)) continue
+        const key = win32.normalize(dir).replace(/\\+$/u, '')
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      for (const ext of extensions) {
+        const path = pathJoin(dir, `${base}${ext}`)
+        if (fileExists(path)) return path
+      }
     }
-    for (const ext of extensions) {
-      const path = pathJoin(dir, `${name}${ext}`)
-      if (fileExists(path)) return path
-    }
+    return undefined
+  }
+  const direct = scan(name, windows && !hasExtension ? defaultExt : [''])
+  if (direct !== undefined) return direct
+  // npm and pnpm install launchers as `tool.cmd` shims. A spec (or a hand-edited
+  // custom agent) that says `tool.exe` still means that tool, so retry the bare name
+  // against PATHEXT instead of reporting the tool as missing.
+  const ext = win32.extname(name).toLowerCase()
+  if (windows && hasExtension && (ext === '.exe' || ext === '.com')) {
+    return scan(name.slice(0, -ext.length), allowedExt.filter(candidate => candidate !== ext))
   }
   return undefined
 }

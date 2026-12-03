@@ -12,6 +12,7 @@ import { splitRef } from '../text.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
+import { CodebuddyEngine } from './codebuddy.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
 import {
@@ -112,7 +113,20 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngine = (kind, route, spec) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
+// CodeBuddy's ACP is a private extension of the protocol: its own driver answers the
+// CLI's command channel and watches for a turn it never answers. A custom agent that
+// runs the same `codebuddy` command gets the same driver.
+const CODEBUDDY_COMMAND = /^codebuddy(?:\.(?:exe|cmd|bat))?$/iu
+const isCodebuddySpec = (spec) => {
+  const names = [spec?.command, ...(Array.isArray(spec?.commands) ? spec.commands : [])]
+  return names.some((name) => {
+    if (typeof name !== 'string') return false
+    return CODEBUDDY_COMMAND.test(name.trim().split(/[\\/]/u).at(-1) ?? '')
+  })
+}
+
+const spawnEngine = (kind, route, spec) => (kind === 'acp'
+  ? (isCodebuddySpec(spec) ? new CodebuddyEngine(route, spec, { findExecutable }) : new AcpEngine(route, spec, { findExecutable }))
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable })
     : new ClaudeEngine(route, spec, { findExecutable }))
 
