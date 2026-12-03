@@ -31,12 +31,19 @@
 // This table is the whole of the policy. A tool that is not listed here is not
 // gated, which is why the shape of the table is kept boring: a reader can check the
 // four entries and know the set is complete.
+import { randomBytes } from 'node:crypto'
+
 export const NEEDS_RECEIPT = new Map([
   ['group_goal', {
     // Only `stop` takes other people's work away. `pause` settles reports and leaves
     // work alone, so it is not gated; gating it would make the harmless action the
     // slower one and teach callers to expect a receipt where none is needed.
-    when: args => args?.action === 'stop',
+    // `stop_work: false` stops the goal and leaves unrelated work running (sibling PR
+    // #2988). Nothing destructive happens then, so asking for a receipt would show a
+    // list of things that in fact survive — a false alarm that teaches callers the
+    // prompt is noise. The flag is read defensively: it does not exist yet, and an
+    // absent flag means the destructive default.
+    when: args => args?.action === 'stop' && args?.stop_work !== false,
     what: 'stops every member\'s work in the group and cancels the running round',
   }],
   ['stop_bot', { when: () => true, what: 'stops the Bot and drops its in-flight work' }],
@@ -47,13 +54,25 @@ export const NEEDS_RECEIPT = new Map([
 // Receipts live in memory only. A restart drops them, which is correct: the impact
 // snapshot they were issued for is gone with the process, and a caller that comes back
 // after a restart must look again.
-const receipts = new Map()
+//
+// Keyed by runtime: a module-level Map is shared by every runtime in the process, so a
+// receipt issued in one could be spent in another that happened to measure the same
+// impact. One process can hold more than one runtime (tests, a reload in place).
+const receiptStores = new WeakMap()
+const receiptsOf = (rt) => {
+  let store = receiptStores.get(rt)
+  if (store === undefined) {
+    store = new Map()
+    receiptStores.set(rt, store)
+  }
+  return store
+}
 // Long enough that a caller can read the list, think, and answer in the next call;
 // short enough that a stale view cannot be reused much later. Expiring a receipt is
 // never a refusal of the action itself: it only asks for a fresh look.
 const RECEIPT_TTL_MS = 5 * 60 * 1000
 
-const pruneExpired = (now) => {
+const pruneExpired = (receipts, now) => {
   for (const [id, entry] of receipts) {
     if (now - entry.at > RECEIPT_TTL_MS) receipts.delete(id)
   }
@@ -76,6 +95,17 @@ export const hashImpact = (lines) => {
 // falls back to "now" when it cannot find the start), so the list names who is
 // affected and what is running, and leaves the duration out rather than print a
 // number that may be wrong.
+// The room a call would act on, so the snapshot can tell two quiet rooms apart. Both
+// list "nothing is running", and without this a receipt shown for one would stop the
+// other.
+export const impactScope = (rt, tool, args, exec) => {
+  if (tool !== 'group_goal') return ''
+  const sessionId = exec?.agent?.id
+  const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
+  const { room } = resolveCallRoom(rt, sessionId, self, args)
+  return room === undefined ? '' : String(room.id)
+}
+
 export const describeImpact = (rt, tool, args, exec) => {
   const lines = []
   if (tool === 'group_goal') {
@@ -83,18 +113,19 @@ export const describeImpact = (rt, tool, args, exec) => {
     // group first, then whatever `args.group` names. A name that resolves to nothing
     // yields an empty list, which is honest — this gate cannot see what it cannot find.
     const sessionId = exec?.agent?.id
-    const ownRoomId = sessionId === undefined ? undefined : rt.groupOwners?.get?.(sessionId)?.roomId
     const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
-    const resolved = ownRoomId === undefined && String(args?.group ?? '').trim() !== ''
-      ? rt.pickRoom?.(args.group, self)?.room
-      : undefined
-    const room = rt.roomOf?.(ownRoomId) ?? resolved
+    const { room } = resolveCallRoom(rt, sessionId, self, args)
     const busy = room === undefined ? [] : (rt.workingInRoom?.(room) ?? [])
+    // A caller inside the room survives its own stop (`stopOtherRoomWork`), so it is not
+    // something the list may claim will be lost.
+    const insideRoom = room !== undefined && self !== undefined && rt.roomOf?.(rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId)?.id === room.id
     for (const item of busy) {
+      if (insideRoom && item.bot?.id === self) continue
       lines.push(`stops ${item.bot?.name ?? item.bot?.id ?? 'a member'} (working now)`)
     }
     for (const work of room === undefined ? [] : (rt.roomWorkView?.()?.[room.id] ?? [])) {
       if (work?.botId === undefined) continue
+      if (insideRoom && work.botId === self) continue
       const name = rt.botOf?.(work.botId)?.name ?? work.botId
       lines.push(`stops ${name}'s queued work${work.task === undefined ? '' : ` (${work.task})`}`)
     }
@@ -102,7 +133,7 @@ export const describeImpact = (rt, tool, args, exec) => {
     if (round) lines.push('cancels the group\'s running round')
     if (lines.length === 0) lines.push('nothing is running in the group right now')
   } else if (tool === 'stop_bot') {
-    lines.push(`stops ${args?.name ?? args?.bot ?? 'the Bot'} and drops work in flight`)
+    lines.push(`stops ${args?.bot ?? 'the Bot'} and drops work in flight`)
   } else if (tool === 'delete_group') {
     lines.push(`deletes the group chat ${args?.group ?? args?.name ?? ''}`.trim())
   } else if (tool === 'cancel_work') {
@@ -144,17 +175,13 @@ export const authorizeOf = (rt, tool, args, exec) => {
   if (tool === 'group_goal') {
     const member = self === undefined ? undefined : rt.botOf?.(self)
     if (member === undefined) return 'Only Bots on the team can use group_goal.'
-    // The room is resolved the way the tool resolves it: the caller's own group first,
-    // then the name in the arguments.
-    const ownRoomId = rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId
-    let room = rt.roomOf?.(ownRoomId)
-    if (room === undefined) {
-      const named = String(args?.group ?? '').trim()
-      if (named === '') return 'group is required.'
-      const picked = rt.pickRoom?.(args.group, self)
-      if (picked?.error !== undefined) return picked.error
-      room = picked?.room
+    // The same resolution the impact list uses, so authority and the list can never be
+    // about different rooms.
+    if (String(args?.group ?? '').trim() === '' && rt.roomOf?.(rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId) === undefined) {
+      return 'group is required.'
     }
+    const { room, error: roomError } = resolveCallRoom(rt, sessionId, self, args)
+    if (roomError !== undefined) return roomError
     if (room === undefined) return 'No such group.'
     if (rt.isMain?.(self) !== true && rt.isAdminOf?.(room, self) !== true) {
       // The wording is the tool's own, so a caller gets the same answer either side of
@@ -181,6 +208,25 @@ export const authorizeOf = (rt, tool, args, exec) => {
     return undefined
   }
   return undefined
+}
+
+// One room resolution for the whole file. `describeImpact` and `authorizeOf` used to
+// resolve the caller's implicit room slightly differently — `authorizeOf` honoured
+// `taskOwners`, `describeImpact` did not — so a caller in a background group-task
+// session was authorized for one room and shown the impact of none. It certified
+// "nothing is running in the group right now" over a room with work in it, and the
+// confirmation then stopped that work. The two must not be able to drift again.
+export const resolveCallRoom = (rt, sessionId, self, args) => {
+  const ownRoomId = sessionId === undefined
+    ? undefined
+    : rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId
+  const own = rt.roomOf?.(ownRoomId)
+  if (own !== undefined) return { room: own }
+  const named = String(args?.group ?? '').trim()
+  if (named === '') return { room: undefined }
+  const picked = rt.pickRoom?.(args.group, self)
+  if (picked?.error !== undefined) return { room: undefined, error: picked.error }
+  return { room: picked?.room }
 }
 
 const receiptLine = (receipt, lines) => [
@@ -248,15 +294,18 @@ export const guardTool = (rt, def) => {
         return denied
       }
       const now = Date.now()
-      pruneExpired(now)
+      const receipts = receiptsOf(rt)
+      pruneExpired(receipts, now)
       const lines = describeImpact(rt, def.name, args, exec)
       // The snapshot is the whole of what the caller was shown: what would be lost,
       // which tool would do it, and what it is aimed at. Any of the three changing
       // means the caller read something else than what this call would do.
-      const snapshot = hashImpact([def.name, ...lines, targetOf(args)])
+      const snapshot = hashImpact([def.name, impactScope(rt, def.name, args, exec), ...lines, targetOf(args)])
       const given = typeof args?.confirm === 'string' ? args.confirm : undefined
       if (given === undefined) {
-        const receipt = hashImpact([snapshot, String(now), String(Math.random())])
+        // A receipt has to be unguessable: the impact list is public to anyone who can
+        // call the tool, so a derived id could be computed instead of read.
+        const receipt = `receipt-${randomBytes(16).toString('hex')}`
         receipts.set(receipt, { snapshot, at: now })
         return receiptLine(receipt, lines)
       }
