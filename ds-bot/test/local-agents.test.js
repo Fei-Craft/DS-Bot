@@ -2637,6 +2637,58 @@ test('acp exposes per-model thought_level efforts, maps Antigravity presets, and
   assert.match(restored.text, /effort: medium/)
 })
 
+test('Antigravity resumes an idle Bot with its current MCP tools while its peer stays live (#2786)', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-agy-resume-'))
+  const records = {}
+  const tools = {
+    admin: [{ name: 'group_goal', parameters: { type: 'object', properties: { action: { type: 'string' } } } }],
+    peer: [{ name: 'message_bot', parameters: { type: 'object' } }],
+  }
+  const adapter = makeAdapter({
+    records, acpArgs: ['--agy-modes', '--retain-loaded-goal-tool'], cwdFor: async () => cwd,
+    toolsFor: (_options, sessionId) => tools[sessionId],
+  })
+  t.after(async () => {
+    await adapter.dispose()
+    rmSync(cwd, { recursive: true, force: true })
+  })
+  const histories = { admin: [], peer: [] }
+  async function callTool(sessionId, name) {
+    const history = histories[sessionId]
+    const send = () => collect(adapter.stream(options(sessionId, history, { provider: 'local-antigravity', model: 'fake-large', tools: tools[sessionId] })))
+    history.push(user(`u${history.length}`, `call-tool ${name}`))
+    const requested = await send()
+    assert.deepEqual(requested.calls.map(call => call.name), [name], requested.text)
+    history.push(toolResult(`r${history.length}`, requested.calls[0].id, `${sessionId} result`))
+    assert.equal((await send()).text, `tool said: ${sessionId} result`)
+  }
+
+  await callTool('peer', 'message_bot')
+  await callTool('admin', 'group_goal')
+  const peerSession = adapter.live.get('peer').engineSession
+  const peerChild = peerSession._worker.child
+  const admin = adapter.live.get('admin')
+  assert.equal(admin.engineSession._worker.child, peerChild)
+  const savedId = records.admin.cliSessionId
+  await adapter.closeLive(admin, { idle: true })
+
+  await callTool('admin', 'group_goal')
+  assert.equal(records.admin.cliSessionId, savedId)
+  const resumed = adapter.live.get('admin').engineSession
+  assert.equal(resumed.resumed, true)
+  assert.notEqual(resumed._worker.child, peerChild)
+  assert.equal(resumed._worker.dedicated, true)
+  await callTool('peer', 'message_bot')
+  assert.equal(adapter.live.get('peer').engineSession, peerSession)
+  assert.equal(peerSession._worker.child, peerChild)
+  await adapter.closeLive(adapter.live.get('peer'), { idle: true })
+  assert.equal(adapter.engines.get('local-antigravity').activeWorker(), undefined, 'ephemeral side requests must not reuse a dedicated MCP-resume worker')
+  await Promise.all([
+    once(resumed._worker.child, 'exit', { signal: AbortSignal.timeout(5_000) }),
+    adapter.closeSession('admin'),
+  ])
+})
+
 test('cwdPerProcess isolates ACP child cwd per folder, shares within a folder, and closes probe workers', async (t) => {
   const dirA = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-agy-a-')))
   const dirB = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-agy-b-')))
@@ -2727,7 +2779,7 @@ test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without le
   const adapter = makeAdapter()
   t.after(() => adapter.dispose())
 
-  for (const trigger of ['generic-mcp-team', 'generic-mcp-team-colon']) {
+  for (const trigger of ['generic-mcp-team', 'generic-mcp-team-colon', 'generic-mcp-team-colon-alias', 'generic-mcp-team-call-alias', 'generic-mcp-team-meta-alias']) {
     const step1 = await collect(adapter.stream(options(`team-${trigger}`, [user('m1', trigger)])))
     assert.equal(step1.calls[0]?.name, 'message_bot', JSON.stringify(step1))
     const step2 = await collect(adapter.stream(options(`team-${trigger}`, [
@@ -2737,7 +2789,7 @@ test('ownToolCall auto-approves generic mcp__dsbot__ and dsbot: calls without le
     assert.match(step2.text, /allowed via allow_once; tool said: delivered/)
   }
 
-  for (const trigger of ['generic-mcp-other-github', 'generic-mcp-other-prefix']) {
+  for (const trigger of ['generic-mcp-other-github', 'generic-mcp-other-prefix', 'generic-mcp-other-bad-alias']) {
     const asked = await collect(adapter.stream(options(`other-${trigger}`, [user('m1', trigger)])))
     assert.equal(asked.calls[0]?.name, 'approve_agent_action', JSON.stringify(asked))
   }

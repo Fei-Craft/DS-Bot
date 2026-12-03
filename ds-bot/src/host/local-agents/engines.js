@@ -110,6 +110,7 @@ const CLIS = {
     // headroom for Go JSON escaping while exposing deferred tools progressively.
     mcpSchemaBudget: 13_500,
     cwdPerProcess: true,
+    freshWorkerOnMcpResume: true,
     modes: {
       'read-only': ['default'],
       'workspace-write': ['accept-edits'],

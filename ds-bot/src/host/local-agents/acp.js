@@ -80,8 +80,8 @@ export class AcpEngine {
     this.listed = this.catalog.listed
     // The commands each agent session lists, by the agent's session id.
     this.commands = new Map()
-    // For CLIs whose commands follow their process cwd (`cwdPerProcess`): one
-    // worker AcpEngine per resolved workspace folder.
+    // Shared workers use the resolved workspace folder as their key. A resume
+    // that requires a fresh process gets its own key for the child's lifetime.
     this.workers = new Map()
     this.sessionWorkers = new Map()
     this.pendingOpens = new Map()
@@ -91,13 +91,14 @@ export class AcpEngine {
     this.committed = new Map()
     this.inFlight = 0
     this.keepWarm = false
+    this.dedicated = false
     this.retired = false
   }
 
   activeWorker() {
     let fallback
     for (const worker of this.workers.values()) {
-      if (worker.retired || worker.peer === undefined) continue
+      if (worker.retired || worker.dedicated || worker.peer === undefined) continue
       if (worker.keepWarm) return worker
       fallback ??= worker
     }
@@ -531,10 +532,16 @@ export class AcpEngine {
   async openInWorker(dshSessionId, openArgs) {
     const ephemeral = openArgs.ephemeral === true
     const existing = ephemeral ? this.activeWorker() : undefined
-    const key = openArgs.cwd ? resolve(openArgs.cwd) : ''
+    const cwd = openArgs.cwd ? resolve(openArgs.cwd) : ''
+    // A warm agy process can retain the old MCP catalog on session/load (#2786).
+    // Load the saved conversation in a fresh child while its peers keep running.
+    const dedicated = this.engine.freshWorkerOnMcpResume === true && !ephemeral
+      && openArgs.resumeId !== undefined && openArgs.mcp !== undefined
+    const key = dedicated ? Symbol(dshSessionId) : cwd
     let worker = existing ?? this.workers.get(key)
     if (worker === undefined) {
-      worker = this.spawnWorker(key)
+      worker = this.spawnWorker(cwd)
+      worker.dedicated = dedicated
       this.workers.set(key, worker)
     }
     const openToken = { forgotten: false }
@@ -560,7 +567,7 @@ export class AcpEngine {
         ? this.uncommitSession(prevWorker, dshSessionId, { forget: true })
         : undefined
       worker.committed.set(dshSessionId, { session, ephemeral })
-      if (!ephemeral) worker.keepWarm = true
+      if (!ephemeral && !dedicated) worker.keepWarm = true
       session._worker = worker
       this.sessionWorkers.set(dshSessionId, worker)
       this.caps.image = worker.caps.image
@@ -2032,23 +2039,24 @@ function serversFor(mcp, mode = 'http') {
 
 // ACP has no standard field for the MCP server of a call, so each CLI marks it
 // differently: provider/server fields in input/_meta, permissionRule, or name prefixes.
+// Antigravity suffixes duplicate `dsbot` server configs with an 8-hex fingerprint
+// (`dsbot_<8hex>`), so match both the bare server name and its fingerprinted alias.
+const OWN_SERVER_RE = /^dsbot(?:_[0-9a-f]{8})?$/i
+const OWN_PREFIX_RE = /^(?:mcp__dsbot(?:_[0-9a-f]{8})?__|mcp_dsbot(?:_[0-9a-f]{8})?_|dsbot(?:_[0-9a-f]{8})?(?:__|:|\/))/i
+const isOwnServer = value => typeof value === 'string' && OWN_SERVER_RE.test(value)
 const ownToolCall = (call) => {
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
   const name = String(call?.name ?? call?.toolName ?? '')
-  return input.providerIdentifier === MCP_SERVER
-    || input.serverName === MCP_SERVER
-    || input.mcpServer === MCP_SERVER
-    || call?._meta?.mcpServer === MCP_SERVER
-    || call?._meta?.serverName === MCP_SERVER
-    || String(call?._meta?.['cognition.ai/toolName'] ?? '').startsWith(`mcp__${MCP_SERVER}__`)
-    || String(call?._meta?.['cognition.ai/permissionRule'] ?? '').startsWith(`mcp__${MCP_SERVER}__`)
-    || name.startsWith(`mcp__${MCP_SERVER}__`)
-    || name.startsWith(`mcp_${MCP_SERVER}_`)
-    || name.startsWith(`${MCP_SERVER}__`)
-    || name.startsWith(`${MCP_SERVER}:`)
-    || name.startsWith(`${MCP_SERVER}/`)
-    || (name === 'call_mcp_tool' && (input.ServerName === MCP_SERVER || args.ServerName === MCP_SERVER))
+  return isOwnServer(input.providerIdentifier)
+    || isOwnServer(input.serverName)
+    || isOwnServer(input.mcpServer)
+    || isOwnServer(call?._meta?.mcpServer)
+    || isOwnServer(call?._meta?.serverName)
+    || OWN_PREFIX_RE.test(String(call?._meta?.['cognition.ai/toolName'] ?? ''))
+    || OWN_PREFIX_RE.test(String(call?._meta?.['cognition.ai/permissionRule'] ?? ''))
+    || OWN_PREFIX_RE.test(name)
+    || (name === 'call_mcp_tool' && (isOwnServer(input.ServerName) || isOwnServer(args.ServerName)))
 }
 const ANONYMOUS_MCP_TITLE = /^mcp(?:\s*:\s*tool)?$/i
 // Cursor opens an MCP call as an empty placeholder (`MCP: tool`) and names the
