@@ -36,6 +36,7 @@ import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
+import { guardTool } from './tool-guard.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
 
@@ -2820,7 +2821,7 @@ export function install(rt) {
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
       const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
       const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
-      const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]
+      const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].map(def => guardTool(rt, def))
       const hasMissingRetryableTool = () => candidateTools.some(def => (
         (!relayOnly || def.name === 'group_relay')
         && (relayOnly || !hiddenScoped.has(def.name))
@@ -2948,8 +2949,12 @@ export function install(rt) {
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
   let teamToolsVersion = 0
-  const addTeamTool = (def) => {
-    if (rt.teamTools.some(tool => tool.name === def.name)) return
+  const addTeamTool = (raw) => {
+    if (rt.teamTools.some(tool => tool.name === raw.name)) return
+    // Guarded here rather than at each `register`: a tool added after the first scoping
+    // is pushed first and registered from the array, so wrapping only the registration
+    // would leave the array — and every later re-registration from it — unguarded.
+    const def = guardTool(rt, raw)
     rt.teamTools.push(def)
     teamToolsVersion += 1
     withToolMutation(undefined, () => {
