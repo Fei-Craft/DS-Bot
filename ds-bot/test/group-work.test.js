@@ -9,6 +9,7 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND } from '../src/host/constants.js'
 import { lineWriteKeyOf } from '../src/host/groups.js'
+import { unguarded } from '../src/host/tool-guard.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -8523,6 +8524,61 @@ test('a confirmation issued for an idle group is refused once the group is busy'
   const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
   assert.match(refused, /The group changed since you read the list/, 'the stale confirmation is refused')
   assert.match(refused, /stops Writer/, 'the refusal shows the new impact, not the old one')
+})
+
+// The tool an Agent holds is not the array entry: `index.js` guards the array once
+// every module has installed, and the registration paths in `tools.js` guard again on
+// the way to each Agent. Wrapping twice used to put a second gate behind the first —
+// the outer one spent the receipt, the inner one found it gone and answered "already
+// used", so the exact tool a Bot calls could never finish a confirmed call.
+test('the copy of a guarded tool an Agent is handed finishes the call it confirmed', async (t) => {
+  const host = await start(t)
+  await host.ctx.emitAsync('agent/created', { agent: host.ctx.scopeAgent('ga') })
+  const handed = host.ctx.registeredTools.get('cancel_work')
+  assert.notEqual(handed, undefined, 'the Agent was handed cancel_work')
+  // Guarding is idempotent, so the copy handed over is the array entry itself. That
+  // is the fix, not the test's subject: both share one receipt store, so a receipt
+  // issued through the tool the Bot holds is present for the call that follows.
+  assert.equal(handed, rt.teamTools.find(tool => tool.name === 'cancel_work'),
+    'the handed copy is the guarded definition itself, not a second wrap of it')
+  const seen = await handed.execute({ target: 'W1' }, { agent: { id: 'a' } })
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'the impact list carries a receipt')
+  const done = await handed.execute({ target: 'W1', confirm: receipt }, { agent: { id: 'a' } })
+  assert.doesNotMatch(String(done), /not valid for this call/,
+    'a receipt this tool just issued must not be spent by another layer of the same tool')
+})
+
+// A receipt is issued for what the caller was looking at. The impact list alone does
+// not change between targets — `group_goal`'s list for a quiet room says only "nothing
+// is running" — so a receipt shown for one group used to stop the next one.
+test('a receipt shown for one group does not stop another', async (t) => {
+  await start(t, {}, {}, {
+    r2: { id: 'r2', name: 'Docs', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'gd', b: 'ge' }, log: [], seq: 0, seen: {} },
+  })
+  const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
+  const open = (group, title) => goal.execute(
+    { action: 'start', group, title, objective: 'o', acceptance: 'a', stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }] },
+    { agent: { id: 'a' } })
+  await open('Ops', 'Ship Ops')
+  await open('Docs', 'Ship Docs')
+  const seen = await goal.execute({ action: 'stop', group: 'Ops', reason: 'tidy' }, { agent: { id: 'a' } })
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'stopping Ops yields a receipt')
+  const crossed = await goal.execute({ action: 'stop', group: 'Docs', reason: 'tidy', confirm: receipt }, { agent: { id: 'a' } })
+  assert.match(String(crossed), /The group changed since you read the list/,
+    'the crossed receipt is refused for being about a different group')
+  assert.notEqual(rt.roomOf('r2').goal.status, 'stopped',
+    'a receipt shown while looking at Ops must not stop Docs')
+})
+
+// Every policy must be in force on a real tool. A policy whose name drifted away from
+// its tool, or a tool that reached an Agent without going through guardTool, would
+// otherwise leave the gate quietly narrower than it reads.
+test('every policy is in force on a tool that is actually guarded', async (t) => {
+  await start(t)
+  assert.deepEqual(unguarded(rt.teamTools), [],
+    'each name in NEEDS_RECEIPT is carried by a tool that guardTool actually wrapped')
 })
 
 // The gate must not touch a tool it has no policy for. A guard that wrapped every tool

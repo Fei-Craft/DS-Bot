@@ -111,6 +111,21 @@ export const describeImpact = (rt, tool, args, exec) => {
   return [...new Set(lines)].sort()
 }
 
+// What a call is aimed at, so a receipt can tell two calls apart. The impact list
+// alone does not change when the target does: `cancel_work` describes itself the same
+// way whichever work it cancels, and `group_goal`'s list for a quiet room says only
+// "nothing is running". A receipt issued while the caller looked at one group would
+// otherwise stop the next one.
+//
+// `confirm` is left out: it is the receipt being presented, not part of the target.
+// Keys are sorted so the same call hashes the same way however its arguments were
+// written.
+export const targetOf = (args) => {
+  const rest = { ...args }
+  delete rest.confirm
+  return JSON.stringify(Object.keys(rest).sort().map(key => [key, rest[key]]))
+}
+
 const receiptLine = (receipt, lines) => [
   'This will do more than it looks like it does.',
   '',
@@ -125,19 +140,36 @@ const receiptLine = (receipt, lines) => [
 // exactly what it did before. Only `execute` is replaced, and the replacement either
 // refuses the call or hands the original arguments to the original executor, which
 // keeps that executor responsible for validating the parameters.
+// A definition this module already wrapped. Wrapping it twice puts a second gate
+// behind the first: the outer one spends the receipt, the inner one then finds it
+// gone and answers "already used", so the exact tool an Agent holds can never finish
+// the call it just confirmed. This is not hypothetical — `index.js` guards the array
+// once every module has installed, and the registration paths in `tools.js` guard
+// again on their way to each Agent.
+//
+// The mark is a symbol so it never reaches a schema, a rendered argument list or a
+// serialized copy of the tool. It travels through `{...def}` spreads, so a copy still
+// counts as guarded.
+export const GUARDED = Symbol.for('ds-bot.tool-guard.guarded')
+
 export const guardTool = (rt, def) => {
-  const policy = NEEDS_RECEIPT.get(def.name)
+  const policy = NEEDS_RECEIPT.get(def?.name)
   if (policy === undefined) return def
+  if (def[GUARDED] === true) return def
   const original = def.execute
   if (typeof original !== 'function') return def
   return {
     ...def,
+    [GUARDED]: true,
     async execute(args, exec) {
       if (policy.when(args) !== true) return original.call(def, args, exec)
       const now = Date.now()
       pruneExpired(now)
       const lines = describeImpact(rt, def.name, args, exec)
-      const snapshot = hashImpact(lines)
+      // The snapshot is the whole of what the caller was shown: what would be lost,
+      // which tool would do it, and what it is aimed at. Any of the three changing
+      // means the caller read something else than what this call would do.
+      const snapshot = hashImpact([def.name, ...lines, targetOf(args)])
       const given = typeof args?.confirm === 'string' ? args.confirm : undefined
       if (given === undefined) {
         const receipt = hashImpact([snapshot, String(now), String(Math.random())])
@@ -171,9 +203,18 @@ export const guardTool = (rt, def) => {
   }
 }
 
-// Names the gate is holding. A test asserts this covers NEEDS_RECEIPT: a guard that
-// silently stopped wrapping would otherwise look exactly like a guard with nothing to
-// do, and only a reader of the logs would ever notice.
-export const guardedNames = (teamTools) => teamTools
-  .map(tool => tool?.name)
-  .filter(name => typeof name === 'string' && NEEDS_RECEIPT.has(name))
+// The tools the gate is holding, read off the definitions themselves rather than off
+// the list of names: a tool that is in `NEEDS_RECEIPT` but came through unguarded is
+// exactly the failure this exposes. A guard that silently stopped wrapping would
+// otherwise look identical to a guard with nothing to do.
+export const guardedNames = (teamTools) => (teamTools ?? [])
+  .filter(tool => tool?.[GUARDED] === true)
+  .map(tool => tool.name)
+
+// Policies that no tool in the list is enforcing. Empty is the only good answer, and a
+// test asserts it: it catches both a name that drifted away from its tool and a tool
+// that reached an Agent without going through `guardTool`.
+export const unguarded = (teamTools) => {
+  const held = new Set(guardedNames(teamTools))
+  return [...NEEDS_RECEIPT.keys()].filter(name => !held.has(name))
+}
