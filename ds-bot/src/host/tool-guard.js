@@ -131,6 +131,11 @@ export const targetOf = (args) => {
 // to read that by asking to. Each entry answers with the same refusal the tool itself
 // would give, or `undefined` when the caller may proceed.
 //
+// The refusal has to arrive the way the tool itself refuses: `stop_bot` throws, the
+// others return a line. A gate that answered with a string where the tool throws would
+// change the shape a caller sees, and the difference would show up as a broken tool
+// rather than as a refusal.
+//
 // `describeImpact` is reached only once this returns `undefined`, so a refusal never
 // carries a list and no receipt is issued for a call that cannot run.
 export const authorizeOf = (rt, tool, args, exec) => {
@@ -163,7 +168,7 @@ export const authorizeOf = (rt, tool, args, exec) => {
   }
   if (tool === 'stop_bot') {
     const sender = self === undefined ? undefined : rt.botOf?.(self)
-    if (sender === undefined || rt.isMain?.(sender.id) !== true) return 'Only a Main Bot can stop other Bots.'
+    if (sender === undefined || rt.isMain?.(sender.id) !== true) return { throw: 'Only a Main Bot can stop other Bots.' }
     return undefined
   }
   if (tool === 'delete_group') {
@@ -238,7 +243,10 @@ export const guardTool = (rt, def) => {
       // who cannot run this call must not be able to read it by asking for a receipt.
       await rt.load?.()
       const denied = authorizeOf(rt, def.name, args, exec)
-      if (denied !== undefined) return denied
+      if (denied !== undefined) {
+        if (denied.throw !== undefined) throw new Error(denied.throw)
+        return denied
+      }
       const now = Date.now()
       pruneExpired(now)
       const lines = describeImpact(rt, def.name, args, exec)
