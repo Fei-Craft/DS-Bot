@@ -40,6 +40,7 @@ const EAGER_IMPORTERS = new Set([
   'ds-bot/src/client/cells.js',
   'ds-bot/src/client/header.js',
   'ds-bot/src/client/sidebar.js',
+  'ds-bot/src/client/sidebar-rail-preview.js',
   'ds-bot/src/client/composer.js',
   'ds-bot/src/client/turn-error.js',
   'ds-bot/src/client/error-boundary.js',
