@@ -1,0 +1,179 @@
+// A second look before a tool acts on more than the caller thinks.
+//
+// Some team tools reach further than their parameters suggest: `group_goal` with
+// `action=stop` stops every member's work in the room, not only that goal's, and
+// `stop_bot` / `delete_group` / `cancel_work` take things away that the caller cannot
+// see from the call itself. The tool list says what each one does but not what it
+// destroys, so a caller can reach a destructive action while only meaning to tidy up
+// one goal.
+//
+// The gate here does not decide whether a call is allowed. It decides whether the
+// caller has been shown what the call will do, and it makes that showing binding:
+//
+//   1. A guarded call without a receipt does not run. It returns the impact list and
+//      a single-use receipt derived from that list.
+//   2. The receipt must come back with the call. It is deleted the moment it is used,
+//      so it cannot be replayed for a second call.
+//   3. Before the call runs, the impact is measured again and compared with what the
+//      receipt was issued for. If the room changed in between, the call is refused
+//      and the new list is returned. A caller that read "nothing is running" and then
+//      lost a race would otherwise be authorized by a snapshot that no longer holds.
+//
+// The receipt is deliberately not a boolean. A bare `true` is not tied to anything:
+// the same `true` would authorize the next call too, including one on a different
+// room or a different tool, and nothing in the request would show it.
+
+// Tools that take something away, and what a caller must be shown first. Keyed by the
+// tool name; the value says which argument selects the destructive action, when the
+// whole tool is destructive, and whether a paused caller may keep a receipt across a
+// `pause` that only settles reports (it may not: a receipt is per impact snapshot).
+//
+// This table is the whole of the policy. A tool that is not listed here is not
+// gated, which is why the shape of the table is kept boring: a reader can check the
+// four entries and know the set is complete.
+export const NEEDS_RECEIPT = new Map([
+  ['group_goal', {
+    // Only `stop` takes other people's work away. `pause` settles reports and leaves
+    // work alone, so it is not gated; gating it would make the harmless action the
+    // slower one and teach callers to expect a receipt where none is needed.
+    when: args => args?.action === 'stop',
+    what: 'stops every member\'s work in the group and cancels the running round',
+  }],
+  ['stop_bot', { when: () => true, what: 'stops the Bot and drops its in-flight work' }],
+  ['delete_group', { when: () => true, what: 'deletes the group chat' }],
+  ['cancel_work', { when: () => true, what: 'cancels the work and everything it is waiting on' }],
+])
+
+// Receipts live in memory only. A restart drops them, which is correct: the impact
+// snapshot they were issued for is gone with the process, and a caller that comes back
+// after a restart must look again.
+const receipts = new Map()
+// Long enough that a caller can read the list, think, and answer in the next call;
+// short enough that a stale view cannot be reused much later. Expiring a receipt is
+// never a refusal of the action itself: it only asks for a fresh look.
+const RECEIPT_TTL_MS = 5 * 60 * 1000
+
+const pruneExpired = (now) => {
+  for (const [id, entry] of receipts) {
+    if (now - entry.at > RECEIPT_TTL_MS) receipts.delete(id)
+  }
+}
+
+// The impact of a call is a list of lines, stable for the same state, so its hash can
+// be compared across two moments. Keep it flat and sorted: a hash over an unordered
+// list would report a change when nothing changed but the order.
+export const hashImpact = (lines) => {
+  const text = lines.join('\n')
+  let hash = 0
+  for (let at = 0; at < text.length; at += 1) {
+    hash = (Math.imul(hash, 31) + text.charCodeAt(at)) | 0
+  }
+  return `impact-${(hash >>> 0).toString(16)}`
+}
+
+// One line per thing that would be lost, and nothing that only looks precise. The
+// room's own view does not always know when a piece of work started (`workingIn`
+// falls back to "now" when it cannot find the start), so the list names who is
+// affected and what is running, and leaves the duration out rather than print a
+// number that may be wrong.
+export const describeImpact = (rt, tool, args, exec) => {
+  const lines = []
+  if (tool === 'group_goal') {
+    // The room is resolved the way `group_goal` itself resolves it: the caller's own
+    // group first, then whatever `args.group` names. A name that resolves to nothing
+    // yields an empty list, which is honest — this gate cannot see what it cannot find.
+    const sessionId = exec?.agent?.id
+    const ownRoomId = sessionId === undefined ? undefined : rt.groupOwners?.get?.(sessionId)?.roomId
+    const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
+    const resolved = ownRoomId === undefined && String(args?.group ?? '').trim() !== ''
+      ? rt.pickRoom?.(args.group, self)?.room
+      : undefined
+    const room = rt.roomOf?.(ownRoomId) ?? resolved
+    const busy = room === undefined ? [] : (rt.workingInRoom?.(room) ?? [])
+    for (const item of busy) {
+      lines.push(`stops ${item.bot?.name ?? item.bot?.id ?? 'a member'} (working now)`)
+    }
+    for (const work of room === undefined ? [] : (rt.roomWorkView?.()?.[room.id] ?? [])) {
+      if (work?.botId === undefined) continue
+      const name = rt.botOf?.(work.botId)?.name ?? work.botId
+      lines.push(`stops ${name}'s queued work${work.task === undefined ? '' : ` (${work.task})`}`)
+    }
+    const round = room !== undefined && rt.roomActive?.(room.id) === true
+    if (round) lines.push('cancels the group\'s running round')
+    if (lines.length === 0) lines.push('nothing is running in the group right now')
+  } else if (tool === 'stop_bot') {
+    lines.push(`stops ${args?.name ?? args?.bot ?? 'the Bot'} and drops work in flight`)
+  } else if (tool === 'delete_group') {
+    lines.push(`deletes the group chat ${args?.group ?? args?.name ?? ''}`.trim())
+  } else if (tool === 'cancel_work') {
+    lines.push('cancels the work and everything waiting on it')
+  }
+  return [...new Set(lines)].sort()
+}
+
+const receiptLine = (receipt, lines) => [
+  'This will do more than it looks like it does.',
+  '',
+  ...lines.map(line => `- ${line}`),
+  '',
+  `If that is what you want, call the same tool again with confirm: "${receipt}".`,
+  'It is good for this one call and this exact state of the group.',
+].join('\n')
+
+// Wrap one tool definition. The definition itself is kept whole: `output`, `render`
+// and the rest stay the ones the tool declared, so the host validates and renders
+// exactly what it did before. Only `execute` is replaced, and the replacement either
+// refuses the call or hands the original arguments to the original executor, which
+// keeps that executor responsible for validating the parameters.
+export const guardTool = (rt, def) => {
+  const policy = NEEDS_RECEIPT.get(def.name)
+  if (policy === undefined) return def
+  const original = def.execute
+  if (typeof original !== 'function') return def
+  return {
+    ...def,
+    async execute(args, exec) {
+      if (policy.when(args) !== true) return original.call(def, args, exec)
+      const now = Date.now()
+      pruneExpired(now)
+      const lines = describeImpact(rt, def.name, args, exec)
+      const snapshot = hashImpact(lines)
+      const given = typeof args?.confirm === 'string' ? args.confirm : undefined
+      if (given === undefined) {
+        const receipt = hashImpact([snapshot, String(now), String(Math.random())])
+        receipts.set(receipt, { snapshot, at: now })
+        return receiptLine(receipt, lines)
+      }
+      const entry = receipts.get(given)
+      // A receipt is spent by the attempt that presents it, whether or not the call
+      // then runs: a caller that retries must look again, so a refused call cannot be
+      // re-sent against a snapshot the caller was told was stale.
+      receipts.delete(given)
+      if (entry === undefined) {
+        return 'That confirmation is not valid for this call. It was already used, or it '
+          + 'was issued more than a few minutes ago. Call the tool again without confirm '
+          + 'to see what it will do.'
+      }
+      if (entry.snapshot !== snapshot) {
+        // The room moved while the caller was reading. The list they saw is no longer
+        // the list this call would act on, so the receipt does not transfer.
+        return [
+          'The group changed since you read the list, so that confirmation no longer applies.',
+          '',
+          'It would now do this:',
+          ...lines.map(line => `- ${line}`),
+          '',
+          'Read that and send the call again with a fresh confirmation.',
+        ].join('\n')
+      }
+      return original.call(def, args, exec)
+    },
+  }
+}
+
+// Names the gate is holding. A test asserts this covers NEEDS_RECEIPT: a guard that
+// silently stopped wrapping would otherwise look exactly like a guard with nothing to
+// do, and only a reader of the logs would ever notice.
+export const guardedNames = (teamTools) => teamTools
+  .map(tool => tool?.name)
+  .filter(name => typeof name === 'string' && NEEDS_RECEIPT.has(name))
