@@ -8613,6 +8613,19 @@ test('a member who may not stop a goal cannot read the room through the gate', a
   assert.doesNotMatch(String(answer), /confirm: "/, 'no receipt is issued for a call that cannot run')
 })
 
+// A refusal has to arrive the way the tool itself refuses — `stop_bot` throws, the
+// others return a line. A gate that answered with a string where the tool throws would
+// look like a broken tool to every caller that already handles the throw.
+test('a refusal from the gate has the shape the tool itself uses', async (t) => {
+  const host = await start(t)
+  // `stop_bot` refuses by throwing: a plain member asking for it must not get a string.
+  await assert.rejects(host.tool('stop_bot', { bot: 'Writer' }, 'gb'),
+    { message: 'Only a Main Bot can stop other Bots.' })
+  // `delete_group` refuses by returning a line.
+  assert.equal(await host.tool('delete_group', { group: 'Ops' }, 'gb'),
+    'Only a Main Bot can delete group chats.')
+})
+
 // The gate must not touch a tool it has no policy for. A guard that wrapped every tool
 // would make every read call compute an impact list first, which is both slower and a
 // new place to fail. `list_bots` is the cheapest read to check with.
