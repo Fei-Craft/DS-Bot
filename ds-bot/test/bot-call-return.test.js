@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -173,6 +173,39 @@ test('note_bot leaves silent zero-wake context via dispatchNote (SQLite note / D
   assert.equal(appended[0][0].source.role, 'note')
   assert.equal(appended[0][0].source.silent, true)
   assert.match(textOf(appended[0][0].content), /^\[Note from Chief · FYI only, no reply needed\]/)
+})
+
+test('delegation trace distinguishes refusal, creation, receipt replay, merged revision and recipient input', async t => {
+  const { emit, tool, agents, home, stop } = await start()
+  t.after(stop)
+  emit('a', 'turn/start', { turn: 1 })
+  const dispatch = (id, args) => {
+    emit('a', 'tool/call', { callId: id, name: 'delegate_work' })
+    return tool('delegate_work', args, 'a', { callId: id })
+  }
+  const args = { to: 'Writer', goal: 'PRIVATE-CANARY', request_id: 'PRIVATE-KEY' }
+  assert.match(await dispatch('c1', { ...args, to: 'missing' }), /No Bot named/)
+  const receipt = await dispatch('c2', args)
+  assert.match(receipt, /#W1/)
+  assert.equal(await dispatch('c3', args), receipt)
+  const incoming = agents.get('b').calls[0][1]
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: incoming.content, source: incoming.source })
+  await assert.rejects(dispatch('c4', { ...args, request_id: 'revision' }), { code: 'coordination/duplicate_goal' })
+  const path = join(home, 'logs/turn-trace.jsonl')
+  await settled(() => existsSync(path) && readFileSync(path, 'utf8').includes('"outcome":"revision-merged"'))
+  const raw = readFileSync(path, 'utf8')
+  assert.ok(!raw.includes('PRIVATE-'))
+  const rows = raw.trim().split('\n').map(line => JSON.parse(line))
+  const outcomes = rows.filter(row => row.event === 'delegation')
+  assert.deepEqual(outcomes.map(row => row.outcome), ['unknown-target', 'created', 'replay', 'revision-merged'])
+  assert.deepEqual(outcomes.map(row => row.call), rows.filter(row => row.event === 'tool-call').map(row => row.call))
+  const [, created, replay, revision] = outcomes
+  assert.ok(created.work && created.exchange && created.requestKey)
+  assert.equal(created.ref, 'W1')
+  assert.equal(revision.work, created.work)
+  assert.equal(replay.requestKey, created.requestKey)
+  assert.equal(rows.find(row => row.role === 'request').exchange, created.exchange)
 })
 
 test('a closed result cannot create another root delegation without its work reference', async (t) => {
