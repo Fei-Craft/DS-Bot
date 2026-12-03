@@ -10,6 +10,7 @@ import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND } from '../src/host/constants.js'
 import { lineWriteKeyOf } from '../src/host/groups.js'
 import { unguarded } from '../src/host/tool-guard.js'
+import { plainToolSchema } from '../src/host/tool-schema.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -8579,6 +8580,37 @@ test('every policy is in force on a tool that is actually guarded', async (t) =>
   await start(t)
   assert.deepEqual(unguarded(rt.teamTools), [],
     'each name in NEEDS_RECEIPT is carried by a tool that guardTool actually wrapped')
+})
+
+// `confirm` has to be in the schema. Without it the model never learns the field is
+// there, and a strict client strips it before `execute` sees it — the gate would then
+// be a loop the caller cannot leave.
+test('every guarded tool declares the confirm parameter it asks for', async (t) => {
+  await start(t)
+  for (const name of ['group_goal', 'stop_bot', 'delete_group', 'cancel_work']) {
+    const def = rt.teamTools.find(tool => tool.name === name)
+    const properties = plainToolSchema(def?.parameters)?.properties ?? {}
+    assert.ok('confirm' in properties, `${name} declares confirm, which is what it asks the caller to send back`)
+    assert.notEqual(properties.confirm?.required, true, `${name}: confirm stays optional, or the first call cannot arrive`)
+  }
+})
+
+// Authorization runs before the impact list, not after it. The list names what is
+// running in a group; a member who may not stop anything must not read it by asking.
+test('a member who may not stop a goal cannot read the room through the gate', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 'the acquisition target' }] }],
+  }, 'ga')
+  const realView = rt.roomWorkView
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', task: 'the acquisition target' }] })
+  t.after(() => { rt.roomWorkView = realView })
+  const answer = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'gc')
+  assert.match(String(answer), /Only .*changes its goal|Only a Main Bot changes the goal/,
+    'the member is refused, not shown a receipt')
+  assert.doesNotMatch(String(answer), /the acquisition target/, 'the refusal carries no room state')
+  assert.doesNotMatch(String(answer), /confirm: "/, 'no receipt is issued for a call that cannot run')
 })
 
 // The gate must not touch a tool it has no policy for. A guard that wrapped every tool
