@@ -109,6 +109,15 @@ async function start(seed) {
   // Runs every registered waterfall listener; `next` settles the chain.
   const fire = (name, payload) => Promise.all((ctx.listeners.get(name) ?? []).map(listener => listener(payload, () => Promise.resolve(undefined))))
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  // A guarded tool asks first: the first call returns the impact list and a receipt, and
+  // the call only runs when the receipt comes back. These tests are about what `stop_bot`
+  // does, so they go through the asking rather than around it.
+  const confirmed = async (name, args, sessionId) => {
+    const shown = await tool(name, args, sessionId)
+    const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+    if (receipt === undefined) return shown
+    return tool(name, { ...args, confirm: receipt }, sessionId)
+  }
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
@@ -119,7 +128,7 @@ async function start(seed) {
   }
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await tool('list_bots', {}, 'a')
-  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, stop }
+  return { rt, ctx, agents, agentOf, emit, fire, tool, confirmed, call, exchanges, home, stop }
 }
 
 const textOf = content => content.map(block => block.text ?? '').join('\n')
@@ -365,15 +374,15 @@ test('a non-Main Bot can delegate a request to a Main Bot', async (t) => {
 })
 
 test('stop_bot cancels the running turns and logs why silently via dispatchNote without waking the Bot', async (t) => {
-  const { rt, agents, emit, tool, stop } = await start(team({ group: true }))
+  const { rt, agents, emit, confirmed, stop } = await start(team({ group: true }))
   t.after(stop)
 
-  await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), /not running/)
+  await assert.rejects(confirmed('stop_bot', { bot: 'Writer' }, 'a'), /not running/)
   assert.deepEqual(agents.get('b')?.calls ?? [], [])
 
   emit('b', 'turn/start', { turn: 1 })
   emit('gb', 'turn/start', { turn: 1 })
-  const out = await tool('stop_bot', { bot: 'Writer', reason: 'that command deletes data' }, 'a')
+  const out = await confirmed('stop_bot', { bot: 'Writer', reason: 'that command deletes data' }, 'a')
   assert.match(out, /Stopped Writer in its own chat and group "Ops"/)
   assert.deepEqual(agents.get('b').calls.map(([kind]) => kind), ['cancel'])
   assert.deepEqual(agents.get('b').calls[0][1], { kind: 'hook', reason: 'ds-bot/stopped' })
@@ -389,12 +398,12 @@ test('stop_bot cancels the running turns and logs why silently via dispatchNote 
 })
 
 test('stop_bot belongs to a Main Bot', async (t) => {
-  const { tool, stop } = await start(team())
+  const { confirmed, stop } = await start(team())
   t.after(stop)
 
-  await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'b'), { message: 'Only a Main Bot can stop other Bots.' })
-  await assert.rejects(tool('stop_bot', { bot: 'Chief' }, 'a'), { message: 'You cannot stop yourself.' })
-  await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
+  await assert.rejects(confirmed('stop_bot', { bot: 'Writer' }, 'b'), { message: 'Only a Main Bot can stop other Bots.' })
+  await assert.rejects(confirmed('stop_bot', { bot: 'Chief' }, 'a'), { message: 'You cannot stop yourself.' })
+  await assert.rejects(confirmed('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
 })
 
 function turnsHost() {

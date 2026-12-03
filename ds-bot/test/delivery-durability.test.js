@@ -198,11 +198,19 @@ async function startHost(t, { home: existingHome, team, logs = new Map(), flushI
     }
   }
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  // A guarded tool asks first: the first call returns the impact list and a receipt, and
+  // the call only runs when the receipt comes back.
+  const confirmed = async (name, args, sessionId) => {
+    const shown = await tool(name, args, sessionId)
+    const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+    if (receipt === undefined) return shown
+    return tool(name, { ...args, confirm: receipt }, sessionId)
+  }
   const call = async (endpoint, payload) => (await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   await rt.load()
-  return { home, workDir, ctx, rt, agents, makeAgent, emit, tool, call, routes, stop }
+  return { home, workDir, ctx, rt, agents, makeAgent, emit, tool, confirmed, call, routes, stop }
 }
 
 // Real DSH ReactLoopAgent rig for testing agent/pre-step deterministic ordering.
@@ -663,7 +671,7 @@ test('F6 (real ReactLoopAgent + durability): pre-step orders silent notes before
   await host3.tool('delegate_work', { to: 'Reviewer', goal: 'work to cancel' }, 'dm-a')
   const openDelegation = host3.rt.coordDb.listWorks({ botId: 'c', limit: 20 }).find(w => w.kind === 'task' && !['done', 'failed', 'stopped'].includes(w.status))
   assert.ok(openDelegation, 'delegation work created')
-  await host3.tool('cancel_work', { target: 'Reviewer', reason: 'no longer needed' }, 'dm-a')
+  await host3.confirmed('cancel_work', { target: 'Reviewer', reason: 'no longer needed' }, 'dm-a')
   assert.equal(host3.rt.coordDb.getWork(openDelegation.workId).status, 'stopped', 'cancel_work must stop delegated work')
 
   // 4) moveSilentNotes rebinds unread zero-wake notes in SQLite across part switches without waking
