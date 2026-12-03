@@ -8482,3 +8482,67 @@ test('a line is watched through its own room write, not another room line', asyn
   }
   void host
 })
+
+// A destructive team tool must not act on a caller that has not been shown what it
+// takes away. `group_goal stop` is the case that started this: its parameters name a
+// goal, and it stops every member's work in the room.
+test('a destructive tool asks first and refuses to act without the receipt it issued', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const before = rt.teamTools.find(tool => tool.name === 'group_goal')
+  assert.notEqual(before, undefined, 'the tool is registered')
+
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy up' }, 'ga')
+  assert.match(seen, /This will do more than it looks like it does/, 'the first call shows the impact instead of acting')
+  assert.equal(room.goal, undefined, 'nothing was stopped, because nothing was confirmed')
+
+  // The receipt is the string the refusal returned.
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'the refusal names the confirmation to send back')
+  const done = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
+  assert.doesNotMatch(done, /This will do more than it looks like it does/, 'the confirmed call runs')
+
+  // The same receipt cannot authorize a second call.
+  const replayed = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
+  assert.match(replayed, /not valid for this call/, 'a spent confirmation is refused')
+})
+
+// The receipt is tied to the impact list it was issued for. If the room changes while
+// the caller is reading, the list they saw is no longer what the call would do, and the
+// receipt must not carry over. Driving `stop` from a room that was idle when the list
+// was shown, then busy when the call arrives, is that window.
+test('a confirmation issued for an idle group is refused once the group is busy', async (t) => {
+  const host = await start(t)
+  const realWorking = rt.workingInRoom
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy up' }, 'ga')
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt was issued for the idle room')
+  // The room gains work between reading and confirming.
+  rt.workingInRoom = () => [{ bot: rt.botOf('b'), since: Date.now() }]
+  t.after(() => { rt.workingInRoom = realWorking })
+  const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
+  assert.match(refused, /The group changed since you read the list/, 'the stale confirmation is refused')
+  assert.match(refused, /stops Writer/, 'the refusal shows the new impact, not the old one')
+})
+
+// The gate must not touch a tool it has no policy for. A guard that wrapped every tool
+// would make every read call compute an impact list first, which is both slower and a
+// new place to fail. `list_bots` is the cheapest read to check with.
+test('a read-only tool is left exactly as it was', async (t) => {
+  const host = await start(t)
+  const read = rt.teamTools.find(tool => tool.name === 'list_bots')
+  assert.notEqual(read, undefined, 'the read tool is registered')
+  const out = await host.tool('list_bots', {}, 'ga')
+  assert.doesNotMatch(String(out), /This will do more than it looks like it does/, 'a read is not gated')
+  assert.doesNotMatch(String(out), /confirm: "/, 'a read needs no receipt')
+})
+
+// `pause` is the harmless neighbour of `stop`: it leaves every member's work alone. The
+// gate must not reach it, or the safe action becomes the one that asks questions.
+test('pause is not gated, only stop is', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', { action: 'start', title: 'Ship', objective: 'o', acceptance: 'a', stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }] }, 'ga')
+  const paused = await host.tool('group_goal', { action: 'pause' }, 'ga')
+  assert.doesNotMatch(String(paused), /This will do more than it looks like it does/, 'pause runs without a receipt')
+  assert.equal(rt.roomOf('r1').goal.status, 'paused', 'the goal is paused')
+})
