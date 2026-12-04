@@ -223,6 +223,7 @@ export function createTeam() {
             updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
             running: item.running === true,
             blank: item.blank === true,
+            ...(item.cwd ? { cwd: item.cwd } : {}),
             ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
           }
         }
@@ -828,15 +829,22 @@ export function createTeam() {
       actions.openAgentSession(latest)
       return latest
     },
+    setClassicWorkspaceCollapsed: (key, collapsed) => ui.set(state => {
+      const current = state.collapsedClassicWorkspaces ?? []
+      if (current.includes(key) === collapsed) return state
+      return { ...state, collapsedClassicWorkspaces: collapsed ? [...current, key] : current.filter(item => item !== key) }
+    }),
     newAgentSession: async (agentId, options = {}) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
-      const flightKey = agentPreset ? `${agentId}:${agentPreset}` : agentId
+      const workspaceId = options.workspaceId
+      const scoped = Boolean(workspaceId) || typeof options.workDir === 'string'
+      const flightKey = JSON.stringify([agentId, workspaceId, options.workDir, agentPreset])
       return singleFlight(agentNewInFlight, flightKey, async () => {
         const list = sessions.getSnapshot()
         const latest = latestAgentSession(agentId)
-        if (!agentPreset) {
+        if (!agentPreset && !scoped) {
           const pending = pendingAgentSession.get(agentId)
           const pendingRow = pending !== undefined ? list.byId[pending] : undefined
           const agentHasPending = pending !== undefined && (agent.sessions ?? []).includes(pending)
@@ -855,13 +863,13 @@ export function createTeam() {
           agentId,
           ...(typeof options?.workDir === 'string'
             ? { workDir: options.workDir }
-            : (latestRow?.workspaceId ? { workspaceId: latestRow.workspaceId } : {})),
+            : { workspaceId: workspaceId ?? latestRow?.workspaceId }),
           ...(agentPreset ? { agentPreset } : {}),
         }))
-        if (!agentPreset && sessions.getSnapshot().byId[sessionId] === undefined) {
+        if (!agentPreset && !scoped && sessions.getSnapshot().byId[sessionId] === undefined) {
           pendingAgentSession.set(agentId, sessionId)
         }
-        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
+        editRow(sessionId, row => ({ ...row, ...(workspaceId ? { workspaceId } : {}), id: sessionId, updatedAt: Date.now(), blank: true }))
         actions.openAgentSession(sessionId)
         void refreshClassicSessions()
         return sessionId

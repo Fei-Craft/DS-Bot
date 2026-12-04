@@ -267,3 +267,10 @@ body[data-bt-effects=off] :is(.dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-c
 @media (prefers-reduced-motion:reduce){
   .dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-cq-nav-btn,.dsb-plan-card-head,.dsb-plan-card-tool,.dsb-failed-btn,.dsb-failed-x,.dsb-composer-notice-x,.dsb-risk-layer,.dsb-risk-dialog{transition:none;animation:none}
 }
+.dsb-classic-workspace-heading{display:flex;align-items:center;color:var(--bt-ink-2)}
+.dsb-classic-workspace-heading button{display:flex;align-items:center;gap:6px;min-width:0;padding:6px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;cursor:pointer}
+.dsb-classic-workspace-heading button:first-child{flex:1}
+.dsb-classic-workspace-heading button:hover{background:var(--bt-hover)}
+.dsb-classic-workspace-heading button[aria-expanded=true] svg:first-child{transform:rotate(90deg)}
+.dsb-classic-workspace-heading button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsb-classic-workspace > [role=list]{padding-inline-start:12px}
