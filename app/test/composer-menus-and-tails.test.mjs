@@ -871,3 +871,80 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
     forgetKeptFiles()
   }
 })
+
+async function checkRemountedAcknowledgment({ followUp = false, switchAway = false } = {}) {
+  storageMap.clear()
+  forgetKeptFiles()
+  let acknowledge
+  let sends = 0
+  const roster = { ready: true, prefs: {}, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }
+  const team = {
+    actions: {
+      noteSent() {},
+      canReferenceChat: () => false,
+      speech: () => undefined,
+      openVoice() {},
+      clearQuote() {},
+      stageFile: async () => ({ id: 'staged-file' }),
+      send: () => {
+        sends += 1
+        return new Promise(resolve => { acknowledge = resolve })
+      },
+    },
+    hooks: {
+      useRoster: select => select(roster),
+      useUi: select => select({}),
+      useSessionStatus: select => select(new Map()),
+    },
+    chat: { on: () => () => {} },
+  }
+  const original = mount(Chat, { sessionId: 'b1', team })
+  const input = tree => all(tree, n => n.type === 'textarea')[0]
+  const button = tree => all(tree, n => n.props?.className === 'dsb-send')[0]
+  const addFile = (view, name) => {
+    const picker = all(view.render(), n => n.type === 'input' && n.props?.type === 'file')[0]
+    const file = { name, size: 1, type: 'text/plain', arrayBuffer: async () => new Uint8Array([1]).buffer }
+    picker.props.onChange({ target: { files: [file], value: '' } })
+  }
+  input(original.render()).props.onChange({ target: { value: 'send only once', selectionStart: 14 } })
+  if (followUp) {
+    addFile(original, 'sent.txt')
+    await tick()
+  }
+  button(original.render()).props.onClick()
+  await tick()
+  original.unmount()
+
+  const returned = mount(Chat, { sessionId: 'b1', team })
+  try {
+    assert.equal(input(returned.render()).props.value, 'send only once')
+    assert.equal(button(returned.render()).props.disabled, true)
+    if (followUp) {
+      addFile(returned, 'follow-up.txt')
+      await tick()
+      assert.equal(all(returned.render(), n => n.props?.className === 'dsb-attach-chip').length, 2)
+    }
+    if (switchAway) returned.unmount()
+    acknowledge(true)
+    await tick()
+    const afterAck = switchAway ? mount(Chat, { sessionId: 'b1', team }) : returned
+    try {
+      assert.equal(input(afterAck.render()).props.value, '')
+      assert.equal(JSON.parse(storageMap.get(STORAGE.drafts) ?? '{}').b1, undefined)
+      assert.equal(sends, 1)
+      const remaining = all(afterAck.render(), n => n.props?.className === 'dsb-attach-chip')
+      assert.equal(remaining.length, followUp ? 1 : 0)
+      if (followUp) assert.match(JSON.stringify(remaining[0]), /follow-up\.txt/)
+    } finally {
+      if (switchAway) afterAck.unmount()
+    }
+  } finally {
+    if (!switchAway) returned.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+}
+
+test('an acknowledgment clears the same saved draft after the composer remounts', () => checkRemountedAcknowledgment())
+test('an acknowledgment clears remounted text but retains a follow-up file', () => checkRemountedAcknowledgment({ followUp: true }))
+test('an acknowledgment while away clears the saved text but retains a follow-up file', () => checkRemountedAcknowledgment({ followUp: true, switchAway: true }))
