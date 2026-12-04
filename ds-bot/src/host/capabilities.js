@@ -86,7 +86,6 @@ const stringMap = (value, label) => {
 export function install(rt) {
   const { ctx, state } = rt
   const agents = new Map()
-  const skillSelection = botSkillSelection(rt, expandCapabilityNames)
   // Mounted fibers live in each Agent's own context, so they outlive this plugin unless
   // its cleanup disposes them; a strong map keeps them reachable for that.
   const mounts = new Map()
@@ -117,6 +116,28 @@ export function install(rt) {
   }
   const builtinOnly = name => Object.hasOwn(BUILTIN_CAPABILITIES, name) && !Object.hasOwn(state.capabilities?.items ?? {}, name)
   const catalogOnlyIn = names => [...names].filter(builtinOnly)
+  const permanentSkillsOf = (bot) => {
+    const merged = library()
+    const expanded = new Set()
+    for (const name of bot?.capabilities ?? []) {
+      const item = own(merged, name)
+      if (!item) continue
+      if (item.kind === 'pack') {
+        for (const childName of item.items ?? []) {
+          const child = own(merged, childName)
+          if (child?.kind === 'skill') expanded.add(childName)
+        }
+      } else if (item.kind === 'skill') {
+        expanded.add(name)
+      }
+    }
+    for (const name of catalogOnlyIn(expanded)) expanded.delete(name)
+    return [...expanded].flatMap(name => {
+      const item = own(merged, name)
+      return item?.kind === 'skill' && item.description ? [{ name, description: item.description }] : []
+    })
+  }
+  const skillSelection = botSkillSelection(rt, permanentSkillsOf)
   // One mutation at a time: every writer snapshots state, awaits a save and
   // rolls back on failure, so two mutations racing unserialized would let the
   // later one snapshot the first one's speculative (uncommitted, possibly

@@ -1637,20 +1637,19 @@ export const Composer = memo(function Composer({
 
   // Bot grants and pack contents can change in the same chat. Read the host's
   // effective catalog each time the menu opens, and after a team revision.
-  const hasTeamSkills = isRoomChat || (isBotDm && !roster.byId[sessionId].engine)
-  const skillRevision = hasTeamSkills ? roster.revision : undefined
+  const hasBotSkills = isBotDm && !roster.byId[sessionId].engine
+  const skillRevision = hasBotSkills ? roster.revision : undefined
   useEffect(() => {
-    if (!sessionId || (!isAgentChat && !hasTeamSkills) || trigger?.kind !== 'command' || typeof actions?.sessionSkills !== 'function') return
+    if (!sessionId || (!isAgentChat && !hasBotSkills) || trigger?.kind !== 'command' || typeof actions?.sessionSkills !== 'function') return
     if (isAgentChat && skillsLoadedForRef.current === sessionId) return
     let current = true
-    setSessionSkills(EMPTY_LIST)
     void Promise.resolve(actions.sessionSkills(sessionId)).then(value => {
       if (!current) return
       if (isAgentChat) skillsLoadedForRef.current = sessionId
       setSessionSkills(Array.isArray(value?.skills) ? value.skills : EMPTY_LIST)
     }).catch(() => {})
     return () => { current = false }
-  }, [isAgentChat, hasTeamSkills, skillRevision, sessionId, trigger?.kind, actions])
+  }, [isAgentChat, hasBotSkills, skillRevision, sessionId, trigger?.kind, actions])
 
   useEffect(() => {
     if (!trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
@@ -1670,10 +1669,10 @@ export const Composer = memo(function Composer({
   const planActive = Boolean(classicControls?.plan && (classicControls.plan.pending ? !classicControls.plan.active : classicControls.plan.active))
   const classicCatalog = useMemo(() => ({
     commands: isAgentChat ? classicCommands : EMPTY_LIST,
-    skills: isAgentChat || hasTeamSkills ? sessionSkills : EMPTY_LIST,
+    skills: isAgentChat || hasBotSkills ? sessionSkills : EMPTY_LIST,
     files: classicFiles,
     planActive,
-  }), [isAgentChat, hasTeamSkills, classicCommands, sessionSkills, classicFiles, planActive])
+  }), [isAgentChat, hasBotSkills, classicCommands, sessionSkills, classicFiles, planActive])
 
   const menuItems = useMemo(() => (trigger
     ? buildComposerMenuItems({

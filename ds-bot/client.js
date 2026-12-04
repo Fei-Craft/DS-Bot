@@ -51099,8 +51099,12 @@ function SkillChoices({ botId, actions, selected, saved, disabled, onToggle }) {
 function BotSkillSettings({ bot, actions, run: run2, Card: Card2, disabled = false }) {
   const [draft, setDraft] = (0, import_react37.useState)(void 0);
   const [saving, setSaving] = (0, import_react37.useState)(false);
+  (0, import_react37.useEffect)(() => {
+    if (disabled) setDraft(void 0);
+  }, [disabled]);
   const saved = (0, import_react37.useMemo)(() => storedDshSkills(bot.dshSkills) ?? null, [bot.dshSkills]);
-  const value = draft === void 0 ? saved : draft;
+  const activeDraft = disabled ? void 0 : draft;
+  const value = activeDraft === void 0 ? saved : activeDraft;
   const selected = new Set(value);
   const change = (update) => setDraft((previous) => {
     const next = update(previous === void 0 ? saved : previous);
@@ -51148,11 +51152,11 @@ function BotSkillSettings({ bot, actions, run: run2, Card: Card2, disabled = fal
       disabled: disabled || saving,
       onToggle: toggle
     }),
-    !inherit || draft !== void 0 ? (0, import_react37.createElement)(
+    !inherit || activeDraft !== void 0 ? (0, import_react37.createElement)(
       "div",
       { className: "bt-set-row bt-bs-row bt-task-foot" },
       !inherit ? (0, import_react37.createElement)("span", { className: "bt-set-copy bt-set-hint" }, t("{count} selected", { count: selected.size })) : null,
-      draft !== void 0 ? (0, import_react37.createElement)(
+      activeDraft !== void 0 ? (0, import_react37.createElement)(
         import_react37.Fragment,
         null,
         (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: disabled || saving, onClick: () => setDraft(void 0) }, t("Cancel")),

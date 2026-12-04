@@ -1114,7 +1114,7 @@ export function install(rt) {
     await rt.load()
     const sessionId = requireSessionId(body?.sessionId)
     const bot = rt.isBotSession?.(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined
-    if (!bot && !isOwnedSession(sessionId)) return { skills: [] }
+    if (!bot && !isOwnedClassic(sessionId)) return { skills: [] }
     if (bot && rt.localAgentOf(bot)) return { skills: [] }
     const readSignal = signal ?? AbortSignal.timeout(15_000)
     try {

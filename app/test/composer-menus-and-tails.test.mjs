@@ -115,13 +115,24 @@ const react = {
   memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
   useState: (initial) => {
-    const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
-    return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    const cell = slot(() => {
+      const entry = { value: typeof initial === 'function' ? initial() : initial }
+      entry.set = next => { entry.value = typeof next === 'function' ? next(entry.value) : next }
+      return entry
+    })
+    return [cell.value, cell.set]
   },
   useRef: initial => slot(() => ({ current: initial === null ? field : initial })),
   useEffect: effect, useLayoutEffect: effect,
   useMemo: make => make(),
-  useCallback: fn => fn,
+  useCallback: (fn, deps) => {
+    const cell = slot(() => ({ fn, deps: undefined }))
+    if (!cell.deps || deps === undefined || deps.some((value, index) => value !== cell.deps[index])) {
+      cell.fn = fn
+      cell.deps = deps
+    }
+    return cell.fn
+  },
   useId: () => slot(() => ({ id: 'id' })).id,
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
   createContext: value => ({ _default: value, Provider: ({ children }) => children }),
@@ -888,6 +899,117 @@ test('Composer persists drafts across switches, folds long pastes into PasteCard
     assert.equal(JSON.parse(storageMap.get(STORAGE.drafts)).b1.text, 'fresh draft', 'late failed send must not clobber newer draft')
   } finally {
     newer.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+})
+
+test('Composer preserves open slash skills across roster.revision bumps and transient RPC failures, and skips skills in group rooms', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  const listeners = new Set()
+  const feed = {
+    on: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    emit: (ev, data) => { for (const fn of listeners) fn(ev, data) },
+  }
+  let roster = {
+    ready: true,
+    revision: 1,
+    readOnly: null,
+    prefs: { enterToSend: true },
+    bots: [
+      { id: 'b1', name: 'Chief', role: 'Lead', sessionId: 'b1', parts: [] },
+      { id: 'b2', name: 'Writer', role: 'Docs', sessionId: 'b2', parts: [] },
+    ],
+    byId: {
+      b1: { id: 'b1', name: 'Chief', role: 'Lead', sessionId: 'b1', parts: [] },
+      b2: { id: 'b2', name: 'Writer', role: 'Docs', sessionId: 'b2', parts: [] },
+    },
+    rooms: [{ id: 'r1', name: 'Launch', admin: 'b1', members: ['b1', 'b2'], sessionId: 'r1' }],
+    roomsById: { r1: { id: 'r1', name: 'Launch', admin: 'b1', members: ['b1', 'b2'], sessionId: 'r1' } },
+    questions: {}, views: {}, exchangeTurns: {},
+  }
+  const skillReads = []
+  const gates = []
+  const team = {
+    actions: {
+      noteSent() {}, noteLive() {}, send: async () => {},
+      speech: () => undefined, openVoice() {}, clearQuote() {},
+      canReferenceChat: () => false,
+      sessionSkills: sid => {
+        skillReads.push(sid)
+        const gate = Promise.withResolvers()
+        gates.push(gate)
+        return gate.promise
+      },
+      openShortcuts() {},
+      showDetails() {},
+      composeGoal() {},
+      turnFacts: () => ({ turns: undefined, openTurn: undefined }),
+      watchTurns: () => () => {},
+    },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useSessions: s => s({ ids: [], byId: {} }),
+      useSessionStatus: s => s(new Map()),
+    },
+    chat: feed,
+  }
+
+  const dm = mount(Chat, { sessionId: 'b1', team })
+  try {
+    let tree = dm.render()
+    all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: '/', selectionStart: 1 } })
+    dm.render()
+    assert.deepEqual(skillReads, ['b1'])
+    gates[0].resolve({ skills: [{ name: 'alpha', description: 'Alpha skill' }] })
+    await tick()
+    tree = dm.render()
+    assert.match(textOf(all(tree, n => n.props?.className === 'dsb-cmenu')[0]), /Alpha skill/)
+
+    // Bump roster.revision while `/` is open: existing skills stay visible while the refresh is in-flight.
+    roster = { ...roster, revision: 2 }
+    dm.render()
+    tree = dm.render()
+    assert.deepEqual(skillReads, ['b1', 'b1'])
+    assert.match(textOf(all(tree, n => n.props?.className === 'dsb-cmenu')[0]), /Alpha skill/, 'in-flight refresh must not wipe visible skills')
+
+    // Resolving swaps atomically to the fresh catalog.
+    gates[1].resolve({ skills: [{ name: 'beta', description: 'Beta skill' }] })
+    await tick()
+    tree = dm.render()
+    const swapped = textOf(all(tree, n => n.props?.className === 'dsb-cmenu')[0])
+    assert.doesNotMatch(swapped, /Alpha skill/)
+    assert.match(swapped, /Beta skill/)
+
+    // A transient rejection preserves the previously loaded skills instead of clearing them.
+    roster = { ...roster, revision: 3 }
+    dm.render()
+    assert.deepEqual(skillReads, ['b1', 'b1', 'b1'])
+    gates[2].reject(new Error('temporary rpc failure'))
+    await tick()
+    tree = dm.render()
+    assert.match(textOf(all(tree, n => n.props?.className === 'dsb-cmenu')[0]), /Beta skill/)
+  } finally {
+    dm.unmount()
+  }
+
+  // Group rooms do not query sessionSkills or show unfiltered skills in the `/` menu.
+  skillReads.length = 0
+  const room = mount(Chat, { sessionId: 'r1', team })
+  try {
+    let tree = room.render()
+    all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: '/', selectionStart: 1 } })
+    tree = room.render()
+    await tick()
+    tree = room.render()
+    assert.deepEqual(skillReads, [], 'group room `/` menu must not request sessionSkills')
+    const menuText = textOf(all(tree, n => n.props?.className === 'dsb-cmenu')[0])
+    assert.match(menuText, /Set a goal/)
+    assert.doesNotMatch(menuText, /Alpha skill|Beta skill/)
+  } finally {
+    room.unmount()
     storageMap.clear()
     forgetKeptFiles()
   }

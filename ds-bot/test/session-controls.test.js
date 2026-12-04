@@ -644,6 +644,74 @@ test('session-skills merges permanent grants into a cold Bot catalog and leaves 
   assert.deepEqual((await list()).map(s => s.name), ['code-review', 'refactor'], 'live DSH Bots read the scoped native catalog')
 })
 
+test('cold Bot session-skills survives built-in Catalog items and orphaned capability references', async t => {
+  const summary = (name, extra = {}) => ({
+    name, description: name, provider: 'project',
+    invocation: { modelInvocable: false, userInvocable: true }, ...extra,
+  })
+  const h = makeHarness({ skillRegistry: {
+    snapshot: async () => ({ complete: true, skills: [
+      summary('chosen'),
+      summary('hidden'),
+      summary('manual', { provider: 'ds-bot-manual' }),
+    ] }),
+  } })
+  t.after(h.stop)
+  await h.rt.load()
+  const bot = h.rt.botOf('m1')
+  h.liveAgents.delete('m1')
+  await h.rt.updateBot('m1', { dshSkills: ['chosen'] })
+  await h.rt.capabilityEndpoint('capability-save', { kind: 'skill', name: 'notes', description: 'Team notes', content: 'Take notes.' })
+  await h.rt.capabilityEndpoint('capability-save', { kind: 'pack', name: 'my-notes', items: ['notes'] })
+  await h.rt.capabilityEndpoint('bot-capability', { botId: 'm1', name: 'my-notes', mode: 'always', attached: true })
+  // Simulate a saved pack referencing a built-in Catalog skill (`test-first`) and an orphaned child,
+  // plus a built-in Catalog skill and orphaned capability directly in `bot.capabilities`.
+  h.rt.state.capabilities.items['my-notes'].items = ['notes', 'test-first', 'ghost-child']
+  bot.capabilities = ['my-notes', 'blast-radius', 'ghost-capability']
+  const first = await h.rt.sessionControlsEndpoint('skills', { sessionId: 'm1' })
+  assert.deepEqual(first.skills.map(s => s.name), ['chosen', 'manual', 'notes'])
+
+  // A saved custom skill shadowing a built-in Catalog name stays included, matching desiredFor().
+  h.rt.state.capabilities.items['sharpen-ask'] = {
+    name: 'sharpen-ask', kind: 'skill', description: 'Saved shadow skill', content: 'Shadow body', createdBy: null, createdAt: 1, updatedAt: 1,
+  }
+  bot.capabilities = ['my-notes', 'sharpen-ask', 'ghost-capability']
+  const second = await h.rt.sessionControlsEndpoint('skills', { sessionId: 'm1' })
+  assert.deepEqual(second.skills.map(s => s.name), ['chosen', 'manual', 'notes', 'sharpen-ask'])
+})
+
+test('session-skills returns empty for group room sessions and retired past Bot segments', async t => {
+  const h = makeHarness({
+    rooms: {
+      r1: { id: 'r1', name: 'Launch', members: ['m1'], admin: 'm1', sessions: { m1: 'g1' } },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.updateBot('m1', { dshSkills: [] })
+  let catalogListCalls = 0
+  const prevList = h.ctx.get('sessionSkillCatalog').list
+  h.ctx.get('sessionSkillCatalog').list = async (...args) => {
+    catalogListCalls += 1
+    return prevList(...args)
+  }
+
+  const roomSkills = await h.call('session-skills', { sessionId: 'r1' })
+  assert.equal(roomSkills.body.ok, true)
+  assert.deepEqual(roomSkills.body.value.skills, [])
+  assert.equal(catalogListCalls, 0, 'group room sessions must not fall through to unfiltered sessionSkillCatalog')
+
+  const pastSkills = await h.call('session-skills', { sessionId: 'm1-old' })
+  assert.equal(pastSkills.body.ok, true)
+  assert.deepEqual(pastSkills.body.value.skills, [])
+  assert.equal(catalogListCalls, 0)
+
+  const classicSkills = await h.call('session-skills', { sessionId: 'classic-1' })
+  assert.equal(classicSkills.body.ok, true)
+  assert.deepEqual(classicSkills.body.value.skills.map(s => s.name), ['code-review', 'refactor'])
+  assert.equal(catalogListCalls, 1)
+})
+
 test('user-questions/request passes through untouched outside desktop app or when no desktop window is connected', async (t) => {
   // 1. Plugin / non-desktop host (ownWindow unset, DS_BOT_APP unset): must preserve NO_PROVIDER even if feed connected.
   const prevEnv = process.env.DS_BOT_APP

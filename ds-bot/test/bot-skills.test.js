@@ -155,6 +155,29 @@ test('Bot settings restrict both real DSH invocation paths across current and ne
     const skill = await ctx.skills.get('skill-0', { scope: direct, cwd: nextCwd })
     assert.deepEqual(skill.resourceBase, original.resourceBase)
     assert.equal(readFileSync(join(skill.resourceBase.path, 'references/guide.md'), 'utf8'), 'Updated guide')
+
+    const chief = rt.botOf('chief')
+    const previousSessionId = chief.sessionId
+    const nextPartId = 'chief-next'
+    chief.sessionId = nextPartId
+    await rt.save()
+    const nextPart = await ctx.agentLoop.create(SessionId(nextPartId), {}, { cwd: nextCwd })
+    bindScopeParent(nextPart, scopeOf(nextPreset.ctx))
+    agents.set(nextPartId, nextPart)
+    try {
+      await created({ agent: nextPart })
+      const loaded = await tool(nextPart, 'skill-0')
+      assert.match(loaded.content, /BODY OF skill-0/)
+      assert.deepEqual(loaded.resourceBase, original.resourceBase)
+      assert.equal(readFileSync(join(loaded.resourceBase.path, 'references/guide.md'), 'utf8'), 'Updated guide')
+      await assert.rejects(tool(nextPart, 'next-project'), /not available for model invocation/)
+      assert.equal(await gesture(ctx, nextPart, 'next-project'), false)
+      assert.equal(await gesture(ctx, nextPart, 'skill-0'), true)
+    } finally {
+      agents.delete(nextPartId)
+      chief.sessionId = previousSessionId
+      await rt.save()
+    }
   })
   await edit([])
   assert.deepEqual(await names(direct), ['manual'])
@@ -209,4 +232,108 @@ test('Bot settings restrict both real DSH invocation paths across current and ne
       await assert.rejects(rt.botSkillCatalog('chief'), error => error === denied)
     } finally { stopDenial() }
   })
+})
+
+test('cold session catalog deduplicates null agentPreset and falls back when a recorded preset is missing', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-cold-preset-skills-'))
+  const dir = name => join(home, name)
+  const cwd = dir('direct')
+  const staleCwd = dir('stale-task')
+  const groupCwd = dir('group')
+  writeSkill(dir('user/skills'), 'user-skill')
+  writeSkill(join(cwd, '.dsh/skills'), 'direct-project')
+  writeSkill(join(staleCwd, '.dsh/skills'), 'stale-project')
+  writeSkill(join(groupCwd, '.dsh/skills'), 'group-project')
+  writeFileSync(dir('state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: {
+        id: 'chief',
+        name: 'chief',
+        sessionId: 'chief',
+        createdAt: 1,
+        workDir: cwd,
+        agentPreset: 'healthy',
+      },
+    },
+    rooms: {
+      roomNull: { id: 'roomNull', members: ['chief'], sessions: { chief: 'null-group' }, admin: 'chief', workDir: cwd },
+      roomStale: { id: 'roomStale', members: ['chief'], sessions: { chief: 'stale-group' }, admin: 'chief', workDir: groupCwd },
+    },
+  }))
+
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await ctx.plugin(SkillRegistry)
+  await ctx.plugin(FileSkills, { dshHome: dir('user'), agentsHome: dir('empty-agents'), bundledSkillDir: dir('empty-bundled'), watch: false })
+  const healthyPreset = createScope(ctx, {})
+  healthyPreset.ctx.get('skills').register({ name: 'healthy-preset-skill', description: 'Healthy preset skill', source: 'runtime', content: 'HEALTHY' })
+
+  const acquired = []
+  const observations = {
+    chief: { header: { cwd }, projections: { values: { workingDirectory: cwd, agentPreset: null } } },
+    'null-group': { header: { cwd }, projections: { values: { workingDirectory: cwd, agentPreset: null } } },
+    'stale-group': { header: { cwd: staleCwd }, projections: { values: { workingDirectory: staleCwd, agentPreset: 'deleted-preset' } } },
+  }
+  const services = {
+    skills: ctx.skills,
+    agents: { list: () => [], get: () => undefined },
+    workingDirectory: ctx.workingDirectory,
+    sessionQuery: {
+      observeSession: async id => {
+        const entry = observations[id]
+        if (!entry) throw Object.assign(new Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+        return { ...entry, [Symbol.dispose]() {} }
+      },
+    },
+    agentPresets: {
+      list: () => [{ id: 'healthy' }],
+      acquireScope: async id => {
+        acquired.push(id)
+        if (id === 'healthy') return { key: scopeOf(healthyPreset.ctx), [Symbol.asyncDispose]: async () => {} }
+        throw new Error(`unknown preset ${id}`)
+      },
+    },
+  }
+  const fake = fakeContext({ services })
+  fake.workspaceRegistry = { get: () => undefined }
+  const rt = createRuntime(fake, { home, github: false, diagnosticsFile: false })
+  rt.resolveAgent = async () => { throw Object.assign(new Error('session not found'), { code: 'session/not-found' }) }
+  t.after(async () => {
+    fake.dispose()
+    await rt.scheduleCapabilitiesReconcile()
+    await ctx.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+
+  const catalog = await rt.botSkillCatalog('chief')
+  const names = catalog.map(skill => skill.name)
+  assert.deepEqual(names, ['direct-project', 'group-project', 'healthy-preset-skill', 'stale-project', 'user-skill'])
+  // `folders` reads (cwd, 'healthy') and (groupCwd, 'healthy'); cold sessions 'chief' and 'null-group'
+  // return agentPreset: null which normalizes to defaultPreset ('healthy') and hits the dedupe cache.
+  assert.deepEqual(acquired, ['healthy', 'healthy', 'deleted-preset'])
+
+  // Cold slash skills on a session with a stale recorded preset fall back to global + project + team skills.
+  await rt.capabilityEndpoint('capability-save', { kind: 'skill', name: 'team-note', description: 'Team note', content: 'NOTE' })
+  await rt.capabilityEndpoint('bot-capability', { botId: 'chief', name: 'team-note', mode: 'always', attached: true })
+  const staleSlash = await rt.sessionControlsEndpoint('skills', { sessionId: 'stale-group' })
+  assert.deepEqual(staleSlash.skills.map(skill => skill.name), ['stale-project', 'team-note', 'user-skill'])
+
+  // Cold slash skills on a session with agentPreset: null inherit the Bot's current healthy preset.
+  const nullPresetSlash = await rt.sessionControlsEndpoint('skills', { sessionId: 'chief' })
+  assert.deepEqual(nullPresetSlash.skills.map(skill => skill.name), ['direct-project', 'healthy-preset-skill', 'team-note', 'user-skill'])
+
+  // Abort signals during a failing acquireScope are rethrown rather than swallowed.
+  const controller = new AbortController()
+  const baseAcquire = services.agentPresets.acquireScope
+  services.agentPresets.acquireScope = async id => {
+    if (id === 'deleted-preset') {
+      controller.abort(new Error('cancelled'))
+      throw new Error('preset failed after abort')
+    }
+    return baseAcquire(id)
+  }
+  await assert.rejects(rt.botSkillCatalog('chief', controller.signal), error => error === controller.signal.reason)
 })

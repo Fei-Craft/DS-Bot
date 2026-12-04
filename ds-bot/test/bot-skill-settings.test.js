@@ -39,12 +39,14 @@ function editor(t, fields, catalog) {
     after: promise => promise,
   })
   let response
+  let disabled = false
   const run = promise => promise.then(() => true, e => { errors.push(e.message); return false })
-  const draw = () => render(React.createElement(BotSkillSettings, { key: bot.id, bot, actions, run, Card }))
+  const draw = () => render(React.createElement(BotSkillSettings, { key: bot.id, bot, actions, run, Card, disabled }))
   const button = label => walk(draw()).find(n => n.type === 'button' && text(n) === label)
   const input = name => walk(draw()).find(n => n.type === 'input' && n.props['aria-label'] === name)
   return {
     reads, writes, errors, bot, button, input, text: () => text(draw()),
+    setDisabled: value => { disabled = value; draw() },
     check: (name, checked) => input(name).props.onChange({ target: { checked } }),
     settle: async error => {
       if (error) response.reject(new Error(error))
@@ -151,5 +153,32 @@ test('a failed catalog read preserves stored names and retries against the curre
   page.check('stored', false)
   page.button('Cancel').props.onClick()
   assert.equal(page.input('stored').props.checked, true)
+  assert.deepEqual(page.writes, [])
+})
+
+test('transitioning to read-only clears any unsaved draft and restores saved roster state', async t => {
+  const page = editor(t, { dshSkills: ['stored'] }, async () => [{ name: 'stored' }, { name: 'extra' }])
+  page.text()
+  await tick()
+  assert.equal(page.input('stored').props.checked, true)
+  assert.equal(page.input('extra').props.checked, false)
+  page.check('extra', true)
+  assert.equal(page.input('extra').props.checked, true)
+  assert.ok(page.button('Cancel'))
+  assert.ok(page.button('Save changes'))
+
+  page.setDisabled(true)
+  assert.equal(page.button('Cancel'), undefined)
+  assert.equal(page.button('Save changes'), undefined)
+  assert.equal(page.input('extra').props.checked, false)
+  assert.equal(page.input('extra').props.disabled, true)
+  assert.equal(page.input('stored').props.checked, true)
+
+  // Leaving read-only keeps the draft cleared rather than resurrecting stale edits.
+  page.setDisabled(false)
+  assert.equal(page.button('Cancel'), undefined)
+  assert.equal(page.button('Save changes'), undefined)
+  assert.equal(page.input('extra').props.checked, false)
+  assert.equal(page.input('extra').props.disabled, false)
   assert.deepEqual(page.writes, [])
 })

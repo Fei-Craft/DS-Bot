@@ -59,8 +59,12 @@ export function BotSkillSettings({ bot, actions, run, Card, disabled = false }) 
   // undefined follows the roster while null explicitly restores DSH defaults.
   const [draft, setDraft] = useState(undefined)
   const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    if (disabled) setDraft(undefined)
+  }, [disabled])
   const saved = useMemo(() => storedDshSkills(bot.dshSkills) ?? null, [bot.dshSkills])
-  const value = draft === undefined ? saved : draft
+  const activeDraft = disabled ? undefined : draft
+  const value = activeDraft === undefined ? saved : activeDraft
   const selected = new Set(value)
   const change = update => setDraft(previous => {
     const next = update(previous === undefined ? saved : previous)
@@ -90,9 +94,9 @@ export function BotSkillSettings({ bot, actions, run, Card, disabled = false }) 
     inherit ? null : h(SkillChoices, {
       key: JSON.stringify([bot.workDir, bot.agentPreset, bot.private]), botId: bot.id, actions, selected, saved, disabled: disabled || saving, onToggle: toggle,
     }),
-    !inherit || draft !== undefined ? h('div', { className: 'bt-set-row bt-bs-row bt-task-foot' },
+    !inherit || activeDraft !== undefined ? h('div', { className: 'bt-set-row bt-bs-row bt-task-foot' },
       !inherit ? h('span', { className: 'bt-set-copy bt-set-hint' }, t('{count} selected', { count: selected.size })) : null,
-      draft !== undefined ? h(Fragment, null,
+      activeDraft !== undefined ? h(Fragment, null,
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || saving, onClick: () => setDraft(undefined) }, t('Cancel')),
         h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: disabled || saving, onClick: save }, saving ? t('Saving…') : t('Save changes'))) : null) : null)
 }

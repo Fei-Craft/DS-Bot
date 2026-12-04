@@ -16,7 +16,7 @@ export function cleanDshSkills(value) {
   return names.sort()
 }
 
-export function botSkillSelection(rt, expandCapabilityNames) {
+export function botSkillSelection(rt, permanentSkillsOf) {
   const { ctx } = rt
   const mounts = new Map()
   const liveAgent = id => serviceOf(ctx, 'agents')?.get?.(id)
@@ -95,7 +95,7 @@ export function botSkillSelection(rt, expandCapabilityNames) {
       try {
         observation = await query.observeSession(id, signal ? { signal } : undefined)
         cwd = observation.projections?.values.workingDirectory ?? observation.header?.cwd ?? cwd
-        presetId = observation.projections?.values.agentPreset
+        presetId = observation.projections?.values.agentPreset ?? undefined
       } catch (error) {
         if (error?.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
       } finally {
@@ -107,7 +107,17 @@ export function botSkillSelection(rt, expandCapabilityNames) {
 
   async function presetCatalog(bot, cwd, presetId, signal) {
     const catalog = presets()
-    const lease = await catalog?.acquireScope?.(presetId ?? (await rt.botPresetOf(bot))?.id)
+    let lease
+    if (catalog?.acquireScope) {
+      const target = presetId ?? (await rt.botPresetOf(bot))?.id
+      try {
+        lease = await catalog.acquireScope(target)
+      } catch {
+        signal?.throwIfAborted()
+        // An unknown or unusable preset falls back to the global registry,
+        // matching DSH's SessionSkillCatalog.scopeFor().
+      }
+    }
     let reader
     try {
       // An isolated preset can own its registry. Join a read-only scope beneath its
@@ -137,9 +147,10 @@ export function botSkillSelection(rt, expandCapabilityNames) {
     // should already offer the skills that the Bot's next part will inherit.
     const defaultPreset = (await rt.botPresetOf(bot))?.id
     const cold = new Map()
-    function readPreset(cwd, presetId = defaultPreset) {
-      const key = JSON.stringify([cwd, presetId])
-      if (!cold.has(key)) cold.set(key, presetCatalog(bot, cwd, presetId, signal))
+    function readPreset(cwd, presetId) {
+      const target = presetId ?? defaultPreset
+      const key = JSON.stringify([cwd, target])
+      if (!cold.has(key)) cold.set(key, presetCatalog(bot, cwd, target, signal))
       return cold.get(key)
     }
     const folders = new Set([rt.workDirOf({ botId: id }) ?? rt.teamFolder()])
@@ -166,10 +177,8 @@ export function botSkillSelection(rt, expandCapabilityNames) {
     }
     // Permanent team grants live in the Agent layer and shadow even a selected
     // inherited skill with the same name. On-demand packs start unloaded.
-    const library = rt.state.capabilities.items
-    for (const name of expandCapabilityNames(bot.capabilities, library)) {
-      const item = library[name]
-      if (item.kind === 'skill' && item.description) entries.set(name, { name, description: item.description, modelInvocable: true })
+    for (const item of permanentSkillsOf(bot)) {
+      entries.set(item.name, { name: item.name, description: item.description, modelInvocable: true })
     }
     return [...entries.keys()].sort().map(name => entries.get(name))
   }
