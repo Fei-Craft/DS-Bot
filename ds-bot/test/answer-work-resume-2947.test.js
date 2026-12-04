@@ -49,7 +49,7 @@ afterEach(async () => {
   }
 })
 
-async function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 15) {
+async function waitUntil(predicate, timeoutMs = process.platform === 'win32' ? 15_000 : 6_000, intervalMs = 15) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const value = await predicate()

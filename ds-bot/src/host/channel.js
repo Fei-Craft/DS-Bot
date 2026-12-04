@@ -2145,7 +2145,11 @@ export function install(rt) {
     return candidates
   }
 
+  let channelDisposed = false
+  const handoffWaiters = new Set()
+
   function waitForHandoffSettlement(deliveredSid, requestId, ref, isInFlight, timeoutMs = 5000) {
+    if (channelDisposed) return Promise.resolve()
     return new Promise((resolve) => {
       let settled = false
       let offEvent
@@ -2154,11 +2158,13 @@ export function install(rt) {
       const finish = () => {
         if (settled) return
         settled = true
+        handoffWaiters.delete(finish)
         clearTimeout(timer)
         clearInterval(interval)
         offEvent?.()
         resolve()
       }
+      handoffWaiters.add(finish)
       const hasReplacementEvidence = () => {
         for (const candidateSid of replacementSessionsFor(deliveredSid, ref)) {
           if (candidateSid === deliveredSid) continue
@@ -2168,7 +2174,7 @@ export function install(rt) {
         return false
       }
       const check = () => {
-        if (hasReplacementEvidence() || !isInFlight()) finish()
+        if (channelDisposed || hasReplacementEvidence() || !isInFlight()) finish()
       }
       if (typeof ctx.on === 'function') {
         offEvent = ctx.on('session/event', (_evSession, ev) => {
@@ -2177,8 +2183,10 @@ export function install(rt) {
       }
       interval = setInterval(check, 25)
       interval.unref?.()
+      // Keep the bounded settlement timeout ref'd while this RPC is awaiting so runtimes
+      // without a listening socket (e.g. Node 22 in-process tests) do not drain the event
+      // loop mid-await; `channelDisposed` cancels every active waiter immediately on shutdown.
       timer = setTimeout(finish, timeoutMs)
-      timer.unref?.()
       check()
     })
   }
@@ -2799,6 +2807,8 @@ export function install(rt) {
       },
     })
     return () => {
+      channelDisposed = true
+      for (const cancel of Array.from(handoffWaiters)) cancel()
       clearInterval(timer)
       staged.clear()
       stagedFiles.clear()

@@ -22,7 +22,11 @@ const unknownDirent = name => ({
   isSocket: () => false,
 })
 
-const withinRoot = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
+const withinRoot = (inner, outer) => {
+  const a = process.platform === 'win32' ? inner.toLowerCase() : inner
+  const b = process.platform === 'win32' ? outer.toLowerCase() : outer
+  return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep)
+}
 
 const patchReaddirUnknown = (t, root) => {
   const real = fsp.readdir
@@ -42,8 +46,10 @@ const patchReaddirUnknown = (t, root) => {
 
 const workspace = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-ws-dtu-'))
-  t.after(() => { rmSync(dir, { recursive: true, force: true }) })
-  return realpathSync(dir)
+  t.after(() => { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  // Match `fs/promises.realpath` (`uv_fs_realpath`) on Windows so 8.3 short temp paths
+  // (e.g. `RUNNER~1`) expand to the same canonical long path as `workspace-search.js`.
+  return realpathSync.native(dir)
 }
 
 const createSearcher = () => createWorkspaceSearcher({
@@ -162,7 +168,7 @@ test('DT_UNKNOWN symlinked directories are never listed or descended, even insid
 test('DT_UNKNOWN symlink cycles and escapes neither loop nor leak outside the root', async (t) => {
   const root = workspace(t)
   const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-ws-dtu-out-'))
-  t.after(() => { rmSync(outsideDir, { recursive: true, force: true }) })
+  t.after(() => { rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
   writeFileSync(join(outsideDir, 'secret-outside.txt'), 'x')
   writeFileSync(join(root, 'target-file.txt'), 'x')
   try {

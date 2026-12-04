@@ -829,26 +829,32 @@ test('atomic stale-lock reclaim guard blocks concurrent unlinks, respects live g
 
 test('real 2-process concurrent stale-lock reclaim race never produces two holders or unlinks the winner lock', async (t) => {
   const home = tempHome(t)
+  const syncDir = tempHome(t)
   const lockPath = join(home, 'coordination.sqlite.recover.lock')
   const rounds = 8
 
-  const spawnRacer = (goAt, holdMs) => new Promise((resolve, reject) => {
+  const spawnRacer = (readyFile, goFile, settledFile, releaseFile) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { existsSync, writeFileSync } from 'node:fs'
       import { homeLock } from ${JSON.stringify(lockModule)}
-      const goAt = ${goAt}
-      const holdMs = ${holdMs}
-      while (Date.now() < goAt) {}
+      writeFileSync(${JSON.stringify(readyFile)}, '1')
+      const goDeadline = Date.now() + 15_000
+      while (!existsSync(${JSON.stringify(goFile)}) && Date.now() < goDeadline) {}
       const lock = homeLock(${JSON.stringify(lockPath)})
       const conflict = lock.claim()
       if (conflict === undefined) {
         const ownsImmediate = lock.owns()
-        const deadline = Date.now() + holdMs
-        while (Date.now() < deadline) {}
+        writeFileSync(${JSON.stringify(settledFile)}, 'won')
+        // Keep holding until the parent confirms the contending process has finished
+        // lock.claim() so winner release can never race ahead of a slow OS probe.
+        const releaseDeadline = Date.now() + 15_000
+        while (!existsSync(${JSON.stringify(releaseFile)}) && Date.now() < releaseDeadline) {}
         const ownsAfterHold = lock.owns()
         const holderToken = lock.read()?.token ?? null
         lock.release()
         process.stdout.write(JSON.stringify({ won: true, pid: process.pid, ownsImmediate, ownsAfterHold, holderToken }))
       } else {
+        writeFileSync(${JSON.stringify(settledFile)}, 'lost')
         process.stdout.write(JSON.stringify({ won: false, pid: process.pid, ownsAfter: lock.owns(), conflictPid: conflict.pid ?? null }))
       }
     `], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -872,8 +878,27 @@ test('real 2-process concurrent stale-lock reclaim race never produces two holde
     }))
     const old = new Date(Date.now() - 120_000)
     utimesSync(lockPath, old, old)
-    const goAt = Date.now() + 120
-    const results = await Promise.all([spawnRacer(goAt, 25), spawnRacer(goAt, 25)])
+    const readyA = join(syncDir, `ready-${round}-a`)
+    const readyB = join(syncDir, `ready-${round}-b`)
+    const goFile = join(syncDir, `go-${round}`)
+    const settledA = join(syncDir, `settled-${round}-a`)
+    const settledB = join(syncDir, `settled-${round}-b`)
+    const releaseFile = join(syncDir, `release-${round}`)
+    const racers = Promise.all([
+      spawnRacer(readyA, goFile, settledA, releaseFile),
+      spawnRacer(readyB, goFile, settledB, releaseFile),
+    ])
+    const readyDeadline = Date.now() + 15_000
+    while ((!existsSync(readyA) || !existsSync(readyB)) && Date.now() < readyDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    writeFileSync(goFile, '1')
+    const settledDeadline = Date.now() + 15_000
+    while ((!existsSync(settledA) || !existsSync(settledB)) && Date.now() < settledDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    writeFileSync(releaseFile, '1')
+    const results = await racers
     const winners = results.filter(r => r.won)
     const losers = results.filter(r => !r.won)
     assert.equal(winners.length, 1, `round ${round}: expected exactly 1 winner, got ${JSON.stringify(results)}`)

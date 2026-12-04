@@ -135,7 +135,7 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
   }
   const stop = async () => {
     await ctx.dispose()
-    if (!keepHome) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    if (!keepHome) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
   return { call, stop, home, rt, sent, injected, selected, attempts, ctx, archived, warnings, records }
 }
