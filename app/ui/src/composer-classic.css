@@ -267,3 +267,6 @@ body[data-bt-effects=off] :is(.dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-c
 @media (prefers-reduced-motion:reduce){
   .dsb-ctl-btn,.dsb-perm-row,.dsb-plan-chip-x,.dsb-cq-nav-btn,.dsb-plan-card-head,.dsb-plan-card-tool,.dsb-failed-btn,.dsb-failed-x,.dsb-composer-notice-x,.dsb-risk-layer,.dsb-risk-dialog{transition:none;animation:none}
 }
+.dsb-classic-workspace-heading svg{flex:none}
+.dsb-classic-workspace-heading button[aria-expanded=true] svg:first-child{transform:rotate(90deg)}
+.dsb-classic-workspace > [role=list]{padding-inline-start:12px}
