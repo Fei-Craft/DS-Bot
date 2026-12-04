@@ -163,8 +163,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       if (splitProfileRoute(route)?.baseRoute === baseRoute) clearProfileProbe(route)
     }
   }
-  async function scan() {
-    await refreshSearchDirs()
+  async function scan(options) {
+    await refreshSearchDirs(options)
     if (disposed) return []
     for (const route of Object.keys(ENGINES)) {
       const spec = ENGINES[route]
@@ -389,6 +389,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         return rt.teamFolder?.() ?? tmpdir()
       }
     },
+    extraDirsFor: sessionId => rt.extraDirsOfSession?.(sessionId) ?? [],
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     ptcRuntime: () => serviceOf(ctx, 'ptcRuntime') ?? ctx.get?.('ptcRuntime'),
     toolsFor: (options, sessionId = options?.sessionId) => {
@@ -527,7 +528,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       }
     }
     const route = splitRef(ref)?.provider ?? null
-    const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
+    const baseRoute = route ? (splitProfileRoute(route)?.baseRoute ?? route) : null
     const spec = baseRoute ? engineSpecOf(baseRoute, customAgents()) : undefined
     const engineKind = spec?.kind ?? null
     // Codex (`turn/steer`) and Claude Code (`stream-json` stdin) accept mid-turn steer;
@@ -690,7 +691,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       }
       case 'local-agent-refresh': {
         adapter.dropModelCache()
-        await scan()
+        await scan({ force: true })
         await rt.catalog?.({ fresh: true })
         return freshList({ forceSignIn: true, forceVersion: true })
       }
