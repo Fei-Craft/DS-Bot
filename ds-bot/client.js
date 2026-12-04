@@ -1117,6 +1117,7 @@ var init_zh = __esm({
       "Speech recognition": "语音识别",
       "Dictation provider": "听写提供方",
       "Use DeepSeek for dictation": "用 DeepSeek 听写",
+      "Stop using DeepSeek": "停用 DeepSeek",
       "In use": "使用中",
       "Stopped by the security kill list": "已被安全拦截列表停用",
       "Approval needed": "需要重新批准",
@@ -2490,7 +2491,8 @@ var init_zh = __esm({
       "The picture is too large: the limit is {mb} MB": "图片太大：最大 {mb} MB",
       "Color": "颜色",
       "Angle": "角度",
-      "Fit": "铺法",
+      "Image layout": "显示方式",
+      "Fit": "适应",
       "Blur": "模糊",
       "Dim": "遮罩",
       "Surface opacity": "表面不透明度",
@@ -2974,6 +2976,7 @@ var init_zh = __esm({
       "Job not found": "未找到该后台任务",
       "A job id is needed": "缺少后台任务 ID",
       "This window is read-only. Close the other DS Bot window to make changes here.": "当前窗口为只读模式。关闭另一个 DS Bot 窗口后即可在此操作。",
+      "This window now saves changes to the team.": "现在由这个窗口保存团队的更改。",
       "Contact sheet": "缩略图总览",
       // The inbox.
       "Inbox": "收件箱",
@@ -6268,6 +6271,7 @@ var init_ja = __esm({
       "Speech recognition": "音声認識",
       "Dictation provider": "音声入力プロバイダー",
       "Use DeepSeek for dictation": "音声入力に DeepSeek を使う",
+      "Stop using DeepSeek": "DeepSeek の使用を停止",
       "In use": "使用中",
       "Stopped by the security kill list": "セキュリティキルリストによって停止されました",
       "Approval needed": "再承認が必要",
@@ -6436,7 +6440,8 @@ var init_ja = __esm({
       "The picture is too large: the limit is {mb} MB": "画像が大きすぎます：上限は {mb} MB です",
       "Color": "色",
       "Angle": "角度",
-      "Fit": "表示方法",
+      "Image layout": "表示方法",
+      "Fit": "枠に収める",
       "Blur": "ぼかし",
       "Dim": "暗さ",
       "Surface opacity": "面の不透明度",
@@ -6920,6 +6925,7 @@ var init_ja = __esm({
       "Job not found": "ジョブが見つかりません",
       "A job id is needed": "ジョブ ID が必要です",
       "This window is read-only. Close the other DS Bot window to make changes here.": "このウィンドウは読み取り専用です。変更するには他の DS Bot ウィンドウを閉じてください。",
+      "This window now saves changes to the team.": "今後はこのウィンドウでチームの変更を保存します。",
       "Contact sheet": "コンタクトシート",
       "Allow agents to choose models for subagents": "エージェントがサブエージェントのモデルを選択することを許可",
       "Automatic": "自動",
@@ -10549,6 +10555,7 @@ var init_ko = __esm({
       "Speech recognition": "음성 인식",
       "Dictation provider": "받아쓰기 제공자",
       "Use DeepSeek for dictation": "받아쓰기에 DeepSeek 사용",
+      "Stop using DeepSeek": "DeepSeek 사용 중지",
       "In use": "사용 중",
       "Stopped by the security kill list": "보안 킬 리스트에 의해 중지됨",
       "Approval needed": "재승인 필요",
@@ -10717,7 +10724,8 @@ var init_ko = __esm({
       "The picture is too large: the limit is {mb} MB": "사진이 너무 큽니다: 최대 {mb} MB",
       "Color": "색",
       "Angle": "각도",
-      "Fit": "표시 방식",
+      "Image layout": "표시 방식",
+      "Fit": "맞춤",
       "Blur": "흐림",
       "Dim": "어둡게",
       "Surface opacity": "표면 불투명도",
@@ -11201,6 +11209,7 @@ var init_ko = __esm({
       "Job not found": "작업을 찾을 수 없습니다",
       "A job id is needed": "작업 ID가 필요합니다",
       "This window is read-only. Close the other DS Bot window to make changes here.": "이 창은 읽기 전용입니다. 여기에서 변경하려면 다른 DS Bot 창을 닫으세요.",
+      "This window now saves changes to the team.": "이제 이 창에서 팀의 변경 사항을 저장합니다.",
       "Contact sheet": "미리보기 시트",
       "Allow agents to choose models for subagents": "에이전트가 서브에이전트 모델을 선택하도록 허용",
       "Automatic": "자동",
@@ -14831,6 +14840,7 @@ var init_es = __esm({
       "Speech recognition": "Reconocimiento de voz",
       "Dictation provider": "Proveedor de dictado",
       "Use DeepSeek for dictation": "Usar DeepSeek para el dictado",
+      "Stop using DeepSeek": "Dejar de usar DeepSeek",
       "In use": "En uso",
       "Stopped by the security kill list": "Detenido por la lista de bloqueo de seguridad",
       "Approval needed": "Requiere aprobación",
@@ -14999,7 +15009,8 @@ var init_es = __esm({
       "The picture is too large: the limit is {mb} MB": "La imagen es demasiado grande: el límite es {mb} MB",
       "Color": "Color",
       "Angle": "Ángulo",
-      "Fit": "Ajuste",
+      "Image layout": "Disposición de la imagen",
+      "Fit": "Ajustar",
       "Blur": "Desenfoque",
       "Dim": "Oscurecer",
       "Surface opacity": "Opacidad de las superficies",
@@ -15483,6 +15494,7 @@ var init_es = __esm({
       "Job not found": "Tarea no encontrada",
       "A job id is needed": "Se necesita un ID de tarea",
       "This window is read-only. Close the other DS Bot window to make changes here.": "Esta ventana es de solo lectura. Cierra la otra ventana de DS Bot para hacer cambios aquí.",
+      "This window now saves changes to the team.": "Esta ventana ahora guarda los cambios del equipo.",
       "Contact sheet": "Hoja de contactos",
       "Allow agents to choose models for subagents": "Permitir que los agentes elijan modelos para subagentes",
       "Automatic": "Automático",
@@ -19069,6 +19081,7 @@ var init_fr = __esm({
       "Speech recognition": "Reconnaissance vocale",
       "Dictation provider": "Fournisseur de dictée",
       "Use DeepSeek for dictation": "Utiliser DeepSeek pour la dictée",
+      "Stop using DeepSeek": "Ne plus utiliser DeepSeek",
       "In use": "En cours d’utilisation",
       "Stopped by the security kill list": "Arrêté par la liste de blocage de sécurité",
       "Approval needed": "Approbation requise",
@@ -19237,7 +19250,8 @@ var init_fr = __esm({
       "The picture is too large: the limit is {mb} MB": "L'image est trop grande : la limite est de {mb} Mo",
       "Color": "Couleur",
       "Angle": "Angle",
-      "Fit": "Ajustement",
+      "Image layout": "Disposition de l’image",
+      "Fit": "Ajuster",
       "Blur": "Flou",
       "Dim": "Assombrir",
       "Surface opacity": "Opacité des surfaces",
@@ -19721,6 +19735,7 @@ var init_fr = __esm({
       "Job not found": "Tâche introuvable",
       "A job id is needed": "Un identifiant de tâche est requis",
       "This window is read-only. Close the other DS Bot window to make changes here.": "Cette fenêtre est en lecture seule. Fermez l’autre fenêtre DS Bot pour effectuer des modifications ici.",
+      "This window now saves changes to the team.": "Cette fenêtre enregistre désormais les modifications de l’équipe.",
       "Contact sheet": "Planche-contact",
       "Allow agents to choose models for subagents": "Autoriser les agents à choisir des modèles pour les sous-agents",
       "Automatic": "Automatique",
@@ -23350,6 +23365,7 @@ var init_de = __esm({
       "Speech recognition": "Spracherkennung",
       "Dictation provider": "Diktatanbieter",
       "Use DeepSeek for dictation": "DeepSeek für das Diktat verwenden",
+      "Stop using DeepSeek": "DeepSeek nicht mehr verwenden",
       "In use": "In Verwendung",
       "Stopped by the security kill list": "Von der Sicherheits-Kill-Liste gestoppt",
       "Approval needed": "Genehmigung erforderlich",
@@ -23518,7 +23534,8 @@ var init_de = __esm({
       "The picture is too large: the limit is {mb} MB": "Das Bild ist zu groß: höchstens {mb} MB",
       "Color": "Farbe",
       "Angle": "Winkel",
-      "Fit": "Anpassung",
+      "Image layout": "Bilddarstellung",
+      "Fit": "Einpassen",
       "Blur": "Weichzeichnen",
       "Dim": "Abdunkeln",
       "Surface opacity": "Deckkraft der Flächen",
@@ -24002,6 +24019,7 @@ var init_de = __esm({
       "Job not found": "Aufgabe nicht gefunden",
       "A job id is needed": "Eine Aufgaben-ID ist erforderlich",
       "This window is read-only. Close the other DS Bot window to make changes here.": "Dieses Fenster ist schreibgeschützt. Schließe das andere DS Bot-Fenster, um hier Änderungen vorzunehmen.",
+      "This window now saves changes to the team.": "Änderungen am Team werden jetzt in diesem Fenster gespeichert.",
       "Contact sheet": "Kontaktbogen",
       "Allow agents to choose models for subagents": "Agenten die Modellauswahl für Subagenten erlauben",
       "Automatic": "Automatisch",
@@ -37667,6 +37685,7 @@ body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):ho
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:
    the right side panel reaches the window's top edge cleanly with no 52px dead zone,
    and its top row (.bt-ptabs / .bt-drawer-top / .bt-subhead) carries the drag region. */
@@ -52916,7 +52935,7 @@ function BackgroundEditor({ value, save, actions, run: run2, Row: Row4, Choice: 
       (0, import_react40.createElement)(Row4, { label: t("Colors") }, (0, import_react40.createElement)("span", { className: "bt-look-pair" }, (0, import_react40.createElement)(ColorField, { label: t("Start color"), value: value.from, disabled, save: (from) => set({ from }) }), (0, import_react40.createElement)(ColorField, { label: t("End color"), value: value.to, disabled, save: (to) => set({ to }) }))),
       (0, import_react40.createElement)(Row4, { label: t("Angle") }, (0, import_react40.createElement)(Slider2, { label: t("Angle"), value: value.angle ?? 180, min: 0, max: 359, step: 1, disabled, format: (angle) => `${angle}°`, save: (angle) => set({ angle }) }))
     ) : null,
-    kind === "image" ? (0, import_react40.createElement)(Row4, { label: t("Fit") }, (0, import_react40.createElement)(Choice3, { label: t("Fit"), value: value.fit ?? "cover", options: FITS2, disabled, pick: (fit3) => set({ fit: fit3 }) })) : null,
+    kind === "image" ? (0, import_react40.createElement)(Row4, { label: t("Image layout") }, (0, import_react40.createElement)(Choice3, { label: t("Image layout"), value: value.fit ?? "cover", options: FITS2, disabled, pick: (fit3) => set({ fit: fit3 }) })) : null,
     kind === "image" ? (0, import_react40.createElement)(Row4, { label: t("Blur") }, (0, import_react40.createElement)(Slider2, { label: t("Blur"), value: value.blur ?? 0, min: BLUR.min, max: BLUR.max, step: 1, disabled, format: (blur) => `${blur} px`, save: (blur) => set({ blur }) })) : null,
     kind === "none" ? null : (0, import_react40.createElement)(Row4, { label: t("Dim") }, (0, import_react40.createElement)(Slider2, { label: t("Dim"), value: value.dim ?? 0, min: DIM.min, max: DIM.max, step: 5, disabled, format: (dim) => `${dim}%`, save: (dim) => set({ dim }) })),
     kind === "none" ? null : (0, import_react40.createElement)(Row4, { label: t("Surface opacity") }, (0, import_react40.createElement)(Slider2, { label: t("Surface opacity"), value: value.surface ?? SURFACE.initial, min: SURFACE.min, max: SURFACE.max, step: 2, disabled, format: (surface) => `${surface}%`, save: (surface) => set({ surface }) }))
@@ -74326,7 +74345,7 @@ function capabilityState(cap) {
   return { state: "off", text: t("Off") };
 }
 function asrState(asr, selection, speechAvailable) {
-  if (!asr) return { state: "off", text: t("Off") };
+  if (!asr || asr.enabled === false) return { state: "off", text: t("Off") };
   const selected = selection?.providerId === ASR_PROVIDER;
   const reason = asr.reason ? hostText(String(asr.reason)) : "";
   const notReady = reason || (speechAvailable === false ? t("Set up voice input") : t("Not ready"));
@@ -74337,6 +74356,13 @@ function asrState(asr, selection, speechAvailable) {
   }
   if (selected) return { state: "ready", text: t("In use") };
   return { state: "off", text: t("Off") };
+}
+function alternativeRecognizer(providers) {
+  const others = (Array.isArray(providers) ? providers : []).filter((item) => item?.id && item.id !== ASR_PROVIDER);
+  const pick2 = others.find((item) => item.location === "host-local") ?? others[0];
+  if (!pick2) return null;
+  const languages = Array.isArray(pick2.languages) ? pick2.languages : [];
+  return { id: String(pick2.id), name: String(pick2.name ?? pick2.id), language: languages.length === 0 || languages.includes("auto") ? "auto" : String(languages[0]) };
 }
 function Pill({ state, text }) {
   return (0, import_react81.createElement)(
@@ -74368,6 +74394,7 @@ function ServicesForm({
   readOnly = false,
   save,
   selectAsr,
+  stopAsr,
   onOpenModels,
   onOpenPlugins,
   onOpenWebSearch,
@@ -74379,7 +74406,8 @@ function ServicesForm({
   const prefs = { ...DEFAULTS, ...status?.preferences };
   const key = status?.key ?? {};
   const asr = status?.speech ?? null;
-  const selected = selection?.providerId === ASR_PROVIDER;
+  const asrOff = asr?.enabled === false;
+  const selected = selection?.providerId === ASR_PROVIDER && !asrOff;
   const ready = status !== null;
   const ocrView = capabilityState(status?.ocr);
   const ttsView = capabilityState(status?.tts);
@@ -74387,6 +74415,7 @@ function ServicesForm({
   const voices = [.../* @__PURE__ */ new Set([...status?.tts?.voices ?? [], prefs.voice])];
   const asrUsable = asr !== null && asr.registered === true && asr.configured !== false && asr.ready !== false && speechAvailable !== false;
   const asrButton = asr === null ? null : !asr.registered ? pluginsAvailable ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenPlugins }, t("Set up voice input")) : null : !asr.configured ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenModels }, t("Providers")) : selected && asrUsable ? (0, import_react81.createElement)(Pill, { state: "ready", text: t("In use") }) : (0, import_react81.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || asrBusy || !asrUsable, onClick: selectAsr }, asrBusy ? t("Saving…") : t("Use DeepSeek for dictation"));
+  const stopButton = selected ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || asrBusy, onClick: stopAsr }, t("Stop using DeepSeek")) : null;
   const asrHint = asr !== null && !asr.registered && asr.reason && asrView.state !== "missing" ? hostText(String(asr.reason)) : void 0;
   return (0, import_react81.createElement)(
     "div",
@@ -74469,8 +74498,10 @@ function ServicesForm({
         (0, import_react81.createElement)(
           "div",
           { className: "bt-svc-actions" },
+          asrOff ? (0, import_react81.createElement)(Pill, { state: "off", text: t("Off") }) : null,
           asrView.state === "missing" ? (0, import_react81.createElement)(Pill, { state: "missing", text: asrView.text }) : null,
           asrButton,
+          stopButton,
           asr?.registered && pluginsAvailable ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenPlugins }, t("Open Plugins")) : null
         )
       )
@@ -74484,10 +74515,16 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
   const [saved, setSaved] = (0, import_react81.useState)(false);
   const [asrBusy, setAsrBusy] = (0, import_react81.useState)(false);
   const [loadError, setLoadError] = (0, import_react81.useState)("");
+  const [providers, setProviders] = (0, import_react81.useState)(null);
   const alive = (0, import_react81.useRef)(true);
   (0, import_react81.useEffect)(() => () => {
     alive.current = false;
   }, []);
+  const readCatalog = (result) => {
+    if (!alive.current || result?.ok === false) return;
+    setSelection(result.value?.selection ?? null);
+    setProviders(result.value?.providers ?? null);
+  };
   (0, import_react81.useEffect)(() => {
     void Promise.resolve().then(() => actions.deepseekServices()).then((value) => {
       if (alive.current && value) setStatus(value);
@@ -74495,9 +74532,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
       if (alive.current) setLoadError(hostText(failure?.message ?? String(failure)));
     });
     const speech = typeof actions.speech === "function" ? actions.speech() : void 0;
-    if (speech) void Promise.resolve().then(() => speech.catalog()).then((result) => {
-      if (alive.current && result?.ok !== false) setSelection(result.value?.selection ?? null);
-    }).catch(() => {
+    if (speech) void Promise.resolve().then(() => speech.catalog()).then(readCatalog).catch(() => {
     });
   }, []);
   (0, import_react81.useEffect)(() => {
@@ -74524,19 +74559,25 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
       if (alive.current) setBusy(false);
     });
   };
-  const selectAsr = () => {
+  const applyAsr = (patch, flag) => {
     const speech = typeof actions.speech === "function" ? actions.speech() : void 0;
-    if (!speech || asrBusy) return;
+    if (asrBusy || patch && !speech) return;
     setAsrBusy(true);
-    void run2(Promise.resolve().then(() => speech.configure({ providerId: ASR_PROVIDER, language: "auto" })).then((result) => {
+    const saveFlag = (value) => Promise.resolve().then(() => actions.setDeepseekServices({ asr: value })).then((next) => {
+      if (alive.current && next) setStatus(next);
+    });
+    const configure = () => !patch ? void 0 : Promise.resolve().then(() => speech.configure(patch)).then((result) => {
       if (result?.ok === false) throw new Error(hostText(result?.error?.message ?? t("Could not save. Try again.")));
       return speech.catalog();
-    }).then((result) => {
-      if (alive.current && result?.ok !== false) setSelection(result.value?.selection ?? null);
-    })).finally(() => {
+    }).then(readCatalog);
+    const steps = flag === "on" ? Promise.resolve().then(configure).then(() => saveFlag(true)) : flag === "off" ? saveFlag(false).then(configure) : Promise.resolve().then(configure);
+    void run2(steps).finally(() => {
       if (alive.current) setAsrBusy(false);
     });
   };
+  const asrAlternative = alternativeRecognizer(providers);
+  const selectAsr = () => applyAsr({ providerId: ASR_PROVIDER, language: "auto" }, status?.speech?.enabled === false ? "on" : void 0);
+  const stopAsr = () => applyAsr(asrAlternative ? { providerId: asrAlternative.id, language: asrAlternative.language } : null, "off");
   const speechAvailable = typeof actions.speech === "function" && actions.speech() !== void 0;
   const pluginsAvailable = typeof actions.hasPlugins !== "function" || actions.hasPlugins() !== false;
   return (0, import_react81.createElement)(
@@ -74554,6 +74595,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
       readOnly,
       save,
       selectAsr,
+      stopAsr,
       onOpenModels: () => actions.openModels?.(),
       // DSH's own Web Search API & engine plugin switches live in the nested
       // `plugins` → `dsh` view when available; otherwise fall back to closing
