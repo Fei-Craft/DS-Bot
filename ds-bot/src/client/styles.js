@@ -1043,6 +1043,18 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-set-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-set-field>.bt-input{background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
+.bt-la-account{padding-left:60px}
+.bt-la-sub{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-set-card .bt-la-login{display:flex;flex-direction:column;gap:10px;padding:4px 16px 14px 60px;border-top:0;background:var(--bt-hover)}
+.bt-la-login>.bt-error{padding:0}
+.bt-la-login:focus{outline:none}
+.bt-la-login-line{font-size:13px;line-height:18px;color:var(--bt-ink)}
+.bt-la-login-link{display:flex;align-items:center;gap:10px;min-width:0}
+.bt-la-login-link>.bt-la-path{flex:1;min-width:0}
+.bt-la-login-code{display:flex;align-items:baseline;gap:10px}
+.bt-la-usercode{font-family:var(--bt-mono);font-size:18px;line-height:24px;letter-spacing:.12em;color:var(--bt-ink);user-select:all}
+.bt-la-login-paste{display:flex;align-items:center;gap:8px}
+.bt-la-login-paste>.bt-input{flex:1;min-width:0}
 .bt-set-form-foot{justify-content:flex-end}
 @media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}}
 

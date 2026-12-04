@@ -443,7 +443,10 @@ test('Grok CLI uses the selected auth file before GROK_HOME or the default home 
   assert.equal(await probe({ GROK_AUTH_PATH: 'relative.json' }), null)
   assert.equal(await probe({ GROK_AUTH_PATH: ' ' }), null)
   assert.equal(await probe(env, { isolated: true }), null)
-  assert.equal(await probe({}, { isolated: true, extraEnv: { GROK_AUTH_PATH: selected } }), true)
+  // An isolated profile must never honor GROK_AUTH_PATH: the single-file escape
+  // hatch would let two named accounts share one auth store. PR 1a blocks the
+  // override in profile env (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
+  assert.equal(await probe({}, { isolated: true, extraEnv: { GROK_AUTH_PATH: selected } }), null)
 })
 
 test('CodeBuddy Code is signed in while its session file holds a login and it has not logged out (#1835)', async (t) => {

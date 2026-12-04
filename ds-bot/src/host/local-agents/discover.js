@@ -60,6 +60,16 @@ export function cleanEnv(extra = {}) {
   for (const [key, value] of Object.entries(extra)) {
     setCaseInsensitiveEnv(env, key, value)
   }
+  // An isolated Grok home (any spec carrying GROK_HOME) and the host's
+  // GROK_AUTH_PATH single-file override are mutually exclusive: if both reach
+  // the child, the CLI reads and writes the GLOBAL credential file while every
+  // probe watches the isolated one. The override never survives into such a
+  // child — login, logout, status probes and the ACP engine alike.
+  if (Object.keys(env).some(key => key.toUpperCase() === 'GROK_HOME')) {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'GROK_AUTH_PATH') delete env[key]
+    }
+  }
   return env
 }
 
@@ -106,6 +116,33 @@ export function agentEnv(executable, env, { platform = process.platform, find = 
 
 function isChildAlive(child) {
   return child !== undefined && child.exitCode == null && child.signalCode == null
+}
+
+// Whether ANY process of the detached child's POSIX process group still lives.
+// `kill(-pid, 0)` answers for the whole group: a leader that exited first does
+// not prove its descendants are gone — they are exactly the processes that can
+// keep ignoring SIGTERM. EPERM means the group exists but belongs to another
+// user, which for liveness purposes is still alive.
+export function processGroupAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+// Signals the whole process group of a detached child; false when there is no
+// such group left. Guarded against pgid 0/-1 exactly like signalChild.
+export function signalProcessGroup(pid, signal) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try {
+    process.kill(-pid, signal)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function killWindowsTree(child, spawnKiller = spawn) {
@@ -506,22 +543,42 @@ export function terminateChild(child, { forceKillAfterMs = DEFAULT_FORCE_KILL_AF
     return
   }
   signalChild(child, 'SIGTERM', { processGroup, platform, spawnKiller })
-  if (!isChildAlive(child)) return
-  const clear = () => {
+  const groupMode = processGroup === true
+  // Outside process-group mode the child itself is the whole target, so any of
+  // exit/close/error settles it: the escalation disarms even when the fake or
+  // the event ordering still answers isChildAlive. In process-group mode the
+  // escalation target is the group, not the leader: a leader that exits first
+  // must not disarm the SIGKILL while descendants still ignore the SIGTERM.
+  const targetGone = () => !isChildAlive(child) && (!groupMode || !processGroupAlive(child.pid))
+  if (targetGone()) return
+  let timer
+  const disarm = () => {
     clearTimeout(timer)
-    child.off?.('exit', clear)
-    child.off?.('close', clear)
-    child.off?.('error', clear)
+    child.off?.('exit', onEnd)
+    child.off?.('close', onEnd)
+    child.off?.('error', onEnd)
   }
-  const timer = setTimeout(() => {
-    clear()
-    if (isChildAlive(child)) signalChild(child, 'SIGKILL', { processGroup, platform, spawnKiller })
+  const onEnd = () => {
+    // In group mode only a dead target disarms the escalation; the listeners
+    // stay in place while the group still lives so a late descendant death
+    // shortens the wait.
+    if (!groupMode || targetGone()) disarm()
+  }
+  timer = setTimeout(() => {
+    disarm()
+    if (groupMode) {
+      if (processGroupAlive(child.pid) || isChildAlive(child)) {
+        signalChild(child, 'SIGKILL', { processGroup, platform, spawnKiller })
+      }
+    } else if (isChildAlive(child)) {
+      signalChild(child, 'SIGKILL', { processGroup, platform, spawnKiller })
+    }
   }, Math.max(0, forceKillAfterMs))
   timer.unref?.()
   if (typeof child.once === 'function') {
-    child.once('exit', clear)
-    child.once('close', clear)
-    child.once('error', clear)
+    child.on?.('exit', onEnd)
+    child.on?.('close', onEnd)
+    child.on?.('error', onEnd)
   }
 }
 
@@ -761,7 +818,10 @@ function rawEnvValue(env, name, platform) {
 const envValue = (env, name, platform) => rawEnvValue(env, name, platform).trim()
 
 function probeGrokAuth(home, platform, env, isolated) {
-  let file = rawEnvValue(env, 'GROK_AUTH_PATH', platform)
+  // Inside an isolated profile GROK_HOME alone decides where auth.json lives:
+  // GROK_AUTH_PATH is a single-file escape hatch, and honoring it here would
+  // let two profiles share (or probe) one auth store.
+  let file = isolated === true ? '' : rawEnvValue(env, 'GROK_AUTH_PATH', platform)
   if (!file) {
     const root = rawEnvValue(env, 'GROK_HOME', platform) || (isolated ? '' : join(home, '.grok'))
     if (!root) return null

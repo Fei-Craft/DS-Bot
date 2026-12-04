@@ -2,9 +2,9 @@
 // name, how it starts, and which driver speaks its protocol: 'acp' (Agent
 // Client Protocol over stdio), 'codex' (the Codex app-server JSON-RPC), or
 // 'claude' (Claude Code's stream-json).
-import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, realpathSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, win32 } from 'node:path'
 import { bareToolName, metaToolName, metaToolTextName } from '../../shared/meta-tools.js'
 import { probeAntigravityQuota } from './quota.js'
@@ -19,6 +19,10 @@ const BLOCKED_PROFILE_ENV = new Set([
   'PATH', 'NODE_OPTIONS', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
   'ACP_BACKEND', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
   'CLAUDE_CODE_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY', 'ELECTRON_RUN_AS_NODE',
+  // GROK_AUTH_PATH points Grok at one file anywhere on disk; inside an isolated
+  // profile it would let two profiles share one auth store. GROK_HOME alone
+  // decides where a profile's auth.json lives.
+  'GROK_AUTH_PATH',
 ])
 const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', 'DEEPSEEK_', 'DYLD_']
 
@@ -125,7 +129,10 @@ const CLIS = {
   'cline': { name: 'Cline', kind: 'acp', command: 'cline', args: ['--acp'], version: ['--version'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' } },
   'kilo': { name: 'Kilo CLI', kind: 'acp', command: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], version: ['--version'], signIn: 'kilo auth' },
   'goose': { name: 'Goose', kind: 'acp', command: 'goose', args: ['acp'], version: ['--version'], signIn: 'goose configure' },
-  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', signedIn: { grokAuth: true } },
+  // GROK_HOME isolates an account's whole Grok home (auth.json, sessions, leader
+  // state); GROK_AUTH_PATH is a single-file escape hatch, so profiles must not
+  // override it (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
+  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], signedIn: { grokAuth: true } },
   'kimi-cli': { name: 'Kimi CLI', kind: 'acp', command: 'kimi', args: ['acp'], version: ['--version'], signIn: 'kimi login' },
   'qwen-code': { name: 'Qwen Code', kind: 'acp', command: 'qwen', args: ['--acp'], version: ['--version'], signIn: 'qwen', signedIn: { file: ['.qwen', 'oauth_creds.json'] } },
   'codebuddy': {
@@ -183,6 +190,12 @@ export function signInFor(spec, path, { platform = process.platform } = {}) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
   }
   if (spec?.profile === true && spec.profileEnvKey && spec.profileDir) {
+    // A named Grok profile's manual command would have to defeat the host's
+    // GROK_AUTH_PATH override AND pass the profile's leader socket — a bare
+    // `grok login` does neither and can delete or write global credentials.
+    // No cross-platform shell line expresses that safely, so none is offered:
+    // the guided flow is the only safe path (Hiro P1-2).
+    if (spec.id === 'grok-cli') return undefined
     const key = String(spec.profileEnvKey)
     if (!ENV_KEY_RE.test(key) || hasControlChars(String(spec.profileDir))) return undefined
     return platform === 'win32'
@@ -422,6 +435,48 @@ export function ensureProfileDir(dir, { managed = false } = {}) {
   return dir
 }
 
+// A profile's Grok leader-socket folder before every spawn, verified rather
+// than trusted: login, logout and the ACP engine share exactly this one check.
+// A pre-existing entry is NEVER removed — deleting a foreign file or tree to
+// make room is data loss, not a fix. The folder must be a real directory (a
+// symlink is refused at lstat), owned by this user where ownership is
+// meaningful, and on POSIX carry no group/other permission bits; anything less
+// fails closed and the CLI never starts.
+export function ensureSecureSocketDir(dir) {
+  if (typeof dir !== 'string' || dir.trim() === '' || hasControlChars(dir)) {
+    throw new Error('Leader socket folder path is invalid')
+  }
+  let stat
+  try {
+    stat = lstatSync(dir)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (stat === undefined) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw new Error('Leader socket folder could not be created securely')
+      throw error
+    }
+    stat = lstatSync(dir)
+  }
+  if (!stat.isDirectory()) {
+    throw new Error('Leader socket folder is occupied by something that is not a plain directory')
+  }
+  if (process.platform !== 'win32') {
+    if ((stat.mode & 0o077) !== 0) {
+      throw new Error('Leader socket folder is accessible to group or others')
+    }
+    const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+    if (uid !== undefined && stat.uid !== uid) {
+      throw new Error('Leader socket folder is owned by another user')
+    }
+  }
+  try { chmodSync(dir, 0o700) } catch {}
+  return dir
+}
+
 export function slugifyProfileId(name, existingIds = new Set()) {
   const base = String(name ?? '')
     .toLowerCase()
@@ -518,6 +573,48 @@ export const legacyRoute = (provider) => {
 // A custom ACP agent's route id from its list position (stable across edits).
 export const customRoute = (id) => `${CUSTOM_PREFIX}${id}`
 
+// A Grok profile's leader socket. The default `~/.grok/leader.sock` is shared by
+// every home, so two accounts would interleave on one leader; each profile binds
+// its own. POSIX sun_path is short (108 bytes) and $TMPDIR can be deep, so the
+// socket always lives directly under /tmp (POSIX) or %TEMP% (Windows) with a
+// deterministic 10-hex hash of user, home and route. `grok leader list` only
+// discovers `~/.grok/leader-*.sock`; these paths intentionally isolate instead.
+export function grokLeaderSocket(baseRoute, profileId, profileDir) {
+  const hash = createHash('sha256').update(`grok-leader\0${homedir()}\0${baseRoute}\0${profileId}\0${profileDir ?? ''}`).digest('hex').slice(0, 10)
+  const root = process.platform === 'win32' ? resolve(tmpdir(), `dsbg-${hash}`) : `/tmp/dsbg-${hash}`
+  return { dir: root, path: join(root, 'leader.sock') }
+}
+
+// `grok agent --leader-socket <path> stdio` first parses and binds with Grok
+// 1.0.97; its help output then shows the flag on login/agent/usage alike.
+// Without a version at or above this, a named Grok account is not offered —
+// fail closed rather than spawning a CLI that ignores the flag and silently
+// shares the global leader.
+export const MIN_GROK_SOCKET_VERSION = '1.0.97'
+
+export function compareVersions(a, b) {
+  // Version strings arrive as the CLI prints them ("grok 1.2.3", "v1.2.3-rc"):
+  // only the first dotted numeric run counts, exactly like parseCliSemver.
+  const parts = (value) => {
+    const match = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(value ?? ''))
+    if (match === null) return undefined
+    return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)]
+  }
+  const left = parts(a)
+  const right = parts(b)
+  if (left === undefined || right === undefined) return 0
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1
+  }
+  return 0
+}
+
+export function grokSocketIsolationAvailable(version) {
+  if (typeof version !== 'string' || version.trim() === '') return false
+  if (!/(\d+)\.(\d+)(?:\.(\d+))?/.test(version)) return false
+  return compareVersions(version, MIN_GROK_SOCKET_VERSION) >= 0
+}
+
 export function engineOf(route, custom = [], profiles = [], { home, platform = process.platform } = {}) {
   if (ENGINES[route] !== undefined) return ENGINES[route]
   if (route.startsWith(CUSTOM_PREFIX)) {
@@ -533,7 +630,7 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
       const profileDir = entry.configDir ?? (home ? defaultProfileDir(home, split.baseRoute, split.profileId) : undefined)
       const profileEnvKey = profileEnvKeyFor(split.baseRoute, platform)
       const env = { ...base.env, ...profileEnvFor(split.baseRoute, profileDir, entry.env, { platform }) }
-      return {
+      const spec = {
         ...base,
         name: `${base.name} (${entry.name})`,
         baseRoute: split.baseRoute,
@@ -544,6 +641,15 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
         env,
         profile: true,
       }
+      if (base.id === 'grok-cli') {
+        // Verified with 1.0.97 help output: `grok agent --leader-socket <path> stdio`
+        // parses, and the flag exists on login/agent/usage alike. The socket dir is
+        // created before each spawn (accounts login / ACP engine).
+        const socket = grokLeaderSocket(split.baseRoute, split.profileId, profileDir)
+        spec.socketDir = socket.dir
+        spec.args = ['agent', '--leader-socket', socket.path, 'stdio']
+      }
+      return spec
     }
   }
   return undefined

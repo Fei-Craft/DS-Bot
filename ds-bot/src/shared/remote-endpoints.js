@@ -71,6 +71,15 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'release-notes-claim',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
+  // The CLI account center exposes this computer's config directories and runs
+  // the official CLIs' login flows; neither may leak to a paired device.
+  'local-agent-accounts',
+  'local-agent-login-begin',
+  'local-agent-login-status',
+  'local-agent-login-submit',
+  'local-agent-login-cancel',
+  'local-agent-logout',
+  // Quota probing runs the CLI on this computer against its local credentials.
   'local-agent-quota',
 ])
 
@@ -126,6 +135,7 @@ export function computerOnlyError(endpoint) {
   if (endpoint.startsWith('speech-')) return { code: 'bot/refused', message: 'Voice input settings and transcription are available on the computer', details: {} }
   if (endpoint.startsWith('telemetry-')) return { code: 'bot/refused', message: 'Privacy and telemetry settings are managed on the computer', details: {} }
   if (endpoint === 'folder-pick') return { code: 'bot/refused', message: 'Folders are chosen in a window on the computer', details: {} }
+  if (endpoint === 'local-agent-accounts' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
   if (endpoint.startsWith('computer-')) return { code: 'bot/refused', message: 'Computer use is controlled on the computer', details: {} }
   if (endpoint === 'connector-import-scan' || endpoint === 'connector-import') return { code: 'bot/refused', message: 'Connector imports read apps on this computer', details: {} }
   return { code: 'bot/refused', message: 'This action is available in the window on the computer', details: {} }
