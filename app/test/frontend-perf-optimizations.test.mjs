@@ -92,6 +92,7 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
 
   const cssText = readFileSync(join(distDir, 'assets', eagerCss[0]), 'utf8')
   assert.match(cssText, /\.bt-leftcol/, 'build-time extracted ds-bot sidebar CSS must live in static index.css')
+  assert.match(cssText, /\.bt-rail-preview\s*\{/, 'collapsed sidebar preview CSS must live in static index.css')
   assert.match(cssText, /\.bt-bubble/, 'build-time extracted ds-bot conversation CSS must live in static index.css')
 
   const allAssets = readdirSync(join(distDir, 'assets'))
