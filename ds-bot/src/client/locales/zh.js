@@ -2045,6 +2045,7 @@ export const ZH = {
   'Unsupported scheduled task edit fields.': '包含不支持的定时任务编辑字段。',
   'Reload the task before editing it.': '请重新加载任务后再编辑。',
   'This task contains hidden values and cannot be edited here.': '此任务含有隐藏内容，无法在这里编辑。',
+  'This private Bot task has past recipients outside its chat and cannot be edited here.': '此私有 Bot 任务的历史通知对象包含其他会话，无法在这里编辑。',
   'This task’s chat has ended. Delete the task and make it again.': '这个任务所在的对话已结束。删掉它再建一个。',
   'Working folder': '工作文件夹',
   'Extra folders': '额外工作文件夹',

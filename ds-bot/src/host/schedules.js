@@ -134,6 +134,7 @@ function projectSchedule(task, mask) {
 }
 const TIMING_KINDS = { at: 'at', every_seconds: 'every', daily: 'daily', weekly: 'weekly' }
 const EDIT_REQUEST_FIELDS = new Set(['id', 'sessionId', 'expectedUpdatedAt', 'title', 'prompt', 'when'])
+const EDITED_SCHEDULE_FIELDS = ['title', 'prompt', 'time', 'timeZone', 'expression', 'rrule']
 const OWN_TASK_TOOLS = ['schedule_edit', 'schedule_view']
 // DSH 0.2.2's list page: 100 by default, at most 500.
 const LIST_PAGE = 100
@@ -310,6 +311,21 @@ export function install(rt) {
     const id = sessionOf(entry)
     return id === undefined ? undefined : (ownerOf(id) ?? rt.taskOwners?.get(id))?.roomId
   }
+  const currentTaskSessionOf = (owner, sessionId) => currentSessionOf(owner, sessionId)
+    ?? (owner.botId !== undefined && owner.roomId !== undefined ? rt.roomOf(owner.roomId)?.sessions?.[owner.botId] : undefined)
+
+  function editRefusal(entry, owner, projected) {
+    if ((roomOfSchedule(entry) !== undefined && rt.groupVaultUnavailable())
+      || EDITED_SCHEDULE_FIELDS.some(field => projected[field] !== entry[field])) {
+      return 'This task contains hidden values and cannot be edited here.'
+    }
+    // DSH announces the current title to the task's earlier destinations and editors too.
+    if (rt.isPrivate(owner.botId) && entry.involvedSessionIds?.some(id => !sameOwner(owner, ownerOf(id)))) {
+      return 'This private Bot task has past recipients outside its chat and cannot be edited here.'
+    }
+    return undefined
+  }
+
   async function roomsMatchingSchedules(mask) {
     const schedule = service
     try {
@@ -366,10 +382,7 @@ export function install(rt) {
     if (entry === undefined) return undefined
     const actual = sessionOf(entry)
     if (actual === sessionId) return entry
-    const current = currentSessionOf(owner, sessionId)
-      ?? (owner.botId !== undefined && owner.roomId !== undefined
-        ? rt.roomOf(owner.roomId)?.sessions?.[owner.botId]
-        : undefined)
+    const current = currentTaskSessionOf(owner, sessionId)
     return current !== undefined && actual === current ? entry : undefined
   }
 
@@ -437,8 +450,7 @@ export function install(rt) {
       const task = { ...entry, sessionId, ...owner, state }
       const mask = rt.groupVaultMask(sessionId)
       const projected = mask === undefined ? task : projectSchedule(task, mask)
-      // Redacted form values cannot safely be submitted back as the saved task text.
-      if (projected.title !== task.title || projected.prompt !== task.prompt) projected.canEdit = false
+      if (editRefusal(task, owner, projected) !== undefined) projected.canEdit = false
       tasks.push(projected)
     }
     // DSH 0.2.1 keeps tasks by Session and has no pause.
@@ -516,7 +528,9 @@ export function install(rt) {
       const schedule = service
       if (schedule === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(schedule)) throw invalid('This version of DSH cannot edit scheduled tasks.')
-      if (Object.keys(body).some(key => !EDIT_REQUEST_FIELDS.has(key))) throw invalid('Unsupported scheduled task edit fields.')
+      if (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !EDIT_REQUEST_FIELDS.has(key))) {
+        throw invalid('Unsupported scheduled task edit fields.')
+      }
       const { id, sessionId, expectedUpdatedAt, when } = body
       if (typeof id !== 'string' || id === '' || typeof sessionId !== 'string' || sessionId === '') throw invalid('No such task')
       if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || expectedUpdatedAt === '')) {
@@ -526,10 +540,12 @@ export function install(rt) {
       if (entry === undefined || !['active', 'paused'].includes(entry.status)) throw invalid('No such task')
       if (expectedUpdatedAt !== (entry.updatedAt ?? null)) throw editConflict()
       await rt.loadSecrets()
-      const mask = rt.groupVaultMask(sessionOf(entry))
-      if (mask !== undefined && (mask(entry.title) !== entry.title || mask(entry.prompt) !== entry.prompt)) {
-        throw refused('This task contains hidden values and cannot be edited here.')
-      }
+      const actual = sessionOf(entry)
+      const owner = ownerOf(actual)
+      if (!known(owner)) throw invalid('No such task')
+      const mask = rt.groupVaultMask(actual)
+      const denial = editRefusal(entry, owner, mask === undefined ? entry : projectSchedule(entry, mask))
+      if (denial !== undefined) throw refused(denial)
       const patch = {}
       if (body.title !== undefined) {
         const title = typeof body.title === 'string' ? body.title.trim() : ''
@@ -542,7 +558,15 @@ export function install(rt) {
         if (prompt === '') throw invalid('Say what the Bot should do')
         if (prompt !== entry.prompt) patch.prompt = prompt
       }
-      if (when !== undefined) patch.timing = timingOf(selectorOf(when))
+      if (when !== undefined) {
+        patch.timing = timingOf(selectorOf(when))
+        // DSH validates the target when rearming. Repair a missed move in the same
+        // versioned edit so a task on an archived part still belongs to its chat.
+        const current = currentTaskSessionOf(owner, actual)
+        if (current !== undefined && current !== actual && sameOwner(owner, ownerOf(current))) {
+          patch.target = { kind: 'session', sessionId: current }
+        }
+      }
       if (Object.keys(patch).length === 0) return schedulesView()
 
       let result

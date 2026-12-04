@@ -1941,6 +1941,7 @@ export const FR = {
   "Unsupported scheduled task edit fields.": "Certains champs de la tâche planifiée ne peuvent pas être modifiés.",
   "Reload the task before editing it.": "Rechargez la tâche avant de la modifier.",
   "This task contains hidden values and cannot be edited here.": "Cette tâche contient des valeurs masquées et ne peut pas être modifiée ici.",
+  "This private Bot task has past recipients outside its chat and cannot be edited here.": "Cette tâche d’un Bot privé a des destinataires antérieurs en dehors de sa conversation et ne peut pas être modifiée ici.",
   "This task’s chat has ended. Delete the task and make it again.": "La discussion de cette tâche est terminée. Supprimez la tâche et recréez-la.",
   "Working folder": "Dossier de travail",
   "Remove its extra folders first.": "Retirez d’abord ses dossiers supplémentaires.",

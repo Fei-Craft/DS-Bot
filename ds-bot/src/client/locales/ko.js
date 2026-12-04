@@ -1972,6 +1972,7 @@ export const KO = {
   'Unsupported scheduled task edit fields.': '편집할 수 없는 예약 작업 항목이 있습니다.',
   'Reload the task before editing it.': '작업을 다시 불러온 후 편집하세요.',
   'This task contains hidden values and cannot be edited here.': '이 작업에는 숨겨진 값이 있어 여기에서 편집할 수 없습니다.',
+  'This private Bot task has past recipients outside its chat and cannot be edited here.': '이 비공개 Bot 작업의 이전 알림 수신자에 다른 채팅이 포함되어 있어 여기서 편집할 수 없습니다.',
   'This task’s chat has ended. Delete the task and make it again.': '이 작업의 대화가 끝났습니다. 작업을 삭제하고 다시 만드세요.',
   'Working folder': '작업 폴더',
   'Remove its extra folders first.': '먼저 추가 폴더를 모두 제거하세요.',

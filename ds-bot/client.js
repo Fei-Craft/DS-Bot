@@ -2101,6 +2101,7 @@ var init_zh = __esm({
       "Unsupported scheduled task edit fields.": "包含不支持的定时任务编辑字段。",
       "Reload the task before editing it.": "请重新加载任务后再编辑。",
       "This task contains hidden values and cannot be edited here.": "此任务含有隐藏内容，无法在这里编辑。",
+      "This private Bot task has past recipients outside its chat and cannot be edited here.": "此私有 Bot 任务的历史通知对象包含其他会话，无法在这里编辑。",
       "This task’s chat has ended. Delete the task and make it again.": "这个任务所在的对话已结束。删掉它再建一个。",
       "Working folder": "工作文件夹",
       "Extra folders": "额外工作文件夹",
@@ -5767,6 +5768,7 @@ var init_ja = __esm({
       "Unsupported scheduled task edit fields.": "サポートされていない定期タスクの編集項目があります。",
       "Reload the task before editing it.": "タスクを再読み込みしてから編集してください。",
       "This task contains hidden values and cannot be edited here.": "このタスクには非表示の値が含まれているため、ここでは編集できません。",
+      "This private Bot task has past recipients outside its chat and cannot be edited here.": "この非公開 Bot のタスクにはチャット外の過去の通知先があるため、ここでは編集できません。",
       "This task’s chat has ended. Delete the task and make it again.": "このタスクの会話は終了しています。タスクを削除して作り直してください。",
       "Working folder": "作業フォルダ",
       "Remove its extra folders first.": "先に追加フォルダをすべて外してください。",
@@ -10042,6 +10044,7 @@ var init_ko = __esm({
       "Unsupported scheduled task edit fields.": "편집할 수 없는 예약 작업 항목이 있습니다.",
       "Reload the task before editing it.": "작업을 다시 불러온 후 편집하세요.",
       "This task contains hidden values and cannot be edited here.": "이 작업에는 숨겨진 값이 있어 여기에서 편집할 수 없습니다.",
+      "This private Bot task has past recipients outside its chat and cannot be edited here.": "이 비공개 Bot 작업의 이전 알림 수신자에 다른 채팅이 포함되어 있어 여기서 편집할 수 없습니다.",
       "This task’s chat has ended. Delete the task and make it again.": "이 작업의 대화가 끝났습니다. 작업을 삭제하고 다시 만드세요.",
       "Working folder": "작업 폴더",
       "Remove its extra folders first.": "먼저 추가 폴더를 모두 제거하세요.",
@@ -14320,6 +14323,7 @@ var init_es = __esm({
       "Unsupported scheduled task edit fields.": "Hay campos de la tarea que no se pueden editar.",
       "Reload the task before editing it.": "Vuelve a cargar la tarea antes de editarla.",
       "This task contains hidden values and cannot be edited here.": "Esta tarea contiene valores ocultos y no se puede editar aquí.",
+      "This private Bot task has past recipients outside its chat and cannot be edited here.": "Esta tarea de un Bot privado tiene destinatarios anteriores fuera de su chat y no se puede editar aquí.",
       "This task’s chat has ended. Delete the task and make it again.": "El chat de esta tarea ha terminado. Elimínala y créala de nuevo.",
       "Working folder": "Carpeta de trabajo",
       "Remove its extra folders first.": "Quita primero sus carpetas adicionales.",
@@ -18556,6 +18560,7 @@ var init_fr = __esm({
       "Unsupported scheduled task edit fields.": "Certains champs de la tâche planifiée ne peuvent pas être modifiés.",
       "Reload the task before editing it.": "Rechargez la tâche avant de la modifier.",
       "This task contains hidden values and cannot be edited here.": "Cette tâche contient des valeurs masquées et ne peut pas être modifiée ici.",
+      "This private Bot task has past recipients outside its chat and cannot be edited here.": "Cette tâche d’un Bot privé a des destinataires antérieurs en dehors de sa conversation et ne peut pas être modifiée ici.",
       "This task’s chat has ended. Delete the task and make it again.": "La discussion de cette tâche est terminée. Supprimez la tâche et recréez-la.",
       "Working folder": "Dossier de travail",
       "Remove its extra folders first.": "Retirez d’abord ses dossiers supplémentaires.",
@@ -22831,6 +22836,7 @@ var init_de = __esm({
       "Unsupported scheduled task edit fields.": "Einige Felder der geplanten Aufgabe können nicht bearbeitet werden.",
       "Reload the task before editing it.": "Lade die Aufgabe vor dem Bearbeiten neu.",
       "This task contains hidden values and cannot be edited here.": "Diese Aufgabe enthält ausgeblendete Werte und kann hier nicht bearbeitet werden.",
+      "This private Bot task has past recipients outside its chat and cannot be edited here.": "Diese Aufgabe eines privaten Bots hat frühere Empfänger außerhalb seines Chats und kann hier nicht bearbeitet werden.",
       "This task’s chat has ended. Delete the task and make it again.": "Der Chat dieser Aufgabe ist beendet. Lösche die Aufgabe und lege sie neu an.",
       "Working folder": "Arbeitsordner",
       "Remove its extra folders first.": "Entferne zuerst die zusätzlichen Ordner.",
@@ -50227,16 +50233,61 @@ var nextText = (task) => {
 };
 var lateOnce = (task) => (task.kind === "at" || task.kind === "after") && Date.parse(task.scheduledAt) <= Date.now();
 var canPauseTask = (task) => (task.status === "active" || task.status === "paused") && !lateOnce(task);
+var canEditTask = (task) => task.canEdit !== false && (task.status === "active" || task.status === "paused");
 function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit }) {
   const readOnly = Boolean(roster?.readOnly);
   const [confirming, setConfirming] = (0, import_react35.useState)(false);
   const [expanded, setExpanded] = (0, import_react35.useState)(false);
   const [busy, setBusy] = (0, import_react35.useState)(false);
   const [editTask, setEditTask] = (0, import_react35.useState)(null);
+  const [editRefresh, setEditRefresh] = (0, import_react35.useState)(null);
   const editButton = (0, import_react35.useRef)(null);
+  const editAccess = (0, import_react35.useRef)(0);
+  const canKeepDraft = canEdit && !readOnly && task.canEdit !== false;
+  const editAccessAtRender = editAccess.current;
+  (0, import_react35.useEffect)(() => {
+    if (canKeepDraft) return;
+    editAccess.current += 1;
+    setEditTask(null);
+    setEditRefresh(null);
+  }, [canKeepDraft]);
   const closeEdit = () => {
     setEditTask(null);
     editButton.current?.focus();
+  };
+  const canApplyEditResult = () => editAccessAtRender === editAccess.current && shared?.canEdit === true && shared.tasks.some((item) => item.id === task.id && item.canEdit !== false);
+  const refreshEdit = async (revision, reopen = false) => {
+    setEditRefresh({ revision, pending: true });
+    const seq = publishSeq;
+    try {
+      const result = await actions.schedules();
+      if (!canApplyEditResult()) return;
+      const freshRead = publishSeq === seq;
+      const next = freshRead ? result : shared;
+      if (!next?.available) throw new Error(t("Scheduled tasks are off"));
+      const current2 = next.tasks.find((item) => item.id === task.id);
+      if (current2 === void 0) throw new Error("No such task");
+      if (current2.canEdit === false) {
+        if (freshRead) onView(next);
+        return;
+      }
+      if ((current2.updatedAt ?? null) === revision) throw new Error("Reload the task before editing it.");
+      if (freshRead) onView(next);
+      if (reopen && next.canEdit === true && canEditTask(current2)) {
+        setEditTask(current2);
+        setEditRefresh(null);
+      } else {
+        setEditRefresh({ revision });
+      }
+    } catch (failure) {
+      if (canApplyEditResult()) setEditRefresh({ revision, error: hostText(failure?.message ?? String(failure)) });
+    }
+  };
+  const openEdit = () => {
+    if (editTask !== null || readOnly || editRefresh?.pending) return;
+    setConfirming(false);
+    if (editRefresh === null) setEditTask(task);
+    else void refreshEdit(editRefresh.revision, true);
   };
   (0, import_react35.useEffect)(() => {
     if (!confirming) return void 0;
@@ -50268,8 +50319,21 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
     });
   };
   const pausable = canPause && canPauseTask(task);
-  const editable = canEdit && task.canEdit !== false && (task.status === "active" || task.status === "paused");
+  const editable = canEdit && canEditTask(task);
   const room2 = task.roomId ? roster.roomsById[task.roomId] : void 0;
+  const refreshAlert = editRefresh?.error ? (0, import_react35.createElement)(
+    "div",
+    { className: "bt-set-row bt-task-failed", role: "alert" },
+    (0, import_react35.createElement)("span", { className: "bt-danger bt-set-hint" }, editRefresh.error),
+    (0, import_react35.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: readOnly,
+      onClick: () => {
+        void refreshEdit(editRefresh.revision, editTask === null);
+      }
+    }, t("Retry"))
+  ) : null;
   return (0, import_react35.createElement)(
     import_react35.Fragment,
     null,
@@ -50289,15 +50353,11 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
         ref: editButton,
         type: "button",
         className: "bt-mini bt-task-remove",
-        disabled: busy || readOnly,
+        disabled: busy || readOnly || editTask === null && editRefresh?.pending,
         "aria-expanded": editTask !== null,
         "aria-label": t("Edit task"),
         title: t("Edit task"),
-        onClick: () => {
-          if (editTask !== null || readOnly) return;
-          setConfirming(false);
-          setEditTask(task);
-        }
+        onClick: openEdit
       }, (0, import_react35.createElement)(PencilIcon)) : null,
       pausable ? (0, import_react35.createElement)("button", {
         type: "button",
@@ -50318,10 +50378,22 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
       }, confirming ? t("Delete") : (0, import_react35.createElement)(TrashIcon))
     ),
     failed ? (0, import_react35.createElement)("div", { className: "bt-set-row bt-task-failed", role: "alert" }, (0, import_react35.createElement)("span", { className: "bt-danger bt-set-hint" }, failed)) : null,
-    editTask !== null && !readOnly ? (0, import_react35.createElement)(TaskForm, { roster, actions, task: editTask, onCancel: closeEdit, onDone: (next) => {
-      closeEdit();
-      onView(next);
-    } }) : null
+    editTask !== null && canKeepDraft ? (0, import_react35.createElement)(TaskForm, {
+      roster,
+      actions,
+      task: editTask,
+      onCancel: closeEdit,
+      onDone: (next) => {
+        if (!canApplyEditResult()) return;
+        closeEdit();
+        onView(next);
+      },
+      blocked: editRefresh !== null,
+      onConflict: () => {
+        if (canApplyEditResult()) void refreshEdit(editTask.updatedAt ?? null);
+      },
+      refreshAlert
+    }) : canKeepDraft ? refreshAlert : null
   );
 }
 var pad = (number) => String(number).padStart(2, "0");
@@ -50342,7 +50414,7 @@ function initialTiming(task) {
   let kind = task?.kind === "after" ? "at" : task?.kind ?? "daily";
   const scheduled = kind === "at" ? new Date(task.scheduledAt) : null;
   const interval = task?.everySeconds >= 60 ? UNITS.findLast(([, minutes]) => task.everySeconds % (minutes * 60) === 0) : void 0;
-  if (!KINDS.some(([id]) => id === kind) || kind === "every" && interval === void 0 || scheduled !== null && (!Number.isFinite(scheduled.getTime()) || scheduled.getMilliseconds() !== 0) || (kind === "daily" || kind === "weekly") && /\.\d*[1-9]/.test(task?.time ?? "")) kind = null;
+  if (!KINDS.some(([id]) => id === kind) || kind === "every" && interval === void 0 || scheduled !== null && !Number.isFinite(scheduled.getTime()) || (kind === "daily" || kind === "weekly") && /\.\d*[1-9]/.test(task?.time ?? "")) kind = null;
   return {
     kind,
     at: kind === "at" ? localDateTime(scheduled) : inAnHour(),
@@ -50352,7 +50424,7 @@ function initialTiming(task) {
     unit: interval?.[0] ?? "hours"
   };
 }
-function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
+function TaskForm({ roster, actions, start, task, onDone, onCancel, blocked = false, onConflict, refreshAlert }) {
   const [target, setTarget] = (0, import_react35.useState)(start ?? roster.bots[0]?.id ?? "");
   const [initial] = (0, import_react35.useState)(() => initialTiming(task));
   const [title, setTitle] = (0, import_react35.useState)(task?.title ?? "");
@@ -50365,6 +50437,7 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
   const [unit, setUnit] = (0, import_react35.useState)(initial.unit);
   const [busy, setBusy] = (0, import_react35.useState)(false);
   const [error, setError] = (0, import_react35.useState)("");
+  const locked = busy || blocked;
   const formRef = (0, import_react35.useRef)(null);
   (0, import_react35.useEffect)(() => {
     formRef.current?.scrollIntoView?.({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
@@ -50391,7 +50464,7 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
   };
   const submit = (event) => {
     event.preventDefault();
-    if (busy || !valid) return;
+    if (locked || !valid) return;
     setBusy(true);
     setError("");
     const update = editing ? actions.scheduleEdit({
@@ -50402,12 +50475,10 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
       ...promptChanged ? { prompt } : {},
       ...whenChanged ? { when: timing() } : {}
     }) : actions.scheduleCreate({ target, title, prompt, when: timing() });
-    void update.then(onDone, async (failure) => {
+    void update.then(onDone, (failure) => {
       if (editing && failure?.code === "bot/conflict") {
         setError(t("The task changed. Close the editor and open it again."));
-        const seq = publishSeq;
-        const next = await actions.schedules?.().catch(() => void 0);
-        if (next !== void 0 && publishSeq === seq) publish(next);
+        onConflict();
       } else {
         setError(hostText(failure?.message ?? String(failure)));
       }
@@ -50438,13 +50509,13 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
       "label",
       { className: "bt-set-row bt-bs-row" },
       (0, import_react35.createElement)("span", { className: "bt-set-copy" }, (0, import_react35.createElement)("span", { className: "bt-bs-label" }, t("Name"))),
-      (0, import_react35.createElement)("input", { className: "bt-bs-input", value: title, maxLength: 120, placeholder: t("Morning briefing"), readOnly: busy, autoFocus: true, onChange: (event) => setTitle(event.target.value) })
+      (0, import_react35.createElement)("input", { className: "bt-bs-input", value: title, maxLength: 120, placeholder: t("Morning briefing"), readOnly: locked, autoFocus: true, onChange: (event) => setTitle(event.target.value) })
     ),
     (0, import_react35.createElement)(
       "label",
       { className: "bt-set-row bt-bs-row bt-bs-stack" },
       (0, import_react35.createElement)("span", { className: "bt-set-copy" }, (0, import_react35.createElement)("span", { className: "bt-bs-label" }, t("What to do"))),
-      (0, import_react35.createElement)("textarea", { className: "bt-bs-input bt-bs-area", value: prompt, rows: 3, placeholder: t("Sum up what changed since yesterday and what needs me today."), readOnly: busy, onChange: (event) => setPrompt(event.target.value) })
+      (0, import_react35.createElement)("textarea", { className: "bt-bs-input bt-bs-area", value: prompt, rows: 3, placeholder: t("Sum up what changed since yesterday and what needs me today."), readOnly: locked, onChange: (event) => setPrompt(event.target.value) })
     ),
     (0, import_react35.createElement)(
       "div",
@@ -50453,32 +50524,32 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
       kind === null ? (0, import_react35.createElement)("span", { className: "bt-set-hint" }, timingText(task)) : (0, import_react35.createElement)(
         import_react35.Fragment,
         null,
-        (0, import_react35.createElement)(Segmented, { label: t("When"), value: kind }, KINDS.map(([id, label]) => (0, import_react35.createElement)("button", { key: id, type: "button", disabled: busy, "aria-pressed": kind === id, onClick: () => setKind(id) }, t(label)))),
+        (0, import_react35.createElement)(Segmented, { label: t("When"), value: kind }, KINDS.map(([id, label]) => (0, import_react35.createElement)("button", { key: id, type: "button", disabled: locked, "aria-pressed": kind === id, onClick: () => setKind(id) }, t(label)))),
         (0, import_react35.createElement)(
           "div",
           { key: kind, className: "bt-task-when bt-veil" },
-          kind === "at" ? (0, import_react35.createElement)("input", { className: "bt-input", type: "datetime-local", value: at2, step: editing ? 1 : void 0, readOnly: busy, "aria-label": t("Date and time"), "aria-invalid": invalidTime || void 0, onChange: (event) => setAt(event.target.value) }) : null,
+          kind === "at" ? (0, import_react35.createElement)("input", { className: "bt-input", type: "datetime-local", value: at2, step: editing ? 1 : void 0, readOnly: locked, "aria-label": t("Date and time"), "aria-invalid": invalidTime || void 0, onChange: (event) => setAt(event.target.value) }) : null,
           invalidTime ? (0, import_react35.createElement)("span", { className: "bt-danger bt-set-hint", role: "alert" }, t("This time does not exist in your time zone.")) : null,
           kind === "weekly" ? (0, import_react35.createElement)("div", { className: "bt-task-days", role: "group", "aria-label": t("Days") }, [1, 2, 3, 4, 5, 6, 7].map((day) => (0, import_react35.createElement)("button", {
             key: day,
             type: "button",
             className: "bt-task-day",
-            disabled: busy,
+            disabled: locked,
             "aria-pressed": weekdays.includes(day),
             onClick: () => toggleDay(day)
           }, when2(Date.UTC(2024, 0, day), { weekday: "narrow", timeZone: "UTC" })))) : null,
-          clockTime2 ? (0, import_react35.createElement)("input", { className: "bt-input bt-task-time", type: "time", value: time, step: editing ? 1 : void 0, readOnly: busy, "aria-label": t("Time"), onChange: (event) => setTime(event.target.value) }) : null,
+          clockTime2 ? (0, import_react35.createElement)("input", { className: "bt-input bt-task-time", type: "time", value: time, step: editing ? 1 : void 0, readOnly: locked, "aria-label": t("Time"), onChange: (event) => setTime(event.target.value) }) : null,
           editing && clockTime2 && timeZone !== localZone() ? (0, import_react35.createElement)("span", { className: "bt-set-hint" }, timeZone) : null,
           kind === "every" ? (0, import_react35.createElement)(
             import_react35.Fragment,
             null,
             (0, import_react35.createElement)("span", { className: "bt-task-every" }, t("Every")),
-            (0, import_react35.createElement)("input", { className: "bt-input bt-task-count", type: "number", min: 1, value: count, readOnly: busy, "aria-label": t("How many"), onChange: (event) => setCount(event.target.value) }),
+            (0, import_react35.createElement)("input", { className: "bt-input bt-task-count", type: "number", min: 1, value: count, readOnly: locked, "aria-label": t("How many"), onChange: (event) => setCount(event.target.value) }),
             (0, import_react35.createElement)(SelectMenu, {
               className: "bt-task-unit",
               "aria-label": t("Unit"),
               value: unit,
-              disabled: busy,
+              disabled: locked,
               options: UNITS.map(([id, , label]) => ({ value: id, label: t(label) })),
               onChange: setUnit
             })
@@ -50487,6 +50558,7 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
       )
     ),
     error ? (0, import_react35.createElement)("div", { className: "bt-set-row", role: "alert" }, (0, import_react35.createElement)("span", { className: "bt-danger bt-set-hint" }, error)) : null,
+    refreshAlert,
     (0, import_react35.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
@@ -50494,7 +50566,7 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel }) {
       (0, import_react35.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy && editing, onClick: onCancel }, t("Cancel")),
       (0, import_react35.createElement)(
         "button",
-        { type: "submit", className: "bt-send bt-soft-sm", disabled: busy || !valid },
+        { type: "submit", className: "bt-send bt-soft-sm", disabled: locked || !valid },
         editing ? busy ? t("Saving…") : t("Save changes") : busy ? t("Creating…") : t("Create task")
       )
     )

@@ -1972,6 +1972,7 @@ export const ES = {
   'Unsupported scheduled task edit fields.': 'Hay campos de la tarea que no se pueden editar.',
   'Reload the task before editing it.': 'Vuelve a cargar la tarea antes de editarla.',
   'This task contains hidden values and cannot be edited here.': 'Esta tarea contiene valores ocultos y no se puede editar aquí.',
+  'This private Bot task has past recipients outside its chat and cannot be edited here.': 'Esta tarea de un Bot privado tiene destinatarios anteriores fuera de su chat y no se puede editar aquí.',
   'This task’s chat has ended. Delete the task and make it again.': 'El chat de esta tarea ha terminado. Elimínala y créala de nuevo.',
   'Working folder': 'Carpeta de trabajo',
   'Remove its extra folders first.': 'Quita primero sus carpetas adicionales.',

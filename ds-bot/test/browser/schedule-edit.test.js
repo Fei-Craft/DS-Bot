@@ -29,19 +29,37 @@ const { outputFiles } = await build({
         ...schedule, id: 'custom', title: '  Status reminder  ', kind: 'cron',
         expression: '25 9 * * 2', status: 'paused', updatedAt: undefined,
       }
-      const once = { ...schedule, id: 'once', title: 'One-off reminder', kind: 'after' }
+      const once = { ...schedule, id: 'once', title: 'One-off reminder', kind: 'after', scheduledAt: '2080-01-02T01:25:30.437Z' }
+      const absolute = { ...once, id: 'absolute', title: 'Absolute reminder', kind: 'at' }
       let view = {
         available: true, canPause: true, canEdit: !root.hasAttribute('data-no-edit'),
-        tasks: [schedule, once, legacy, { ...legacy, id: 'masked', title: 'Masked reminder', canEdit: false }],
+        tasks: [schedule, once, absolute, legacy, { ...legacy, id: 'masked', title: 'Masked reminder', canEdit: false }],
       }
       window.scheduleEdits = []
       window.scheduleCreate = []
+      window.scheduleReads = 0
+      window.setTaskEditBlocked = (id, blocked) => {
+        view = id === null ? { ...view, canEdit: !blocked } : {
+          ...view, tasks: view.tasks.map(task => task.id === id ? {
+            ...task, canEdit: !blocked, prompt: blocked ? '[hidden until vault unlocks]' : 'Fresh host prompt.',
+          } : task),
+        }
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
       const actions = {
-        schedules: async () => view,
+        schedules: async () => {
+          window.scheduleReads += 1
+          if (root.hasAttribute('data-refresh-fails') && window.scheduleReads === 2) {
+            await new Promise((resolve, reject) => {
+              window.rejectRefresh = () => reject(new Error('Schedule refresh could not reach the host.'))
+            })
+          }
+          return view
+        },
         scheduleEdit: async (body) => {
           window.scheduleEdits.push(body)
           if (body.id === 'weekly' && window.scheduleEdits.length === 1) throw new Error('The schedule service is temporarily unavailable.')
-          if (body.id === 'once' && window.scheduleEdits.length === 1) {
+          if (body.id === 'once' && window.scheduleEdits.length === 1 && root.hasAttribute('data-refresh-fails')) {
             view = { ...view, tasks: view.tasks.map(task => task.id === 'once'
               ? { ...task, title: 'Updated one-off reminder', updatedAt: '2079-12-31T07:01:00.000Z' } : task) }
           }
@@ -137,8 +155,26 @@ test('scheduled tasks can be edited without changing their target or deleting a 
     } finally { await page.close() }
   })
 
-  await t.test('retain a one-time edit on conflict and load the new version when reopened', async () => {
+  await t.test('a one-time edit can show whole seconds without rewriting the original milliseconds', async () => {
     const page = await open()
+    try {
+      const form = page.getByRole('form', { name: 'Edit task' })
+      const cases = [['once', 'One-off reminder'], ['absolute', 'Absolute reminder']]
+      for (const [, title] of cases) {
+        await row(page, title).getByRole('button', { name: 'Edit task' }).click()
+        assert.equal(await form.getByLabel('Date and time').inputValue(), '2080-01-01T17:25:30')
+        await form.getByLabel('Name', { exact: true }).fill(`${title} renamed`)
+        await form.getByRole('button', { name: 'Save changes' }).click()
+        await form.waitFor({ state: 'detached' })
+      }
+      assert.deepEqual(await page.evaluate(() => window.scheduleEdits), cases.map(([id, title]) => ({
+        sessionId: 'part-7', id, expectedUpdatedAt: '2079-12-31T07:00:00.000Z', title: `${title} renamed`,
+      })))
+    } finally { await page.close() }
+  })
+
+  await t.test('retain a one-time edit on conflict and load the new version when reopened', async () => {
+    const page = await open('data-refresh-fails')
     try {
       await page.setViewportSize({ width: 390, height: 600 })
       const task = row(page, 'One-off reminder')
@@ -159,13 +195,25 @@ test('scheduled tasks can be edited without changing their target or deleting a 
       await form.getByRole('alert').getByText('The task changed. Close the editor and open it again.').waitFor()
       assert.equal(await time.inputValue(), '2080-01-02T20:00:25')
       assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), 'One-off reminder')
+      const cancel = form.getByRole('button', { name: 'Cancel' })
+      assert.equal(await cancel.isEnabled(), true, 'closing the draft does not have to wait for the refresh')
+      assert.equal(await save.isEnabled(), false)
+      await form.evaluate(element => element.requestSubmit())
+      assert.equal(await page.evaluate(() => window.scheduleEdits.length), 1)
+      await page.waitForFunction(() => typeof window.rejectRefresh === 'function')
+      await page.evaluate(() => window.rejectRefresh())
+      await form.getByRole('alert').getByText('Schedule refresh could not reach the host.').waitFor()
+      await form.getByRole('button', { name: 'Retry' }).click()
       const updated = row(page, 'Updated one-off reminder')
       await updated.waitFor()
-      await form.getByRole('button', { name: 'Cancel' }).click()
+      assert.equal(await time.inputValue(), '2080-01-02T20:00:25')
+      assert.equal(await save.isEnabled(), false, 'the old draft cannot submit against the new version')
+      await cancel.click()
       const reopen = updated.getByRole('button', { name: 'Edit task' })
       assert.equal(await reopen.evaluate(element => element === document.activeElement), true)
       await reopen.click()
       assert.equal(await form.getByLabel('Name', { exact: true }).inputValue(), 'Updated one-off reminder')
+      assert.equal(await page.evaluate(() => window.scheduleReads), 4)
       assert.equal(await time.inputValue(), '2080-01-01T17:25:30')
       await time.fill('2080-01-02T20:00:25')
       await form.getByRole('button', { name: 'Save changes' }).click()
@@ -174,6 +222,28 @@ test('scheduled tasks can be edited without changing their target or deleting a 
         sessionId: 'part-7', id: 'once', expectedUpdatedAt: `2079-12-31T${revision}:00.000Z`,
         when: { kind: 'at', at: '2080-01-03T04:00:25.000Z' },
       })))
+    } finally { await page.close() }
+  })
+
+  await t.test('withdraw the existing editor when the host hides a task and reopen only with its fresh values', async () => {
+    const page = await open()
+    try {
+      const task = row(page, 'Ops handoff')
+      const edit = task.getByRole('button', { name: 'Edit task' })
+      const form = page.getByRole('form', { name: 'Edit task' })
+      await edit.click()
+      await form.getByLabel('What to do').fill('Draft with private details.')
+      await page.evaluate(() => window.setTaskEditBlocked('weekly', true))
+      await task.getByText('[hidden until vault unlocks]', { exact: true }).waitFor()
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await edit.count(), 0)
+      await page.evaluate(() => window.setTaskEditBlocked('weekly', false))
+      await edit.click()
+      assert.equal(await form.getByLabel('What to do').inputValue(), 'Fresh host prompt.')
+      assert.equal(await form.getByRole('button', { name: 'Save changes' }).isEnabled(), false)
+      await page.evaluate(() => window.setTaskEditBlocked(null, true))
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await edit.count(), 0)
     } finally { await page.close() }
   })
 

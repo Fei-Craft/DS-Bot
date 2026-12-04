@@ -1972,6 +1972,7 @@ export const DE = {
   'Unsupported scheduled task edit fields.': 'Einige Felder der geplanten Aufgabe können nicht bearbeitet werden.',
   'Reload the task before editing it.': 'Lade die Aufgabe vor dem Bearbeiten neu.',
   'This task contains hidden values and cannot be edited here.': 'Diese Aufgabe enthält ausgeblendete Werte und kann hier nicht bearbeitet werden.',
+  'This private Bot task has past recipients outside its chat and cannot be edited here.': 'Diese Aufgabe eines privaten Bots hat frühere Empfänger außerhalb seines Chats und kann hier nicht bearbeitet werden.',
   'This task’s chat has ended. Delete the task and make it again.': 'Der Chat dieser Aufgabe ist beendet. Lösche die Aufgabe und lege sie neu an.',
   'Working folder': 'Arbeitsordner',
   'Remove its extra folders first.': 'Entferne zuerst die zusätzlichen Ordner.',

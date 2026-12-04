@@ -1941,6 +1941,7 @@ export const JA = {
   "Unsupported scheduled task edit fields.": "サポートされていない定期タスクの編集項目があります。",
   "Reload the task before editing it.": "タスクを再読み込みしてから編集してください。",
   "This task contains hidden values and cannot be edited here.": "このタスクには非表示の値が含まれているため、ここでは編集できません。",
+  "This private Bot task has past recipients outside its chat and cannot be edited here.": "この非公開 Bot のタスクにはチャット外の過去の通知先があるため、ここでは編集できません。",
   "This task’s chat has ended. Delete the task and make it again.": "このタスクの会話は終了しています。タスクを削除して作り直してください。",
   "Working folder": "作業フォルダ",
   "Remove its extra folders first.": "先に追加フォルダをすべて外してください。",
