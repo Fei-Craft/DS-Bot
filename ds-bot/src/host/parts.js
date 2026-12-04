@@ -2944,6 +2944,8 @@ export function install(rt) {
       // misclassify a recovery re-enqueue as fresh user input that clears the guard.
       if (recoveryEntry !== undefined) addToolHistoryRecoveryKeys(recoveryEntry.forwardedTransferIds, copy)
       if (isSilentRelay(message)) {
+        // Silent notices are delivered by `dispatchNote`, so there is no silent-specific way to
+        // hand one over: a transfer passes the copy on like any other relay.
         agent.inject(copy)
         flushNeeded = true
       } else if (isWakingSource(message.source)) {
