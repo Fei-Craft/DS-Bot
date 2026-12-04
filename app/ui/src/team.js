@@ -2,7 +2,7 @@
 // engine's `state` endpoint and live feed. The views also read a few Session facts that
 // DSH keeps for them in the plugin; here the window keeps those as well.
 import { useRef, useSyncExternalStore } from 'react'
-import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
+import { singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
@@ -222,7 +222,8 @@ export function createTeam() {
             displayTitle: item.title || prev.displayTitle || '',
             updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
             running: item.running === true,
-            blank: item.blank === true,
+            // Until passive metadata arrives the host lists a new ID with updatedAt 0.
+            blank: !prev.hasSentMessage && (item.updatedAt === 0 ? (prev.blank ?? item.blank) : item.blank) === true,
             ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
           }
         }
@@ -813,13 +814,17 @@ export function createTeam() {
         }
       })
     },
-    addAgent: async (options = {}) => {
+    addAgent: (options = {}) => singleFlight(agentNewInFlight, 'add-agent', async () => {
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
       const agent = await after(call('add-agent', agentPreset ? { agentPreset } : {}))
+      const first = agent?.sessions?.[0]
+      if (first !== undefined) {
+        editRow(first, row => ({ ...row, blank: true, agentPreset }))
+        actions.openAgentSession(first)
+      }
       await refreshClassicSessions()
-      if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
       return agent
-    },
+    }),
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
@@ -832,8 +837,12 @@ export function createTeam() {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
-      const flightKey = agentPreset ? `${agentId}:${agentPreset}` : agentId
+      const workDir = typeof options?.workDir === 'string' ? options.workDir : undefined
+      const flightKey = JSON.stringify([agentId, agentPreset, workDir])
       return singleFlight(agentNewInFlight, flightKey, async () => {
+        if (!agentPreset && agent.sessions?.some(id => sessions.getSnapshot().byId[id]?.blank === undefined)) {
+          await refreshClassicSessions()
+        }
         const list = sessions.getSnapshot()
         const latest = latestAgentSession(agentId)
         if (!agentPreset) {
@@ -843,8 +852,16 @@ export function createTeam() {
           if (pending !== undefined && ((pendingRow !== undefined && agentHasPending) || pendingRow?.blank === false)) {
             pendingAgentSession.delete(agentId)
           }
-          const candidateLatest = pending !== undefined && !agentHasPending && pendingRow?.blank === true ? pending : latest
-          const reuse = agentSessionToReuse(list, candidateLatest, pendingAgentSession.get(agentId))
+          const current = shown.getSnapshot()
+          const candidates = [agent.sessions?.includes(current) ? current : undefined, pendingAgentSession.get(agentId), latest]
+          const reuse = candidates.find(id => {
+            if (!id) return false
+            const row = list.byId[id]
+            if (!row) return id === pending && workDir === undefined
+            return row.blank === true && !row.agentPreset && !row.projectionValues?.turnOutline?.length &&
+              !row.running && !status.getSnapshot().get(id)?.running && !sent.getSnapshot()[id]?.length &&
+              (workDir === undefined || workDir === row.workDir)
+          })
           if (reuse !== undefined) {
             actions.openAgentSession(reuse)
             return reuse
@@ -853,19 +870,26 @@ export function createTeam() {
         const latestRow = latest ? list.byId[latest] : undefined
         const { sessionId } = await after(call('agent-session', {
           agentId,
-          ...(typeof options?.workDir === 'string'
-            ? { workDir: options.workDir }
+          ...(workDir !== undefined
+            ? { workDir }
             : (latestRow?.workspaceId ? { workspaceId: latestRow.workspaceId } : {})),
           ...(agentPreset ? { agentPreset } : {}),
         }))
         if (!agentPreset && sessions.getSnapshot().byId[sessionId] === undefined) {
           pendingAgentSession.set(agentId, sessionId)
         }
-        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
+        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true, agentPreset, workDir }))
         actions.openAgentSession(sessionId)
         void refreshClassicSessions()
         return sessionId
       })
+    },
+    send: async (sessionId, text, options) => {
+      const result = await baseActions.send(sessionId, text, options)
+      if (isAgentSessionId(sessionId) || [...pendingAgentSession.values()].includes(sessionId)) {
+        editRow(sessionId, row => ({ ...row, blank: false, hasSentMessage: true }))
+      }
+      return result
     },
     archiveAgentSession: async (agentId, sessionId) => {
       await after(call('agent-archive', { agentId, sessionId }))
@@ -914,7 +938,7 @@ export function createTeam() {
         agentId,
         workDir: typeof path === 'string' ? path : '',
       }))
-      editRow(nextId, row => ({ ...row, id: nextId, updatedAt: Date.now(), blank: true }))
+      editRow(nextId, row => ({ ...row, id: nextId, updatedAt: Date.now(), blank: true, workDir: path }))
       actions.openAgentSession(nextId)
       if (wasBlank && sessionId && sessionId !== nextId) {
         void actions.archiveAgentSession(agentId, sessionId).catch(() => {})
