@@ -139,7 +139,7 @@ function parseTidy(text) {
 
 export function installTidy(rt, memory) {
   const { ctx, config, state } = rt
-  const { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, changedSince, changedSinceAsync, noteWindow, windowUsable, USER, readdGuarded } = memory
+  const { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, changedSince, changedSinceAsync, noteWindow, windowUsable, shotWindow, USER, readdGuarded } = memory
   const readScope = loadScopeAsync ?? (async scope => loadScope(scope))
   const readSearchEntries = searchEntriesAsync ?? (async scope => searchEntries(scope))
   const hasChangedSince = changedSinceAsync ?? (async (key, time) => changedSince(key, time))
@@ -187,8 +187,8 @@ export function installTidy(rt, memory) {
   const scopeEntries = (job, files) => allEntries(job.scope.kind === 'team' ? files.slice(1) : files)
   const offeredOf = (job, files) => scopeEntries(job, files).filter(entry => !isPinned(entry))
   const pinnedOf = (job, files, day) => scopeEntries(job, files).filter(entry => isPinned(entry) && !isExpired(entry, day))
-  const tidyBudget = (keeper) => {
-    const usable = windowUsable?.(keeper)
+  const tidyBudget = async (keeper) => {
+    const usable = shotWindow !== undefined ? await shotWindow(keeper).catch(() => undefined) : windowUsable?.(keeper)
     if (usable === undefined) return TIDY_CHARS_DEFAULT
     return Math.min(TIDY_CHARS_MAX, Math.max(TIDY_CHARS_MIN, Math.floor(usable * 0.25)))
   }
@@ -203,7 +203,7 @@ export function installTidy(rt, memory) {
     const pinned = pinnedOf(job, files, day)
     const ended = offered.filter(entry => isExpired(entry, day))
     const open = offered.filter(entry => !isExpired(entry, day))
-    const { selected, omitted } = selectTidyEntries(open, tidyBudget(job.keeper))
+    const { selected, omitted } = selectTidyEntries(open, await tidyBudget(job.keeper))
     let changes = []
     if (!expiredOnly && selected.length >= ENTRIES_MIN) {
       const max = Math.max(1, Math.floor((selected.length + ended.length) / SHARE_MAX))

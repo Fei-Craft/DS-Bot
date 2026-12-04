@@ -3184,7 +3184,10 @@ test('a turn whose Session moves to a fresh part before its review is still revi
   assert.deepEqual(Object.keys(JSON.parse(read('reviewed.json'))), ['chat:b2'])
 })
 
-test('an opt-in model routes automatic reviews, not memory panel calls', async (t) => {
+// #3100: the setting is "the model memory work runs on", so the panel and the learning jobs use it
+// too. A local CLI Bot keeps its own CLI (see the test below), and with nothing set every call keeps
+// the Bot's own model.
+test('an opt-in model routes every memory call, not just automatic reviews', async (t) => {
   const replies = [JSON.stringify({ changes: [] }), JSON.stringify({ changes: [] }), 'You like tea.', JSON.stringify({ reply: 'No changes.', changes: [] })]
   const { ctx, call, tool, requests, stop } = start({ replies, models: ['v4', 'flash'], config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
@@ -3199,8 +3202,72 @@ test('an opt-in model routes automatic reviews, not memory panel calls', async (
   await summarized(call)
   assert.equal((await call('memory-view', { botId: 'b2' })).value.summary?.text, 'You like tea.')
   assert.equal((await call('memory-ask', { botId: 'b2', text: 'What do you remember?' })).ok, true)
-  assert.deepEqual(requests.map(request => request.model), ['flash', 'flash', 'v4', 'v4'])
+  assert.deepEqual(requests.map(request => request.model), ['flash', 'flash', 'flash', 'flash'], 'the panel reads with the memory model too')
   assert.equal((await call('set-prefs', { memoryReviewModel: null })).value.memoryReviewModel, undefined)
+})
+
+// #3100: the learning jobs and the tidy job call `botShot` with their own tag shape. They now run on
+// the same model the setting names, so the promise "memory work uses this model" holds everywhere.
+test('the learning and tidy shots run on the memory model once it is set', async (t) => {
+  const { call, requests, stop } = start({ replies: ['ok', 'ok'], models: ['v4', 'flash'] })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/flash' })).ok, true)
+  const bot = { id: 'b2' }
+  const learningTag = { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-learn-skill:b2' }
+  const tidyTag = { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-tidy:b2' }
+  assert.equal(await rt.botShot(bot, 'system', 'learn', learningTag), 'ok')
+  assert.equal(await rt.botShot(bot, 'system', 'tidy', tidyTag), 'ok')
+  assert.deepEqual(requests.map(request => request.model), ['flash', 'flash'])
+})
+
+// #3133 review: a call on a model the user picked must never be retried on the profile default —
+// that would hand the same excerpt to a provider they did not choose.
+test('a failing memory model is not retried on the profile default', async (t) => {
+  const { call, requests, stop } = start({
+    replies: [{ text: '', finish: 'error', failure: '403 Forbidden' }, { text: '', finish: 'error', failure: '403 Forbidden' }, 'ok'],
+    models: ['v4', 'flash', 'review'],
+    defaultModel: 'flash',
+  })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  const bot = { id: 'b2' }
+  for (const tag of [{ sessionId: 'chat-b2', kind: 'memory' }, { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-learn-skill:b2' }]) {
+    await assert.rejects(() => rt.botShot(bot, 'system', 'text', tag), /403 Forbidden/)
+  }
+  assert.deepEqual(requests.map(request => request.model), ['review', 'review'], 'the configured model is asked once each, never the default')
+})
+
+// The failure belongs to the choice that produced it: changing the setting lets the panel try again.
+test('a summary failure does not outlive the memory model that failed', async (t) => {
+  const replies = [{ text: '', finish: 'error', failure: '403 Forbidden' }, 'You like tea.']
+  const { call, tool, requests, stop } = start({ replies, models: ['v4', 'flash', 'review'], defaultModel: 'flash', config: { memoryReviewDelayMs: 0 } })
+  t.after(() => stop())
+  await call('state', {})
+  await tool('bot_remember', { text: 'Likes tea' }, 'b2')
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  assert.equal(requests.map(request => request.model).at(-1), 'review', 'the summary ran on the configured model')
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary, null, 'and it failed')
+  // Clearing the setting makes the same summary a different attempt.
+  assert.equal((await call('set-prefs', { memoryReviewModel: null })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary?.text, 'You like tea.', 'the cleared setting lets the panel try again')
+})
+
+// Nothing set: every call is exactly what it was before the setting existed.
+test('without a memory model every shot keeps the Bot\'s own model', async (t) => {
+  const { call, requests, stop } = start({ replies: ['ok', 'ok', 'ok'], models: ['v4', 'flash'] })
+  t.after(() => stop())
+  await call('state', {})
+  const bot = { id: 'b2' }
+  assert.equal(await rt.botShot(bot, 'system', 'review', { sessionId: 'chat-b2', kind: 'memory' }), 'ok')
+  assert.equal(await rt.botShot(bot, 'system', 'learn', { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-learn-skill:b2' }), 'ok')
+  assert.equal(await rt.botShot(bot, 'system', 'tidy', { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-tidy:b2' }), 'ok')
+  assert.deepEqual(requests.map(request => request.model), ['v4', 'v4', 'v4'])
 })
 
 test('a selected review API model reports failure without falling back and does not replace a local CLI', async (t) => {
