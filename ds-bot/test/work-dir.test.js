@@ -240,8 +240,9 @@ test('a working folder is a full path to a folder outside the DeepSeek Harness d
   for (const guarded of [dsh, home, root]) assert.equal(await error(guarded), `${guarded} holds DeepSeek Harness data, so Bots cannot work there`)
   // The team workspace and a folder inside it are fine; the workspace itself is no setting.
   assert.equal(state().bots.b.workDir, undefined)
-  mkdirSync(join(team, 'site'))
-  assert.equal((await call('update-bot', { id: 'b', workDir: join(team, 'site') })).value.workDir, join(team, 'site'))
+  const hidden = join(team, '.agents')
+  mkdirSync(hidden)
+  assert.equal((await call('update-bot', { id: 'b', workDir: hidden })).value.workDir, hidden)
   assert.equal((await call('update-bot', { id: 'b', workDir: team })).value.workDir, undefined)
   assert.equal(state().bots.b.workDir, undefined)
   // A quoted path and a trailing separator name the same folder.

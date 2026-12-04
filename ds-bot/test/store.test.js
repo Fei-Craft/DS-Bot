@@ -115,6 +115,19 @@ test('a previously repairable null-map and null-entry team still loads', async t
   assert.deepEqual(rt.state.rooms, {})
 })
 
+test('loaded DSH skill restrictions retain valid names and fail closed on malformed fields', async t => {
+  const { rt, statePath } = runtime(t, { version: 1, bots: {
+    legacy: {}, empty: { dshSkills: [] }, mixed: { dshSkills: [42, 'skill-2', null, 'skill.one', 'new', 'skill-2'] },
+    scalar: { dshSkills: 'new' }, object: { dshSkills: { new: true } }, nil: { dshSkills: null },
+  } })
+  await rt.load()
+  for (const bots of [rt.state.bots, JSON.parse(fs.readFileSync(statePath, 'utf8')).bots]) {
+    assert.equal(Object.hasOwn(bots.legacy, 'dshSkills'), false)
+    assert.deepEqual(bots.mixed.dshSkills, ['new', 'skill-2'])
+    for (const id of ['empty', 'scalar', 'object', 'nil']) assert.deepEqual(bots[id].dshSkills, [])
+  }
+})
+
 test('a failed state write rejects and leaves the saved file unchanged', async (t) => {
   const { rt, statePath } = runtime(t)
   await rt.load()

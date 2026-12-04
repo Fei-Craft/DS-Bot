@@ -4,6 +4,7 @@ import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, FolderIcon, PencilIcon, P
 import { Caret, useAnchoredMenu } from './model-menu.js'
 import { Switch } from './ui/controls.js'
 import { t } from './i18n.js'
+import { isMacPlatform } from './platform.js'
 
 export const MAX_EXTRA_DIRS = 8
 const MAX_REMEMBERED = 24
@@ -476,6 +477,9 @@ export function FolderMenu({
       ? h('button', { type: 'button', role: 'menuitem', onClick: () => browse(menuSel.workDir || (teamPath || undefined)) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Browse folders…')))
       : null,
     h('button', { type: 'button', role: 'menuitem', disabled: atLimit, onClick: () => { setProblem(''); setTypedDraft(multi ? '' : (menuSel.workDir || '')); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, multi ? t('Enter paths…') : t('Enter a path…'))),
+    info?.picker === 'native' && isLocalElectron ? h('div', { className: 'bt-folder-path bt-folder-here' }, isMacPlatform()
+      ? t('In the Mac folder picker, press ⌘⇧. to show hidden folders.')
+      : t('To choose a hidden folder, enter its full path.')) : null,
     atLimit ? h('div', { className: 'bt-folder-limit' }, t('Up to {count} extra folders.', { count: maxExtra })) : null)
 
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },

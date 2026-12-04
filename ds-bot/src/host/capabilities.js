@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { botSkillSelection } from './bot-skills.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
 import { encodeUrlComponent } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
@@ -115,6 +116,28 @@ export function install(rt) {
   }
   const builtinOnly = name => Object.hasOwn(BUILTIN_CAPABILITIES, name) && !Object.hasOwn(state.capabilities?.items ?? {}, name)
   const catalogOnlyIn = names => [...names].filter(builtinOnly)
+  const permanentSkillsOf = (bot) => {
+    const merged = library()
+    const expanded = new Set()
+    for (const name of bot?.capabilities ?? []) {
+      const item = own(merged, name)
+      if (!item) continue
+      if (item.kind === 'pack') {
+        for (const childName of item.items ?? []) {
+          const child = own(merged, childName)
+          if (child?.kind === 'skill') expanded.add(childName)
+        }
+      } else if (item.kind === 'skill') {
+        expanded.add(name)
+      }
+    }
+    for (const name of catalogOnlyIn(expanded)) expanded.delete(name)
+    return [...expanded].flatMap(name => {
+      const item = own(merged, name)
+      return item?.kind === 'skill' && item.description ? [{ name, description: item.description }] : []
+    })
+  }
+  const skillSelection = botSkillSelection(rt, permanentSkillsOf)
   // One mutation at a time: every writer snapshots state, awaits a save and
   // rolls back on failure, so two mutations racing unserialized would let the
   // later one snapshot the first one's speculative (uncommitted, possibly
@@ -764,7 +787,32 @@ export function install(rt) {
       void disposeMount(mount)
     }
   }
+  const syncAgentSkills = async (agent, editedBot) => {
+    let session = agent.session
+    let owner = rt.selfOf(session.id)
+    const seen = new Set([session.id])
+    // A DSH subagent may use a different preset scope. Follow its Session lineage
+    // for the selection only. Explicit team attachments belong to the direct Session.
+    while (owner === undefined && session?.header?.origin === 'subagent') {
+      const parentId = session.header.parentSession
+      if (typeof parentId !== 'string' || seen.has(parentId)) break
+      seen.add(parentId)
+      owner = rt.selfOf(parentId)
+      if (owner !== undefined) break
+      session = serviceOf(ctx, 'agents')?.get?.(parentId)?.session
+        ?? serviceOf(ctx, 'sessions')?.get?.(parentId)
+        ?? await serviceOf(ctx, 'sessionPersistence')?.stat?.(parentId)
+    }
+    if (stopped || agents.get(agent.session.id)?.deref() !== agent) return
+    if (editedBot === undefined || owner === editedBot.id) skillSelection.sync(agent, rt.botOf(owner))
+  }
+  const syncLiveSkills = (active, editedBot) => Promise.all([...active].map(agent => {
+    if (rt.selfOf(agent.session.id) === undefined && agent.session.header?.origin !== 'subagent') return
+    trackAgent(agent)
+    return syncAgentSkills(agent, editedBot)
+  }))
   const reconcileAgent = async (agent, bot) => {
+    await syncAgentSkills(agent)
     await pruneAgent(agent)
     const desired = desiredFor(agent, bot)
     const agentMounts = mounts.get(agent) ?? new Map()
@@ -850,7 +898,8 @@ export function install(rt) {
     await rt.load()
     const bot = botOfSession(sessionId)
     if (!bot) return
-    if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return
+    const hasCapabilities = (bot.capabilities ?? []).length > 0 || loaded.get(sessionId)?.size || mounts.get(agents.get(sessionId)?.deref())?.size
+    if (!hasCapabilities && !Array.isArray(bot.dshSkills)) return
     let agent
     try {
       agent = await rt.resolveAgent(sessionId)
@@ -859,7 +908,8 @@ export function install(rt) {
       return
     }
     trackAgent(agent)
-    await prepare(agent, sessionId)
+    skillSelection.sync(agent, bot)
+    if (hasCapabilities) await prepare(agent, sessionId)
   }
   const effectRegistered = new WeakSet()
   const releaseTrackedSession = (sessionId, agent) => {
@@ -875,6 +925,7 @@ export function install(rt) {
       }
     }
     if (target === undefined) return undefined
+    skillSelection.drop(target)
     const agentMounts = mounts.get(target)
     const pending = [...(agentMounts?.values() ?? [])].map(mount => disposeMount(mount))
     agentMounts?.clear()
@@ -1091,6 +1142,7 @@ export function install(rt) {
     try {
       await rt.load()
       const bot = botOfSession(agent.session.id)
+      await syncAgentSkills(agent)
       const sessionId = agent.session.id
       if ((bot?.capabilities ?? []).length > 0 || (loaded.get(sessionId)?.size ?? 0) > 0) await prepare(agent, sessionId)
     } catch (error) {
@@ -1099,6 +1151,8 @@ export function install(rt) {
   })
   ctx.effect(() => {
     void rt.load().then(async () => {
+      if (stopped) return
+      await syncLiveSkills(serviceOf(ctx, 'agents')?.list?.() ?? [])
       for (const bot of Object.values(state.bots)) {
         if ((bot.capabilities ?? []).length > 0) await trackBotAgents(bot, { liveOnly: true })
       }
@@ -1106,6 +1160,7 @@ export function install(rt) {
     }).catch(error => rt.warn('ds-bot: capability startup failed: %s', error))
     return async () => {
       stopped = true
+      skillSelection.dispose()
       offReleased?.()
       offArchived?.()
       const live = [...mounts.values()]
@@ -1120,6 +1175,16 @@ export function install(rt) {
     }
   }, 'ds-bot: capabilities')
   Object.assign(rt, {
+    botSkillCatalog: skillSelection.catalogForBot,
+    coldBotSlashSkills: skillSelection.coldSlashSkills,
+    syncBotSkillSelection(bot) {
+      const active = new Set(serviceOf(ctx, 'agents')?.list?.() ?? [])
+      for (const reference of agents.values()) {
+        const agent = reference.deref()
+        if (agent) active.add(agent)
+      }
+      return syncLiveSkills(active, bot)
+    },
     capabilitySave,
     capabilityDelete,
     dropOrphanCapabilities,
