@@ -85,6 +85,8 @@ export function createFeedController({
             seq: hasSeq ? item.seq : null,
           })
           const entry = next.outline.find(candidate => candidate.turn === next.turn)
+          // A turn can deliver several replies, even with identical text.
+          if (item.kind === 'bot') entry.replyVersion = (entry.replyVersion ?? 0) + 1
           if (entry?._synthetic && hasSeq) entry[item.kind === 'bot' ? 'responseSeq' : 'promptSeq'] = item.seq
           effectiveTurn = next.turn
           return {

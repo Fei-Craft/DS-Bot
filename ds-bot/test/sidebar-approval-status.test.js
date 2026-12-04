@@ -185,13 +185,93 @@ test('only a visible completion sets the Bot row unread dot', () => {
   assert.equal(rowState([hidden], { completionUnread: false }, { unread: { [bot.id]: true } }).dot, true)
 })
 
+test('leaving a DM before its reply arrives keeps the reply unread until the DM is reopened', (t) => {
+  const id = 'writer'
+  const roster = createSource({ bots: [{ id }] })
+  const sessions = createSource({ byId: {} })
+  const statuses = createSource(new Map())
+  const unread = createSource({})
+  t.after(watchBotCompletions({ roster, sessions, statuses, unread }))
+  const show = (mainView, turnOutline) => sessions.set({
+    byId: { [id]: { retainedBy: { mainView }, projectionValues: { turnOutline } } },
+  })
+  const setStatus = (running, completionUnread) => statuses.set(new Map([[id, { running, completionUnread }]]))
+  const previous = { turn: 1, response: 'Earlier reply' }
+  const pending = { turn: 2 }
+  const answered = { ...pending, response: 'New reply' }
+
+  setStatus(false, false)
+  show(1, [previous, pending])
+  setStatus(true, false)
+  show(0, [previous, pending])
+  setStatus(true, true)
+  assert.deepEqual(unread.getSnapshot(), {})
+  show(0, [previous, answered])
+  setStatus(false, true)
+  assert.deepEqual(unread.getSnapshot(), { [id]: true })
+  show(1, [previous, answered])
+  assert.deepEqual(unread.getSnapshot(), {})
+  show(0, [previous, answered])
+  assert.deepEqual(unread.getSnapshot(), {})
+})
+
+test('only new feed replies in a previously read DM turn restore the unread dot', (t) => {
+  const id = 'writer'
+  const roster = createSource({ bots: [{ id }], exchangeTurns: { [id]: [3] } })
+  const sessions = createSource({ byId: {} })
+  const statuses = createSource(new Map())
+  const unread = createSource({})
+  t.after(watchBotCompletions({ roster, sessions, statuses, unread }))
+  const show = (mainView, ...turnOutline) => sessions.set({
+    byId: { [id]: { retainedBy: { mainView }, projectionValues: { turnOutline } } },
+  })
+  const rawUnread = value => statuses.set(new Map([[id, { completionUnread: value }]]))
+  const cached = { turn: 2, response: 'Cached reply' }
+  show(1, cached)
+  show(0, cached)
+  rawUnread(true)
+  show(0, { ...cached, response: 'Corrected snapshot' })
+  assert.deepEqual(unread.getSnapshot(), {})
+
+  const progress = { turn: 2, response: 'Checking', replyVersion: 1 }
+  const repeated = { ...progress, replyVersion: 2 }
+  show(1, progress)
+  rawUnread(false)
+  show(0, progress)
+  // The feed sets the raw flag first. A new unnumbered message may repeat the same text.
+  rawUnread(true)
+  assert.deepEqual(unread.getSnapshot(), {})
+  show(0, repeated)
+  assert.deepEqual(unread.getSnapshot(), { [id]: true })
+  rawUnread(false)
+  assert.deepEqual(unread.getSnapshot(), { [id]: true })
+
+  const firstBlock = { turn: 2, seq: 11, response: 'First block', replyVersion: 3 }
+  const final = { ...firstBlock, response: 'First block\n\nAll done', replyVersion: 4 }
+  show(1, firstBlock)
+  show(0, firstBlock)
+  rawUnread(true)
+  assert.deepEqual(unread.getSnapshot(), {})
+  show(0, final)
+  assert.deepEqual(unread.getSnapshot(), { [id]: true })
+  show(1, final)
+  assert.deepEqual(unread.getSnapshot(), {})
+  show(0, final)
+  const steered = { ...final, seq: 12, prompt: 'Check both files' }
+  show(0, steered)
+  assert.deepEqual(unread.getSnapshot(), {})
+  show(0, steered, { turn: 3, response: 'Private reply', replyVersion: 1 })
+  assert.deepEqual(unread.getSnapshot(), {})
+})
+
 test('a hidden exchange preserves a preceding unread reply in the Bot row and collapsed section until viewed', (t) => {
   const id = 'writer'
   const bot = { id, name: 'Writer', createdAt: 1 }
-  const exchangeTurns = { [id]: [2, 3] }
+  const exchangeTurns = { [id]: [2, 4] }
   const visible = { turn: 1, response: 'Earlier unread reply' }
   const hidden = { turn: 2, response: 'Private reply' }
-  const laterHidden = { turn: 3, response: 'Later private reply' }
+  const unanswered = { turn: 3, prompt: 'Unanswered question' }
+  const laterHidden = { turn: 4, response: 'Later private reply' }
   const roster = createSource({ bots: [bot], exchangeTurns })
   const sessions = createSource({ byId: {}, projectionsBySession: { [id]: { values: { turnOutline: [] } } } })
   const statuses = createSource(new Map())
@@ -237,9 +317,9 @@ test('a hidden exchange preserves a preceding unread reply in the Bot row and co
   show([visible, hidden])
   assert.deepEqual(dots(), [0, 0])
   setStatus(true, false)
-  show([visible, hidden, { ...laterHidden, response: '' }])
+  show([visible, hidden, unanswered, { ...laterHidden, response: '' }])
   setStatus(false, true)
-  show([visible, hidden, laterHidden])
+  show([visible, hidden, unanswered, laterHidden])
   assert.deepEqual(dots(), [0, 0])
 })
 

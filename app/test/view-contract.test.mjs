@@ -889,6 +889,23 @@ test('desktop team wires watchBotCompletions, selectPanel union, File[] draftFil
     emitFeed('message', { sessionId: 'sess-b', item: { kind: 'bot', text: 'real turn 1', turn: 1, seq: 20, time: 4000 } })
     assert.equal(team.hooks.useBotCompletions(v => v)['sess-b'], true, 'unread dot must light up on real turn 1 after phantom cleanup')
 
+    // Two unnumbered prompts can put a feed reply on a phantom turn. The transcript
+    // then reports only the original open turn, whose first real reply is still ahead.
+    emitFeed('message', { sessionId: 'sess-a', item: { kind: 'user', text: 'check status', seq: 1 } })
+    emitFeed('message', { sessionId: 'sess-a', item: { kind: 'user', text: 'include tests', seq: 2 } })
+    emitFeed('message', { sessionId: 'sess-a', item: { kind: 'bot', text: 'checking', seq: 3 } })
+    team.actions.noteTurnFacts('sess-a', {
+      turns: new Map([[0, { turn: 0, status: 'open' }]]),
+      closingReplies: new Map(),
+    })
+    team.actions.openSession('bot-b')
+    assert.equal(team.hooks.useBotCompletions(v => v)['sess-a'], undefined)
+    team.actions.noteTurnFacts('sess-a', {
+      turns: new Map([[0, { turn: 0, status: 'closed' }]]),
+      closingReplies: new Map([[0, 'tests passed']]),
+    })
+    assert.equal(team.hooks.useBotCompletions(v => v)['sess-a'], true, 'first reply to the reconciled open turn is unread')
+
     // Blocking #5: selectPanel union routes workspace tabs, explicit settings pages, and unknown -> overview.
     team.actions.selectPanel('files')
     assert.equal(team.snapshots.ui().rightPanel?.tab, 'files')
@@ -1348,4 +1365,32 @@ test('duplicate or replayed feed confirm pops only once and never removes a subs
   } finally {
     stop()
   }
+})
+
+test('a new background reply in a previously read turn lights the desktop DM dot even when the text repeats', async t => {
+  const bots = [{ id: 'a', sessionId: 'dm-a', name: 'Alpha' }, { id: 'b', sessionId: 'dm-b', name: 'Beta' }]
+  const { team, emitFeed } = await createDesktopHarness({
+    callHandler: async endpoint => endpoint === 'state' ? { revision: 1, bots, rooms: [] } : {},
+  })
+  t.after(team.start())
+  await new Promise(resolve => setImmediate(resolve))
+  const send = (kind, seq, text) => emitFeed('message', { sessionId: 'dm-a', item: { kind, seq, text } })
+  const unread = () => team.hooks.useBotCompletions(dots => dots['dm-a'])
+  team.actions.openSession('a')
+  team.actions.noteTurnFacts('dm-a', { turns: new Map([[1, { turn: 1, status: 'open', start: { seq: 10 } }]]) })
+  send('bot', 11, 'Checking')
+  team.actions.openSession('b')
+
+  send('bot', 11, 'Checking')
+  assert.equal(unread(), undefined, 'replaying the foreground reply stays read')
+  send('user', 12, 'Check again')
+  assert.equal(unread(), undefined, 'a follow-up prompt is not a new reply')
+  send('bot', 13, 'Checking')
+  assert.equal(unread(), true, 'the second reply arrived in the background')
+
+  team.actions.openSession('a')
+  assert.equal(unread(), undefined)
+  team.actions.openSession('b')
+  send('bot', 13, 'Checking')
+  assert.equal(unread(), undefined, 'replaying the second reply after reading it stays read')
 })

@@ -32772,6 +32772,7 @@ function createFeedController({
             seq: hasSeq ? item.seq : null
           });
           const entry = next.outline.find((candidate) => candidate.turn === next.turn);
+          if (item.kind === "bot") entry.replyVersion = (entry.replyVersion ?? 0) + 1;
           if (entry?._synthetic && hasSeq) entry[item.kind === "bot" ? "responseSeq" : "promptSeq"] = item.seq;
           effectiveTurn = next.turn;
           return {
@@ -90606,8 +90607,13 @@ function installAgentForks({ sessions, ownerOf, hasAgent, pending, adopt: adopt2
 }
 
 // src/client/bot-completions.js
+var noReply = { turn: -1 };
+function afterRead(entry, read) {
+  return entry.turn > read.turn || entry.turn === read.turn && (entry.replyVersion ?? 0) > (read.replyVersion ?? 0);
+}
 function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile }) {
   const seen = /* @__PURE__ */ new Map();
+  const markRead = (id, { turn, replyVersion }) => seen.set(id, { turn, replyVersion });
   let lastTarget = null;
   let pendingTarget = null;
   const sync = () => {
@@ -90641,20 +90647,20 @@ function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconci
         if (!active && (previous[id] === true || !seen.has(id) && hidden.length === 0 && status?.completionUnread === true)) next[id] = true;
         continue;
       }
-      const latest = outline2.at(-1);
-      const running = status?.running === true || row?.running === true;
-      const end = running && !latest?.response ? outline2.length - 2 : outline2.length - 1;
-      const closed = outline2[end]?.turn ?? -1;
+      const end = outline2.findLastIndex((entry) => entry.response);
+      const latest = outline2[end] ?? noReply;
       if (active) {
-        seen.set(id, Math.max(seen.get(id) ?? -1, closed));
+        const read2 = seen.get(id);
+        if (!read2 || afterRead(latest, read2)) markRead(id, latest);
         continue;
       }
       if (!seen.has(id)) {
-        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(closed);
-        seen.set(id, unreadLatest ? outline2[end - 1]?.turn ?? -1 : closed);
+        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(latest.turn);
+        markRead(id, unreadLatest ? outline2[end - 1] ?? noReply : latest);
       }
-      for (let i = end; i >= 0 && outline2[i].turn > seen.get(id); i -= 1) {
-        if (hidden.includes(outline2[i].turn)) continue;
+      const read = seen.get(id);
+      for (let i = end; i >= 0 && afterRead(outline2[i], read); i -= 1) {
+        if (!outline2[i].response || hidden.includes(outline2[i].turn)) continue;
         next[id] = true;
         break;
       }
@@ -90667,9 +90673,13 @@ function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconci
   const offStatus = statuses?.subscribe(sync);
   const offUi = ui?.subscribe?.(sync);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
-    if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
-    if (seen.get(sessionId) > maxTurn) {
-      seen.set(sessionId, maxTurn);
+    const read = seen.get(sessionId);
+    if (!read || !Number.isInteger(maxTurn)) return;
+    const outline2 = turnOutlineOf(sessions.getSnapshot(), sessionId);
+    if (!Array.isArray(outline2)) return;
+    const latest = outline2.findLast((entry) => entry.turn <= maxTurn && entry.response) ?? noReply;
+    if (afterRead(read, latest)) {
+      markRead(sessionId, latest);
       sync();
     }
   }) : null;

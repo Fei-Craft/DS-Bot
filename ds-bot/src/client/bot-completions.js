@@ -1,7 +1,15 @@
 import { currentPart, turnOutlineOf } from './text.js'
 
+const noReply = { turn: -1 }
+
+function afterRead(entry, read) {
+  return entry.turn > read.turn
+    || (entry.turn === read.turn && (entry.replyVersion ?? 0) > (read.replyVersion ?? 0))
+}
+
 export function watchBotCompletions({ roster, sessions, statuses, unread, ui, onReconcile }) {
   const seen = new Map()
+  const markRead = (id, { turn, replyVersion }) => seen.set(id, { turn, replyVersion })
   let lastTarget = null
   let pendingTarget = null
   const sync = () => {
@@ -35,23 +43,24 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
         if (!active && (previous[id] === true || (!seen.has(id) && hidden.length === 0 && status?.completionUnread === true))) next[id] = true
         continue
       }
-      const latest = outline.at(-1)
-      const running = status?.running === true || row?.running === true
-      const end = running && !latest?.response ? outline.length - 2 : outline.length - 1
-      const closed = outline[end]?.turn ?? -1
+      // A turn can appear before running is set. Only a reply can have been read.
+      const end = outline.findLastIndex(entry => entry.response)
+      const latest = outline[end] ?? noReply
       if (active) {
-        seen.set(id, Math.max(seen.get(id) ?? -1, closed))
+        const read = seen.get(id)
+        if (!read || afterRead(latest, read)) markRead(id, latest)
         continue
       }
       if (!seen.has(id)) {
         const unreadLatest = status?.completionUnread === true
-          && end === outline.length - 1 && !hidden.includes(closed)
-        seen.set(id, unreadLatest ? (outline[end - 1]?.turn ?? -1) : closed)
+          && end === outline.length - 1 && !hidden.includes(latest.turn)
+        markRead(id, unreadLatest ? (outline[end - 1] ?? noReply) : latest)
       }
       // DSH clears its flag when any new turn starts. Keep the read boundary
       // instead, so later private completions cannot erase an earlier reply.
-      for (let i = end; i >= 0 && outline[i].turn > seen.get(id); i -= 1) {
-        if (hidden.includes(outline[i].turn)) continue
+      const read = seen.get(id)
+      for (let i = end; i >= 0 && afterRead(outline[i], read); i -= 1) {
+        if (!outline[i].response || hidden.includes(outline[i].turn)) continue
         next[id] = true
         break
       }
@@ -65,9 +74,13 @@ export function watchBotCompletions({ roster, sessions, statuses, unread, ui, on
   const offUi = ui?.subscribe?.(sync)
   const offReconcile = typeof onReconcile === 'function'
     ? onReconcile((sessionId, maxTurn) => {
-      if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return
-      if (seen.get(sessionId) > maxTurn) {
-        seen.set(sessionId, maxTurn)
+      const read = seen.get(sessionId)
+      if (!read || !Number.isInteger(maxTurn)) return
+      const outline = turnOutlineOf(sessions.getSnapshot(), sessionId)
+      if (!Array.isArray(outline)) return
+      const latest = outline.findLast(entry => entry.turn <= maxTurn && entry.response) ?? noReply
+      if (afterRead(read, latest)) {
+        markRead(sessionId, latest)
         sync()
       }
     })
