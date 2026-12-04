@@ -99,7 +99,10 @@ test('the page lists the providers set up and the ones DSH can add', async () =>
   ])
   // The account route has no key and no models before a sign-in.
   assert.equal(row(view, 'deepseek-account'), undefined)
-  assert.deepEqual(view.addable, [{ id: 'anthropic', name: 'anthropic' }])
+  assert.deepEqual(view.addable, [
+    { id: 'anthropic', name: 'anthropic' },
+    { id: 'modelgo', name: 'ModelGo', preset: true, sponsored: true, popular: 5 },
+  ])
   assert.deepEqual(view.protocols, ['openai-completions', 'openai-responses', 'anthropic-messages'])
 })
 
@@ -570,4 +573,137 @@ test('saving normalizes incoming reasoningEfforts and never resurrects stale eff
   assert.equal(models[2].reasoningEfforts, undefined)
   assert.equal(models[3].reasoningEfforts, undefined)
   assert.doesNotThrow(() => PiAiConfig({ providers: { relay: { api: 'openai-responses', baseURL: 'https://relay.example/v1', models } } }))
+})
+
+test('built-in ModelGo preset pre-fills endpoint/protocol, discovers models on add, and cleans up on remove', async () => {
+  const { rt, store, writes, discovered } = dsh()
+  const detail = await rt.providerDetail('modelgo')
+  assert.equal(detail.id, 'modelgo')
+  assert.equal(detail.name, 'ModelGo')
+  assert.equal(detail.isNew, true)
+  assert.equal(detail.preset, true)
+  assert.equal(detail.sponsored, true)
+  assert.match(detail.keyUrl, /^https:\/\/modelgo\.ai\//)
+  assert.equal(detail.baseURL.value, 'https://api.modelgo.ai/v1')
+  assert.equal(detail.api.value, 'openai-completions')
+  assert.equal(detail.key.ref, 'MODELGO_API_KEY')
+  assert.equal(detail.models.listable, true)
+
+  // Discovering models before adding asks ModelGo's preset endpoint with the typed key.
+  const listed = await rt.discoverModels({ provider: 'modelgo', key: 'mgk_probe' })
+  assert.equal(listed.length, 2)
+  assert.deepEqual(discovered.at(-1), ['llm-pi-ai', { baseURL: 'https://api.modelgo.ai/v1', api: 'openai-completions', apiKey: 'mgk_probe' }])
+
+  // Adding with only an API key auto-discovers models, writes compat switches, and stores the key.
+  const after = await rt.addProvider({ provider: 'modelgo', key: 'mgk_live_123' })
+  assert.equal(store.MODELGO_API_KEY, 'mgk_live_123')
+  assert.equal(after.addable.some(entry => entry.id === 'modelgo'), false)
+  const savedRow = row(after, 'modelgo')
+  assert.equal(savedRow?.name, 'ModelGo')
+  assert.equal(savedRow?.preset, true)
+  assert.equal(savedRow?.sponsored, true)
+  assert.equal(savedRow?.key?.configured, true)
+  assert.equal(savedRow?.removable, true)
+  assert.equal(savedRow?.models.length, 2)
+  const routeOp = writes.find(([ns]) => ns === 'llm-pi-ai')[1][0]
+  assert.equal(routeOp.value.api, 'openai-completions')
+  assert.equal(routeOp.value.baseURL, 'https://api.modelgo.ai/v1')
+  assert.equal(routeOp.value.apiKeyEnv, 'MODELGO_API_KEY')
+  assert.equal(routeOp.value.compat.requiresReasoningContentOnAssistantMessages, true)
+  assert.doesNotThrow(() => PiAiConfig({ providers: { modelgo: routeOp.value } }))
+
+  // Editing an already-added ModelGo route keeps sponsored metadata and keyUrl.
+  const configuredDetail = await rt.providerDetail('modelgo')
+  assert.equal(configuredDetail.isNew, undefined)
+  assert.equal(configuredDetail.sponsored, true)
+  assert.match(configuredDetail.keyUrl, /^https:\/\/modelgo\.ai\//)
+
+  // Removing clears the route and derived key and returns ModelGo to the addable presets.
+  const removed = await rt.removeProvider('modelgo')
+  assert.equal('MODELGO_API_KEY' in store, false)
+  assert.equal(row(removed, 'modelgo'), undefined)
+  assert.equal(removed.addable.some(entry => entry.id === 'modelgo' && entry.preset === true), true)
+})
+
+test('built-in ModelGo preset respects explicit models and refuses failed or empty discovery without storing keys', async () => {
+  const { rt, store, discovered } = dsh()
+  await assert.rejects(rt.addProvider({ provider: 'modelgo', key: '' }), /Enter the API key/)
+  await assert.rejects(rt.addProvider({ custom: true, provider: 'modelgo', api: 'openai-completions', baseURL: 'https://api.modelgo.ai/v1', models: [{ id: 'm1' }] }), /already offers modelgo/)
+
+  // Explicit model selection skips auto-discovery.
+  await rt.addProvider({ provider: 'modelgo', key: 'mgk_explicit', config: { models: [{ id: 'claude-sonnet-4-5' }] } })
+  assert.equal(discovered.length, 0)
+  assert.equal(store.MODELGO_API_KEY, 'mgk_explicit')
+
+  // Empty discovery aborts cleanly before persisting route or key.
+  const empty = dsh()
+  empty.rt.ctx.llm.discoverModels = async () => []
+  await assert.rejects(empty.rt.addProvider({ provider: 'modelgo', key: 'mgk_empty' }), /lists no models/)
+  assert.equal('MODELGO_API_KEY' in empty.store, false)
+  assert.equal(empty.writes.length, 0)
+
+  // Non-array models are rejected explicitly instead of falling back to network discovery.
+  const badModels = dsh()
+  await assert.rejects(badModels.rt.addProvider({ provider: 'modelgo', key: 'mgk_x', config: { models: 'claude-sonnet-4-5' } }), /must be a list/)
+  assert.equal(badModels.discovered.length, 0)
+  assert.equal(badModels.writes.length, 0)
+})
+
+test('built-in ModelGo preset handles pre-configured env keys, catalog enrichment, and SETTINGS_CONFLICT cleanly', async () => {
+  // Pre-configured key with public /v1/models succeeds on add without typing a key.
+  const pub = dsh({ keys: { MODELGO_API_KEY: 'mgk_env' }, readOnly: ['MODELGO_API_KEY'] })
+  const pubView = await pub.rt.addProvider({ provider: 'modelgo' })
+  assert.deepEqual(pub.discovered.at(-1), ['llm-pi-ai', { baseURL: 'https://api.modelgo.ai/v1', api: 'openai-completions' }])
+  assert.equal(row(pubView, 'modelgo')?.key?.configured, true)
+  assert.equal(row(pubView, 'modelgo')?.key?.writable, false)
+
+  // Pre-configured key with auth-gated /v1/models surfaces actionable guidance and writes nothing.
+  const gated = dsh({ keys: { MODELGO_API_KEY: 'mgk_env' }, readOnly: ['MODELGO_API_KEY'] })
+  gated.rt.ctx.llm.discoverModels = async () => { throw new Error('401 unauthorized') }
+  await assert.rejects(gated.rt.addProvider({ provider: 'modelgo' }), /Add at least one model, or paste the API key to fetch models/)
+  assert.equal(gated.writes.length, 0)
+
+  // Explicit preset models inherit known catalog contextWindow and input modalities when omitted.
+  const enriched = dsh({ catalog: { 'kimi-coding': ['k3.1-pro'] } })
+  const origList = enriched.rt.ctx.llm.listConfigurableProviders
+  enriched.rt.ctx.llm.listConfigurableProviders = () => origList().map(entry => (entry.provider === 'kimi-coding' ? { ...entry, defaultBaseURL: 'https://api.kimi.com/coding/v1' } : entry))
+  enriched.rt.ctx.llm.discoverModels = async (_ns, req) => (req.provider === 'kimi-coding'
+    ? [{ id: 'k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 1048576, inputModalities: ['text', 'image'] }]
+    : [])
+  await enriched.rt.addProvider({ provider: 'modelgo', key: 'mgk_e', config: { models: [{ id: 'moonshotai/k3.1-pro' }] } })
+  assert.deepEqual(enriched.writes[0][1][0].value.models, [{ id: 'moonshotai/k3.1-pro', contextWindow: 1048576, input: ['text', 'image'] }])
+
+  // SETTINGS_CONFLICT maps to bot/stale without storing credentials.
+  const conflict = dsh()
+  conflict.rt.ctx.get('settings').mutate = async () => { throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' }) }
+  await assert.rejects(conflict.rt.addProvider({ provider: 'modelgo', key: 'mgk_c' }), err => err?.code === 'bot/stale')
+  assert.equal('MODELGO_API_KEY' in conflict.store, false)
+
+  // Manual models cannot bypass the API key requirement on the ModelGo preset.
+  const keyless = dsh()
+  await assert.rejects(keyless.rt.addProvider({ provider: 'modelgo', key: '', config: { models: [{ id: 'claude-sonnet-4-5' }] } }), /Enter the API key/)
+  assert.equal(keyless.writes.length, 0)
+
+  // A pre-existing custom route named "modelgo" pointing elsewhere is not branded as Sponsored.
+  const other = dsh({
+    user: {
+      providers: {
+        modelgo: { displayName: 'Internal Gateway', api: 'openai-completions', baseURL: 'https://internal.example/v1', apiKeyEnv: 'MODELGO_API_KEY', models: [{ id: 'm1' }] },
+      },
+    },
+  })
+  const otherView = await other.rt.providersView()
+  const otherRow = row(otherView, 'modelgo')
+  assert.equal(otherRow?.sponsored, undefined)
+  assert.equal(otherRow?.preset, undefined)
+  const otherDetail = await other.rt.providerDetail('modelgo')
+  assert.equal(otherDetail.sponsored, undefined)
+  assert.equal(otherDetail.preset, undefined)
+  assert.equal(otherDetail.keyUrl, undefined)
+
+  // Switching to anthropic-messages on the ModelGo preset defaults to https://api.modelgo.ai.
+  const anth = dsh()
+  await anth.rt.addProvider({ provider: 'modelgo', key: 'mgk_anth', config: { api: 'anthropic-messages', models: [{ id: 'claude-sonnet-4-5' }] } })
+  assert.equal(anth.writes[0][1][0].value.baseURL, 'https://api.modelgo.ai')
+  assert.equal(anth.writes[0][1][0].value.compat, undefined)
 })
