@@ -54,6 +54,7 @@ const { outputFiles } = await build({
               window.rejectRefresh = () => reject(new Error('Schedule refresh could not reach the host.'))
             })
           }
+          if (root.hasAttribute('data-late-refresh-fails') && window.scheduleReads > 2) throw new Error('Schedule refresh could not reach the host.')
           return view
         },
         scheduleEdit: async (body) => {
@@ -72,7 +73,11 @@ const { outputFiles } = await build({
             ...(body.prompt === undefined ? {} : { prompt: body.prompt }),
             ...(body.when === undefined ? {} : { time: body.when.time, scheduledAt: body.when.at ?? '2080-01-04T01:45:15.000Z' }),
           } : task) }
-          return view
+          const savedView = view
+          if (body.id === 'once' && root.hasAttribute('data-delay-save')) {
+            await new Promise(resolve => { window.releaseSave = resolve })
+          }
+          return savedView
         },
         scheduleCreate: async (body) => { window.scheduleCreate.push(body); return view },
       }
@@ -222,6 +227,69 @@ test('scheduled tasks can be edited without changing their target or deleting a 
         sessionId: 'part-7', id: 'once', expectedUpdatedAt: `2079-12-31T${revision}:00.000Z`,
         when: { kind: 'at', at: '2080-01-03T04:00:25.000Z' },
       })))
+    } finally { await page.close() }
+  })
+
+  await t.test('keyboard cancel keeps focus on the task while a conflict refresh is pending', async () => {
+    const page = await open('data-refresh-fails')
+    try {
+      const task = row(page, 'One-off reminder')
+      const edit = task.getByRole('button', { name: 'Edit task' })
+      const form = page.getByRole('form', { name: 'Edit task' })
+      await edit.focus()
+      await page.keyboard.press('Enter')
+      await form.getByLabel('Name', { exact: true }).fill('Local draft')
+      await form.getByRole('button', { name: 'Save changes' }).click()
+      await form.getByRole('alert').waitFor()
+      await page.waitForFunction(() => typeof window.rejectRefresh === 'function')
+      await form.getByRole('button', { name: 'Cancel' }).focus()
+      await page.keyboard.press('Enter')
+      await form.waitFor({ state: 'detached' })
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.equal(await edit.isEnabled(), false)
+      assert.equal(await task.locator('.bt-task-copy').evaluate(node => node === document.activeElement), true)
+      await page.evaluate(() => window.rejectRefresh())
+    } finally { await page.close() }
+  })
+
+  const startDelayedSave = async (page) => {
+    await row(page, 'One-off reminder').getByRole('button', { name: 'Edit task' }).click()
+    const form = page.getByRole('form', { name: 'Edit task' })
+    await form.getByLabel('Name', { exact: true }).fill('One-off renamed')
+    await form.getByRole('button', { name: 'Save changes' }).click()
+    await page.waitForFunction(() => typeof window.releaseSave === 'function')
+    return form
+  }
+
+  await t.test('a slow save does not undo the visible result of a later save', async () => {
+    const page = await open('data-delay-save')
+    try {
+      const forms = await startDelayedSave(page)
+      await row(page, 'Absolute reminder').getByRole('button', { name: 'Edit task' }).click()
+      await forms.last().getByLabel('Name', { exact: true }).fill('Absolute renamed')
+      await forms.last().getByRole('button', { name: 'Save changes' }).click()
+      await row(page, 'Absolute renamed').waitFor()
+      await page.evaluate(() => window.releaseSave())
+      await forms.waitFor({ state: 'detached' })
+      assert.equal(await row(page, 'Absolute renamed').count(), 1)
+      await row(page, 'One-off renamed').waitFor()
+      await page.waitForFunction(() => window.scheduleReads === 2)
+    } finally { await page.close() }
+  })
+
+  await t.test('a delayed save keeps the newer task visibility when the follow-up refresh fails', async () => {
+    const page = await open('data-delay-save data-late-refresh-fails')
+    try {
+      const form = await startDelayedSave(page)
+      const protectedTask = row(page, 'Absolute reminder')
+      await page.evaluate(() => window.setTaskEditBlocked('absolute', true))
+      const mask = protectedTask.getByText('[hidden until vault unlocks]', { exact: true })
+      await mask.waitFor()
+      await page.evaluate(() => window.releaseSave())
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await mask.count(), 1)
+      assert.equal(await protectedTask.getByRole('button', { name: 'Edit task' }).count(), 0)
+      await page.waitForFunction(() => window.scheduleReads === 3)
     } finally { await page.close() }
   })
 

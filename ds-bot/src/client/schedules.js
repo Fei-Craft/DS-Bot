@@ -149,6 +149,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
   const [busy, setBusy] = useState(false)
   const [editTask, setEditTask] = useState(null)
   const [editRefresh, setEditRefresh] = useState(null)
+  const taskButton = useRef(null)
   const editButton = useRef(null)
   const editAccess = useRef(0)
   const canKeepDraft = canEdit && !readOnly && task.canEdit !== false
@@ -161,10 +162,24 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
   }, [canKeepDraft])
   const closeEdit = () => {
     setEditTask(null)
-    editButton.current?.focus()
+    const returnFocus = editRefresh?.pending ? taskButton.current : (editButton.current ?? taskButton.current)
+    returnFocus?.focus()
   }
   const canApplyEditResult = () => editAccessAtRender === editAccess.current
     && shared?.canEdit === true && shared.tasks.some(item => item.id === task.id && item.canEdit !== false)
+  const finishEdit = (next, requestSeq) => {
+    if (!canApplyEditResult()) return
+    closeEdit()
+    if (publishSeq === requestSeq) {
+      onView(next)
+      return
+    }
+    // This response may predate a save or permission change elsewhere in the list.
+    const seq = publishSeq
+    void actions.schedules().then((latest) => {
+      if (latest !== undefined && publishSeq === seq && canApplyEditResult()) onView(latest)
+    }, () => {})
+  }
   const refreshEdit = async (revision, reopen = false) => {
     setEditRefresh({ revision, pending: true })
     const seq = publishSeq
@@ -233,7 +248,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
   // expand button, and not dimmed with a paused row.
   return h(Fragment, null, h('div', { className: 'bt-set-row bt-task', 'data-done': task.status === 'active' ? undefined : '', 'data-busy': busy || undefined },
     showBot ? h(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
-    h('button', { type: 'button', className: 'bt-set-copy bt-task-copy', 'aria-expanded': expanded || undefined, onClick: () => setExpanded(open => !open) },
+    h('button', { ref: taskButton, type: 'button', className: 'bt-set-copy bt-task-copy', 'aria-expanded': expanded || undefined, onClick: () => setExpanded(open => !open) },
       h('span', { className: 'bt-task-title' }, task.title),
       h('span', { className: 'bt-set-hint' }, [timingText(task), room ? t('in {name}', { name: room.name }) : ''].filter(Boolean).join(' · ')),
       task.prompt && task.prompt !== task.title ? h('span', { className: 'bt-task-prompt', 'data-open': expanded || undefined }, task.prompt) : null),
@@ -253,12 +268,7 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause, canEdit }) 
     }, confirming ? t('Delete') : h(TrashIcon))),
   failed ? h('div', { className: 'bt-set-row bt-task-failed', role: 'alert' }, h('span', { className: 'bt-danger bt-set-hint' }, failed)) : null,
   editTask !== null && canKeepDraft ? h(TaskForm, {
-    roster, actions, task: editTask, onCancel: closeEdit,
-    onDone: next => {
-      if (!canApplyEditResult()) return
-      closeEdit()
-      onView(next)
-    },
+    roster, actions, task: editTask, onCancel: closeEdit, onDone: finishEdit,
     blocked: editRefresh !== null,
     onConflict: () => { if (canApplyEditResult()) void refreshEdit(editTask.updatedAt ?? null) },
     refreshAlert,
@@ -346,13 +356,14 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel, blocked = fa
     if (locked || !valid) return
     setBusy(true)
     setError('')
+    const requestSeq = publishSeq
     const update = editing
       ? actions.scheduleEdit({
           sessionId: task.sessionId, id: task.id, expectedUpdatedAt: task.updatedAt ?? null,
           ...(titleChanged ? { title } : {}), ...(promptChanged ? { prompt } : {}), ...(whenChanged ? { when: timing() } : {}),
         })
       : actions.scheduleCreate({ target, title, prompt, when: timing() })
-    void update.then(onDone, (failure) => {
+    void update.then(next => onDone(next, requestSeq), (failure) => {
       if (editing && failure?.code === 'bot/conflict') {
         setError(t('The task changed. Close the editor and open it again.'))
         onConflict()

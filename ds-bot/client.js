@@ -50241,6 +50241,7 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
   const [busy, setBusy] = (0, import_react35.useState)(false);
   const [editTask, setEditTask] = (0, import_react35.useState)(null);
   const [editRefresh, setEditRefresh] = (0, import_react35.useState)(null);
+  const taskButton = (0, import_react35.useRef)(null);
   const editButton = (0, import_react35.useRef)(null);
   const editAccess = (0, import_react35.useRef)(0);
   const canKeepDraft = canEdit && !readOnly && task.canEdit !== false;
@@ -50253,9 +50254,23 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
   }, [canKeepDraft]);
   const closeEdit = () => {
     setEditTask(null);
-    editButton.current?.focus();
+    const returnFocus = editRefresh?.pending ? taskButton.current : editButton.current ?? taskButton.current;
+    returnFocus?.focus();
   };
   const canApplyEditResult = () => editAccessAtRender === editAccess.current && shared?.canEdit === true && shared.tasks.some((item) => item.id === task.id && item.canEdit !== false);
+  const finishEdit = (next, requestSeq) => {
+    if (!canApplyEditResult()) return;
+    closeEdit();
+    if (publishSeq === requestSeq) {
+      onView(next);
+      return;
+    }
+    const seq = publishSeq;
+    void actions.schedules().then((latest) => {
+      if (latest !== void 0 && publishSeq === seq && canApplyEditResult()) onView(latest);
+    }, () => {
+    });
+  };
   const refreshEdit = async (revision, reopen = false) => {
     setEditRefresh({ revision, pending: true });
     const seq = publishSeq;
@@ -50343,7 +50358,7 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
       showBot ? (0, import_react35.createElement)(BotAvatar, { bot: roster.byId[task.botId], size: 28, badge: false, live: false }) : null,
       (0, import_react35.createElement)(
         "button",
-        { type: "button", className: "bt-set-copy bt-task-copy", "aria-expanded": expanded || void 0, onClick: () => setExpanded((open) => !open) },
+        { ref: taskButton, type: "button", className: "bt-set-copy bt-task-copy", "aria-expanded": expanded || void 0, onClick: () => setExpanded((open) => !open) },
         (0, import_react35.createElement)("span", { className: "bt-task-title" }, task.title),
         (0, import_react35.createElement)("span", { className: "bt-set-hint" }, [timingText(task), room2 ? t("in {name}", { name: room2.name }) : ""].filter(Boolean).join(" · ")),
         task.prompt && task.prompt !== task.title ? (0, import_react35.createElement)("span", { className: "bt-task-prompt", "data-open": expanded || void 0 }, task.prompt) : null
@@ -50383,11 +50398,7 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
       actions,
       task: editTask,
       onCancel: closeEdit,
-      onDone: (next) => {
-        if (!canApplyEditResult()) return;
-        closeEdit();
-        onView(next);
-      },
+      onDone: finishEdit,
       blocked: editRefresh !== null,
       onConflict: () => {
         if (canApplyEditResult()) void refreshEdit(editTask.updatedAt ?? null);
@@ -50467,6 +50478,7 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel, blocked = fa
     if (locked || !valid) return;
     setBusy(true);
     setError("");
+    const requestSeq = publishSeq;
     const update = editing ? actions.scheduleEdit({
       sessionId: task.sessionId,
       id: task.id,
@@ -50475,7 +50487,7 @@ function TaskForm({ roster, actions, start, task, onDone, onCancel, blocked = fa
       ...promptChanged ? { prompt } : {},
       ...whenChanged ? { when: timing() } : {}
     }) : actions.scheduleCreate({ target, title, prompt, when: timing() });
-    void update.then(onDone, (failure) => {
+    void update.then((next) => onDone(next, requestSeq), (failure) => {
       if (editing && failure?.code === "bot/conflict") {
         setError(t("The task changed. Close the editor and open it again."));
         onConflict();
