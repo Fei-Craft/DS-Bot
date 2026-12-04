@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
@@ -44,6 +44,7 @@ async function open(t, initial, list, pick) {
   await page.route(url, route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
   await page.goto(url)
   await page.evaluate(({ platform, ...props }) => {
+    if (props.picker === 'native') window.dsBotApp = {}
     if (platform) Object.defineProperty(navigator, 'platform', { value: platform })
     Object.assign(window, props)
   }, initial)
@@ -63,33 +64,37 @@ test('folder menu can reveal and navigate hidden directories returned by the DSH
   t.after(() => host.fiber.dispose())
   await host.plugin(BrowseDirectoryPicker)
   const picker = host.get('directoryPicker').capability()
-  const page = await open(t, { startPath: root, picker: 'browse' }, path => picker.list(path))
-  await page.getByRole('button', { name: `Working folder: ${root}`, exact: true }).click()
+  const page = await open(t, { startPath: root, picker: 'browse' }, async (path, options) => {
+    const listing = await picker.list(path)
+    return options?.includeHidden ? listing : { ...listing, entries: listing.entries.filter(entry => !entry.hidden) }
+  })
+  await page.getByRole('button', { name: `Working folder: ${basename(root)}`, exact: true }).click()
   await page.getByRole('menuitem', { name: 'Browse folders…' }).click()
   await page.getByRole('menuitem', { name: 'visible', exact: true }).waitFor()
-  const hidden = page.getByRole('menuitemcheckbox', { name: 'Show hidden folders' })
+  const hidden = page.getByRole('button', { name: /^(Show|Hide) hidden$/ })
   const folder = name => page.getByRole('menuitem', { name, exact: true })
   assert.equal(await folder('.dsh').count(), 0)
   assert.equal(await hidden.count(), 1, 'the browse menu needs a way to reveal hidden directories')
-  assert.equal(await hidden.isChecked(), false)
+  assert.equal(await hidden.getAttribute('aria-pressed'), 'false')
   await hidden.click()
-  assert.equal(await folder('.agents').count(), 1)
+  await folder('.agents').waitFor()
   assert.equal(await folder('.secret').count(), 0)
   await folder('.dsh').click()
   await folder('.nested').waitFor()
-  assert.equal(await hidden.isChecked(), true)
+  assert.equal(await hidden.getAttribute('aria-pressed'), 'true')
   await hidden.press('Space')
   assert.equal(await folder('.nested').count(), 0)
-  assert.equal(await page.getByText('No folders inside.', { exact: true }).count(), 0)
+  await page.getByText('No folders inside.', { exact: true }).waitFor()
   await hidden.press('Space')
+  await folder('.nested').waitFor()
   await folder('Up one level').click()
   await folder('.agents').click()
   await page.getByText('No folders inside.', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Use this folder' }).click()
-  await page.getByRole('button', { name: `Working folder: ${join(root, '.agents')}`, exact: true }).click()
+  await page.getByRole('button', { name: 'Working folder: .agents', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Browse folders…' }).click()
   await page.getByText('No folders inside.', { exact: true }).waitFor()
-  assert.equal(await page.locator('.bt-folder-here').first().textContent(), join(root, '.agents'))
+  assert.equal(await page.locator('[aria-current=location]').getAttribute('title'), join(root, '.agents'))
 })
 
 test('the native folder menu accepts a hidden path after the system chooser is cancelled', async t => {

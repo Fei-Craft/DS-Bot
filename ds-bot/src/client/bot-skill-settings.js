@@ -55,7 +55,7 @@ function SkillChoices({ botId, actions, selected, saved, disabled, onToggle }) {
       : catalog !== null || choices.size ? h('div', { className: 'bt-set-row bt-set-hint', role: 'status' }, choices.size ? t('No matches') : t('No DSH skills available')) : null)
 }
 
-export function BotSkillSettings({ bot, actions, run, Card }) {
+export function BotSkillSettings({ bot, actions, run, Card, disabled = false }) {
   // undefined follows the roster while null explicitly restores DSH defaults.
   const [draft, setDraft] = useState(undefined)
   const [saving, setSaving] = useState(false)
@@ -75,7 +75,7 @@ export function BotSkillSettings({ bot, actions, run, Card }) {
     return [...names]
   })
   const save = async () => {
-    if (saving || draft === undefined) return
+    if (disabled || saving || draft === undefined) return
     setSaving(true)
     try {
       if (await run(actions.updateBot(bot.id, { dshSkills: draft })) !== false) setDraft(undefined)
@@ -85,14 +85,14 @@ export function BotSkillSettings({ bot, actions, run, Card }) {
   return h(Card, { title: t('DSH skills') },
     h('div', { className: 'bt-set-row' },
       h(Segmented, { label: t('DSH skills'), value: inherit ? 'default' : 'selected' },
-        h('button', { type: 'button', 'aria-pressed': inherit, disabled: saving, onClick: () => change(() => null) }, t('Use DSH defaults')),
-        h('button', { type: 'button', 'aria-pressed': !inherit, disabled: saving, onClick: () => { if (inherit) change(() => saved ?? []) } }, t('Only selected skills')))),
+        h('button', { type: 'button', 'aria-pressed': inherit, disabled: disabled || saving, onClick: () => change(() => null) }, t('Use DSH defaults')),
+        h('button', { type: 'button', 'aria-pressed': !inherit, disabled: disabled || saving, onClick: () => { if (inherit) change(() => saved ?? []) } }, t('Only selected skills')))),
     inherit ? null : h(SkillChoices, {
-      key: JSON.stringify([bot.workDir, bot.agentPreset, bot.private]), botId: bot.id, actions, selected, saved, disabled: saving, onToggle: toggle,
+      key: JSON.stringify([bot.workDir, bot.agentPreset, bot.private]), botId: bot.id, actions, selected, saved, disabled: disabled || saving, onToggle: toggle,
     }),
     !inherit || draft !== undefined ? h('div', { className: 'bt-set-row bt-bs-row bt-task-foot' },
       !inherit ? h('span', { className: 'bt-set-copy bt-set-hint' }, t('{count} selected', { count: selected.size })) : null,
       draft !== undefined ? h(Fragment, null,
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: () => setDraft(undefined) }, t('Cancel')),
-        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: saving, onClick: save }, saving ? t('Saving…') : t('Save changes'))) : null) : null)
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || saving, onClick: () => setDraft(undefined) }, t('Cancel')),
+        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: disabled || saving, onClick: save }, saving ? t('Saving…') : t('Save changes'))) : null) : null)
 }

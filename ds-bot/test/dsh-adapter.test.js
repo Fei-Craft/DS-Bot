@@ -1,10 +1,10 @@
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install as installCoordDb } from '../src/host/coordination-db.js'
-import { install as installAdapter, inspectDeliveryStatusFromEvents } from '../src/host/dsh-adapter.js'
+import { install as installAdapter, inspectDeliveryStatusFromEvents, createPersistedSessionFileProbe } from '../src/host/dsh-adapter.js'
 import { install as installResume } from '../src/host/resume.js'
 import { install as installDelivery } from '../src/host/delivery.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
@@ -267,6 +267,13 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
 
     const notFoundStatus = await rtFallback.queryDeliveryStatus('sess-absent', { idempotencyKey: 'missing' })
     assert.equal(notFoundStatus.status, 'not_found')
+    const lateDir = join(rtFallback.home, 'sessions', 'cwd-late', 'sess-absent')
+    mkdirSync(lateDir, { recursive: true })
+    writeFileSync(join(lateDir, 'session.v4.jsonl'), '{corrupt-header\n', 'utf8')
+    await assert.rejects(
+      () => rtFallback.queryDeliveryStatus('sess-absent', { idempotencyKey: 'missing' }),
+      err => err.code === 'session/log_unreadable',
+    )
 
     await assert.rejects(
       () => rtFallback.queryDeliveryStatus('sess-io-err', { idempotencyKey: 'k2' }),
@@ -294,6 +301,81 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     const shortNotFound = await rtFallback.queryDeliveryStatus('sess', { idempotencyKey: 'k4' })
     assert.equal(shortNotFound.status, 'not_found')
     ctxFallback.dispose()
+  })
+
+  it('async persisted-session probe scans exact files across roots to depth 3 and tolerates filesystem errors', async () => {
+    const baseA = makeHome()
+    const baseB = makeHome()
+    const rootA = join(baseA, 'sessions')
+    const rootB = join(baseB, 'sessions')
+    const probe = createPersistedSessionFileProbe(() => [rootA, rootB, join(baseA, 'missing-root')])
+
+    assert.equal(await probe(''), false)
+    assert.equal(await probe(123), false)
+    assert.equal(await probe('absent-session'), false)
+
+    const depth3 = join(rootA, 'one', 'two', 'three')
+    mkdirSync(depth3, { recursive: true })
+    writeFileSync(join(depth3, 'depth-three.jsonl'), '{}\n', 'utf8')
+    assert.equal(await probe('depth-three'), true)
+    assert.equal(await probe('depth'), false)
+
+    const depth4 = join(depth3, 'four')
+    mkdirSync(depth4, { recursive: true })
+    writeFileSync(join(depth4, 'depth-four.jsonl'), '{}\n', 'utf8')
+    assert.equal(await probe('depth-four'), false)
+
+    const realLayout = join(rootB, 'cwd-key', 'real-layout')
+    mkdirSync(realLayout, { recursive: true })
+    writeFileSync(join(realLayout, 'session.v4.jsonl.zst'), 'compressed\n', 'utf8')
+    assert.equal(await probe('real-layout'), true)
+
+    const rotatedDir = join(rootB, 'rot', 'one', 'two')
+    mkdirSync(rotatedDir, { recursive: true })
+    writeFileSync(join(rotatedDir, 'prefix-rotated-session.jsonl.1'), '{}\n', 'utf8')
+    assert.equal(await probe('rotated-session'), true)
+
+    const errorBase = makeHome()
+    const errorRoot = join(errorBase, 'sessions')
+    const blocked = join(errorRoot, 'blocked')
+    mkdirSync(blocked, { recursive: true })
+    writeFileSync(join(blocked, 'blocked-session.jsonl'), '{}\n', 'utf8')
+    const errorProbe = createPersistedSessionFileProbe(() => [errorRoot, join(errorBase, 'missing-root')])
+    if (process.platform !== 'win32') {
+      chmodSync(blocked, 0)
+      try {
+        const blockedResult = await errorProbe('blocked-session')
+        if (process.getuid?.() !== 0) assert.equal(blockedResult, false)
+      } finally {
+        chmodSync(blocked, 0o700)
+      }
+    }
+    assert.equal(await errorProbe('still-absent'), false)
+  })
+
+  it('async persisted-session probe coalesces in-flight scans and never caches a miss', async () => {
+    const base = makeHome()
+    const root = join(base, 'sessions')
+    mkdirSync(join(root, 'one', 'two', 'three'), { recursive: true })
+    const probe = createPersistedSessionFileProbe(() => [root])
+
+    const first = probe('late-session')
+    const second = probe('late-session')
+    assert.strictEqual(second, first)
+    let settled = false
+    void first.then(() => { settled = true }, () => { settled = true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(settled, false)
+    assert.equal(await first, false)
+
+    const sessionDir = join(root, 'one', 'late-session')
+    mkdirSync(sessionDir, { recursive: true })
+    writeFileSync(join(sessionDir, 'session.v4.jsonl'), '{}\n', 'utf8')
+    const afterCreateA = probe('late-session')
+    const afterCreateB = probe('late-session')
+    assert.strictEqual(afterCreateB, afterCreateA)
+    assert.notStrictEqual(afterCreateA, first)
+    assert.equal(await afterCreateA, true)
   })
 
   it('D1 fallback buffers note without waking and acks ONLY note seq without touching earlier unread request', async () => {
@@ -348,6 +430,17 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(wakingDecision.messages[0].source.coordNoteSeq, 2)
     assert.equal(rt.coordDb.listInbox(work.workId, { unreadOnly: true }).length, 2)
 
+    // The saved generation takes effect even before old notes are acknowledged.
+    rt.state.bots.botA.foregroundNoteGeneration = 'clean-part'
+    await rt.dispatchNote(work.workId, 'New note', { idempotencyKey: 'new-note' })
+    const afterRecovery = await ctx.runHook('agent/pre-step', {
+      agent,
+      step: 1,
+      messages: [{ source: { kind: 'user' } }],
+    }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+    assert.deepEqual(afterRecovery.messages[0].content, [{ type: 'text', text: 'New note' }])
+    assert.equal(afterRecovery.messages.length, 2)
+
     // Acking note seq 2 via `turn/user-message` must mark ONLY seq 2 read, leaving seq 1 unread!
     rt.notifyTurnLifecycle({
       type: 'turn/user-message',
@@ -356,9 +449,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       source: wakingDecision.messages[0].source,
     })
     const remaining = rt.coordDb.listInbox(work.workId, { unreadOnly: true })
-    assert.equal(remaining.length, 1)
-    assert.equal(remaining[0].seq, 1)
-    assert.equal(remaining[0].kind, 'request')
+    assert.deepEqual(remaining.map(row => [row.seq, row.kind]), [[1, 'request'], [3, 'note']])
     ctx.dispose()
   })
 
@@ -382,6 +473,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     installDelivery(rt)
 
     const { work } = rt.coordDb.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-fg-2' })
+    rt.state.bots.botA.foregroundNoteGeneration = 'clean-part'
     const res = await rt.dispatchNote(work.workId, 'Native zero-wake note', { idempotencyKey: 'note-1' })
     assert.equal(res.delivered, true)
     assert.equal(res.queuedInDb, true)
@@ -544,6 +636,34 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('kickScheduler stops cleanly on write lease loss errors', async () => {
+    for (const code of ['ELOCKLOST', 'bot/read-only', 'coordination/readonly']) {
+      const home = makeHome()
+      const ctx = makeFakeCtx()
+      const warnings = []
+      const leaseError = Object.assign(new Error(`write lease lost: ${code}`), { code })
+      const coordDb = {
+        readonly: false,
+        isClosed: () => false,
+        claimReady() { throw leaseError },
+        listWorks: () => [],
+        peekReady: () => [],
+      }
+      const rt = {
+        ctx,
+        home,
+        coordDb,
+        readOnly: () => undefined,
+        warn: (...args) => warnings.push(args),
+      }
+      installAdapter(rt)
+
+      await rt.kickScheduler()
+      assert.deepEqual(warnings, [], `${code} is a clean scheduler stop, not a dispatch warning`)
+      ctx.dispose()
+    }
+  })
+
   it('kickScheduler avoids CLI livelock and merges concurrent workId kicks without dropping later targets', async () => {
     const home = makeHome()
     const cliAgent1 = makeFakeAgent('sess-cli-1')
@@ -698,6 +818,65 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('startup queues continuations for interrupted chats and tasks without replaying stopped turns or uncertain tools', async () => {
+    const disposed = { kind: 'aborted', reason: { kind: 'disposed' } }
+    const userTurn = (reason, steps = []) => [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'user/message', data: { source: { kind: 'user' } } },
+      ...steps,
+      ...(reason === undefined ? [] : [{ type: 'turn/end', data: { turn: 1, reason } }]),
+    ]
+    const history = new Map([
+      ['chat', userTurn(undefined)],
+      ['stopped', userTurn({ kind: 'aborted', reason: { kind: 'user' } })],
+      ['uncertain', userTurn(disposed, [{ type: 'tool/call', data: { callId: 'write', name: 'write_file' } }])],
+      ['task', [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'user/message', data: { source: { kind: SOURCE_KIND, idempotencyKey: 'task-open' } } },
+        { type: 'turn/end', data: { turn: 1, reason: disposed } },
+      ]],
+    ])
+    const ctx = makeFakeCtx({ sessionEvents: history })
+    ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const bots = Object.fromEntries(['chat', 'stopped', 'uncertain'].map(id => [id, { id, sessionId: id }]))
+    const rt = {
+      ctx,
+      home: makeHome(),
+      state: { bots, rooms: {} },
+      load: async () => {},
+      readOnly: () => undefined,
+      chatOf: id => bots[id]?.sessionId,
+      async *eventsBackwards(id) { yield* [...history.get(id)].reverse() },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+    installResume(rt)
+    rt.kickScheduler = async () => {}
+    const db = rt.coordDb
+    for (const botId of Object.keys(bots)) {
+      db.ensureForegroundWork({ botId, sessionId: botId })
+      db.noteForegroundTurn(botId, botId, 1)
+    }
+    const { work: task } = db.createWork({ kind: 'task', botId: 'chat', sessionId: 'task' })
+    db.recordDirectDeliveryAttempt({ workId: task.workId, sessionId: 'task', idempotencyKey: 'task-open' })
+
+    await rt.adoptLiveWork()
+    await rt.adoptLiveWork()
+
+    for (const work of [db.getForegroundWork('chat'), db.getWork(task.workId)]) {
+      assert.equal(work.status, 'queued')
+      const inbox = db.listInbox(work.workId, { unreadOnly: true })
+      assert.equal(inbox.length, 1)
+      assert.equal(inbox[0].payload.role, 'resume')
+      assert.match(inbox[0].payload.text, /last turn stopped before it finished/)
+    }
+    for (const id of ['stopped', 'uncertain']) {
+      assert.equal(db.getForegroundWork(id).status, 'idle')
+    }
+    assert.equal(db.getForegroundWork('chat').meta?.directTurn, undefined)
+    ctx.dispose()
+  })
+
   it('B2a adoptLiveWork wakes parked queued delivery without duplicating and settles on turn/ended (native & fallback)', async () => {
     // 1. Native D2 mode (`agent.send` with `idempotencyKey`)
     {
@@ -749,6 +928,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       assert.equal(parkedAgent.followups.length, 0)
 
       // Claim was re-registered so turn/ended settles child and wakes parent!
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-b2a-native', turn: 1, source: sentNative[0].msg.source })
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-b2a-native', turn: 1, reasonKind: 'completed', text: 'B2a native done' })
       await new Promise(resolve => setImmediate(resolve))
       await rt.kickScheduler()
@@ -804,6 +984,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       assert.equal(parkedAgent.followups.length, 1)
       assert.equal(parkedAgent.followups[0].msg.source.idempotencyKey, 'dlv-b2a-fb')
 
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-b2a-fb', turn: 1, source: parkedAgent.followups[0].msg.source })
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-b2a-fb', turn: 1, reasonKind: 'completed', text: 'B2a fallback done' })
       await new Promise(resolve => setImmediate(resolve))
       await rt.kickScheduler()
@@ -865,10 +1046,11 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(sharedAgent.followups[0].msg.source.coordWorkId, w1.workId)
     assert.equal(rt.coordDb.getWork(w2.workId).status, 'queued')
 
-    // Stop w2 so steps 3 & 4 isolate w1's slow-job yield and parent wakeup cleanly.
-    rt.coordDb.stopWork(w2.workId, { reason: 'test_cleanup' })
+    // Stop w2 silently so steps 3 & 4 isolate w1's slow-job yield and parent wakeup cleanly.
+    rt.coordDb.stopWork(w2.workId, { reason: 'test_cleanup', notifyParents: false })
 
     // 3. `turn/ended` while `runningJobs(sessionId)` is non-empty -> yields to `waiting`, does NOT prematurely settle `done`!
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-shared', turn: 1, source: sharedAgent.followups[0].msg.source })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-shared', turn: 1, reasonKind: 'completed', text: 'Waiting on slow job' })
     assert.equal(rt.coordDb.getWork(w1.workId).status, 'waiting')
 
@@ -876,6 +1058,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     activeJobs = []
     rt.coordDb.receiveMessage({ workId: w1.workId, kind: 'answer', bodyPreview: 'Job done', wake: true })
     await rt.kickScheduler({ workId: w1.workId })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-shared', turn: 2, source: sharedAgent.followups[1].msg.source })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-shared', turn: 2, reasonKind: 'completed', text: 'Final verified answer' })
     await new Promise(resolve => setImmediate(resolve))
     await rt.kickScheduler()
@@ -891,6 +1074,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.match(delivered.content[0].text, /Final verified answer/)
 
     // Finish parent's turn so fgP returns to idle before testing wait resolution guards.
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-parent', turn: 1, source: parentAgent.followups[0].msg.source })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-parent', turn: 1, reasonKind: 'completed', text: 'Ack' })
     assert.equal(rt.coordDb.getWork(fgP.workId).status, 'idle')
 

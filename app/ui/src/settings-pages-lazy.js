@@ -3,7 +3,7 @@
 // caching rejected dynamic imports.
 import { Suspense, createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { installStyles } from '../../../ds-bot/src/client/styles.js'
+import { installStyles } from '../../../ds-bot/src/client/style-install.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { SlotErrorBoundary } from './slots.js'
 
@@ -34,6 +34,8 @@ function lazyPage(load, exportName, { chunkPattern, styles = [], boundary = true
     }, content)
   }
   LazySettingsPage.reset = () => { Lazy.reset() }
+  LazySettingsPage.preload = () => Lazy.preload?.()
+  LazySettingsPage.isLoaded = () => Lazy.isLoaded?.() === true
   return LazySettingsPage
 }
 
@@ -161,6 +163,11 @@ export const PrivacyPage = lazyPage(
 export const ProvidersPage = lazyPage(
   attempt => loadProvidersChunk(attempt),
   'ProvidersPage',
+  { styles: [['providers', 'PROVIDERS_CSS']] },
+)
+export const ProviderPage = lazyPage(
+  attempt => loadProvidersChunk(attempt),
+  'ProviderPage',
   { styles: [['providers', 'PROVIDERS_CSS']] },
 )
 export const SchedulesPage = lazyPage(
