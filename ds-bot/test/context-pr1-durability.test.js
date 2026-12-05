@@ -775,6 +775,215 @@ test('rollback after failed fresh-part creation still delivers PAUSE_NOTE when t
   assert.ok(typeof pauseMsg.source?.transferId === 'string' && pauseMsg.source.transferId !== 'ex-42' && pauseMsg.source.transferId !== 'tr-orig-42', 'PAUSE_NOTE uses its own distinct transferId')
 })
 
+for (const kind of ['preset', 'persistent', 'transient']) {
+  test(`#3226: ${kind} failure before a part move commits`, async (t) => {
+    let attempts = 0
+    const host = makeSwitchFixture({
+      fail: {
+        onCreate: async () => {
+          if (kind === 'persistent' || (kind === 'transient' && attempts === 1)) throw new Error('disk full')
+        },
+      },
+    })
+    t.after(host.stop)
+    await host.rt.load()
+    const get = host.ctx.get
+    let presetValid = kind !== 'preset'
+    host.ctx.get = name => {
+      if (name === 'agentPresets') return {
+        defaultId: 'standard',
+        serviceFor: () => undefined,
+        presetForSession: () => 'standard',
+        list: async () => [{ id: 'standard', name: 'Standard' }, { id: 'ptc', name: 'PTC' }],
+        acquireScope: async id => ({ key: id }),
+      }
+      if (name === 'systemPrompt') return { assemble: async () => ({ sections: presetValid ? [{ name: 'bot-identity', text: '' }] : [] }) }
+      return get(name)
+    }
+    const create = host.rt.createSession
+    host.rt.createSession = (title, opts) => {
+      attempts += 1
+      return create(title, opts)
+    }
+    const agent = host.agentOf('b')
+    agent.status = 'running'
+    const input = createUserMessage({
+      id: '3226-input', content: [{ type: 'text', text: 'Keep this request' }], source: { kind: 'user' },
+    })
+    await host.preStep('b', [input])
+    assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+    const overflow = () => host.ctx.listeners.get('agent/request-error').at(-1)({
+      agent, failure: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'request too large' },
+      signal: AbortSignal.timeout(5_000),
+    }, async () => 'next')
+    // Drive only reentries the old part requested. The cap is a test safety limit.
+    let wakes = 0
+    let cursor = 0
+    for (let i = 0; i < 5 && host.rt.chatOf('b') === 'b'; i += 1) {
+      const newCalls = agent.calls.slice(cursor)
+      cursor = agent.calls.length
+      if (!newCalls.some(([method, , , wakeup]) => method === 'send' && wakeup === true)) break
+      wakes += 1
+      await overflow()
+      assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+    }
+    console.log('3226 evidence', JSON.stringify({ kind, attempts, wakes, moved: host.rt.chatOf('b') !== 'b' }))
+    assert.equal(attempts, { preset: 1, persistent: 3, transient: 2 }[kind])
+    assert.equal(wakes, { preset: 0, persistent: 2, transient: 1 }[kind])
+    if (kind === 'transient') {
+      assert.notEqual(host.rt.chatOf('b'), 'b')
+      return
+    }
+    assert.equal(host.rt.chatOf('b'), 'b')
+    const persisted = JSON.parse(readFileSync(join(host.home, 'fake-inbox.json'), 'utf8'))
+    assert.ok(persisted.b.nextTurn.some(message => message.id === input.id))
+    if (kind === 'preset') assert.equal(agent.calls.length, 0)
+    const calls = agent.calls.length
+    await host.rt.heldBack()
+    assert.equal(agent.calls.length, calls)
+    await host.preStep('b', agent.inbox.nextTurn.splice(0))
+    await overflow()
+    assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+    assert.equal(attempts, kind === 'preset' ? 1 : 3)
+    if (kind === 'preset') {
+      presetValid = true
+      agent.status = 'idle'
+      await host.rt.updateBot('b', { agentPreset: 'ptc' })
+      assert.ok(await waitFor(() => host.rt.chatOf('b') !== 'b'), 'changing to a usable preset must re-arm the move')
+      const target = host.agentOf(host.rt.chatOf('b'))
+      assert.ok(await waitFor(() => [...target.inbox.nextStep, ...target.inbox.nextTurn].some(message => message.content?.[0]?.text === 'Keep this request')))
+    }
+  })
+}
+
+for (const action of ['new input', 'Continue', 'model change']) {
+  test(`#3226: a paused part stays asleep on restart and resumes on ${action}`, async (t) => {
+    const host = makeSwitchFixture()
+    await host.rt.load()
+    const first = host.agentOf('b')
+    first.status = 'running'
+    const input = createUserMessage({
+      id: '3226-original', content: [{ type: 'text', text: 'Original request' }], source: { kind: 'user' },
+    })
+    const emitted = []
+    const emit = host.ctx.emit
+    host.ctx.emit = (name, ...args) => {
+      if (name === 'api-session/error') emitted.push(args)
+      return emit(name, ...args)
+    }
+    host.rt.createSession = async () => {
+      throw Object.assign(new Error('Pick another preset in the Bot settings.'), { code: 'ds-bot/agent-preset-unusable' })
+    }
+    await host.preStep('b', [input])
+    assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+    assert.deepEqual(emitted, [['b', 'Pick another preset in the Bot settings.']])
+    assert.ok(host.state().switching.b.precommitPause)
+    await host.stop({ keep: true })
+
+    const restarted = makeSwitchFixture({ home: host.home })
+    t.after(restarted.stop)
+    await restarted.rt.load()
+    const old = restarted.agentOf('b')
+    await restarted.rt.heldBack()
+    assert.equal(old.calls.length, 0)
+    assert.ok(old.inbox.nextTurn.some(message => message.id === input.id))
+    const pending = old.inbox.nextTurn.splice(0)
+    if (action === 'new input') {
+      pending.push(createUserMessage({
+        id: '3226-new', content: [{ type: 'text', text: 'Try again' }], source: { kind: 'user' },
+      }))
+    } else if (action === 'Continue') {
+      await restarted.rt.resumeBot(restarted.rt.botOf('b'))
+      assert.equal(old.inbox.nextTurn.at(-1)?.source?.role, 'continue')
+      pending.push(...old.inbox.nextTurn.splice(0))
+      assert.equal(restarted.state().switching.b, undefined)
+    } else {
+      restarted.rt.resolveModel = async ref => ref
+      restarted.rt.applyModel = async () => {}
+      await restarted.rt.updateBot('b', { model: 'mock/second' })
+      assert.equal(restarted.state().switching.b, undefined)
+    }
+    await restarted.preStep('b', pending)
+    assert.ok(await waitFor(() => restarted.rt.chatOf('b') !== 'b' && !restarted.rt.isSwitchingPart('b')))
+    const moved = restarted.agentOf(restarted.rt.chatOf('b'))
+    const texts = [...moved.inbox.nextStep, ...moved.inbox.nextTurn].map(message => message.content?.[0]?.text)
+    assert.deepEqual(texts.filter(text => text === 'Original request' || text === 'Try again'), action === 'new input' ? ['Original request', 'Try again'] : ['Original request'])
+  })
+}
+
+test('#3226: retry keeps an unarchived fresh part tracked through the next switch', async (t) => {
+  let attempts = 0
+  const host = makeSwitchFixture({
+    fail: { onCreate: async () => { if (++attempts <= 2 || attempts === 4) throw new Error('disk full') } },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const agent = host.agentOf('b')
+  agent.status = 'running'
+  const desired = host.rt.desiredModel
+  host.rt.desiredModel = async (...args) => {
+    if (host.rt.state.switching.b?.freshId === 's1') throw new Error('fresh route setup failed')
+    return desired(...args)
+  }
+  const overflow = () => host.ctx.listeners.get('agent/request-error').at(-1)({
+    agent, failure: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'request too large' },
+    signal: AbortSignal.timeout(5_000),
+  }, async () => 'next')
+  const input = createUserMessage({
+    id: '3226-orphan-input', content: [{ type: 'text', text: 'Keep the original input' }], source: { kind: 'user' },
+  })
+  await host.preStep('b', [input])
+  assert.ok(await waitFor(() => attempts === 1 && !host.rt.isSwitchingPart('b')))
+  await overflow()
+  assert.ok(await waitFor(() => attempts === 2 && !host.rt.isSwitchingPart('b')))
+  await overflow()
+  assert.ok(await waitFor(() => attempts === 3 && !host.rt.isSwitchingPart('b')))
+  assert.ok(host.state().switching.b.precommitPause)
+  assert.equal(host.state().switching.b.freshId, 's1')
+
+  const archiveStarted = Promise.withResolvers()
+  const releaseArchive = Promise.withResolvers()
+  let archiveAttempts = 0
+  const archive = host.ctx.workspaceRegistry.archiveSession
+  host.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (id === 's1' && ++archiveAttempts === 1) {
+      archiveStarted.resolve()
+      await releaseArchive.promise
+      throw new Error('archive temporarily unavailable')
+    }
+    return archive(id, opts)
+  }
+  const recovering = host.rt.heldBack()
+  const tracked = () => {
+    const saved = host.state()
+    return saved.switching.b?.freshId === 's1' || saved.partSwitchOrphans?.s1 === 'b'
+  }
+  try {
+    await archiveStarted.promise
+    agent.status = 'idle'
+    await host.rt.resumeBot(host.rt.botOf('b'))
+    await overflow()
+    assert.ok(await waitFor(() => attempts === 4 && !host.rt.isSwitchingPart('b')))
+    assert.equal(host.rt.chatOf('b'), 'b')
+    assert.ok(tracked(), 'a retry that fails again must not erase the orphan')
+    await overflow()
+    assert.ok(await waitFor(() => host.rt.chatOf('b') === 's2' && !host.rt.isSwitchingPart('b')))
+    assert.ok(tracked(), 'the successful retry must not erase the earlier unarchived Session')
+    assert.equal(archiveAttempts, 1, 'only one archive is in flight')
+  } finally {
+    releaseArchive.resolve()
+    await recovering
+  }
+
+  assert.ok(tracked(), 'the failed archive must leave a durable retry record')
+  await host.rt.heldBack()
+  assert.equal(tracked(), false)
+  assert.deepEqual(host.archived.filter(([id]) => id === 's1').map(([id]) => id), ['s1'])
+  const fresh = host.agentOf('s2')
+  const msgs = [...fresh.inbox.nextStep, ...fresh.inbox.nextTurn]
+  assert.equal(msgs.filter(msg => msg.content?.[0]?.text === 'Keep the original input').length, 1)
+})
+
 test('startup resend logged on successor before handOnHeld does not duplicate the held Bot request', async (t) => {
   const host = makeSwitchFixture()
   t.after(host.stop)

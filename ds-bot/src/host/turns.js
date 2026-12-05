@@ -1596,7 +1596,7 @@ export function install(rt) {
     // (#3003). Read it before the guard clears, then reset the counters for the retry.
     const pauseNote = runawayGuards.get(currentId)?.pauseNote
     clearRunawayGuard(currentId)
-    rt.clearAutoSwitchChain?.(currentId)
+    if (rt.clearAutoSwitchChain?.(currentId, { retryPrecommit: true })) await rt.save()
     rt.clearToolHistoryRecovery?.(currentId)
     if (await rt.releaseKickoff(bot)) return
     if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return
