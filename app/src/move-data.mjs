@@ -29,6 +29,9 @@ export function installFolder(exe, platform = process.platform) {
  * @returns {'drive' | 'nested' | 'workspace' | 'dsh' | 'program' | 'notEmpty' | undefined}
  */
 export function moveProblem(places) {
+  // A substituted drive's root looks like an ordinary folder after realpath.
+  const picked = resolve(places.to)
+  if (dirname(picked) === picked) return 'drive'
   const [from, to, dshHome] = [places.from, places.to, places.dshHome].map(real)
   const workspace = places.workspace === undefined ? undefined : real(places.workspace)
   const program = places.program === undefined ? undefined : real(places.program)
