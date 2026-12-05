@@ -6,6 +6,7 @@
 // the group like a message from the user (see reminderText). DSH 0.2.0 mounts the service only with its Automation tasks bundle on, so
 // the service is optional and every endpoint reports whether it is there.
 
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { redactDeep } from './secrets.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 
@@ -225,16 +226,26 @@ export function install(rt) {
     scheduleGraceTimer.unref?.()
   }
 
+  const hasGroupScheduleService = () => service !== null && hostWide(service)
+  const setService = (next) => {
+    const available = hasGroupScheduleService()
+    service = next
+    if (rt.installed && available !== hasGroupScheduleService()) {
+      rt.syncScopedTools?.()
+      rt.notifyLocalAgentToolsChanged?.()
+    }
+  }
+
   const attach = (sub) => {
     if (disposed) return
     const own = sub.schedule
-    service = own
+    setService(own)
     restartRequired = false
     clearGraceTimer()
     settleAttachWaiters(true)
     sub.effect(() => () => {
       if (service === own) {
-        service = null
+        setService(null)
         if (!disposed) scheduleDeadline = Date.now() + SCHEDULE_ATTACH_GRACE_MS
       }
     }, 'ds-bot: schedule service')
@@ -286,6 +297,85 @@ export function install(rt) {
     if (room !== undefined) return { roomId: room.id }
     return rt.groupOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)
   }
+
+  function groupScheduleRoomFor(sessionId) {
+    if (rt.chatOwners.has(sessionId) || rt.taskOwners.has(sessionId)) return undefined
+    const owner = rt.groupOwners.get(sessionId)
+    if (owner === undefined || rt.botOf(owner.botId) === undefined) return undefined
+    const room = rt.roomOf(owner.roomId)
+    return room?.members.includes(owner.botId) ? room : undefined
+  }
+  rt.canScheduleInGroup = sessionId => hasGroupScheduleService() && groupScheduleRoomFor(sessionId) !== undefined
+
+  const createdGroupSchedules = new WeakMap()
+  rt.discardGroupSchedule = async (exec) => {
+    const created = createdGroupSchedules.get(exec)
+    if (created === undefined) return
+    createdGroupSchedules.delete(exec)
+    const { schedule, id } = created
+    try {
+      const result = await schedule.edit({ id, action: 'delete' })
+      if (result?.deleted === true || result?.code === 'schedule_not_found') return
+    } catch { /* The service may have gone away while the call was pending. */ }
+    throw new Error(`The vault locked and scheduled task ${id} could not be removed. Remove it in Settings → Scheduled tasks before retrying.`)
+  }
+
+  rt.teamTools.push(defineTool({
+    name: 'group_schedule_create',
+    description: 'At the user’s explicit request, schedule a message to be delivered as a user message in your current group chat. Returns the group name, task ID and next occurrence in UTC and in the recurrence’s time zone. After downtime only the latest missed occurrence is delivered; delivery can repeat after a crash.',
+    parameters: {
+      title: { type: 'string', required: true, description: 'Short task name in the user’s language, at most 120 characters. Leave timing to rrule.' },
+      prompt: { type: 'string', required: true, description: 'The message or instruction to post to this group at each occurrence.' },
+      rrule: {
+        type: 'string',
+        required: true,
+        description: 'Use the same RFC 5545 recurrence format as schedule_create: a DTSTART line followed by an RRULE line. Use Z for UTC or TZID with an IANA zone for local time. The first delivery must be in the future; for a one-time task use FREQ=DAILY;COUNT=1. Example: "DTSTART;TZID=Asia/Singapore:20300101T090000\nRRULE:FREQ=DAILY".',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          groupName: { type: 'string', required: true },
+          id: { type: 'string', required: true },
+          scheduledAt: { type: 'string', required: true },
+          scheduledAtLocal: { type: 'string', required: true },
+        },
+        additionalProperties: false,
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      const extra = Object.keys(args).find(key => !['title', 'prompt', 'rrule'].includes(key))
+      if (extra !== undefined) throw invalid(`Unexpected argument "${extra}". This tool always targets your current group.`)
+      await rt.load()
+      const agent = exec.agent
+      const depth = Math.max(agent?.session?.header?.delegationDepth ?? 0, agent?.options?.subagentDepth ?? 0)
+      const room = depth === 0 ? groupScheduleRoomFor(agent?.id) : undefined
+      if (room === undefined) throw invalid('Only a Bot speaking as a member of its current group chat can schedule a message there.')
+      if (!hasGroupScheduleService()) throw invalid('Automation tasks for group chats are unavailable in DSH.')
+      const title = args.title.trim()
+      const prompt = args.prompt.trim()
+      if (title === '') throw invalid('Give the task a name')
+      if (title.length > MAX_TITLE) throw invalid(`Keep the name under ${MAX_TITLE} characters`)
+      if (prompt === '') throw invalid('Say what the Bot should do')
+      const schedule = service
+      const task = await schedule.create({
+        title, prompt,
+        timing: { kind: 'rrule', rrule: args.rrule },
+        target: { kind: 'session', sessionId: rt.sessionOfRoom(room) },
+      }, undefined, exec.signal)
+      createdGroupSchedules.set(exec, { schedule, id: task.id })
+      const { formatScheduleLocalTime } = await scheduleFormatters()
+      return {
+        groupName: room.name,
+        id: task.id,
+        scheduledAt: task.scheduledAt,
+        scheduledAtLocal: formatScheduleLocalTime(task, task.scheduledAt),
+      }
+    },
+  }))
+
   // The part that now carries the thread a task's Session belongs to: a Bot's chat and an
   // older chat still open beside it each go on in their own thread. A group member's own
   // part has none here.
