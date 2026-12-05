@@ -293,7 +293,7 @@ test('installHeaderNavigation guards synchronous re-entrancy and trips circuit b
   }
 })
 
-test('a group chat header mounts the approval bar in the top island and answers tool and computer approvals in place (#1623)', () => {
+test('a group chat header mounts the approval bar in the top island and answers tool and computer approvals in place (#1623)', async () => {
   const room = { id: 'r1', name: 'Ops', members: ['a', 'b'] }
   const groupRoster = {
     byId: { a: { id: 'a', name: 'Chief', sessionId: 'a' }, b: { id: 'b', name: 'Scout', sessionId: 'b' } },
@@ -427,6 +427,10 @@ test('a group chat header mounts the approval bar in the top island and answers 
   assert.equal(botPanels.length, 1)
   const botBtns = findAll(botPanels[0], node => node.type === 'button')
   botBtns.find(btn => (btn.children ?? []).join('') === 'Allow once').props.onClick()
+  // Synchronous double-click on the same card is ignored while the first answer settles.
+  botBtns.find(btn => (btn.children ?? []).join('') === 'Reject').props.onClick()
+  assert.deepEqual(calls, [['answerApproval', 'ap-task', 'allow']])
+  await new Promise(resolve => setImmediate(resolve))
   botBtns.find(btn => (btn.children ?? []).join('') === 'Reject').props.onClick()
   assert.deepEqual(calls, [
     ['answerApproval', 'ap-task', 'allow'],

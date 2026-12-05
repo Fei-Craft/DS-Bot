@@ -723,7 +723,15 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
 
   const called = []
   const feedListeners = new Set()
-  const approval = { id: 'ap-1', botId: 'b1', sessionId: 'b1', tool: 'write', answerable: true, alwaysAllow: { kind: 'extra-dir', dirs: ['/tmp/ext'], scope: 'bot' } }
+  const approval = {
+    id: 'ap-1',
+    botId: 'b1',
+    sessionId: 'b1',
+    tool: 'write',
+    answerable: true,
+    alwaysAllow: { kind: 'extra-dir', dirs: ['/tmp/ext'], scope: 'bot' },
+    fullAccess: { scope: 'bot', targetId: 'b1', scopeName: 'Helper' },
+  }
   const rt = {
     async channelCall(endpoint, payload) {
       called.push({ endpoint, payload })
@@ -753,6 +761,18 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   assert.equal(deniedAlways.ok, true)
   assert.equal(deniedAlways.value.ok, false)
   assert.equal(deniedAlways.value.error.code, 'bot/refused')
+
+  // 1a. `approval-answer` with choice: 'full' is refused before reaching channelCall.
+  const deniedFull = await gateway.dispatchRpc(
+    `${RPC_NAMESPACE}/call`,
+    { args: { endpoint: 'approval-answer', payload: { id: 'ap-1', choice: 'full' } } },
+    new AbortController().signal,
+    ownerPeer(),
+  )
+  assert.equal(deniedFull.ok, true)
+  assert.equal(deniedFull.value.ok, false)
+  assert.equal(deniedFull.value.error.code, 'bot/refused')
+  assert.equal(deniedFull.value.error.message, 'Full access is available on the computer')
 
   // Allow-once still reaches channelCall.
   const allowOnce = await gateway.dispatchRpc(
@@ -813,6 +833,7 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   assert.equal(stateReply.ok, true)
   assert.equal(stateReply.value.value.phone.pairing, undefined)
   assert.equal(stateReply.value.value.work.approvals[0].alwaysAllow, undefined)
+  assert.equal(stateReply.value.value.work.approvals[0].fullAccess, undefined)
 
   // 4. `dsBot/feed` strips `alwaysAllow` on `live` events and drops `jobs` events.
   const ctrl = new AbortController()
@@ -828,6 +849,7 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   assert.equal(next.value.event, 'live')
   assert.equal(next.value.data.phone.pairing, undefined)
   assert.equal(next.value.data.work.approvals[0].alwaysAllow, undefined)
+  assert.equal(next.value.data.work.approvals[0].fullAccess, undefined)
   ctrl.abort()
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
 })

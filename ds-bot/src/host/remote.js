@@ -150,13 +150,13 @@ function stripRemoteLive(value) {
     delete phone.pairing
     next = { ...next, phone }
   }
-  if (Array.isArray(next.work?.approvals) && next.work.approvals.some(entry => entry && Object.hasOwn(entry, 'alwaysAllow'))) {
+  if (Array.isArray(next.work?.approvals) && next.work.approvals.some(entry => entry && (Object.hasOwn(entry, 'alwaysAllow') || Object.hasOwn(entry, 'fullAccess')))) {
     next = {
       ...next,
       work: {
         ...next.work,
-        approvals: next.work.approvals.map(entry => (entry && Object.hasOwn(entry, 'alwaysAllow')
-          ? (({ alwaysAllow: _, ...rest }) => rest)(entry)
+        approvals: next.work.approvals.map(entry => (entry && (Object.hasOwn(entry, 'alwaysAllow') || Object.hasOwn(entry, 'fullAccess'))
+          ? (({ alwaysAllow: _aa, fullAccess: _fa, ...rest }) => rest)(entry)
           : entry)),
       },
     }
@@ -183,8 +183,8 @@ export function createRemoteService(rt) {
       if (name === 'image' && payload?.parent !== undefined && payload?.parent !== null && String(payload.parent).trim() !== '') {
         return { ok: false, error: { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} } }
       }
-      if (name === 'approval-answer' && payload?.choice === 'always') {
-        return { ok: false, error: { code: 'bot/refused', message: 'Always allow is available on the computer', details: {} } }
+      if (name === 'approval-answer' && (payload?.choice === 'always' || payload?.choice === 'full')) {
+        return { ok: false, error: { code: 'bot/refused', message: payload.choice === 'full' ? 'Full access is available on the computer' : 'Always allow is available on the computer', details: {} } }
       }
       if (name === 'computer-app-answer' && payload?.answer === 'full') {
         return { ok: false, error: { code: 'bot/refused', message: 'Full access is available on the computer', details: {} } }

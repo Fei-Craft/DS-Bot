@@ -1,11 +1,11 @@
 import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
-import { alwaysAllowScopeLabel, cleanApprovalReason, resolveApprovalReason } from '../../../ds-bot/src/client/approval-helpers.js'
+import { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel, resolveApprovalReason } from '../../../ds-bot/src/client/approval-helpers.js'
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { ActionCard } from '../../../ds-bot/src/client/ui/card.js'
 
-export { alwaysAllowScopeLabel, cleanApprovalReason, resolveApprovalReason }
+export { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel, resolveApprovalReason }
 
 const EMPTY_APPROVALS = []
 
@@ -109,9 +109,11 @@ function ApprovalCard({ entry, actions, readOnly }) {
   }, [])
 
   const canAlways = Boolean(entry.alwaysAllow) && !readOnly
+  const canFull = Boolean(entry.fullAccess) && !readOnly
   const decide = useCallback(async (choice) => {
     if (busyRef.current || readOnly || typeof actions?.answerApproval !== 'function') return
     if (choice === 'always' && !canAlways) return
+    if (choice === 'full' && !canFull) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -124,7 +126,7 @@ function ApprovalCard({ entry, actions, readOnly }) {
         setBusy(false)
       }
     }
-  }, [actions, entry.id, readOnly, canAlways])
+  }, [actions, entry.id, readOnly, canAlways, canFull])
 
   const onCompositionStartCapture = useCallback(() => {
     composingRef.current = true
@@ -157,6 +159,7 @@ function ApprovalCard({ entry, actions, readOnly }) {
   const detailText = typeof entry.detail?.text === 'string' && entry.detail.text.trim() !== '' ? entry.detail.text : ''
   const reason = cleanApprovalReason(entry, detailText)
   const scopeText = canAlways ? alwaysAllowScopeLabel(entry.alwaysAllow) : ''
+  const fullAccessTip = canFull ? fullAccessScopeLabel(entry.fullAccess) : ''
   const reviewNote = entry.review
     ? (entry.review.status === 'reviewing' ? t('Reviewing this action…') : (entry.review.reason || ''))
     : ''
@@ -183,6 +186,7 @@ function ApprovalCard({ entry, actions, readOnly }) {
       { key: 'reject', label: t('Reject'), variant: 'secondary', kbd: !readOnly ? 'Esc' : undefined, disabled: busy || readOnly, onClick: () => { void decide('reject') } },
       { key: 'allow', label: t('Allow once'), variant: 'primary', kbd: !readOnly ? '↵' : undefined, disabled: busy || readOnly, onClick: () => { void decide('allow') } },
       canAlways ? { key: 'always', label: t('Always allow'), variant: 'secondary', disabled: busy || readOnly, onClick: () => { void decide('always') } } : null,
+      canFull ? { key: 'full', label: t('Full access'), variant: 'danger', disabled: busy || readOnly, title: fullAccessTip, onClick: () => { void decide('full') } } : null,
     ],
   },
   code ? h('pre', { className: 'dsb-approval-code' }, h('code', null, code)) : null,

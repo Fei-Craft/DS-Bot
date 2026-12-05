@@ -4,7 +4,7 @@ import { inkText } from './inks.js'
 import { ChevronDownIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useLinger } from './motion.js'
-import { alwaysAllowScopeLabel, cleanApprovalReason } from './approval-helpers.js'
+import { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel } from './approval-helpers.js'
 import { t } from './i18n.js'
 import { OPEN, STATUS_KEY, taskUrgency } from './task-board.js'
 
@@ -168,19 +168,24 @@ const cardHead = (bot, at, label) => h('div', { className: 'bt-mw-head' },
 
 export function ApprovalCard({ approval, bot, actions, showBot = false, readOnly = false }) {
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly
+  const canFull = Boolean(approval.fullAccess) && !readOnly
   const answer = (choice) => {
-    if (busy || readOnly) return
+    if (busyRef.current || readOnly) return
     if (choice === 'always' && !canAlways) return
+    if (choice === 'full' && !canFull) return
+    busyRef.current = true
     setBusy(true)
     void Promise.resolve(actions.answerApproval(approval.id, choice))
       .catch(error => actions.reportError(error, 'approval'))
-      .finally(() => setBusy(false))
+      .finally(() => { busyRef.current = false; setBusy(false) })
   }
   const label = approval.taskTitle ? `${approval.taskTitle} · ${approval.tool}` : approval.tool
   const detailText = typeof approval.detail?.text === 'string' && approval.detail.text.trim() !== '' ? approval.detail.text : ''
   const reason = cleanApprovalReason(approval, detailText)
   const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : ''
+  const fullAccessTip = canFull ? fullAccessScopeLabel(approval.fullAccess) : ''
   return h('div', { className: 'bt-mw-card', role: 'group', 'aria-label': t('{name} is waiting for your approval', { name: bot.name }) },
     showBot ? cardHead(bot, approval.at, label) : h('div', { className: 'bt-mw-tool' }, label),
     detailText ? h('div', { className: 'bt-mw-text' }, detailText) : null,
@@ -196,6 +201,9 @@ export function ApprovalCard({ approval, bot, actions, showBot = false, readOnly
         h('button', { type: 'button', className: 'bt-q-submit', disabled: busy || readOnly, onClick: () => answer('allow') }, t('Allow once')),
         canAlways
           ? h('button', { type: 'button', className: 'bt-q-btn', disabled: busy || readOnly, onClick: () => answer('always') }, t('Always allow'))
+          : null,
+        canFull
+          ? h('button', { type: 'button', className: 'bt-q-btn bt-card-btn-danger', disabled: busy || readOnly, title: fullAccessTip, onClick: () => answer('full') }, t('Full access'))
           : null)
       : h('div', { className: 'bt-mw-actions' },
         h('button', { type: 'button', className: 'bt-q-btn', onClick: () => actions.openSession(bot.id) }, t("Open {name}'s chat", { name: bot.name }))))

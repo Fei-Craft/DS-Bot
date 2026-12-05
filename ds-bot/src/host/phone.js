@@ -152,8 +152,8 @@ export function remoteState(state, { browser = false } = {}) {
         changed = true
         continue
       }
-      if (entry && Object.hasOwn(entry, 'alwaysAllow')) {
-        const { alwaysAllow: _, ...rest } = entry
+      if (entry && (Object.hasOwn(entry, 'alwaysAllow') || Object.hasOwn(entry, 'fullAccess'))) {
+        const { alwaysAllow: _aa, fullAccess: _fa, ...rest } = entry
         approvals.push(rest)
         changed = true
       } else {
@@ -358,8 +358,8 @@ export function install(rt) {
   }
   const hasParentArg = payload => payload?.parent !== undefined && payload?.parent !== null && String(payload.parent).trim() !== ''
   const agentAccessError = (device, endpoint, payload) => {
-    if (endpoint === 'approval-answer' && payload?.choice === 'always') {
-      return { code: 'bot/refused', message: 'Always allow is available on the computer', details: {} }
+    if (endpoint === 'approval-answer' && (payload?.choice === 'always' || payload?.choice === 'full')) {
+      return { code: 'bot/refused', message: payload.choice === 'full' ? 'Full access is available on the computer' : 'Always allow is available on the computer', details: {} }
     }
     if (endpoint === 'computer-app-answer' && payload?.answer === 'full') {
       return { code: 'bot/refused', message: 'Full access is available on the computer', details: {} }

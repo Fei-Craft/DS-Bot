@@ -80,7 +80,7 @@ export function install(rt) {
   const requests = new Map()
   const roomRequests = new WeakMap()
 
-  async function setPermission(bot, name, prepareOnly = false) {
+  async function setPermission(bot, name, prepareOnly = false, { restartCli = true } = {}) {
     const wanted = checkPreset(name, 'a Bot\'s')
     const request = requests.get(bot.id) ?? { seq: 0, issued: 0, applied: bot.permission }
     const mine = ++request.issued
@@ -172,6 +172,7 @@ export function install(rt) {
         bot.permission = wanted
         request.applied = wanted
         request.seq = mine
+        if (!restartCli) return Promise.resolve()
         return Promise.all([...current.keys()].map(async id => {
           try {
             await rt.closeLocalAgentSession?.(id, 'the permission mode changed')
@@ -197,7 +198,7 @@ export function install(rt) {
     const applyTo = (sessionId, room = roomOfSession(sessionId)) => {
       const groupRequest = groupRequests.get(sessionId)
       return setPreset(sessionId, () => request.seq === mine
-        && (!room || (!room.permission && roomRequests.get(room) === groupRequest)) ? bot.permission : undefined, true)
+        && (!room || (!room.permission && roomRequests.get(room) === groupRequest)) ? bot.permission : undefined, restartCli)
     }
     const groups = async (warnFail) => {
       for (const sessionId of groupSessions()) {
@@ -246,7 +247,7 @@ export function install(rt) {
 
   // Members' Sessions in the group change now; a member that has none there yet gets the
   // group's preset when its first turn there makes one. Returns whether it changed.
-  async function setRoomPermission(room, name) {
+  async function setRoomPermission(room, name, { restartCli = true } = {}) {
     const wanted = cleanRoomPermission(name) ?? undefined
     if (wanted === room.permission) return false
     const request = {}
@@ -264,7 +265,7 @@ export function install(rt) {
       // A member without a preset of its own goes back to the default its Session started on.
       await setPreset(sessionId, () => roomRequests.get(room) === request
         && (room.permission !== undefined || requests.get(botId)?.seq === seq)
-        ? room.permission ?? bot.permission ?? service.catalog().defaultPreset : undefined, true)
+        ? room.permission ?? bot.permission ?? service.catalog().defaultPreset : undefined, restartCli)
         .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', bot.name, room.name, error))
     }
     for (const botId of room.members ?? []) {
@@ -280,7 +281,7 @@ export function install(rt) {
         const launchPreset = rt.localAgentLaunchPreset?.(task.sessionId)
         // The adapter records the mode the live CLI actually opened with, including
         // the profile default and opens that raced with an earlier settings request.
-        const restart = launchPreset === undefined || launchPreset !== requestedPreset
+        const restart = restartCli && (launchPreset === undefined || launchPreset !== requestedPreset)
         await setPreset(task.sessionId, () => roomRequests.get(room) === request
           && (room.permission !== undefined || requests.get(botId)?.seq === seq)
           ? room.permission ?? bot.permission ?? service.catalog().defaultPreset : undefined, restart)
@@ -343,6 +344,6 @@ export function install(rt) {
 
   const forgetBotPermissions = botId => requests.delete(botId)
 
-  const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
+  const prepareBotPermission = (bot, name, options) => setPermission(bot, name, true, options)
   Object.assign(rt, { permissionCatalog, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy })
 }

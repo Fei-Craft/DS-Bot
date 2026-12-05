@@ -998,7 +998,7 @@ export function install(rt) {
                 ? {
                   work: {
                     ...remoteLive.work,
-                    approvals: remoteLive.work.approvals.map(({ alwaysAllow: _aa, ...entry }) => entry),
+                    approvals: remoteLive.work.approvals.map(({ alwaysAllow: _aa, fullAccess: _fa, ...entry }) => entry),
                   },
                 }
                 : {}),
@@ -1371,8 +1371,8 @@ export function install(rt) {
           await rt.deleteRoom(body.id)
           return ok(view())
         case 'approval-answer':
-          if (body.choice === 'always') {
-            if (remote) return fail('Always allow is available on the computer', 'bot/refused')
+          if (body.choice === 'always' || body.choice === 'full') {
+            if (remote) return fail(body.choice === 'full' ? 'Full access is available on the computer' : 'Always allow is available on the computer', 'bot/refused')
             const readOnly = rt.readOnly()
             if (readOnly !== undefined) return fail(readOnly, 'bot/read-only')
           }

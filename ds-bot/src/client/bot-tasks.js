@@ -7,7 +7,7 @@ import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightI
 import { SPRING_TAP, spring, useMorph } from './motion.js'
 import { sendsOnEnter } from './enter-key.js'
 import { relativeShort } from './text.js'
-import { alwaysAllowScopeLabel, cleanApprovalReason } from './approval-helpers.js'
+import { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel } from './approval-helpers.js'
 import { hostText, mdLabels, t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -193,6 +193,7 @@ export function TaskIslandPanel({ bot, room, roster, approvals = [], focusTaskId
     return found >= 0 ? found : 0
   })
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [drafts, setDrafts] = useState({})
   const [sentNote, setSentNote] = useState('')
   const [error, setError] = useState('')
@@ -253,14 +254,18 @@ export function TaskIslandPanel({ bot, room, roster, approvals = [], focusTaskId
   const readOnly = Boolean(roster?.readOnly)
   const toolApproval = isApproval && approvalItem.kind === 'tool' ? approvalItem.approval : null
   const canAlways = Boolean(toolApproval?.alwaysAllow) && !readOnly
+  const canFull = Boolean(toolApproval?.fullAccess) && !readOnly
   const approvalReason = toolApproval ? cleanApprovalReason(toolApproval, item.title) : ''
   const approvalScope = canAlways ? alwaysAllowScopeLabel(toolApproval.alwaysAllow) : ''
+  const fullAccessTip = canFull ? fullAccessScopeLabel(toolApproval.fullAccess) : ''
   const taskActive = task !== undefined && isActiveTask(task)
   const panelSubject = room?.sessionId ?? room?.id ?? bot?.sessionId ?? bot?.id ?? targetId
 
   const answerApproval = (choice) => {
-    if (busy || readOnly || !approvalItem) return
+    if (busyRef.current || readOnly || !approvalItem) return
     if (approvalItem.kind === 'tool' && choice === 'always' && !canAlways) return
+    if (approvalItem.kind === 'tool' && choice === 'full' && !canFull) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     const promise = approvalItem.kind === 'computer-app'
@@ -268,7 +273,7 @@ export function TaskIslandPanel({ bot, room, roster, approvals = [], focusTaskId
       : actions.answerApproval(approvalItem.approval.id, choice)
     void Promise.resolve(promise)
       .catch(err => setError(hostText(err?.message ?? String(err))))
-      .finally(() => setBusy(false))
+      .finally(() => { busyRef.current = false; setBusy(false) })
   }
 
   const stopFocusedTask = () => {
@@ -403,6 +408,9 @@ export function TaskIslandPanel({ bot, room, roster, approvals = [], focusTaskId
                 h('button', { type: 'button', className: 'bt-btask-btn is-primary', disabled: busy || readOnly, onClick: () => answerApproval('allow') }, t('Allow once')),
                 canAlways
                   ? h('button', { type: 'button', className: 'bt-btask-btn', disabled: busy || readOnly, onClick: () => answerApproval('always') }, t('Always allow'))
+                  : null,
+                canFull
+                  ? h('button', { type: 'button', className: 'bt-btask-btn is-danger', disabled: busy || readOnly, title: fullAccessTip, onClick: () => answerApproval('full') }, t('Full access'))
                   : null)
             : taskActive
               ? h('button', { type: 'button', className: 'bt-btask-btn is-danger', disabled: busy, onClick: stopFocusedTask }, t('Stop'))
