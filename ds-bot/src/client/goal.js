@@ -44,7 +44,7 @@ export function goalView(goal, { roster = {}, roomWork = [] } = {}) {
       : goal.status === 'stopped' ? t('Stopped')
         : goal.status === 'complete' ? t('Goal reached')
           : goal.status === 'paused' ? (current ? t('Paused · {title}', { title: current.title }) : t('Paused'))
-            : goal.idle === true ? (current ? t('Waiting for you · {title}', { title: current.title }) : t('Waiting for you'))
+            : goal.status === 'active' && goal.idle === true ? (current?.title ? t('Send a group message to continue · {title}', { title: current.title }) : t('Send a group message to continue'))
               : current === undefined ? t('Final check')
                 : checking ? t('Checking · {title}', { title: current.title })
                   : current.title
@@ -160,6 +160,12 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
   }, [view.stages.length])
   const control = action => void Promise.resolve(actions.goalControl(room.id, goal.id, action))
     .catch(error => actions.reportError(error, 'goal'))
+  const waitingForReply = view.status === 'active' && view.idle
+  const focusReply = event => {
+    const column = event.currentTarget.closest('[data-bt-center]')
+    const input = column?.querySelector('[data-bt-composer] [data-bt-composer-input]:is(textarea:enabled:not([readonly]), [contenteditable="true"]):not([aria-disabled="true"])')
+    if (input && !input.closest('[inert], [hidden], [aria-hidden="true"], [aria-readonly="true"]')) input.focus()
+  }
   const stage = selected >= 0 ? view.stages[selected] : undefined
   const sec = (key, label, ...body) => h('div', { key, className: 'bt-goal-sec' },
     h('div', { className: 'bt-goal-sub' }, label), ...body.map((line, i) => h('div', { key: i, className: 'bt-goal-text' }, line)))
@@ -179,6 +185,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
         onClick: () => setSelected(i),
       }, h('span', { className: 'bt-goal-node' }, stageView.status === 'passed' ? h(CheckIcon) : stageView.n)))),
     h('div', { key: `s${selected}`, className: 'bt-goal-bstage' },
+      waitingForReply ? h('div', { className: 'bt-goal-line' }, t('Send a group message to continue')) : null,
       view.status === 'drafting' ? (goal.brief ? h('div', { className: 'bt-goal-btext' }, goal.brief) : null)
         : stage === undefined
           ? h(Fragment, null,
@@ -206,6 +213,7 @@ function GoalPanel({ goal, view, room, roster, actions, working }) {
         type: 'button', className: 'bt-goal-checks', 'aria-expanded': checks, onClick: () => setChecks(!checks),
       }, h('span', { className: 'bt-goal-mchev', 'aria-hidden': true }, h(ChevronDownIcon)), t('Goal and checks')) : h('span'),
       h('span', { className: 'bt-goal-facts' },
+        waitingForReply && !roster.readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: focusReply }, t('Reply in group')) : null,
         view.status === 'paused' && working.size > 0 ? h('button', { type: 'button', className: 'bt-goal-back', onClick: stopWork }, t('Stop current work too')) : null,
         view.status === 'active' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => control('pause') }, t('Pause')) : null,
         view.status === 'paused' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => control('resume') }, t('Resume')) : null,

@@ -22,7 +22,7 @@ import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart, previewOf } from './text.js'
 import { t } from './i18n.js'
-import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
+import { inboxSection, INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
 import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
 
 export { InboxEntry, InboxIcon, inboxItems, waitLineOf, waitsOf }
@@ -341,7 +341,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   ].sort((a, b) => b.at - a.at)
 
   const sections = INBOX_SECTIONS.map(([group, title]) => {
-    const rows = shown.filter(item => item.group === group).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
+    const rows = shown.filter(item => inboxSection(item) === group).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
     return { group, title, rows }
   }).filter(section => section.rows.length > 0)
 

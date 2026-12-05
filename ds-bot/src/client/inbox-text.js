@@ -3,7 +3,10 @@
 // both read the same English keys from the one dictionary.
 
 /** The groups, in the order they are worked, with their titles. */
-export const INBOX_SECTIONS = [['decide', 'Your call'], ['fix', 'Needs a fix'], ['suggest', 'Suggestions']]
+export const INBOX_SECTIONS = [['decide', 'Your call'], ['reply', 'Waiting for a group message'], ['fix', 'Needs a fix'], ['suggest', 'Suggestions']]
+
+// Idle goals keep their host group for badges and notifications; their next step is a chat reply.
+export const inboxSection = item => item.kind === 'goal' ? 'reply' : item.group
 
 const TAGS = {
   approval: 'Approval', question: 'Question', view: 'Form', secret: 'Secret', connector: 'Connector', mail: 'Email',
@@ -33,7 +36,7 @@ export function inboxSummary(item, t, nameOf = () => undefined) {
     case 'mail': return item.to ? t('Wants to send “{subject}” to {to}', { subject: text, to: item.to }) : t('Wants to send “{subject}”', { subject: text })
     case 'computer': return t('Wants to use {app}', { app: text })
     case 'handoff': return text || (item.surface === 'computer' ? t('Handed you the computer') : t('Handed you its browser'))
-    case 'goal': return text ? t('Waiting for you · {title}', { title: text }) : t('Waiting for you')
+    case 'goal': return text ? t('Send a group message to continue · {title}', { title: text }) : t('Send a group message to continue')
     case 'blocked': return item.status !== undefined ? t('The model failed ({code} {status})', { code: text, status: item.status }) : t('The model failed ({code})', { code: text })
     case 'model': return t('Choose a model to start')
     case 'paused': {

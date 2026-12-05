@@ -112,12 +112,13 @@ test('goalView covers every status the bar can hold', () => {
   assert.equal(passedView.barLabel, 'Final check')
   assert.equal(passedView.number, 4)
   const idleView = goalView(running({ idle: true }), { roster })
-  assert.equal(idleView.barLabel, 'Waiting for you · Second')
-  const paused = goalView(running({ status: 'paused' }), { roster })
+  assert.equal(idleView.barLabel, 'Send a group message to continue · Second')
+  assert.equal(goalView({ ...passed, idle: true }, { roster }).barLabel, 'Send a group message to continue')
+  const paused = goalView(running({ status: 'paused', idle: true }), { roster })
   assert.equal(paused.barLabel, 'Paused · Second')
   assert.equal(paused.number, 2)
   assert.deepEqual(paused.segments, ['done', 'paused', 'todo', 'todo'])
-  const complete = goalView(running({ status: 'complete', stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 }), { roster })
+  const complete = goalView(running({ status: 'complete', idle: true, stages: stages().map(stage => ({ ...stage, status: 'passed' })), current: 4 }), { roster })
   assert.equal(complete.barLabel, 'Goal reached')
   assert.equal(complete.number, 4)
   const stoppedView = goalView(running({ status: 'stopped' }), { roster })
@@ -195,6 +196,23 @@ test('goal state opened for one group does not open another group after a move',
   // r2 has a goal of its own, so the closed island is there; r1's panel and draft are not.
   assert.equal(find(elsewhere, 'bt-goal-panel'), null)
   assert.equal(find(elsewhere, 'bt-goal-input'), null)
+})
+
+test('an idle goal offers a reply in the current group without changing its state', () => {
+  const panel = (state, readOnly) => find(renderHeader({ ...movedTeam(running(state)), readOnly },
+    { goalOpen: 'r1' }, {}, {}, 'r1-part2'), 'bt-goal-panel')
+  const idle = panel({ idle: true })
+  assert.match(text(idle), /Send a group message to continue/)
+  const reply = all(idle, 'bt-soft').find(button => text(button) === 'Reply in group')
+  assert.ok(reply)
+  let focused = 0
+  const input = { focus: () => { focused += 1 }, closest: () => null }
+  const column = { querySelector: () => input }
+  reply.props.onClick({ currentTarget: { closest: selector => selector === '[data-bt-center]' ? column : null } })
+  assert.equal(focused, 1)
+  for (const other of [panel({}), panel({ status: 'paused', idle: true }), panel({ idle: true }, 'locked')]) {
+    assert.doesNotMatch(text(other), /Reply in group/)
+  }
 })
 
 test('a group without a goal renders today\'s pill with no island', () => {

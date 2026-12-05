@@ -91,13 +91,13 @@ async function openPage(t, state) {
   return { ...host, page, roster, ui, actions, opened, completions, draw, refresh }
 }
 
-test('the page shows the host\'s list in its three groups, directly actionable without expanding', async (t) => {
+test('the page shows the host\'s list with idle goals separate from decisions, directly actionable without expanding', async (t) => {
   const { draw } = await openPage(t)
   const tree = draw()
   const sections = all(tree, node => hasClass(node, 'bt-ib-sec'))
-  assert.deepEqual(sections.map(section => textOf(all(section, node => node.type === 'h3')[0])), ['Your call6', 'Needs a fix3'])
+  assert.deepEqual(sections.map(section => textOf(all(section, node => node.type === 'h3')[0])), ['Your call5', 'Waiting for a group message1', 'Needs a fix3'])
   assert.deepEqual(rows(tree).map(row => row.props['data-item-id']), [
-    'connector:con-1', 'secret:sec-1', 'question:q-own', 'question:q-group', 'goal:goal-1', 'mail:mail-1',
+    'connector:con-1', 'secret:sec-1', 'question:q-own', 'question:q-group', 'mail:mail-1', 'goal:goal-1',
     'room-paused:desk', 'paused:work-1', 'blocked:coder',
   ])
   const headerOf = (id) => {
@@ -118,6 +118,7 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   assert.match(textOf(rowOf(tree, 'secret:sec-1')), /XHS_COOKIE/)
   assert.match(textOf(rowOf(tree, 'room-paused:desk')), /Paused after 40 relays/)
   assert.match(textOf(rowOf(tree, 'blocked:coder')), /RATE_LIMIT 429/)
+  assert.match(textOf(rowOf(tree, 'goal:goal-1')), /Send a group message to continue · Ship the release/)
   assert.ok(button(rowOf(tree, 'question:q-group'), 'Open in chat'))
   // The tabs count what waits; the filter pills list every Bot and group something waits in.
   const tabBar = all(tree, node => hasClass(node, 'bt-ib-seg'))[0]

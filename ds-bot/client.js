@@ -1464,6 +1464,10 @@ var init_zh = __esm({
       "Stage {n}: {title}": "第 {n} 阶段：{title}",
       "Paused · {title}": "已暂停 · {title}",
       "Waiting for you · {title}": "等你 · {title}",
+      "Waiting for a group message": "等你在群里回复",
+      "Send a group message to continue": "在群里发消息即可继续",
+      "Send a group message to continue · {title}": "在群里发消息即可继续 · {title}",
+      "Reply in group": "去回复",
       "Checking · {title}": "验收中 · {title}",
       "Sent back by {admin}: {feedback}": "{admin} 打回重做：{feedback}",
       "Sent back {n} times by {admin}. Last time: {feedback}": "{admin} 已打回 {n} 次，最近一次：{feedback}",
@@ -5163,6 +5167,10 @@ var init_ja = __esm({
       "Stage {n}: {title}": "ステージ {n}: {title}",
       "Paused · {title}": "一時停止 · {title}",
       "Waiting for you · {title}": "対応待ち · {title}",
+      "Waiting for a group message": "グループへの返信待ち",
+      "Send a group message to continue": "グループにメッセージを送ると続行します",
+      "Send a group message to continue · {title}": "グループにメッセージを送ると続行します · {title}",
+      "Reply in group": "グループで返信",
       "Checking · {title}": "確認中 · {title}",
       "Sent back by {admin}: {feedback}": "{admin} が差し戻し: {feedback}",
       "Sent back {n} times by {admin}. Last time: {feedback}": "{admin} が {n} 回差し戻し（前回: {feedback}）",
@@ -9438,6 +9446,10 @@ var init_ko = __esm({
       "Stage {n}: {title}": "{n}단계: {title}",
       "Paused · {title}": "일시 중지됨 · {title}",
       "Waiting for you · {title}": "대기 중 · {title}",
+      "Waiting for a group message": "그룹 메시지 대기 중",
+      "Send a group message to continue": "계속하려면 그룹에 메시지를 보내세요",
+      "Send a group message to continue · {title}": "계속하려면 그룹에 메시지를 보내세요 · {title}",
+      "Reply in group": "그룹에서 답장",
       "Checking · {title}": "검증 중 · {title}",
       "Sent back by {admin}: {feedback}": "{admin} 반려 및 재작업 요청: {feedback}",
       "Sent back {n} times by {admin}. Last time: {feedback}": "{admin}이(가) {n}회 반려함. 최근 사유: {feedback}",
@@ -13728,6 +13740,10 @@ var init_es = __esm({
       "Stage {n}: {title}": "Etapa {n}: {title}",
       "Paused · {title}": "En pausa · {title}",
       "Waiting for you · {title}": "Esperándote · {title}",
+      "Waiting for a group message": "En espera de un mensaje en el grupo",
+      "Send a group message to continue": "Envía un mensaje al grupo para continuar",
+      "Send a group message to continue · {title}": "Envía un mensaje al grupo para continuar · {title}",
+      "Reply in group": "Responder en el grupo",
       "Checking · {title}": "Verificando · {title}",
       "Sent back by {admin}: {feedback}": "Devuelto por {admin}: {feedback}",
       "Sent back {n} times by {admin}. Last time: {feedback}": "Devuelto {n} veces por {admin}. Última vez: {feedback}",
@@ -17988,6 +18004,10 @@ var init_fr = __esm({
       "Stage {n}: {title}": "Étape {n} : {title}",
       "Paused · {title}": "En pause · {title}",
       "Waiting for you · {title}": "En attente de vous · {title}",
+      "Waiting for a group message": "En attente d’un message dans le groupe",
+      "Send a group message to continue": "Envoyez un message dans le groupe pour continuer",
+      "Send a group message to continue · {title}": "Envoyez un message dans le groupe pour continuer · {title}",
+      "Reply in group": "Répondre dans le groupe",
       "Checking · {title}": "Vérification · {title}",
       "Sent back by {admin}: {feedback}": "Renvoyé par {admin} : {feedback}",
       "Sent back {n} times by {admin}. Last time: {feedback}": "Renvoyé {n} fois par {admin}. Dernier retour : {feedback}",
@@ -22263,6 +22283,10 @@ var init_de = __esm({
       "Stage {n}: {title}": "Phase {n}: {title}",
       "Paused · {title}": "Pausiert · {title}",
       "Waiting for you · {title}": "Wartet auf dich · {title}",
+      "Waiting for a group message": "Wartet auf eine Gruppennachricht",
+      "Send a group message to continue": "Sende eine Nachricht in die Gruppe, um fortzufahren",
+      "Send a group message to continue · {title}": "Sende eine Nachricht in die Gruppe, um fortzufahren · {title}",
+      "Reply in group": "In der Gruppe antworten",
       "Checking · {title}": "Prüfung · {title}",
       "Sent back by {admin}: {feedback}": "Von {admin} zur Überarbeitung zurückgegeben: {feedback}",
       "Sent back {n} times by {admin}. Last time: {feedback}": "Von {admin} {n}-mal zurückgegeben. Zuletzt: {feedback}",
@@ -42525,7 +42549,7 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
   const current2 = RUNNING.has(goal.status) ? stages[at2] : void 0;
   const checking = current2 !== void 0 && (current2.tasks ?? []).every((task) => REPORTED.has(task.status));
   const number = goal.status === "drafting" ? void 0 : goal.status === "stopped" ? stages.filter((stage) => stage.status === "passed").length : current2 !== void 0 ? at2 + 1 : count;
-  const barLabel = goal.status === "drafting" ? t("Aligning the goal with you") : goal.status === "stopped" ? t("Stopped") : goal.status === "complete" ? t("Goal reached") : goal.status === "paused" ? current2 ? t("Paused · {title}", { title: current2.title }) : t("Paused") : goal.idle === true ? current2 ? t("Waiting for you · {title}", { title: current2.title }) : t("Waiting for you") : current2 === void 0 ? t("Final check") : checking ? t("Checking · {title}", { title: current2.title }) : current2.title;
+  const barLabel = goal.status === "drafting" ? t("Aligning the goal with you") : goal.status === "stopped" ? t("Stopped") : goal.status === "complete" ? t("Goal reached") : goal.status === "paused" ? current2 ? t("Paused · {title}", { title: current2.title }) : t("Paused") : goal.status === "active" && goal.idle === true ? current2?.title ? t("Send a group message to continue · {title}", { title: current2.title }) : t("Send a group message to continue") : current2 === void 0 ? t("Final check") : checking ? t("Checking · {title}", { title: current2.title }) : current2.title;
   const segments = stages.map((stage, i) => stage.status === "passed" ? "done" : i === at2 && goal.status === "paused" ? "paused" : i === at2 && goal.status === "active" ? checking ? "checking" : "current" : "todo");
   const working = new Set((roomWork ?? []).map((entry) => entry.botId));
   const seen = /* @__PURE__ */ new Set();
@@ -42650,6 +42674,12 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
     return () => observer2.disconnect();
   }, [view.stages.length]);
   const control = (action) => void Promise.resolve(actions.goalControl(room2.id, goal.id, action)).catch((error) => actions.reportError(error, "goal"));
+  const waitingForReply = view.status === "active" && view.idle;
+  const focusReply = (event) => {
+    const column = event.currentTarget.closest("[data-bt-center]");
+    const input = column?.querySelector('[data-bt-composer] [data-bt-composer-input]:is(textarea:enabled:not([readonly]), [contenteditable="true"]):not([aria-disabled="true"])');
+    if (input && !input.closest('[inert], [hidden], [aria-hidden="true"], [aria-readonly="true"]')) input.focus();
+  };
   const stage = selected >= 0 ? view.stages[selected] : void 0;
   const sec = (key, label, ...body) => (0, import_react14.createElement)(
     "div",
@@ -42684,6 +42714,7 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
       (0, import_react14.createElement)(
         "div",
         { key: `s${selected}`, className: "bt-goal-bstage" },
+        waitingForReply ? (0, import_react14.createElement)("div", { className: "bt-goal-line" }, t("Send a group message to continue")) : null,
         view.status === "drafting" ? goal.brief ? (0, import_react14.createElement)("div", { className: "bt-goal-btext" }, goal.brief) : null : stage === void 0 ? (0, import_react14.createElement)(
           import_react14.Fragment,
           null,
@@ -42729,6 +42760,7 @@ function GoalPanel({ goal, view, room: room2, roster, actions, working }) {
       (0, import_react14.createElement)(
         "span",
         { className: "bt-goal-facts" },
+        waitingForReply && !roster.readOnly ? (0, import_react14.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: focusReply }, t("Reply in group")) : null,
         view.status === "paused" && working.size > 0 ? (0, import_react14.createElement)("button", { type: "button", className: "bt-goal-back", onClick: stopWork }, t("Stop current work too")) : null,
         view.status === "active" ? (0, import_react14.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => control("pause") }, t("Pause")) : null,
         view.status === "paused" ? (0, import_react14.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => control("resume") }, t("Resume")) : null,
@@ -85049,7 +85081,8 @@ ${listed}`, { axis: "y", ...QUICK_EDGES });
 }
 
 // src/client/inbox-text.js
-var INBOX_SECTIONS = [["decide", "Your call"], ["fix", "Needs a fix"], ["suggest", "Suggestions"]];
+var INBOX_SECTIONS = [["decide", "Your call"], ["reply", "Waiting for a group message"], ["fix", "Needs a fix"], ["suggest", "Suggestions"]];
+var inboxSection = (item) => item.kind === "goal" ? "reply" : item.group;
 var TAGS = {
   approval: "Approval",
   question: "Question",
@@ -85085,7 +85118,7 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
     case "handoff":
       return text || (item.surface === "computer" ? t2("Handed you the computer") : t2("Handed you its browser"));
     case "goal":
-      return text ? t2("Waiting for you · {title}", { title: text }) : t2("Waiting for you");
+      return text ? t2("Send a group message to continue · {title}", { title: text }) : t2("Send a group message to continue");
     case "blocked":
       return item.status !== void 0 ? t2("The model failed ({code} {status})", { code: text, status: item.status }) : t2("The model failed ({code})", { code: text });
     case "model":
@@ -85411,7 +85444,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     })
   ].sort((a, b2) => b2.at - a.at);
   const sections = INBOX_SECTIONS.map(([group, title]) => {
-    const rows2 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
+    const rows2 = shown.filter((item) => inboxSection(item) === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
     return { group, title, rows: rows2 };
   }).filter((section) => section.rows.length > 0);
   const onKey = (event) => {

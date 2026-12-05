@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { SectionList, StyleSheet, Text, View, Pressable } from 'react-native'
 import { useTeam } from '../team/context.tsx'
 import { chatTargetOf, pendingItemsOf, type PendingItem } from '../nav/pending.ts'
-import { INBOX_SECTIONS } from '../../../ds-bot/src/client/inbox-text.js'
+import { inboxSection, INBOX_SECTIONS } from '../../../ds-bot/src/client/inbox-text.js'
 import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { type as typeScale, useTheme, radius } from '../ui/tokens.ts'
@@ -11,8 +11,7 @@ import type { ChatTarget } from './TeamList.tsx'
 
 interface Section { title: string; count: number; data: PendingItem[] }
 
-// What waits for the user, in the computer's three groups: your call, needs a fix,
-// suggestions. Each row opens the chat it waits in; a group's card opens the group.
+// Each row opens the chat it waits in; a group's card opens the group.
 export function NeedsYou({ onOpen }: { onOpen: (target: ChatTarget) => void }) {
   const { team, refresh } = useTeam()
   const { p, dark } = useTheme()
@@ -23,7 +22,7 @@ export function NeedsYou({ onOpen }: { onOpen: (target: ChatTarget) => void }) {
 
   const sections: Section[] = INBOX_SECTIONS
     .map(([group, title]) => {
-      const data = items.filter(item => item.group === group)
+      const data = items.filter(item => inboxSection(item) === group)
       return { title: t(title), count: data.length, data }
     })
     .filter(section => section.data.length > 0)

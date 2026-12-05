@@ -770,7 +770,7 @@ function GoalBar({ goal, p }: { goal: Goal; p: ReturnType<typeof useTheme>['p'] 
     : goal.status === 'stopped' ? t('Stopped')
       : goal.status === 'complete' ? t('Goal reached')
         : goal.status === 'paused' ? (current ? t('Paused · {title}', { title: current.title ?? '' }) : t('Paused'))
-          : goal.idle === true ? (current ? t('Waiting for you · {title}', { title: current.title ?? '' }) : t('Waiting for you'))
+          : goal.status === 'active' && goal.idle === true ? (current?.title ? t('Send a group message to continue · {title}', { title: current.title }) : t('Send a group message to continue'))
             : current === undefined ? t('Final check')
               : checking ? t('Checking · {title}', { title: current.title ?? '' }) : current.title ?? ''
   const segment = (i: number) => stages[i].status === 'passed' ? p.green : i === at && RUNNING.has(goal.status ?? '') ? p.accent : p.line

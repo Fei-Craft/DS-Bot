@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { inboxSection } from '../../../ds-bot/src/client/inbox-text.js'
 import type { TeamState } from '../connection.ts'
 import { botHasPending, chatTargetOf, computerAsksForChat, pendingCountOf, pendingItemsOf, questionsForChat, roomHasPending } from './pending.ts'
 import { setLang } from '../ui/i18n.ts'
@@ -138,6 +139,19 @@ test('a host that sends its inbox decides what Needs you lists, a group card und
   // Nothing waits: the old fields are not read.
   assert.equal(pendingCountOf(inboxTeam([])), 0)
   setLang('system')
+})
+
+test('an idle goal is shown under group replies with a next step and opens its room', () => {
+  setLang('en')
+  try {
+    const team = inboxTeam([{ id: 'goal:r1', kind: 'goal', group: 'decide', ref: 'r1', at: 90, roomId: 'r1', text: 'Review changes' }])
+    const [row] = pendingItemsOf(team)
+    assert.equal(inboxSection(row), 'reply')
+    assert.equal(row.summary, 'Send a group message to continue · Review changes')
+    assert.deepEqual(chatTargetOf(row), { kind: 'room', id: 'r1' })
+  } finally {
+    setLang('system')
+  }
 })
 
 test('distinct group questions preserve separate focus targets and render all asking member questions in the room', () => {
