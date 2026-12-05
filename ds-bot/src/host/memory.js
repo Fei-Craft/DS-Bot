@@ -2994,7 +2994,16 @@ export function install(rt) {
   // A served model can still refuse the call (a key without access, say), and
   // desiredModel only falls back for models that are not served; so a failed call
   // is tried once more on the profile default.
-  async function botShot(bot, system, text, tag, { reviewRoute, signal } = {}) {
+  // The model the user picked for memory work. A local CLI Bot keeps its own CLI: its
+  // memory is answered where it runs, not by moving the work to a cloud model.
+  const memoryReviewRoute = () => {
+    const route = splitRef(state.prefs.memoryReviewModel)
+    return route?.model && !rt.isLocalAgentRoute?.(route.provider) ? route : undefined
+  }
+  // A call made on a model the user picked must not be retried on the profile default: that would
+  // hand the same conversation excerpt to a provider they did not choose. With nothing picked there
+  // is no such promise, so the retry every memory call always had stays.
+  async function botShot(bot, system, text, tag, { reviewRoute = memoryReviewRoute(), noFallback = reviewRoute !== undefined, signal } = {}) {
     const route = await modelFor(bot, reviewRoute)
     signal?.throwIfAborted()
     // A local agent CLI answers in a one-off read-only session; a fallback never
@@ -3005,7 +3014,7 @@ export function install(rt) {
       if (reply === '') throw new Error(`${route.provider}/${route.model} wrote nothing; no answer was written`)
       return reply
     }
-    if (reviewRoute !== undefined) return oneShot(route, system, text, tag, signal)
+    if (noFallback) return oneShot(route, system, text, tag, signal)
     try {
       return await oneShot(route, system, text, tag, signal)
     } catch (error) {
@@ -3022,11 +3031,7 @@ export function install(rt) {
     }
   }
 
-  const reviewShot = (bot, system, text, tag, signal) => {
-    const route = splitRef(state.prefs.memoryReviewModel)
-    const reviewRoute = route?.model && !rt.isLocalAgentRoute?.(route.provider) ? route : undefined
-    return botShot(bot, system, text, tag, { reviewRoute, signal })
-  }
+  const reviewShot = (bot, system, text, tag, signal) => botShot(bot, system, text, tag, { reviewRoute: memoryReviewRoute(), signal })
 
   /** @type {Map<string, {hash:string, text:string, at:number}>} */
   const summaries = new Map()
@@ -3047,9 +3052,31 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
+  // The route a memory shot really runs on: the configured model unless the Bot answers from its
+  // own CLI, where `modelFor` keeps the CLI and the setting does not apply.
+  async function shotRoute(bot) {
+    const reviewRoute = memoryReviewRoute()
+    if (reviewRoute === undefined) return undefined
+    const own = splitRef(await rt.desiredModel(bot).catch(() => undefined))
+    return rt.isLocalAgentRoute?.(own?.provider) === true ? undefined : reviewRoute
+  }
+  // Input room for a memory shot, measured on the model it will run on: a small window picked for
+  // memory work must not be handed a prompt sized for the Bot's larger model.
+  async function shotWindow(keeper) {
+    if (keeper === undefined) return undefined
+    const route = await shotRoute(keeper).catch(() => undefined)
+    if (route === undefined) {
+      await noteWindow(keeper).catch(() => {})
+      return windowUsable(keeper)
+    }
+    const sid = rt.chatOf?.(keeper.id) ?? keeper.id
+    const resolved = await contextRuntime.resolveWindow(sid, { route, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
+    if (resolved === undefined || resolved.source === 'default' || !(resolved.window > 0)) return undefined
+    return linesFor({ window: resolved.window, reserve: resolved.reserve }).usable
+  }
+
   async function panelBudget(keeper) {
-    if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
-    const usable = keeper === undefined ? undefined : windowUsable(keeper)
+    const usable = await shotWindow(keeper)
     if (usable === undefined) return PANEL_MEMORY_DEFAULT
     return Math.min(PANEL_MEMORY_MAX, Math.max(PANEL_MEMORY_MIN, Math.floor(usable * 0.25)))
   }
@@ -3134,6 +3161,9 @@ export function install(rt) {
   function startSummary(panel, loaded, language, hash, day) {
     const { keeper } = panel
     const model = keeper.model
+    // The summary runs on the memory model when one is set, so a failure belongs to that choice:
+    // clearing or changing it has to make the panel try again.
+    const route = state.prefs.memoryReviewModel ?? ''
     const job = (async () => {
       const budget = await panelBudget(keeper)
       if (panel.group && rt.groupVaultUnavailable?.()) return
@@ -3153,7 +3183,7 @@ export function install(rt) {
       summaryFailures.delete(panel.id)
       if (canWriteNow()) await writeText(summaryPath(panel.id), JSON.stringify(value, null, 2))
     })().catch((error) => {
-      summaryFailures.set(panel.id, { hash, model, message: error?.message ?? String(error) })
+      summaryFailures.set(panel.id, { hash, model, route, message: error?.message ?? String(error) })
       rt.warn('ds-bot: memory summary for %s failed: %s', panel.name, error)
     }).finally(() => summarizing.delete(panel.id))
     summarizing.set(panel.id, job)
@@ -3174,7 +3204,7 @@ export function install(rt) {
     const hash = createHash('sha256').update(JSON.stringify([language, ...Object.values(loaded).map(files => activeLinesFor(files, day))])).digest('hex')
     const [saved, tidy] = await Promise.all([savedSummaryAsync(panel.id), tidyViewAsync(panel.scopes)])
     const prior = summaryFailures.get(panel.id)
-    const failed = prior?.hash === hash && prior.model === panel.keeper?.model ? prior : undefined
+    const failed = prior?.hash === hash && prior.model === panel.keeper?.model && prior.route === (state.prefs.memoryReviewModel ?? '') ? prior : undefined
     const wanted = body.regenerate === true || (body.summarize === true && saved?.hash !== hash && failed === undefined)
     if (wanted && activeCount > 0 && panel.keeper !== undefined && !summarizing.has(panel.id)) startSummary(panel, loaded, language, hash, day)
     return {
@@ -3712,7 +3742,7 @@ export function install(rt) {
 
   const { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview } = installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, fileName, today, writeText, settled, loadScope, loadScopeAsync, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, reviewShot, languageNow, taskOwnerOf, groupMemoryMask })
 
-  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, groupMemoryMask, readdGuarded: readdGuardedAsync })
+  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, shotWindow, groupMemoryMask, readdGuarded: readdGuardedAsync })
 
   async function memoryTidyUndo(body) {
     const panel = panelOf(body)
