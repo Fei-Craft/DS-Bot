@@ -223,6 +223,7 @@ var init_zh = __esm({
       "Move section up": "上移分组",
       "Move section down": "下移分组",
       "Ungroup section": "解散分组",
+      "Move to section": "移动到分组",
       "Remove from section": "移出分组",
       "Move to new section…": "移至新分组…",
       "Add to {name}": "添加到 {name}",
@@ -4161,6 +4162,7 @@ var init_ja = __esm({
       "Move section up": "セクションを上へ移動",
       "Move section down": "セクションを下へ移動",
       "Ungroup section": "セクションを解除",
+      "Move to section": "セクションへ移動",
       "Remove from section": "セクションから外す",
       "Move to new section…": "新しいセクションへ移動…",
       "Add to {name}": "{name} に追加",
@@ -8407,6 +8409,7 @@ var init_ko = __esm({
       "Move section up": "섹션 위로 이동",
       "Move section down": "섹션 아래로 이동",
       "Ungroup section": "섹션 해제",
+      "Move to section": "섹션으로 이동",
       "Remove from section": "섹션에서 제거",
       "Move to new section…": "새 섹션으로 이동…",
       "Add to {name}": "{name}에 추가",
@@ -12697,6 +12700,7 @@ var init_es = __esm({
       "Move section up": "Subir sección",
       "Move section down": "Bajar sección",
       "Ungroup section": "Desagrupar sección",
+      "Move to section": "Mover a sección",
       "Remove from section": "Quitar de la sección",
       "Move to new section…": "Mover a nueva sección…",
       "Add to {name}": "Añadir a {name}",
@@ -16986,6 +16990,7 @@ var init_fr = __esm({
       "Move section up": "Monter la section",
       "Move section down": "Descendre la section",
       "Ungroup section": "Dissocier la section",
+      "Move to section": "Déplacer vers une section",
       "Remove from section": "Retirer de la section",
       "Move to new section…": "Déplacer vers une nouvelle section…",
       "Add to {name}": "Ajouter à {name}",
@@ -21232,6 +21237,7 @@ var init_de = __esm({
       "Move section up": "Abschnitt nach oben",
       "Move section down": "Abschnitt nach unten",
       "Ungroup section": "Abschnitt auflösen",
+      "Move to section": "In Abschnitt verschieben",
       "Remove from section": "Aus Abschnitt entfernen",
       "Move to new section…": "In neuen Abschnitt verschieben…",
       "Add to {name}": "Zu {name} hinzufügen",
@@ -32704,8 +32710,45 @@ function activityTime(value) {
 function mergeActivityTime(previous, incoming) {
   return Math.max(activityTime(previous), activityTime(incoming)) || previous;
 }
-function orderConversations(entries2, activityOf) {
-  return entries2.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned)) || b2.at - a.at).map(({ entry }) => entry);
+function comparePinOrder(a, b2) {
+  const aHas = typeof a === "number" && Number.isFinite(a);
+  const bHas = typeof b2 === "number" && Number.isFinite(b2);
+  if (aHas && bHas) return a - b2;
+  if (aHas) return -1;
+  if (bHas) return 1;
+  return 0;
+}
+function orderConversations(entries2, activityOf, options) {
+  const sections = options?.sections;
+  const sectionIndex = Array.isArray(sections) && sections.length > 0 ? new Map(sections.map((section, index) => [section.id, index])) : null;
+  const bucketOf = (item) => {
+    if (!sectionIndex) return 0;
+    const secId = item.sectionId;
+    return typeof secId === "string" && sectionIndex.has(secId) ? sectionIndex.get(secId) : -1;
+  };
+  return entries2.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => {
+    const pinnedDiff = Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
+    if (pinnedDiff !== 0) return pinnedDiff;
+    if (a.entry.item.pinned && b2.entry.item.pinned) {
+      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b2.entry.item);
+      if (bucketDiff !== 0) return bucketDiff;
+      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b2.entry.item.pinOrder);
+      if (orderDiff !== 0) return orderDiff;
+    }
+    return b2.at - a.at;
+  }).map(({ entry }) => entry);
+}
+function reorderIdList(ids, dragId, targetId, pos) {
+  if (!dragId || !targetId || dragId === targetId) return null;
+  if (pos !== "before" && pos !== "after") return null;
+  if (!ids.includes(targetId)) return null;
+  const without = ids.filter((id) => id !== dragId);
+  const insertBase = without.indexOf(targetId);
+  if (insertBase < 0) return null;
+  const insertAt = pos === "after" ? insertBase + 1 : insertBase;
+  const next = [...without.slice(0, insertAt), dragId, ...without.slice(insertAt)];
+  if (next.length === ids.length && next.every((id, index) => id === ids[index])) return null;
+  return next;
 }
 
 // src/client/team-core/feed.js
@@ -34397,6 +34440,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call2("set-flags", { id, ...flags })),
     saveSection,
     reorderSections: (ids) => after(call2("section-order", { ids })),
+    reorderPinned: (payload) => after(call2("pin-order", payload)),
     deleteSection: (id) => after(call2("section-delete", { id })),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
@@ -38598,6 +38642,12 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-menu[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
 .bt-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-menu-hint{flex:none;color:var(--bt-ink-3);font-size:12px;font-variant-numeric:tabular-nums}
+.bt-menu-sub{z-index:61;min-width:184px;max-width:260px;--bt-origin:top left}
+.bt-menu-sub[data-side=left]{--bt-origin:top right}
+.bt-menu button[data-sub-open]{background:var(--bt-hover)}
+.bt-menu-sub-chev{margin-left:auto;color:var(--bt-ink-3);display:inline-flex;align-items:center;flex:none}
+.bt-menu .bt-menu-sub-chev svg{width:14px;height:14px;margin:0}
+.bt-menu-sec-ico{display:inline-flex;align-items:center;flex:none}
 .bt-palette-layer{position:fixed;inset:var(--bt-chrome-top,0px) 0 0;z-index:70;pointer-events:auto;font-family:var(--bt-font)}
 .bt-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.18);animation:bt-fade .22s ease-out}
 body[data-ds-dark-theme] .bt-backdrop{background:rgba(0,0,0,.38)}
@@ -42032,7 +42082,7 @@ function orderedTeamEntries(roster, updatedAtOf) {
     }
     const ids = Array.isArray(item.sessions) ? item.sessions : [];
     return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
-  });
+  }, { sections: roster.sections });
 }
 
 // src/client/agent-logos.js
@@ -59370,8 +59420,13 @@ var workLine = (lead, doing, more) => (0, import_react55.createElement)(Shimmer,
 var doingLine = (doing) => (0, import_react55.createElement)(Shimmer, null, `${workPhrase(doing)}…`);
 var previewLine = (className, content, time) => (0, import_react55.createElement)("span", { className: `${className} bt-row-line` }, (0, import_react55.createElement)("span", { className: "bt-row-text" }, content), time ? (0, import_react55.createElement)("span", { className: "bt-row-time" }, time) : null);
 var withTime = (text, time) => time ? `${text} · ${time}` : text;
-var sameBotRow = (a, b2) => a.bot === b2.bot && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.onDragStart === b2.onDragStart && a.useSessions === b2.useSessions && a.useBotCompletions === b2.useBotCompletions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useActivity === b2.useActivity && a.useWork === b2.useWork && a.roster.mainBotId === b2.roster.mainBotId && a.roster.mainBotIds === b2.roster.mainBotIds && a.roster.byId === b2.roster.byId && a.roster.roomsById === b2.roster.roomsById && a.roster.exchangeTurns === b2.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b2.roster.botTails?.[b2.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b2.roster.secretRequests?.[b2.bot.id] && a.roster.inbox === b2.roster.inbox;
-var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked: marked2, onDragStart }) {
+function dropHalf(event) {
+  const rect = event.currentTarget?.getBoundingClientRect?.();
+  if (!rect || rect.height <= 0 || typeof event.clientY !== "number") return "before";
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+var sameBotRow = (a, b2) => a.bot === b2.bot && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useBotCompletions === b2.useBotCompletions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useActivity === b2.useActivity && a.useWork === b2.useWork && a.roster.mainBotId === b2.roster.mainBotId && a.roster.mainBotIds === b2.roster.mainBotIds && a.roster.byId === b2.roster.byId && a.roster.roomsById === b2.roster.roomsById && a.roster.exchangeTurns === b2.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b2.roster.botTails?.[b2.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b2.roster.secretRequests?.[b2.bot.id] && a.roster.inbox === b2.roster.inbox;
+var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id;
   const part = currentPart(bot);
   const livePreview = useSessions((list) => previewOf(list, part, roster.exchangeTurns[part]));
@@ -59444,6 +59499,8 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       bot.role ? (0, import_react55.createElement)("span", { className: "bt-chip" }, bot.role) : null
     ));
   }
+  const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
+  const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react55.createElement)(
     "button",
     {
@@ -59454,8 +59511,13 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       "data-bot-id": id,
       title: wide ? void 0 : [bot.name, ...statusLines].join("\n"),
       "data-status": wide && statusLines.length > 0 ? statusLines.join("\n") : void 0,
-      draggable: wide && !tile && onDragStart ? true : void 0,
-      onDragStart: wide && !tile && onDragStart ? (event) => onDragStart(event, id) : void 0,
+      "data-dragging": dragging ? "true" : void 0,
+      "data-drop-pos": dropPos || void 0,
+      draggable: draggable ? true : void 0,
+      onDragStart: draggable ? (event) => onDragStart(event, id) : void 0,
+      onDragOver: canDropPin ? (event) => onDragOverRow(event, id) : void 0,
+      onDrop: canDropPin ? (event) => onDropRow(event, id) : void 0,
+      onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, id) : void 0,
       onMouseEnter: wide ? nameIfCut : void 0,
       onClick: () => actions.openSession(id),
       onContextMenu
@@ -59471,8 +59533,8 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide && alert && !active ? (0, import_react55.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react55.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react55.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
 }, sameBotRow, "BotRow");
-var sameRoomRow = (a, b2) => a.room === b2.room && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.onDragStart === b2.onDragStart && a.useSessions === b2.useSessions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useWork === b2.useWork && a.roster.byId === b2.roster.byId && a.roster.inbox === b2.roster.inbox;
-var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked: marked2, onDragStart }) {
+var sameRoomRow = (a, b2) => a.room === b2.room && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useWork === b2.useWork && a.roster.byId === b2.roster.byId && a.roster.inbox === b2.roster.inbox;
+var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = room2.id;
   const sessionId = room2.sessionId ?? id;
   const fallback = useSessions((list) => previewOf(list, sessionId));
@@ -59489,6 +59551,8 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
   if (room2.hidden && !active) return null;
   const pinned = room2.pinned === true;
   const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", waitLine ?? ""].filter(Boolean).join(", ");
+  const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
+  const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react55.createElement)(
     "button",
     {
@@ -59498,8 +59562,13 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       "aria-current": active ? "page" : void 0,
       "data-room-id": id,
       title: wide ? void 0 : room2.name,
-      draggable: wide && onDragStart ? true : void 0,
-      onDragStart: wide && onDragStart ? (event) => onDragStart(event, id) : void 0,
+      "data-dragging": dragging ? "true" : void 0,
+      "data-drop-pos": dropPos || void 0,
+      draggable: draggable ? true : void 0,
+      onDragStart: draggable ? (event) => onDragStart(event, id) : void 0,
+      onDragOver: canDropPin ? (event) => onDragOverRow(event, id) : void 0,
+      onDrop: canDropPin ? (event) => onDropRow(event, id) : void 0,
+      onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, id) : void 0,
       onMouseEnter: wide ? nameIfCut : void 0,
       onClick: () => actions.openSession(id),
       onContextMenu: (event) => {
@@ -59576,7 +59645,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
     (0, import_react55.createElement)("span", { className: "bt-agent-sub-time" }, session.at > 0 ? relativeShort(session.at) : "")
   );
 }
-function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked: marked2, onDragStart }) {
+function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const info = useSessions((list) => JSON.stringify(agent.sessions.map((id) => {
     const row = list.byId[id];
     return {
@@ -59609,6 +59678,9 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const preview = sessions[0] === void 0 ? t("New session") : agentSessionTitle(sessions[0]);
   const label = ["DSH Agent", running ? t("Working") : "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   const open = active && wide;
+  const pinned = agent.pinned === true;
+  const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
+  const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react55.createElement)(
     "div",
     { className: "bt-agent" },
@@ -59621,8 +59693,13 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         "aria-current": active ? "page" : void 0,
         "data-agent-id": agent.id,
         title: wide ? void 0 : "DSH Agent",
-        draggable: wide && onDragStart ? true : void 0,
-        onDragStart: wide && onDragStart ? (event) => onDragStart(event, agent.id) : void 0,
+        "data-dragging": dragging ? "true" : void 0,
+        "data-drop-pos": dropPos || void 0,
+        draggable: draggable ? true : void 0,
+        onDragStart: draggable ? (event) => onDragStart(event, agent.id) : void 0,
+        onDragOver: canDropPin ? (event) => onDragOverRow(event, agent.id) : void 0,
+        onDrop: canDropPin ? (event) => onDropRow(event, agent.id) : void 0,
+        onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, agent.id) : void 0,
         onClick: () => actions.openAgent(agent.id),
         onContextMenu: (event) => {
           event.preventDefault();
@@ -59666,8 +59743,18 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
     ) : null
   );
 }
-function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
-  return entry.kind === "bot" ? (0, import_react55.createElement)(BotRow, { key: entry.item.id, ...rowProps, bot: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart }) : entry.kind === "room" ? (0, import_react55.createElement)(RoomRow, { key: entry.item.id, ...rowProps, room: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart }) : (0, import_react55.createElement)(AgentRow, { key: entry.item.id, ...rowProps, agent: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart });
+function renderSidebarEntry(entry, rowProps, markedUnread, rowDrag) {
+  const id = entry.item.id;
+  const dragProps = rowDrag ? {
+    canDrag: rowDrag.canDrag(entry),
+    dragging: rowDrag.dragId === id,
+    dropPos: rowDrag.dropRow?.id === id ? rowDrag.dropRow.pos : null,
+    onDragStart: rowDrag.onDragStart,
+    onDragOverRow: rowDrag.onDragOverRow,
+    onDropRow: rowDrag.onDropRow,
+    onKeyDownRow: rowDrag.onKeyDownRow
+  } : null;
+  return entry.kind === "bot" ? (0, import_react55.createElement)(BotRow, { key: id, ...rowProps, ...dragProps, bot: entry.item, marked: markedUnread[id] === true }) : entry.kind === "room" ? (0, import_react55.createElement)(RoomRow, { key: id, ...rowProps, ...dragProps, room: entry.item, marked: markedUnread[id] === true }) : (0, import_react55.createElement)(AgentRow, { key: id, ...rowProps, ...dragProps, agent: entry.item, marked: markedUnread[id] === true });
 }
 var entrySessionIds = (entry) => entry.kind === "bot" ? [currentPart(entry.item)] : entry.kind === "room" ? [entry.item.sessionId ?? entry.item.id] : entry.item.sessions ?? [];
 function pileFaces(bots, roster, parsedStatuses) {
@@ -59681,7 +59768,7 @@ function pileFaces(bots, roster, parsedStatuses) {
     return face(bot, 3);
   }).sort((a, b2) => a.rank - b2.rank).slice(0, 3);
 }
-function SectionBlock({ section, entries: entries2, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
+function SectionBlock({ section, entries: entries2, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onDragOverSec, onDropSec, onKeyDownSec }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps;
   const input = (0, import_react55.useRef)(null);
   (0, import_react55.useLayoutEffect)(() => {
@@ -59793,13 +59880,18 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
     if (!keep || value.trim() === "" || value.trim() === section.name) return;
     void Promise.resolve(actions.saveSection({ id: section.id, name: value.trim() })).catch((error) => actions.reportError(error, "section-rename"));
   };
+  const boxDrop = dropTarget?.kind === "section-box" && dropTarget.id === section.id;
+  const lineDrop = dropTarget?.kind === "section-line" && dropTarget.id === section.id ? dropTarget.pos : void 0;
+  const headDraggable = canDragSection && !renaming && Boolean(onDragStartSec);
   return (0, import_react55.createElement)(
     "div",
     {
       className: "bt-sec",
       "data-sec-id": section.id,
       "data-collapsed": section.collapsed ? "true" : "false",
-      "data-drop": dropTarget === section.id ? "true" : void 0,
+      "data-dragging": dragging ? "true" : void 0,
+      "data-drop": boxDrop ? "true" : void 0,
+      "data-drop-pos": lineDrop,
       onDragOver: onDragOverSec ? (event) => onDragOverSec(event, section.id) : void 0,
       onDrop: onDropSec ? (event) => onDropSec(event, section.id) : void 0
     },
@@ -59827,6 +59919,9 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
           type: "button",
           className: "bt-sec-head",
           "aria-expanded": !section.collapsed,
+          draggable: headDraggable ? true : void 0,
+          onDragStart: headDraggable ? (event) => onDragStartSec(event, section.id) : void 0,
+          onKeyDown: headDraggable && onKeyDownSec ? (event) => onKeyDownSec(event, section.id) : void 0,
           onClick: toggle,
           onDoubleClick: (event) => {
             event.stopPropagation();
@@ -59891,7 +59986,7 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
       (0, import_react55.createElement)(
         "div",
         { className: "bt-sec-body-in" },
-        entries2.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart))
+        entries2.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag))
       )
     )
   );
@@ -60030,30 +60125,173 @@ function TeamSidebar(props) {
   useListGlide(listRef, wideContent, glideKey);
   useLandOnMainBot(roster, useSessions, actions);
   useReportReady(roster.ready, roster);
-  const [dragId, setDragId] = (0, import_react55.useState)(null);
+  const dragItemRef = (0, import_react55.useRef)(null);
+  const [dragItem, setDragItem] = (0, import_react55.useState)(null);
   const [dropTarget, setDropTarget] = (0, import_react55.useState)(null);
+  const dragCtx = (0, import_react55.useRef)(null);
+  dragCtx.current = { order, sections, sectionSet, actions, readOnly: Boolean(roster.readOnly) };
+  const clearDrag = (0, import_react55.useCallback)(() => {
+    dragItemRef.current = null;
+    setDragItem(null);
+    setDropTarget(null);
+  }, []);
+  const updateDrop = (0, import_react55.useCallback)((next) => {
+    setDropTarget((prev) => {
+      if (prev === next) return prev;
+      if (prev && next && prev.kind === next.kind && prev.id === next.id && prev.pos === next.pos) return prev;
+      return next;
+    });
+  }, []);
+  const ownerSectionOf = (entry, secSet) => entry.item.sectionId && secSet.has(entry.item.sectionId) ? entry.item.sectionId : null;
+  const pinnedIdsIn = (list, secSet, secId, keepIds) => list.filter((entry) => entry.item.pinned === true && (!entry.item.hidden || keepIds?.has(entry.item.id)) && ownerSectionOf(entry, secSet) === secId).map((entry) => entry.item.id);
   const onDragStart = (0, import_react55.useCallback)((event, id) => {
-    setDragId(id);
+    const ctx = dragCtx.current;
+    if (!ctx || ctx.readOnly) return;
+    const entry = ctx.order.find((item) => item.item.id === id);
+    if (!entry) return;
+    const payload = { kind: "entry", id, pinned: entry.item.pinned === true, sectionId: ownerSectionOf(entry, ctx.sectionSet) };
+    dragItemRef.current = payload;
+    setDragItem(payload);
     event.dataTransfer?.setData?.("text/plain", id);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }, []);
-  const onDragOverSec = (event, secId) => {
-    if (!dragId) return;
+  const onDragOverRow = (0, import_react55.useCallback)((event, targetId) => {
+    const active = dragItemRef.current;
+    const ctx = dragCtx.current;
+    if (!active || active.kind !== "entry" || !active.pinned || !ctx || ctx.readOnly) return;
+    const target = ctx.order.find((item) => item.item.id === targetId);
+    if (!target || target.item.pinned !== true) return;
     event.preventDefault();
-    if (dropTarget !== secId) setDropTarget(secId);
-  };
-  const onDropSec = (event, secId) => {
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    if (active.id === targetId) {
+      updateDrop(null);
+      return;
+    }
+    const pos = dropHalf(event);
+    const targetSec = ownerSectionOf(target, ctx.sectionSet);
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, targetSec, /* @__PURE__ */ new Set([active.id, targetId]));
+    const next = reorderIdList(ids, active.id, targetId, pos);
+    updateDrop(next ? { kind: "row-line", id: targetId, pos } : null);
+  }, [updateDrop]);
+  const onDropRow = (0, import_react55.useCallback)((event, targetId) => {
+    const active = dragItemRef.current;
+    const ctx = dragCtx.current;
+    if (!active || active.kind !== "entry" || !active.pinned || !ctx || ctx.readOnly) return;
+    const target = ctx.order.find((item) => item.item.id === targetId);
+    if (!target || target.item.pinned !== true) return;
     event.preventDefault();
-    const id = dragId;
-    setDragId(null);
-    setDropTarget(null);
-    if (!id) return;
-    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch((error) => actions.reportError(error, "section"));
-    if (secId && sections.find((s) => s.id === secId)?.collapsed) {
-      void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {
+    event.stopPropagation();
+    const pos = dropHalf(event);
+    const targetSec = ownerSectionOf(target, ctx.sectionSet);
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, targetSec, /* @__PURE__ */ new Set([active.id, targetId]));
+    const next = reorderIdList(ids, active.id, targetId, pos);
+    clearDrag();
+    if (!next) return;
+    void Promise.resolve(ctx.actions.reorderPinned({ moveId: active.id, targetId, position: pos, sectionId: targetSec, baseOrder: ids })).catch((error) => ctx.actions.reportError(error, "pin-order"));
+  }, [clearDrag]);
+  const onKeyDownRow = (0, import_react55.useCallback)((event, id) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    const ctx = dragCtx.current;
+    if (!ctx || ctx.readOnly) return;
+    const entry = ctx.order.find((item) => item.item.id === id);
+    if (!entry || entry.item.pinned !== true) return;
+    const secId = ownerSectionOf(entry, ctx.sectionSet);
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, /* @__PURE__ */ new Set([id]));
+    const index = ids.indexOf(id);
+    const targetIndex = event.key === "ArrowUp" ? index - 1 : index + 1;
+    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const targetId = ids[targetIndex];
+    const position = event.key === "ArrowUp" ? "before" : "after";
+    void Promise.resolve(ctx.actions.reorderPinned({ moveId: id, targetId, position, sectionId: secId, baseOrder: ids })).catch((error) => ctx.actions.reportError(error, "pin-order"));
+  }, []);
+  const onDragStartSec = (0, import_react55.useCallback)((event, secId) => {
+    const ctx = dragCtx.current;
+    if (!ctx || ctx.readOnly || ctx.sections.length < 2) return;
+    event.stopPropagation();
+    const payload = { kind: "section", id: secId };
+    dragItemRef.current = payload;
+    setDragItem(payload);
+    event.dataTransfer?.setData?.("text/plain", secId);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+  }, []);
+  const onKeyDownSec = (0, import_react55.useCallback)((event, secId) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    const ctx = dragCtx.current;
+    if (!ctx || ctx.readOnly || ctx.sections.length < 2) return;
+    const ids = ctx.sections.map((s) => s.id);
+    const index = ids.indexOf(secId);
+    const targetIndex = event.key === "ArrowUp" ? index - 1 : index + 1;
+    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = reorderIdList(ids, secId, ids[targetIndex], event.key === "ArrowUp" ? "before" : "after");
+    if (!next) return;
+    void Promise.resolve(ctx.actions.reorderSections(next)).catch((error) => ctx.actions.reportError(error, "section"));
+  }, []);
+  const onDragOverSec = (0, import_react55.useCallback)((event, secId) => {
+    const active = dragItemRef.current;
+    const ctx = dragCtx.current;
+    if (!active || !ctx || ctx.readOnly) return;
+    if (active.kind === "section") {
+      if (secId === "__none__") {
+        updateDrop(null);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      if (active.id === secId) {
+        updateDrop(null);
+        return;
+      }
+      const pos = dropHalf(event);
+      const next = reorderIdList(ctx.sections.map((s) => s.id), active.id, secId, pos);
+      updateDrop(next ? { kind: "section-line", id: secId, pos } : null);
+      return;
+    }
+    const destSec = secId === "__none__" ? null : secId;
+    if ((active.sectionId ?? null) === destSec) {
+      updateDrop(null);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    updateDrop({ kind: "section-box", id: secId });
+  }, [updateDrop]);
+  const onDropSec = (0, import_react55.useCallback)((event, secId) => {
+    const active = dragItemRef.current;
+    const ctx = dragCtx.current;
+    if (!active || !ctx || ctx.readOnly) return;
+    if (active.kind === "section") {
+      if (!secId) {
+        clearDrag();
+        return;
+      }
+      event.preventDefault();
+      const pos = dropHalf(event);
+      const next = reorderIdList(ctx.sections.map((s) => s.id), active.id, secId, pos);
+      clearDrag();
+      if (!next) return;
+      void Promise.resolve(ctx.actions.reorderSections(next)).catch((error) => ctx.actions.reportError(error, "section"));
+      return;
+    }
+    event.preventDefault();
+    const id = active.id;
+    const sameSec = (active.sectionId ?? null) === (secId ?? null);
+    clearDrag();
+    if (!id || sameSec) return;
+    void Promise.resolve(ctx.actions.setFlags(id, { sectionId: secId })).catch((error) => ctx.actions.reportError(error, "section"));
+    if (secId && ctx.sections.find((s) => s.id === secId)?.collapsed) {
+      void Promise.resolve(ctx.actions.saveSection({ id: secId, collapsed: false })).catch(() => {
       });
     }
-  };
+  }, [clearDrag]);
   const openWidth = drag?.width ?? frameSnap.sidebarWidth;
   const ourWidth = shown === "rail" ? RAIL_WIDTH : openWidth;
   const pushed = mode === "open" ? openWidth : mode === "hidden" ? 0 : RAIL_WIDTH;
@@ -60487,6 +60725,17 @@ function TeamSidebar(props) {
     (0, import_react55.createElement)(PluginsButton, { actions }),
     props.renderFooterActions?.(wideContent)
   );
+  const ungroupedPinnedCount = ungrouped.filter((entry) => entry.item.pinned === true && !entry.item.hidden).length;
+  const rowDrag = wideContent && !roster.readOnly ? {
+    canDrag: (entry) => sections.length > 0 || entry.item.pinned === true && ungroupedPinnedCount >= 2,
+    dragId: dragItem?.kind === "entry" ? dragItem.id : null,
+    dropRow: dropTarget?.kind === "row-line" ? dropTarget : null,
+    onDragStart,
+    onDragOverRow,
+    onDropRow,
+    onKeyDownRow
+  } : null;
+  const canDragSection = wideContent && !roster.readOnly && sections.length > 1;
   const content = (0, import_react55.createElement)(
     "div",
     { className: wideContent ? "bt-side" : "bt-side bt-rail", onKeyDown: typeToSearch },
@@ -60499,23 +60748,26 @@ function TeamSidebar(props) {
         className: "bt-list",
         role: "region",
         "aria-label": t("Bot list"),
-        onDragEnd: () => {
-          setDragId(null);
-          setDropTarget(null);
+        onDragOver: () => {
+          if (dragItemRef.current) updateDrop(null);
         },
+        onDragEnd: clearDrag,
         onDragLeave: (event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
+          const nextTarget = event.relatedTarget;
+          if (!(nextTarget && typeof event.currentTarget?.contains === "function" && event.currentTarget.contains(nextTarget))) {
+            updateDrop(null);
+          }
         }
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react55.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react55.createElement)(BootFailed, { actions }) : (0, import_react55.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
       sections.length > 0 && wideContent ? (0, import_react55.createElement)("div", {
         className: "bt-sec-ungrouped",
-        "data-dragging": dragId ? "true" : void 0,
-        "data-drop": dropTarget === "__none__" ? "true" : void 0,
+        "data-dragging": dragItem?.kind === "entry" ? "true" : void 0,
+        "data-drop": dropTarget?.kind === "section-box" && dropTarget.id === "__none__" ? "true" : void 0,
         onDragOver: (event) => onDragOverSec(event, "__none__"),
         onDrop: (event) => onDropSec(event, null)
-      }, ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart))) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+      }, ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag))) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag)),
       sections.map((section) => (0, import_react55.createElement)(SectionBlock, {
         key: section.id,
         section,
@@ -60524,9 +60776,13 @@ function TeamSidebar(props) {
         markedUnread,
         renaming: renameSection === section.id,
         dropTarget,
-        onDragStart,
+        dragging: dragItem?.kind === "section" && dragItem.id === section.id,
+        canDragSection,
+        rowDrag,
+        onDragStartSec,
         onDragOverSec,
-        onDropSec
+        onDropSec,
+        onKeyDownSec
       }))
     ),
     foot
@@ -61077,7 +61333,14 @@ var SIDEBAR_CSS = `
 .bt-sec-ungrouped{display:flex;flex-direction:column;gap:3px;border-radius:10px;transition:min-height .14s ease,background-color .14s ease,box-shadow .14s ease}
 .bt-sec-ungrouped[data-dragging=true]:empty{min-height:28px;margin-bottom:2px;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
-.bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
+.bt-row,.bt-sec{position:relative}
+.bt-row[data-dragging=true],.bt-sec[data-dragging=true]{opacity:.42}
+.bt-row[data-drop-pos]::after,.bt-sec[data-drop-pos]::after{content:'';position:absolute;left:8px;right:8px;height:2px;border-radius:999px;background:var(--bt-accent);pointer-events:none;z-index:4}
+.bt-row[data-drop-pos=before]::after{top:-2px}
+.bt-row[data-drop-pos=after]::after{bottom:-2px}
+.bt-sec[data-drop-pos=before]::after{top:-4px}
+.bt-sec[data-drop-pos=after]::after{bottom:-2px}
+.bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease,opacity .12s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}
 .bt-sec-head{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 6px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:600;cursor:pointer;width:100%;text-align:left;transition:background-color .12s ease,color .12s ease}
@@ -61092,7 +61355,7 @@ var SIDEBAR_CSS = `
 .bt-sec-count{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
 .bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-count-hide{display:none}
 .bt-sec-tail{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:none}
-.bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-tail{padding-right:44px}
+.bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-tail{padding-right:62px}
 .bt-sec-pile{display:inline-flex;align-items:center;animation:bt-sec-pile-in ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 @keyframes bt-sec-pile-in{from{opacity:0;transform:translateX(6px) scale(.82)}to{opacity:1;transform:none}}
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
@@ -61104,8 +61367,8 @@ var SIDEBAR_CSS = `
 .bt-sec-status[data-kind=unread]{background:var(--bt-accent)}
 .bt-sec-acts{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-acts{opacity:1;pointer-events:auto}
-.bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
-.bt-sec-act::after{content:"";position:absolute;inset:-4px}
+.bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+.bt-sec-act::after{content:"";position:absolute;inset:0}
 .bt-sec-act:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-sec-act:active{transform:scale(.9)}
 .bt-sec-act:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
@@ -61115,7 +61378,7 @@ var SIDEBAR_CSS = `
 .bt-sec-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-sec[data-collapsed=true] .bt-sec-body{grid-template-rows:0fr}
 .bt-sec-body-in{overflow:hidden;min-height:0;display:flex;flex-direction:column;gap:3px;padding-left:10px;position:relative}
-.bt-sec[data-collapsed=false] .bt-sec-body-in{padding-top:2px}
+.bt-sec[data-collapsed=false] .bt-sec-body-in{padding-top:2px;padding-bottom:2px}
 .bt-sec[data-collapsed=false]:hover .bt-sec-body-in::before{content:'';position:absolute;left:3px;top:6px;bottom:6px;width:1.5px;border-radius:999px;background:var(--bt-line-2);opacity:.55;pointer-events:none}
 .bt-rail-sec{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%}
 .bt-rail-sec-div{display:flex;align-items:center;justify-content:center;width:100%;padding:5px 0 2px;cursor:pointer}
@@ -86387,22 +86650,188 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
 // src/client/context-menu.js
 var import_react109 = require("react");
 var SECTION_COLORS = ["blue", "orange", "green", "violet", "rose"];
-function sectionMoveItems(entry, roster, actions) {
+var SUBMENU_CLOSE_MS = 150;
+function newSectionAction(entryId, actions) {
+  return async () => {
+    const sec = await actions.saveSection({ items: [entryId] });
+    if (sec?.id) actions.beginSectionRename(sec.id);
+  };
+}
+function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
+  const [open, setOpen] = (0, import_react109.useState)(false);
+  const [place, setPlace] = (0, import_react109.useState)(null);
+  const triggerRef = (0, import_react109.useRef)(null);
+  const subRef = (0, import_react109.useRef)(null);
+  const closeTimerRef = (0, import_react109.useRef)(0);
+  const focusOnOpenRef = (0, import_react109.useRef)(false);
+  const openRef = (0, import_react109.useRef)(false);
+  openRef.current = open;
+  const menuKey = `${menu.kind ?? ""}:${menu.id ?? ""}:${menu.x}:${menu.y}`;
+  const clearTimer = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = 0;
+    }
+  };
+  const openNow = (focusFirst = false) => {
+    clearTimer();
+    focusOnOpenRef.current = focusFirst;
+    setOpen(true);
+  };
+  const closeNow = (restoreFocus = false) => {
+    clearTimer();
+    focusOnOpenRef.current = false;
+    setOpen(false);
+    setPlace(null);
+    if (restoreFocus) triggerRef.current?.focus?.();
+  };
+  const scheduleClose = (delay = SUBMENU_CLOSE_MS) => {
+    clearTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = 0;
+      focusOnOpenRef.current = false;
+      setOpen(false);
+      setPlace(null);
+    }, delay);
+  };
+  const activate = (fromKeyboard = false) => {
+    clearTimer();
+    if (!openRef.current) {
+      openNow(fromKeyboard);
+      return;
+    }
+    if (fromKeyboard) {
+      subRef.current?.querySelector?.('button[role^="menuitem"]:not(:disabled)')?.focus?.();
+    }
+  };
+  useEscape(() => closeNow(true), enabled && open && !leaving, { priority: ESCAPE_PRIORITY.MENU + 1 });
+  (0, import_react109.useEffect)(() => {
+    clearTimer();
+    focusOnOpenRef.current = false;
+    setOpen(false);
+    setPlace(null);
+  }, [menuKey, leaving]);
+  (0, import_react109.useEffect)(() => () => clearTimer(), []);
+  (0, import_react109.useLayoutEffect)(() => {
+    if (!enabled || !open) return void 0;
+    const position = () => {
+      const triggerBox = triggerRef.current?.getBoundingClientRect?.();
+      const menuBox = menuRef.current?.getBoundingClientRect?.();
+      const subBox = subRef.current?.getBoundingClientRect?.();
+      if (!triggerBox || !subBox) return;
+      const gap = 4;
+      const margin2 = 8;
+      const anchorRight = menuBox ? menuBox.right : triggerBox.right;
+      const anchorLeft = menuBox ? menuBox.left : triggerBox.left;
+      let side2 = "right";
+      let left = anchorRight + gap;
+      if (left + subBox.width > window.innerWidth - margin2) {
+        const flipped = anchorLeft - subBox.width - gap;
+        if (flipped >= margin2 || anchorLeft > window.innerWidth - anchorRight) {
+          side2 = "left";
+          left = Math.max(margin2, flipped);
+        } else {
+          left = Math.max(margin2, window.innerWidth - subBox.width - margin2);
+        }
+      }
+      const maxTop = Math.max(margin2, viewBottom() - subBox.height - margin2);
+      const top = Math.max(margin2, Math.min(triggerBox.top - 6, maxTop));
+      setPlace((prev) => prev && prev.left === left && prev.top === top && prev.side === side2 ? prev : { left, top, side: side2 });
+    };
+    position();
+    if (focusOnOpenRef.current) {
+      focusOnOpenRef.current = false;
+      subRef.current?.querySelector?.('button[role^="menuitem"]:not(:disabled)')?.focus?.();
+    }
+    const mainEl = menuRef.current;
+    if (!mainEl?.addEventListener) return void 0;
+    mainEl.addEventListener("scroll", position, { passive: true });
+    return () => mainEl.removeEventListener("scroll", position);
+  }, [enabled, open, menuKey, tick]);
+  const handleKey = (event) => {
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return false;
+    const active = document.activeElement;
+    const inSub = Boolean(openRef.current && subRef.current?.contains?.(active));
+    if (inSub) {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeNow(true);
+        return true;
+      }
+      return stepMenuFocus(subRef.current, event, triggerEl);
+    }
+    if (active === triggerEl && event.key === "ArrowRight") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (openRef.current) subRef.current?.querySelector?.('button[role^="menuitem"]:not(:disabled)')?.focus?.();
+      else openNow(true);
+      return true;
+    }
+    return false;
+  };
+  return { open, place, triggerRef, subRef, clearTimer, openNow, closeNow, scheduleClose, activate, handleKey };
+}
+function sectionMoveEntry(entry, roster, actions) {
   const sections = roster.sections ?? [];
-  return [
-    ...sections.map((sec) => [
-      sec.name,
-      FolderIcon,
-      () => actions.setFlags(entry.id, { sectionId: entry.sectionId === sec.id ? null : sec.id }),
-      false,
-      entry.sectionId === sec.id
-    ]),
-    entry.sectionId ? [t("Remove from section"), FolderIcon, () => actions.setFlags(entry.id, { sectionId: null })] : null,
-    [t("Move to new section…"), PlusIcon, async () => {
-      const sec = await actions.saveSection({ items: [entry.id] });
-      if (sec?.id) actions.beginSectionRename(sec.id);
-    }]
-  ].filter(Boolean);
+  if (sections.length === 0 && !entry.sectionId) {
+    return [t("Move to new section…"), PlusIcon, newSectionAction(entry.id, actions)];
+  }
+  return { kind: "section-submenu", label: t("Move to section") };
+}
+function renderSectionSubmenu(entry, roster, actions, sub2, leaving, onError) {
+  if (!sub2.open) return null;
+  const sections = roster.sections ?? [];
+  const runAndClose = (fn) => () => {
+    sub2.closeNow(false);
+    actions.closeMenu();
+    void Promise.resolve(fn()).catch(onError);
+  };
+  const style = sub2.place ? { left: sub2.place.left, top: sub2.place.top } : { left: 0, top: 0, visibility: "hidden" };
+  return (0, import_react109.createElement)(
+    "div",
+    {
+      ref: sub2.subRef,
+      className: "bt-menu bt-menu-sub",
+      role: "menu",
+      "aria-label": t("Move to section"),
+      "data-side": sub2.place?.side === "left" ? "left" : void 0,
+      "data-leaving": leaving || void 0,
+      style,
+      onMouseEnter: () => sub2.clearTimer(),
+      onMouseLeave: () => sub2.scheduleClose()
+    },
+    sections.map((sec) => {
+      const active = entry.sectionId === sec.id;
+      return (0, import_react109.createElement)(
+        "button",
+        {
+          key: sec.id,
+          type: "button",
+          role: "menuitemcheckbox",
+          "aria-checked": active,
+          onClick: runAndClose(() => actions.setFlags(entry.id, { sectionId: active ? null : sec.id }))
+        },
+        (0, import_react109.createElement)("span", { className: "bt-menu-sec-ico", style: sec.color ? { color: inkFill(sec.color) } : void 0 }, (0, import_react109.createElement)(FolderIcon)),
+        (0, import_react109.createElement)("span", { className: "bt-menu-label" }, sec.name),
+        active ? (0, import_react109.createElement)("span", { className: "bt-menu-check" }, (0, import_react109.createElement)(CheckIcon)) : null
+      );
+    }),
+    sections.length > 0 ? (0, import_react109.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+    entry.sectionId ? (0, import_react109.createElement)("button", {
+      key: "remove",
+      type: "button",
+      role: "menuitem",
+      onClick: runAndClose(() => actions.setFlags(entry.id, { sectionId: null }))
+    }, (0, import_react109.createElement)(FolderIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, t("Remove from section"))) : null,
+    (0, import_react109.createElement)("button", {
+      key: "new",
+      type: "button",
+      role: "menuitem",
+      onClick: runAndClose(newSectionAction(entry.id, actions))
+    }, (0, import_react109.createElement)(PlusIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, t("Move to new section…")))
+  );
 }
 var useNullWork2 = () => "null";
 var useNullSessions = () => null;
@@ -86422,12 +86851,19 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const ref = (0, import_react109.useRef)(null);
   const trigger = (0, import_react109.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [armedDelete, setArmedDelete] = (0, import_react109.useState)(false);
+  const [place, setPlace] = (0, import_react109.useState)({ left: menu.x, top: menu.y });
+  const tick = useViewport();
+  const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
   (0, import_react109.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
     };
     const onKey = (event) => {
-      stepMenuFocus(ref.current, event, trigger.current);
+      if (sub2.handleKey(event)) return;
+      if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
+        sub2.closeNow(false);
+      }
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
@@ -86436,14 +86872,11 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       window.removeEventListener("keydown", onKey, true);
     };
   }, []);
-  const [place, setPlace] = (0, import_react109.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
   (0, import_react109.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
   }, [menu.x, menu.y, tick]);
-  const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
   const bot = isSpecial ? void 0 : roster.byId[menu.id];
   const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
   const useReadWork = useWork ?? useNullWork2;
@@ -86464,13 +86897,15 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const mainCount = (roster.mainBotIds ?? []).length;
   const isPrivate = bot?.private === true;
   const deleteLabel = armedDelete ? t("Click again to delete") : room2 ? t("Delete group") : t("Delete");
+  const moveEntry = isTile ? null : sectionMoveEntry(entry, roster, actions);
+  const hasSectionSubmenu = Boolean(moveEntry && !Array.isArray(moveEntry));
   const groups = [
     [
       isTile ? null : [entry.pinned ? t("Unpin") : t("Pin"), PinIcon, () => actions.setFlags(menu.id, { pinned: !entry.pinned })],
+      moveEntry,
       [t("Mark as Unread"), UnreadIcon, () => actions.markUnread(menu.id)],
       [isMuted(entry.id) ? t("Unmute notifications") : t("Mute notifications"), UnreadIcon, () => toggleMuted(entry.id)]
     ],
-    isTile ? [] : sectionMoveItems(entry, roster, actions),
     [
       bot ? [t("Rename Bot"), PencilIcon, () => actions.renameBot(bot.id)] : null,
       bot ? [t("Edit Bot"), GearIcon, () => actions.openSettings("bots", bot.id)] : null,
@@ -86497,30 +86932,50 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       isMainBot2 ? null : [deleteLabel, TrashIcon, () => bot ? actions.deleteBot(bot.id) : actions.deleteRoom(menu.id), true, false, true]
     ]
   ].map((group) => group.filter(Boolean)).filter((group) => group.length > 0);
-  return (0, import_react109.createElement)(
+  const mainMenu = (0, import_react109.createElement)(
     "div",
     { ref, className: "bt-menu", role: "menu", "aria-label": t("{name} actions", { name: bot?.name ?? room2.name }), style: place, "data-leaving": leaving || void 0 },
     groups.map((group, index) => (0, import_react109.createElement)(
       import_react109.Fragment,
       { key: index },
       index > 0 ? (0, import_react109.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
-      group.map(([label, Icon, run2, danger, checked, confirm]) => (0, import_react109.createElement)("button", {
-        key: confirm ? "delete" : label,
-        type: "button",
-        role: "menuitem",
-        className: danger ? "bt-danger" : void 0,
-        "data-confirm": confirm && armedDelete ? "" : void 0,
-        onClick: () => {
-          if (confirm && !armedDelete) {
-            setArmedDelete(true);
-            return;
-          }
-          actions.closeMenu();
-          void Promise.resolve(run2()).catch((error) => actions.reportError(error, "menu"));
+      group.map((item) => {
+        if (!Array.isArray(item)) {
+          return (0, import_react109.createElement)("button", {
+            key: "move-section",
+            ref: sub2.triggerRef,
+            type: "button",
+            role: "menuitem",
+            "aria-haspopup": "menu",
+            "aria-expanded": sub2.open,
+            "data-sub-open": sub2.open ? "" : void 0,
+            onMouseEnter: () => sub2.openNow(false),
+            onMouseLeave: () => sub2.scheduleClose(),
+            onClick: (event) => sub2.activate(event?.detail === 0)
+          }, (0, import_react109.createElement)(FolderIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, item.label), (0, import_react109.createElement)("span", { className: "bt-menu-sub-chev" }, (0, import_react109.createElement)(ChevronRightIcon)));
         }
-      }, (0, import_react109.createElement)(Icon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react109.createElement)("span", { className: "bt-menu-check" }, (0, import_react109.createElement)(CheckIcon)) : null))
+        const [label, Icon, run2, danger, checked, confirm] = item;
+        return (0, import_react109.createElement)("button", {
+          key: confirm ? "delete" : label,
+          type: "button",
+          role: "menuitem",
+          className: danger ? "bt-danger" : void 0,
+          "data-confirm": confirm && armedDelete ? "" : void 0,
+          onMouseEnter: hasSectionSubmenu && sub2.open ? () => sub2.scheduleClose() : void 0,
+          onClick: () => {
+            if (confirm && !armedDelete) {
+              setArmedDelete(true);
+              return;
+            }
+            sub2.closeNow(false);
+            actions.closeMenu();
+            void Promise.resolve(run2()).catch((error) => actions.reportError(error, "menu"));
+          }
+        }, (0, import_react109.createElement)(Icon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react109.createElement)("span", { className: "bt-menu-check" }, (0, import_react109.createElement)(CheckIcon)) : null);
+      })
     ))
   );
+  return hasSectionSubmenu ? (0, import_react109.createElement)(import_react109.Fragment, null, mainMenu, renderSectionSubmenu(entry, roster, actions, sub2, leaving, (error) => actions.reportError(error, "menu"))) : mainMenu;
 }
 function SectionMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react109.useRef)(null);
@@ -86659,11 +87114,11 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     index > 0 ? (0, import_react109.createElement)("button", { type: "button", role: "menuitem", onClick: () => {
       actions.closeMenu();
       move(-1);
-    } }, (0, import_react109.createElement)(FolderIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, t("Move section up"))) : null,
+    } }, (0, import_react109.createElement)(ChevronUpIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, t("Move section up"))) : null,
     index < sections.length - 1 ? (0, import_react109.createElement)("button", { type: "button", role: "menuitem", onClick: () => {
       actions.closeMenu();
       move(1);
-    } }, (0, import_react109.createElement)(FolderIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, t("Move section down"))) : null,
+    } }, (0, import_react109.createElement)(ChevronDownIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, t("Move section down"))) : null,
     (0, import_react109.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
     (0, import_react109.createElement)("button", {
       type: "button",
@@ -86679,15 +87134,19 @@ function SectionMenu({ menu, roster, actions, leaving }) {
 function AgentMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react109.useRef)(null);
   const trigger = (0, import_react109.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const [place, setPlace] = (0, import_react109.useState)({ left: menu.x, top: menu.y });
+  const tick = useViewport();
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick });
   (0, import_react109.useEffect)(() => {
     const onKey = (event) => {
-      stepMenuFocus(ref.current, event, trigger.current);
+      if (sub2.handleKey(event)) return;
+      if (stepMenuFocus(ref.current, event, trigger.current) && document.activeElement !== sub2.triggerRef.current) {
+        sub2.closeNow(false);
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
-  const [place, setPlace] = (0, import_react109.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
   (0, import_react109.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
@@ -86695,15 +87154,17 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   }, [menu.x, menu.y, tick]);
   const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
   if (agent === void 0) return null;
+  const moveEntry = menu.kind === "agent" ? sectionMoveEntry(agent, roster, actions) : null;
+  const hasSectionSubmenu = Boolean(moveEntry && !Array.isArray(moveEntry));
   const groups = menu.kind === "agent" ? [
     [
-      [agent.pinned ? t("Unpin") : t("Pin"), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })]
+      [agent.pinned ? t("Unpin") : t("Pin"), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })],
+      moveEntry
     ],
-    sectionMoveItems(agent, roster, actions),
     [
       [t("Remove DSH Agent"), TrashIcon, () => actions.removeAgent(agent.id), true]
     ]
-  ].filter((group) => group.length > 0) : [
+  ].map((group) => group.filter(Boolean)).filter((group) => group.length > 0) : [
     [
       [t("Rename"), PencilIcon, () => actions.beginAgentRename(menu.id)],
       typeof actions.forkSession === "function" ? [t("Fork session"), DuplicateIcon, () => actions.forkSession(menu.id)] : null
@@ -86712,25 +87173,45 @@ function AgentMenu({ menu, roster, actions, leaving }) {
       [t("Archive"), TrashIcon, () => actions.archiveAgentSession(agent.id, menu.id), true]
     ]
   ];
-  return (0, import_react109.createElement)(
+  const mainMenu = (0, import_react109.createElement)(
     "div",
     { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? "DSH Agent" : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
     groups.map((group, index) => (0, import_react109.createElement)(
       import_react109.Fragment,
       { key: index },
       index > 0 ? (0, import_react109.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
-      group.map(([label, Icon, run2, danger, checked]) => (0, import_react109.createElement)("button", {
-        key: label,
-        type: "button",
-        role: "menuitem",
-        className: danger ? "bt-danger" : void 0,
-        onClick: () => {
-          actions.closeMenu();
-          void Promise.resolve(run2()).catch((error) => console.warn("[ds-bot]", error));
+      group.map((item) => {
+        if (!Array.isArray(item)) {
+          return (0, import_react109.createElement)("button", {
+            key: "move-section",
+            ref: sub2.triggerRef,
+            type: "button",
+            role: "menuitem",
+            "aria-haspopup": "menu",
+            "aria-expanded": sub2.open,
+            "data-sub-open": sub2.open ? "" : void 0,
+            onMouseEnter: () => sub2.openNow(false),
+            onMouseLeave: () => sub2.scheduleClose(),
+            onClick: (event) => sub2.activate(event?.detail === 0)
+          }, (0, import_react109.createElement)(FolderIcon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, item.label), (0, import_react109.createElement)("span", { className: "bt-menu-sub-chev" }, (0, import_react109.createElement)(ChevronRightIcon)));
         }
-      }, (0, import_react109.createElement)(Icon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react109.createElement)("span", { className: "bt-menu-check" }, (0, import_react109.createElement)(CheckIcon)) : null))
+        const [label, Icon, run2, danger, checked] = item;
+        return (0, import_react109.createElement)("button", {
+          key: label,
+          type: "button",
+          role: "menuitem",
+          className: danger ? "bt-danger" : void 0,
+          onMouseEnter: hasSectionSubmenu && sub2.open ? () => sub2.scheduleClose() : void 0,
+          onClick: () => {
+            sub2.closeNow(false);
+            actions.closeMenu();
+            void Promise.resolve(run2()).catch((error) => console.warn("[ds-bot]", error));
+          }
+        }, (0, import_react109.createElement)(Icon), (0, import_react109.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react109.createElement)("span", { className: "bt-menu-check" }, (0, import_react109.createElement)(CheckIcon)) : null);
+      })
     ))
   );
+  return hasSectionSubmenu ? (0, import_react109.createElement)(import_react109.Fragment, null, mainMenu, renderSectionSubmenu(agent, roster, actions, sub2, leaving, (error) => console.warn("[ds-bot]", error))) : mainMenu;
 }
 
 // src/client/mark-flight.js

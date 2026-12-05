@@ -721,6 +721,15 @@ export function install(rt) {
   // Explicit single-place composition of domain route tables (#3140 Step 2).
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('sidebar', {
+    'pin-order': {
+      handler: async ({ body }) => {
+        await rt.load()
+        await rt.reorderPinned(body)
+        return view()
+      },
+    },
+  })
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
