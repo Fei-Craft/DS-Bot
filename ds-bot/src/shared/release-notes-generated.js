@@ -1,6 +1,34 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.8",
+    "date": "2026-12-05",
+    "notes": {
+      "zh": {
+        "items": [
+          "右侧栏新增 Canvas 与 Reader 工作台，可直接预览和交互查看工作区文件",
+          "支持 Google、GitHub 与知乎云账号登录，远程连接更安全，本地使用仍免登录",
+          "设置里可选稳定版或 Alpha 测试版更新通道，抢先体验新功能",
+          "所有提问和审批卡片统一为一致样式，通用与快捷键设置拆分更清晰",
+          "启动和日常对话更流畅，修复手机发消息重复显示与中文标点截断网址问题",
+          "修复委派未唤醒、Windows 跨盘更新、macOS 命令行与 Slack 频道名问题"
+        ],
+        "intro": "新增右侧工作台、云账号登录与测试版通道，交互与稳定性再升级。"
+      },
+      "en": {
+        "items": [
+          "Added right-panel Canvas and Reader workbench to preview and interact with workspace files",
+          "Added optional Google, GitHub, and Zhihu sign-in for cloud relay while local use stays sign-in free",
+          "Choose Stable or Alpha update channels in Settings to try new builds early",
+          "Unified all request and approval cards, and split General and Shortcuts into separate Settings tabs",
+          "Faster startup and smoother chat, plus fixes for duplicate mobile bubbles and bare URLs next to CJK punctuation",
+          "Fixed delegated Bot wakeups, Windows cross-drive updates, macOS shell PATH, Slack channel titles, and local CLI bots"
+        ],
+        "intro": "New Canvas & Reader workbench, optional cloud sign-in, Alpha channel, and major reliability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.7",
     "date": "2026-12-04",
     "notes": {
