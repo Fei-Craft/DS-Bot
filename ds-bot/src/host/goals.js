@@ -815,10 +815,10 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'group_goal',
-    description: 'Set and run a group chat\'s goal: one outcome for the whole group, how to check it is done, and stages whose tasks go to members. Only the group\'s admin or a Main Bot changes it; any member can show it. Inside that group\'s own conversation the group is implied; elsewhere name it. Actions: show; draft (you are aligning the goal with the user before writing it); start (write it and begin stage 1); revise (change it when the user corrects the direction; reason required); task (set one member\'s task status or note); pass (the current stage meets its check; evidence required); rework (the current stage falls short; reason required); complete (every stage passed and the overall check is met; evidence and summary required); pause; resume; stop (reason required).',
+    description: 'Set and run a group chat\'s goal: one outcome for the whole group, how to check it is done, and stages whose tasks go to members. Only the group\'s admin or a Main Bot changes it; any member can show it. Inside that group\'s own conversation the group is implied; elsewhere name it. Actions: show; draft (you are aligning the goal with the user before writing it); start (write it and begin stage 1); revise (change it when the user corrects the direction; reason required); task (set one member\'s task status or note); pass (the current stage meets its check; evidence required); rework (the current stage falls short; reason required); complete (every stage passed and the overall check is met; evidence and summary required); pause; resume; stop (reason required; by default it also stops the room\'s active work, so pass stop_work: false to end only the goal).',
     parameters: {
       group: { type: 'string', description: 'Exact group chat name from list_bots; leave out inside that group' },
-      action: { type: 'string', required: true, enum: ['show', 'draft', 'start', 'revise', 'task', 'pass', 'rework', 'complete', 'pause', 'resume', 'stop'], description: 'What to do' },
+      action: { type: 'string', required: true, enum: ['show', 'draft', 'start', 'revise', 'task', 'pass', 'rework', 'complete', 'pause', 'resume', 'stop'], description: 'What to do. pause is reversible and stops no work; stop ends the goal and, by default, stops the whole room\'s active work, including work that has nothing to do with the goal' },
       title: { type: 'string', description: 'Short title, up to 80 characters' },
       brief: { type: 'string', description: 'draft: what the user wants, in their words' },
       objective: { type: 'string', description: 'start, revise: the one outcome the group must reach' },
@@ -856,6 +856,7 @@ export function install(rt) {
       note: { type: 'string', description: 'task: where the task stands, in a few words' },
       evidence: { type: 'string', description: 'pass, complete: what shows it is done: test output, changed files, check results' },
       reason: { type: 'string', description: 'revise, rework, stop: why' },
+      stop_work: { type: 'boolean', description: 'stop: whether to stop the room\'s active work too (default true). Set false to end only the goal and leave running work alone' },
       summary: { type: 'string', description: 'complete: what the group delivered, for the user' },
     },
     output,
@@ -943,15 +944,21 @@ export function install(rt) {
           // waiting slots, and queued relays; outside it, stop the whole room's active work.
           const fromInsideTargetRoom = rt.groupOwners.get(exec.agent?.id)?.roomId === room.id
             || rt.taskOwners?.get(exec.agent?.id)?.roomId === room.id
-          post = fromInsideTargetRoom
-            ? async () => {
-              if (rt.stopOtherRoomWork !== undefined) await rt.stopOtherRoomWork(room.id, self)
-              else for (const id of room.members.filter(other => other !== self)) await rt.stopMemberWork?.(room.id, id)
-            }
-            : async () => {
-              if (rt.stopRoomWork !== undefined) await rt.stopRoomWork(room.id)
-              else for (const id of room.members.filter(other => other !== self)) await rt.stopMemberWork?.(room.id, id)
-            }
+          // `stop_work: false` ends the goal and leaves everything else running, for a caller that
+          // wants the goal closed without stopping work it did not start.
+          const stopWork = args.stop_work !== false
+          const by = self
+          post = !stopWork
+            ? undefined
+            : fromInsideTargetRoom
+              ? async () => {
+                if (rt.stopOtherRoomWork !== undefined) await rt.stopOtherRoomWork(room.id, self, { by })
+                else for (const id of room.members.filter(other => other !== self)) await rt.stopMemberWork?.(room.id, id, { wake: false, by })
+              }
+              : async () => {
+                if (rt.stopRoomWork !== undefined) await rt.stopRoomWork(room.id, { by })
+                else for (const id of room.members.filter(other => other !== self)) await rt.stopMemberWork?.(room.id, id, { wake: false, by })
+              }
           break
         }
         default:
