@@ -41,3 +41,10 @@ test('the old copy is retired only after the installed application files are in 
   assert.match(body, /IfFileExists "\$\{DSB_ROLLBACK\}\\resources\\app\.asar" 0 rollbackCleanupDone/)
   assert.match(body, /Rename "\$\{DSB_ROLLBACK\}" "\$\{DSB_ROLLBACK_STAGING\}"\s+IfErrors rollbackCleanupDone\s+RMDir \/r "\$\{DSB_ROLLBACK_STAGING\}"/)
 })
+
+test('the directory page owns the desktop shortcut override and respects the command-line switch', () => {
+  assert.match(macro('customInit'), /!ifdef allowToChangeInstallationDirectory\s+\$\{StdUtils\.TestParameter\} \$dsbNoDesktopShortcut "no-desktop-shortcut"\s+!endif/)
+  const header = macro('customHeader').replace(/;[^\n]*/g, '')
+  assert.match(header, /!ifndef BUILD_UNINSTALLER\s+!ifdef allowToChangeInstallationDirectory\s+!define \/redef isNoDesktopShortcut '\$dsbNoDesktopShortcut == "true"'\s+!endif\s+!endif/)
+  assert.match(macro('customPageAfterChangeDir'), /Function dsbShowDesktopShortcut\s+\$\{StdUtils\.TestParameter\} \$0 "no-desktop-shortcut"\s+\$\{If\} \$0 == "true"\s+Return/)
+})
