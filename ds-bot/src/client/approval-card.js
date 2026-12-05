@@ -4,7 +4,7 @@
 // here, on ViewCard, so the same request reads and answers the same way wherever
 // it shows up.
 import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
-import { alwaysAllowScopeLabel, cleanApprovalReason } from './approval-helpers.js'
+import { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel } from './approval-helpers.js'
 import { isImeComposing } from './enter-key.js'
 import { hostText, t } from './i18n.js'
 import { hasEscapeLayer } from './overlay-hooks.js'
@@ -122,11 +122,13 @@ export function ToolApprovalCard({
   const composingRef = useRef(false)
   const compositionEndedRef = useRef(false)
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly
+  const canFull = Boolean(approval.fullAccess) && !readOnly
   const answerable = approval.answerable !== false
   const send = useCallback((choice) => {
     if (choice === 'always' && !canAlways) return undefined
+    if (choice === 'full' && !canFull) return undefined
     return actions?.answerApproval?.(approval.id, choice)
-  }, [actions, approval.id, canAlways])
+  }, [actions, approval.id, canAlways, canFull])
   const { busy, error, answer } = useAnswer(send, readOnly)
 
   const onKeyDown = useCallback((event) => {
@@ -146,6 +148,7 @@ export function ToolApprovalCard({
   const detailText = textOf(approval.detail?.text)
   const reason = cleanApprovalReason(approval, detailText)
   const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : ''
+  const fullAccessTip = canFull ? fullAccessScopeLabel(approval.fullAccess) : ''
   const reviewNote = approval.review
     ? (approval.review.status === 'reviewing' ? t('Reviewing this action…') : (approval.review.reason || ''))
     : ''
@@ -180,6 +183,7 @@ export function ToolApprovalCard({
           { key: 'reject', label: t('Reject'), variant: 'secondary', kbd: keys ? 'Esc' : undefined, disabled: off, onClick: () => { void answer('reject') } },
           { key: 'allow', label: t('Allow once'), variant: 'primary', kbd: keys ? '↵' : undefined, disabled: off, onClick: () => { void answer('allow') } },
           canAlways ? { key: 'always', label: t('Always allow'), variant: 'secondary', disabled: off, onClick: () => { void answer('always') } } : null,
+          canFull ? { key: 'full', label: t('Full access'), variant: 'danger', disabled: off, title: fullAccessTip, onClick: () => { void answer('full') } } : null,
         ]
       : onOpenChat
         ? [{ key: 'open', label: openChatLabel || t('Open chat'), variant: 'secondary', onClick: onOpenChat }]

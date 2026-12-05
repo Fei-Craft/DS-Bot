@@ -253,7 +253,6 @@ export function TaskIslandPanel({ bot, room, roster, approvals = [], focusTaskId
   const readOnly = Boolean(roster?.readOnly)
   const taskActive = task !== undefined && isActiveTask(task)
   const panelSubject = room?.sessionId ?? room?.id ?? bot?.sessionId ?? bot?.id ?? targetId
-
   const stopFocusedTask = () => {
     if (busy || !task || !ownerBot) return
     setBusy(true)

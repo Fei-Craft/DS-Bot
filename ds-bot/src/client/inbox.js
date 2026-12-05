@@ -132,7 +132,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
     case 'approval': {
       const approval = hooks.approvals.find(entry => entry.id === item.ref)
       return approval && bot
-        ? h(ApprovalCard, { approval, bot, actions: guardedActions })
+        ? h(ApprovalCard, { approval, bot, actions: guardedActions, readOnly: Boolean(roster?.readOnly) })
         : compact('Open in chat', open)
     }
     case 'computer': {

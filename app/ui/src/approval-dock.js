@@ -1,8 +1,8 @@
 import { createElement as h } from 'react'
-import { alwaysAllowScopeLabel, cleanApprovalReason, resolveApprovalReason } from '../../../ds-bot/src/client/approval-helpers.js'
+import { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel, resolveApprovalReason } from '../../../ds-bot/src/client/approval-helpers.js'
 import { matchApprovalShortcut, ToolApprovalCard } from '../../../ds-bot/src/client/approval-card.js'
 
-export { alwaysAllowScopeLabel, cleanApprovalReason, matchApprovalShortcut, resolveApprovalReason }
+export { alwaysAllowScopeLabel, cleanApprovalReason, fullAccessScopeLabel, matchApprovalShortcut, resolveApprovalReason }
 
 const EMPTY_APPROVALS = []
 

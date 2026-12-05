@@ -53,3 +53,23 @@ export function alwaysAllowScopeLabel(alwaysAllow) {
   }
   return ''
 }
+
+/**
+ * Human-readable tooltip explaining what "Full access" will switch to `danger-full-access`
+ * (distinguishing Group, Classic session, and Bot scopes).
+ */
+export function fullAccessScopeLabel(fullAccess) {
+  if (!fullAccess || typeof fullAccess !== 'object') return ''
+  const name = typeof fullAccess.scopeName === 'string' && fullAccess.scopeName.trim() !== '' ? fullAccess.scopeName.trim() : ''
+  if (fullAccess.scope === 'group') {
+    return name
+      ? t('Switch {name} to Full access and allow without asking', { name })
+      : t('Switch this group to Full access and allow without asking')
+  }
+  if (fullAccess.scope === 'session') {
+    return t('Switch this chat to Full access and allow without asking')
+  }
+  return name
+    ? t('Switch {name} to Full access and allow without asking', { name })
+    : t('Switch this Bot to Full access and allow without asking')
+}

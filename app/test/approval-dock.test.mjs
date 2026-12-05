@@ -456,3 +456,108 @@ test('foregroundApprovalsOf and ApprovalDock surface and answer Classic Agent su
     inst.unmount()
   }
 })
+
+test('Full access button renders without keycap across ApprovalDock, MemberApprovalCard, and TaskIslandPanel, hides in readOnly, and calls answerApproval(id, full)', () => {
+  const { exports: { ApprovalDock, MemberApprovalCard, TaskIslandPanel, fullAccessScopeLabel }, mount, all, textOf } = loadHarness()
+
+  assert.equal(fullAccessScopeLabel({ scope: 'bot', targetId: 'b1', scopeName: 'Chief' }), 'Switch Chief to Full access and allow without asking')
+  assert.equal(fullAccessScopeLabel({ scope: 'group', targetId: 'r1', scopeName: 'Design' }), 'Switch Design to Full access and allow without asking')
+  assert.equal(fullAccessScopeLabel({ scope: 'session', targetId: 's1' }), 'Switch this chat to Full access and allow without asking')
+
+  const calls = []
+  const entry = {
+    id: 'ap-full-1',
+    botId: 'b1',
+    sessionId: 'b1',
+    tool: 'bash',
+    reason: 'Run shell command',
+    detail: { code: 'rm -rf /tmp/demo' },
+    fullAccess: { scope: 'bot', targetId: 'b1', scopeName: 'Chief' },
+    answerable: true,
+  }
+
+  // 1. ApprovalDock (foreground DM / Classic)
+  const dock = mount(ApprovalDock, {
+    botId: 'b1',
+    sessionId: 'b1',
+    useWork: sel => sel({ approvals: [entry] }),
+    actions: { answerApproval: async (id, choice) => { calls.push({ surface: 'dock', id, choice }) } },
+    readOnly: false,
+  })
+  const dockTree = dock.render()
+  const dockFull = all(dockTree, n => n.type === 'button' && textOf(n).trim() === 'Full access')[0]
+  assert.ok(dockFull, 'ApprovalDock should render Full access button when entry.fullAccess is present')
+  assert.equal(dockFull.props.className, 'bt-q-btn bt-card-btn-danger')
+  assert.equal(all(dockFull, n => n.type === 'kbd').length, 0, 'Full access must never carry a keyboard shortcut keycap')
+  assert.equal(dockFull.props.title, 'Switch Chief to Full access and allow without asking')
+  dockFull.props.onClick()
+  dock.unmount()
+
+  const roDock = mount(ApprovalDock, {
+    botId: 'b1',
+    sessionId: 'b1',
+    useWork: sel => sel({ approvals: [entry] }),
+    actions: { answerApproval: async () => {} },
+    readOnly: true,
+  })
+  assert.equal(all(roDock.render(), n => n.type === 'button' && textOf(n).trim() === 'Full access').length, 0)
+  roDock.unmount()
+
+  // 2. MemberApprovalCard (group island / group details / inbox)
+  const bot = { id: 'b1', name: 'Chief', color: 'blue', tasks: [] }
+  const groupEntry = { ...entry, id: 'ap-full-2', roomId: 'r1', fullAccess: { scope: 'group', targetId: 'r1', scopeName: 'Design' } }
+  const card = mount(MemberApprovalCard, {
+    approval: groupEntry,
+    bot,
+    actions: { answerApproval: async (id, choice) => { calls.push({ surface: 'member', id, choice }) }, reportError() {} },
+    showBot: true,
+    readOnly: false,
+  })
+  const cardFull = all(card.render(), n => n.type === 'button' && textOf(n).trim() === 'Full access')[0]
+  assert.ok(cardFull)
+  assert.equal(cardFull.props.className, 'bt-q-btn bt-card-btn-danger')
+  assert.equal(cardFull.props.title, 'Switch Design to Full access and allow without asking')
+  cardFull.props.onClick()
+  card.unmount()
+
+  const roCard = mount(MemberApprovalCard, {
+    approval: groupEntry,
+    bot,
+    actions: { answerApproval: async () => {}, reportError() {} },
+    showBot: true,
+    readOnly: true,
+  })
+  assert.equal(all(roCard.render(), n => n.type === 'button' && textOf(n).trim() === 'Full access').length, 0)
+  roCard.unmount()
+
+  // 3. TaskIslandPanel (background task deck)
+  const taskApprovals = [{ kind: 'tool', id: 'ap-full-3', botId: 'b1', bot, at: 1000, approval: { ...entry, id: 'ap-full-3' } }]
+  const panel = mount(TaskIslandPanel, {
+    bot,
+    roster: { byId: { b1: bot }, roomsById: {}, prefs: {}, readOnly: null },
+    approvals: taskApprovals,
+    targetId: 'b1',
+    actions: { answerApproval: async (id, choice) => { calls.push({ surface: 'task', id, choice }) } },
+  })
+  const panelFull = all(panel.render(), n => n.type === 'button' && textOf(n).trim() === 'Full access')[0]
+  assert.ok(panelFull)
+  assert.equal(panelFull.props.className, 'bt-q-btn bt-card-btn-danger', 'the task deck draws the unified ToolApprovalCard')
+  panelFull.props.onClick()
+  panel.unmount()
+
+  const roPanel = mount(TaskIslandPanel, {
+    bot,
+    roster: { byId: { b1: bot }, roomsById: {}, prefs: {}, readOnly: 'Read-only' },
+    approvals: taskApprovals,
+    targetId: 'b1',
+    actions: { answerApproval: async () => {} },
+  })
+  assert.equal(all(roPanel.render(), n => n.type === 'button' && textOf(n).trim() === 'Full access').length, 0)
+  roPanel.unmount()
+
+  assert.deepEqual(calls, [
+    { surface: 'dock', id: 'ap-full-1', choice: 'full' },
+    { surface: 'member', id: 'ap-full-2', choice: 'full' },
+    { surface: 'task', id: 'ap-full-3', choice: 'full' },
+  ])
+})

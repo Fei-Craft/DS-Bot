@@ -2974,6 +2974,12 @@ var init_zh = __esm({
       "Job output": "任务输出",
       "Stop job": "停止任务",
       "Always allow is not available for this request": "此请求不支持“总是允许”",
+      "Full access is not available for this request": "此请求不支持“完全权限”",
+      "Permission scope changed. Check the updated option and try again.": "权限作用范围已变更，请确认更新后的选项后重试。",
+      "Switch {name} to Full access and allow without asking": "将 {name} 切换为完全权限，后续直接允许不再询问",
+      "Switch this group to Full access and allow without asking": "将此群组切换为完全权限，后续直接允许不再询问",
+      "Switch this chat to Full access and allow without asking": "将此对话切换为完全权限，后续直接允许不再询问",
+      "Switch this Bot to Full access and allow without asking": "将此 Bot 切换为完全权限，后续直接允许不再询问",
       "Background jobs are available on the computer": "后台任务仅支持在电脑端操作",
       "Background jobs are unavailable": "后台任务服务不可用",
       "Job not found": "未找到该后台任务",
@@ -7019,6 +7025,12 @@ var init_ja = __esm({
       "Job output": "ジョブ出力",
       "Stop job": "ジョブを停止",
       "Always allow is not available for this request": "このリクエストでは「常に許可」を使用できません",
+      "Full access is not available for this request": "このリクエストでは「フルアクセス」を使用できません",
+      "Permission scope changed. Check the updated option and try again.": "権限の適用範囲が変更されました。更新された内容を確認してもう一度お試しください。",
+      "Switch {name} to Full access and allow without asking": "{name} をフルアクセスに切り替え、今後確認なしで許可します",
+      "Switch this group to Full access and allow without asking": "このグループをフルアクセスに切り替え、今後確認なしで許可します",
+      "Switch this chat to Full access and allow without asking": "このチャットをフルアクセスに切り替え、今後確認なしで許可します",
+      "Switch this Bot to Full access and allow without asking": "この Bot をフルアクセスに切り替え、今後確認なしで許可します",
       "Background jobs are available on the computer": "バックグラウンドジョブはパソコン側でのみ操作できます",
       "Background jobs are unavailable": "バックグラウンドジョブを利用できません",
       "Job not found": "ジョブが見つかりません",
@@ -11358,6 +11370,12 @@ var init_ko = __esm({
       "Job output": "작업 출력",
       "Stop job": "작업 중지",
       "Always allow is not available for this request": "이 요청에서는 '항상 허용'을 사용할 수 없습니다",
+      "Full access is not available for this request": "이 요청에서는 '전체 권한'을 사용할 수 없습니다",
+      "Permission scope changed. Check the updated option and try again.": "권한 적용 범위가 변경되었습니다. 업데이트된 옵션을 확인한 뒤 다시 시도해 주세요.",
+      "Switch {name} to Full access and allow without asking": "{name}을(를) 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",
+      "Switch this group to Full access and allow without asking": "이 그룹을 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",
+      "Switch this chat to Full access and allow without asking": "이 대화를 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",
+      "Switch this Bot to Full access and allow without asking": "이 Bot을 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",
       "Background jobs are available on the computer": "백그라운드 작업은 컴퓨터에서만 제어할 수 있습니다",
       "Background jobs are unavailable": "백그라운드 작업을 사용할 수 없습니다",
       "Job not found": "작업을 찾을 수 없습니다",
@@ -15698,6 +15716,12 @@ var init_es = __esm({
       "Job output": "Salida de tarea",
       "Stop job": "Detener tarea",
       "Always allow is not available for this request": "«Permitir siempre» no está disponible para esta solicitud",
+      "Full access is not available for this request": "«Acceso total» no está disponible para esta solicitud",
+      "Permission scope changed. Check the updated option and try again.": "El alcance del permiso cambió. Revisa la opción actualizada e inténtalo de nuevo.",
+      "Switch {name} to Full access and allow without asking": "Cambiar {name} a Acceso total y permitir sin preguntar",
+      "Switch this group to Full access and allow without asking": "Cambiar este grupo a Acceso total y permitir sin preguntar",
+      "Switch this chat to Full access and allow without asking": "Cambiar este chat a Acceso total y permitir sin preguntar",
+      "Switch this Bot to Full access and allow without asking": "Cambiar este Bot a Acceso total y permitir sin preguntar",
       "Background jobs are available on the computer": "Las tareas en segundo plano solo están disponibles en el equipo",
       "Background jobs are unavailable": "Las tareas en segundo plano no están disponibles",
       "Job not found": "Tarea no encontrada",
@@ -19994,6 +20018,12 @@ var init_fr = __esm({
       "Job output": "Sortie de tâche",
       "Stop job": "Arrêter la tâche",
       "Always allow is not available for this request": "« Toujours autoriser » n’est pas disponible pour cette demande",
+      "Full access is not available for this request": "« Accès complet » n’est pas disponible pour cette demande",
+      "Permission scope changed. Check the updated option and try again.": "La portée de l’autorisation a changé. Vérifiez l’option mise à jour et réessayez.",
+      "Switch {name} to Full access and allow without asking": "Passer {name} en Accès complet et autoriser sans demander",
+      "Switch this group to Full access and allow without asking": "Passer ce groupe en Accès complet et autoriser sans demander",
+      "Switch this chat to Full access and allow without asking": "Passer cette discussion en Accès complet et autoriser sans demander",
+      "Switch this Bot to Full access and allow without asking": "Passer ce Bot en Accès complet et autoriser sans demander",
       "Background jobs are available on the computer": "Les tâches en arrière-plan sont uniquement disponibles sur l’ordinateur",
       "Background jobs are unavailable": "Les tâches en arrière-plan sont indisponibles",
       "Job not found": "Tâche introuvable",
@@ -24333,6 +24363,12 @@ var init_de = __esm({
       "Job output": "Aufgabenausgabe",
       "Stop job": "Aufgabe stoppen",
       "Always allow is not available for this request": "„Immer erlauben“ ist für diese Anfrage nicht verfügbar",
+      "Full access is not available for this request": "„Vollzugriff“ ist für diese Anfrage nicht verfügbar",
+      "Permission scope changed. Check the updated option and try again.": "Der Berechtigungsbereich hat sich geändert. Prüfe die aktualisierte Option und versuche es erneut.",
+      "Switch {name} to Full access and allow without asking": "{name} auf Vollzugriff umstellen und ohne Rückfrage erlauben",
+      "Switch this group to Full access and allow without asking": "Diese Gruppe auf Vollzugriff umstellen und ohne Rückfrage erlauben",
+      "Switch this chat to Full access and allow without asking": "Diesen Chat auf Vollzugriff umstellen und ohne Rückfrage erlauben",
+      "Switch this Bot to Full access and allow without asking": "Diesen Bot auf Vollzugriff umstellen und ohne Rückfrage erlauben",
       "Background jobs are available on the computer": "Hintergrundaufgaben sind nur auf dem Computer verfügbar",
       "Background jobs are unavailable": "Hintergrundaufgaben sind nicht verfügbar",
       "Job not found": "Aufgabe nicht gefunden",
@@ -47171,6 +47207,17 @@ function alwaysAllowScopeLabel(alwaysAllow) {
   }
   return "";
 }
+function fullAccessScopeLabel(fullAccess) {
+  if (!fullAccess || typeof fullAccess !== "object") return "";
+  const name = typeof fullAccess.scopeName === "string" && fullAccess.scopeName.trim() !== "" ? fullAccess.scopeName.trim() : "";
+  if (fullAccess.scope === "group") {
+    return name ? t("Switch {name} to Full access and allow without asking", { name }) : t("Switch this group to Full access and allow without asking");
+  }
+  if (fullAccess.scope === "session") {
+    return t("Switch this chat to Full access and allow without asking");
+  }
+  return name ? t("Switch {name} to Full access and allow without asking", { name }) : t("Switch this Bot to Full access and allow without asking");
+}
 
 // src/client/approval-card.js
 var import_react29 = require("react");
@@ -47266,11 +47313,13 @@ function ToolApprovalCard({
   const composingRef = (0, import_react29.useRef)(false);
   const compositionEndedRef = (0, import_react29.useRef)(false);
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly;
+  const canFull = Boolean(approval.fullAccess) && !readOnly;
   const answerable = approval.answerable !== false;
   const send = (0, import_react29.useCallback)((choice) => {
     if (choice === "always" && !canAlways) return void 0;
+    if (choice === "full" && !canFull) return void 0;
     return actions?.answerApproval?.(approval.id, choice);
-  }, [actions, approval.id, canAlways]);
+  }, [actions, approval.id, canAlways, canFull]);
   const { busy, error, answer } = useAnswer(send, readOnly);
   const onKeyDown = (0, import_react29.useCallback)((event) => {
     if (!raised || busy || readOnly || !answerable) return;
@@ -47288,6 +47337,7 @@ function ToolApprovalCard({
   const detailText = textOf(approval.detail?.text);
   const reason = cleanApprovalReason(approval, detailText);
   const scopeText = canAlways ? alwaysAllowScopeLabel(approval.alwaysAllow) : "";
+  const fullAccessTip = canFull ? fullAccessScopeLabel(approval.fullAccess) : "";
   const reviewNote = approval.review ? approval.review.status === "reviewing" ? t("Reviewing this action…") : approval.review.reason || "" : "";
   const tool = approval.taskTitle && approval.tool ? `${approval.taskTitle} · ${approval.tool}` : approval.tool || approval.taskTitle || "";
   const shownTitle = title ?? t("Waiting for approval");
@@ -47333,6 +47383,9 @@ function ToolApprovalCard({
         } },
         canAlways ? { key: "always", label: t("Always allow"), variant: "secondary", disabled: off, onClick: () => {
           void answer("always");
+        } } : null,
+        canFull ? { key: "full", label: t("Full access"), variant: "danger", disabled: off, title: fullAccessTip, onClick: () => {
+          void answer("full");
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
@@ -86734,7 +86787,7 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
   switch (item.kind) {
     case "approval": {
       const approval = hooks.approvals.find((entry) => entry.id === item.ref);
-      return approval && bot ? (0, import_react109.createElement)(ApprovalCard, { approval, bot, actions: guardedActions }) : compact2("Open in chat", open);
+      return approval && bot ? (0, import_react109.createElement)(ApprovalCard, { approval, bot, actions: guardedActions, readOnly: Boolean(roster?.readOnly) }) : compact2("Open in chat", open);
     }
     case "computer": {
       const ask = hooks.asks[item.ref];

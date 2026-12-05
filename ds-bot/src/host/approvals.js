@@ -9,6 +9,7 @@ import { ESCALATION } from './extra-folders.js'
 import { hostShutdownSignal } from './resume.js'
 
 const OUTCOMES = { allow: 'allowed-once', reject: 'rejected' }
+const FULL_ACCESS_PRESET = 'danger-full-access'
 const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
 const FILE_ESCALATION_TOOLS = new Set(['write', 'edit', 'apply_patch'])
 const sessionOf = agent => agent?.session?.id ?? agent?.id
@@ -120,7 +121,7 @@ export function install(rt) {
       try { listener(kind, data) } catch (error) { rt.warn('ds-bot: approval listener failed: %s', error) }
     }
   }
-  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, privacy: _, ...entry }) => {
+  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, prepareFullAccess, answering, coordWait: _coordWait, privacy: _, ...entry }) => {
     const taskSessionId = rt.taskOwners?.has(entry.sessionId) ? entry.sessionId : ownerSessionId ?? entry.sessionId
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
@@ -352,6 +353,197 @@ export function install(rt) {
     await rt.save()
   }
 
+  const hasFullAccessPreset = () => {
+    const service = ctx.get?.('permissionPresets')
+    if (service === undefined || typeof service.resolve !== 'function') return false
+    try {
+      service.resolve(FULL_ACCESS_PRESET)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const fullAccessDescriptor = (owner, request) => {
+    if (!hasFullAccessPreset()) return undefined
+    if (owner.botId !== undefined) {
+      const room = owner.roomId !== undefined ? rt.roomOf(owner.roomId) : undefined
+      if (room?.permission !== undefined) {
+        if (room.permission === FULL_ACCESS_PRESET) return undefined
+        return { scope: 'group', targetId: room.id, ...(room.name ? { scopeName: room.name } : {}) }
+      }
+      const bot = rt.botOf(owner.botId)
+      if (bot === undefined || bot.permission === FULL_ACCESS_PRESET) return undefined
+      return { scope: 'bot', targetId: bot.id, ...(bot.name ? { scopeName: bot.name } : {}) }
+    }
+    const targetSession = ctx.get?.('agents')?.get?.(owner.ownerSessionId)?.session ?? request.agent?.session
+    const currentPreset = targetSession ? ctx.get?.('permissionPresets')?.current?.(targetSession) : undefined
+    if (currentPreset === FULL_ACCESS_PRESET) return undefined
+    return { scope: 'session', targetId: owner.ownerSessionId }
+  }
+  const MAX_FULL_ACCESS_APPLY_RETRIES = 8
+  const makeFullAccessPreparer = (initialDescriptor, owner, request, isCancelled, onScopeChanged) => async () => {
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
+    const service = ctx.get?.('permissionPresets')
+    if (service === undefined) throw Object.assign(new Error('Permissions are not available in this DeepSeek Harness'), { code: 'bot/refused' })
+    const descriptor = fullAccessDescriptor(owner, request)
+    if (descriptor === undefined) {
+      // Target is already on `danger-full-access` (e.g. changed in settings while card was open).
+      return {
+        target: initialDescriptor,
+        apply: async () => {
+          if (owner.sessionId !== owner.ownerSessionId && request.agent?.session) {
+            try { service.set(request.agent.session, FULL_ACCESS_PRESET) } catch {}
+          }
+        },
+        rollback: async () => {},
+        dispose: () => {},
+      }
+    }
+    if (descriptor.scope !== initialDescriptor.scope || descriptor.targetId !== initialDescriptor.targetId) {
+      onScopeChanged?.(descriptor)
+      throw Object.assign(new Error('Permission scope changed. Check the updated option and try again.'), { code: 'bot/stale' })
+    }
+    const staleError = () => Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+    const subSession = owner.sessionId !== owner.ownerSessionId ? request.agent?.session : undefined
+    const prevSubPreset = subSession ? service.current?.(subSession) : undefined
+    const applySubSession = () => {
+      if (subSession) {
+        try { service.set(subSession, FULL_ACCESS_PRESET) } catch {}
+      }
+    }
+    const restoreSubSession = () => {
+      if (subSession && prevSubPreset) {
+        try { service.set(subSession, prevSubPreset) } catch {}
+      }
+    }
+    if (descriptor.scope === 'bot') {
+      const bot = rt.botOf(descriptor.targetId)
+      if (bot === undefined) throw new Error('Unknown Bot')
+      const hadPermission = Object.hasOwn(bot, 'permission')
+      const prevPermission = bot.permission
+      const perm = await rt.prepareBotPermission(bot, FULL_ACCESS_PRESET, { restartCli: false })
+      try {
+        await perm.refresh()
+      } catch (error) {
+        perm.dispose()
+        throw error
+      }
+      const restoreBot = async () => {
+        restoreSubSession()
+        const fallback = hadPermission ? prevPermission : service.catalog?.()?.defaultPreset
+        if (fallback) {
+          await rt.setPermission(bot, fallback, false, { restartCli: false }).catch(() => {})
+        }
+        // Preserve original unset-field semantics so rollback never freezes a default preset on disk.
+        if (!hadPermission) delete bot.permission
+        else bot.permission = prevPermission
+      }
+      return {
+        target: descriptor,
+        apply: async () => {
+          try {
+            if (isCancelled?.()) throw staleError()
+            let applied = perm.apply()
+            let retries = 0
+            while (applied === undefined) {
+              if (++retries > MAX_FULL_ACCESS_APPLY_RETRIES) {
+                throw new Error('The permission changed while editing the Bot. Try again.')
+              }
+              await perm.refresh()
+              if (isCancelled?.()) throw staleError()
+              applied = perm.apply()
+            }
+            applySubSession()
+            try {
+              await rt.save({ required: true })
+            } catch (saveError) {
+              await restoreBot()
+              throw saveError
+            }
+            if (isCancelled?.()) {
+              await restoreBot()
+              await rt.save({ required: true }).catch(() => {})
+              throw staleError()
+            }
+          } finally {
+            perm.dispose()
+          }
+        },
+        rollback: async () => {
+          await restoreBot()
+          await rt.save({ required: true }).catch(() => {})
+        },
+        dispose: () => perm.dispose(),
+      }
+    }
+    if (descriptor.scope === 'group') {
+      const room = rt.roomOf(descriptor.targetId)
+      if (room === undefined) throw new Error('No such group.')
+      const hadPermission = Object.hasOwn(room, 'permission')
+      const prevPermission = room.permission
+      const restoreRoom = async () => {
+        restoreSubSession()
+        // Do NOT pre-assign room.permission before calling setRoomPermission: it returns
+        // early when `wanted === room.permission`, which would skip restoring live member sessions.
+        try {
+          await rt.setRoomPermission(room, hadPermission ? prevPermission : null, { restartCli: false })
+        } catch {
+          if (!hadPermission) delete room.permission
+          else room.permission = prevPermission
+        }
+      }
+      return {
+        target: descriptor,
+        apply: async () => {
+          if (isCancelled?.()) throw staleError()
+          await rt.setRoomPermission(room, FULL_ACCESS_PRESET, { restartCli: false })
+          if (isCancelled?.()) {
+            await restoreRoom()
+            throw staleError()
+          }
+          applySubSession()
+          try {
+            await rt.save({ required: true })
+          } catch (saveError) {
+            await restoreRoom()
+            throw saveError
+          }
+          if (isCancelled?.()) {
+            await restoreRoom()
+            await rt.save({ required: true }).catch(() => {})
+            throw staleError()
+          }
+        },
+        rollback: async () => {
+          await restoreRoom()
+          await rt.save({ required: true }).catch(() => {})
+        },
+        dispose: () => {},
+      }
+    }
+    const agent = await rt.resolveAgent(descriptor.targetId)
+    if (!agent?.session) throw staleError()
+    const prevSessionPreset = service.current?.(agent.session)
+    return {
+      target: descriptor,
+      apply: async () => {
+        if (isCancelled?.()) throw staleError()
+        service.set(agent.session, FULL_ACCESS_PRESET)
+        applySubSession()
+        rt.notifyLive?.()
+      },
+      rollback: async () => {
+        if (prevSessionPreset) {
+          try { service.set(agent.session, prevSessionPreset) } catch {}
+        }
+        restoreSubSession()
+        rt.notifyLive?.()
+      },
+      dispose: () => {},
+    }
+  }
+
   // Ahead of DSH's own answerer, which would hold a hidden Session's request unseen.
   ctx.on('approval/request', (request, next) => {
     const explicit = actionScope.getStore()
@@ -482,6 +674,27 @@ export function install(rt) {
         }
       }
       entry.isAborted = () => original?.aborted === true
+      // Offer "Full access" on standard tool/sandbox/local-agent approvals (never on privacy
+      // gates, browser action confirmations, or working-folder change approvals, none of which
+      // are bypassed by `danger-full-access`).
+      if (!privacy && explicit?.kind !== 'browser' && explicit?.kind !== 'folder') {
+        const attachFullAccess = (descriptor) => {
+          entry.fullAccess = descriptor
+          entry.prepareFullAccess = makeFullAccessPreparer(
+            descriptor,
+            owner,
+            request,
+            () => !pending.has(id) || entry.isAborted(),
+            (nextDescriptor) => {
+              if (!pending.has(id)) return
+              attachFullAccess(nextDescriptor)
+              changed(entry)
+            },
+          )
+        }
+        const descriptor = fullAccessDescriptor(owner, request)
+        if (descriptor !== undefined) attachFullAccess(descriptor)
+      }
       pending.set(id, entry)
       original?.addEventListener('abort', abort, { once: true })
       emit('open', view(entry))
@@ -634,6 +847,67 @@ export function install(rt) {
     const key = String(id ?? '')
     const entry = pending.get(key)
     if (entry?.answer) {
+      if (choice === 'full') {
+        if (!entry.fullAccess || typeof entry.prepareFullAccess !== 'function') {
+          throw Object.assign(new Error('Full access is not available for this request'), { code: 'bot/refused' })
+        }
+        if (entry.answering) throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+        entry.cancelReview()
+        if (entry.isAborted?.()) {
+          entry.cancel()
+          throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+        }
+        entry.answering = true
+        const target = entry.fullAccess
+        return (async () => {
+          let prepared
+          try {
+            prepared = await entry.prepareFullAccess()
+          } catch (error) {
+            if (pending.has(key)) {
+              entry.answering = false
+              if (entry.isAborted?.()) entry.cancel()
+              else entry.toManual?.()
+            }
+            throw error
+          }
+          if (!pending.has(key) || entry.isAborted?.()) {
+            prepared?.dispose?.()
+            if (pending.has(key)) entry.cancel()
+            throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+          }
+          try {
+            await prepared.apply()
+          } catch (error) {
+            if (pending.has(key)) {
+              entry.answering = false
+              if (entry.isAborted?.()) entry.cancel()
+              else entry.toManual?.()
+            }
+            throw error
+          }
+          const settled = entry.answer('allowed-once')
+          if (!settled) {
+            await prepared.rollback?.()
+            throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+          }
+          const appliedTarget = prepared?.target ?? target
+          const service = ctx.get?.('permissionPresets')
+          for (const other of [...pending.values()]) {
+            if (other.answering || typeof other.answer !== 'function') continue
+            if (other.fullAccess?.scope === appliedTarget.scope && other.fullAccess?.targetId === appliedTarget.targetId) {
+              if (other.sessionId !== other.ownerSessionId && service?.set) {
+                const subSession = ctx.get?.('agents')?.get?.(other.sessionId)?.session
+                if (subSession) {
+                  try { service.set(subSession, FULL_ACCESS_PRESET) } catch {}
+                }
+              }
+              other.answer('allowed-once')
+            }
+          }
+          return true
+        })()
+      }
       if (choice === 'always') {
         if (!entry.alwaysAllow || typeof entry.prepareAlways !== 'function') {
           throw Object.assign(new Error('Always allow is not available for this request'), { code: 'bot/refused' })
@@ -673,6 +947,7 @@ export function install(rt) {
           }
           const settled = entry.answer('allowed-once')
           if (!settled) {
+            await prepared.rollback?.()
             throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
           }
           return await prepared.commit()
