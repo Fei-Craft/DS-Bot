@@ -329,6 +329,19 @@ export function install(rt) {
   const importers = new Map()
   /** @type {Map<string, Promise<object>>} */
   const opening = new Map()
+  // Records currently held in memory that have not yet been confirmed written to disk
+  // (in-flight appends/prepends, read-only mutations, or unpersisted legacy imports).
+  const unpersisted = new WeakSet()
+  /** @type {Map<string, number>} */
+  const persistedGen = new Map()
+  const bumpPersistedGen = (book) => {
+    persistedGen.set(book, (persistedGen.get(book) ?? 0) + 1)
+  }
+  const clearImportedUnpersisted = (entry) => {
+    if (!Array.isArray(entry.importedRecords)) return
+    for (const item of entry.importedRecords) unpersisted.delete(item)
+    entry.importedRecords = undefined
+  }
   let disposed = false
 
   const evict = (keepBook) => {
@@ -528,6 +541,9 @@ export function install(rt) {
         }
       }
     }
+    if (text === undefined && records.length > 0 && (!canWrite || pendingImport !== undefined)) {
+      for (const record of records) unpersisted.add(record)
+    }
     // An interruption can leave the last line without its end; the next record starts on a
     // line of its own, or it would join the cut one and be lost with it.
     const entry = {
@@ -539,7 +555,7 @@ export function install(rt) {
       dev,
       readOnly: !canWrite,
       torn: buf !== undefined && buf.length > 0 && buf[buf.length - 1] !== 0x0a,
-      ...(pendingImport === undefined ? {} : { pendingImport }),
+      ...(pendingImport === undefined ? {} : { pendingImport, importedRecords: [...records] }),
     }
     if (!skipCache) setBook(book, entry)
     return entry
@@ -793,6 +809,9 @@ export function install(rt) {
       if (racedFull(latest) || writeRaced || writes() !== fullWritable) {
         return liveFallback(latest)
       }
+      if (text === undefined && !fullWritable && records.length > 0) {
+        for (const record of records) unpersisted.add(record)
+      }
       const entry = {
         records,
         bySeq: index(records),
@@ -850,6 +869,7 @@ export function install(rt) {
     if (entry.pendingImport !== undefined && books.get(book) !== entry && canWrite) {
       setBook(book, entry)
     }
+    unpersisted.add(record)
     entry.records.push(record)
     noteAdded(book, [record])
     if (Number.isInteger(record.seq)) entry.bySeq.set(record.seq, record)
@@ -879,6 +899,7 @@ export function install(rt) {
           if (books.get(book) === entry) totalBytes += delta
         }
         entry.pendingImport = undefined
+        clearImportedUnpersisted(entry)
       }
       await mkdir(dir, { recursive: true })
       assertWriteLease(lease, `ledger:${book}`)
@@ -892,6 +913,8 @@ export function install(rt) {
       if (books.get(book) === entry) totalBytes += addedBytes
       touchedDisk = true
       await appendFile(pathOf(book), line, 'utf8')
+      unpersisted.delete(record)
+      bumpPersistedGen(book)
     })
     const current = run.catch((error) => {
       rt.warn('ds-bot: a record of %s was not written: %s', book, error?.message ?? error)
@@ -950,6 +973,7 @@ export function install(rt) {
     }
     if (added.length === 0) return 0
     added.sort((a, b) => a.seq - b.seq)
+    for (const record of added) unpersisted.add(record)
     // Later rewrites must not write these records themselves: they are covered by this
     // prepend's own rewrite (or, when this host only reads, by nobody — consistent with
     // the rest of memory on a host that writes nothing).
@@ -983,6 +1007,7 @@ export function install(rt) {
             throw err
           }
           entry.pendingImport = undefined
+          clearImportedUnpersisted(entry)
         }
         wasTorn = entry.torn
         const snapshot = entry.records.filter(record => !excluded.has(record)).map(record => `${JSON.stringify(record)}\n`).join('')
@@ -1006,6 +1031,8 @@ export function install(rt) {
         if (books.get(book) === entry) totalBytes += deltaBytes
         entry.size = nextBytes
         entry.bytes = nextBytes
+        for (const record of added) unpersisted.delete(record)
+        bumpPersistedGen(book)
       } finally {
         untrack()
       }
@@ -1164,6 +1191,8 @@ export function install(rt) {
           const commitMemory = () => {
             if (committed) return
             committed = true
+            for (const record of merged) unpersisted.delete(record)
+            bumpPersistedGen(book)
             const live = books.get(book)
             if (live !== undefined && !live.readOnly) {
               const next = []
@@ -1270,6 +1299,7 @@ export function install(rt) {
 
   function drop(book) {
     dropGen.set(book, (dropGen.get(book) ?? 0) + 1)
+    persistedGen.delete(book)
     const prev = books.get(book)
     if (prev !== undefined) {
       books.delete(book)
@@ -1302,6 +1332,16 @@ export function install(rt) {
     flush,
     // Rejects when the last record of the book did not reach the disk.
     written: book => lastWrite.get(book) ?? Promise.resolve(),
+    // True only when `record` is present in `book` and confirmed persisted on disk.
+    isPersisted: (book, record) => {
+      if (!record || typeof record !== 'object') return false
+      const entry = open(book)
+      if (entry.pendingImport !== undefined) return false
+      if (unpersisted.has(record)) return false
+      if (Number.isInteger(record.seq)) return entry.bySeq.get(record.seq) === record
+      return entry.records.includes(record)
+    },
+    persistedGen: book => persistedGen.get(book) ?? 0,
     drop,
     records: book => open(book).records,
     record: (book, seq) => open(book).bySeq.get(seq),

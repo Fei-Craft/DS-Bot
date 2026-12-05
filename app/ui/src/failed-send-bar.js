@@ -5,17 +5,53 @@
 import { createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { CloseIcon } from '../../../ds-bot/src/client/icons.js'
-export {
-  pendingFailedByChat,
+import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
+import {
+  beginFailedSendRetry,
+  clearFailedSends,
+  createSendRequestId,
+  endFailedSendRetry,
+  finishInFlightSend,
+  hasPendingFailedAttachments,
   heldFailedUrls,
   inFlightUrls,
-  hasPendingFailedAttachments,
-  revokeUrl,
-  trackFailedUrls,
-  trackInFlightUrls,
+  isFailedSendRetrying,
+  isSendConfirmed,
+  notifyFailedSends,
+  pendingFailedByChat,
   pruneFailedSends,
-  clearFailedSends,
+  reconcileFailedSends,
+  recordConfirmedSend,
+  retryingFailedIds,
+  revokeUrl,
+  subscribeFailedSends,
+  trackFailedUrls,
+  trackInFlightSend,
+  trackInFlightUrls,
 } from '../../../ds-bot/src/client/team-core/drafts.js'
+export {
+  beginFailedSendRetry,
+  clearFailedSends,
+  createSendRequestId,
+  endFailedSendRetry,
+  finishInFlightSend,
+  hasPendingFailedAttachments,
+  heldFailedUrls,
+  inFlightUrls,
+  isFailedSendRetrying,
+  isSendConfirmed,
+  notifyFailedSends,
+  pendingFailedByChat,
+  pruneFailedSends,
+  reconcileFailedSends,
+  recordConfirmedSend,
+  retryingFailedIds,
+  revokeUrl,
+  subscribeFailedSends,
+  trackFailedUrls,
+  trackInFlightSend,
+  trackInFlightUrls,
+}
 
 function previewText(entry) {
   const flat = String(entry?.text ?? '').replace(/\s+/g, ' ').trim()
@@ -26,42 +62,57 @@ function previewText(entry) {
   return t('Message could not be sent')
 }
 
-export function FailedSendBar({ items, disabled = false, retryingId = null, onRetry, onRestore, onDismiss }) {
+function statusNoteOf(entry, reconnecting) {
+  if (reconnecting) return t('Reconnecting…')
+  if (entry?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) return t('Delivery unconfirmed — check before retrying')
+  return null
+}
+
+export function FailedSendBar({ items, disabled = false, reconnecting = false, retryingId = null, onRetry, onRestore, onDismiss }) {
   if (!Array.isArray(items) || items.length === 0) return null
   return h('div', { className: 'dsb-failed-list', 'data-failed-sends': '', role: 'region', 'aria-label': t('Failed to send') },
     items.map((entry) => {
-      const busy = retryingId === entry.id
+      const busy = retryingId === entry.id || isFailedSendRetrying(entry)
       const attCount = entry.items?.length ?? 0
       const hasText = String(entry.text ?? '').trim() !== ''
-      return h('div', { key: entry.id, className: 'dsb-failed-row', role: 'alert' },
-        h('span', { className: 'dsb-failed-dot', 'aria-hidden': true }),
-        h('div', { className: 'dsb-failed-copy' },
-          h('div', { className: 'dsb-failed-top' },
-            h('span', { className: 'dsb-failed-preview', title: entry.text || undefined }, previewText(entry)),
-            hasText && attCount > 0 ? h('span', { className: 'dsb-failed-att' }, attCount === 1 ? t('1 attachment') : t('{n} attachments', { n: attCount })) : null),
-          entry.error ? h('span', { className: 'dsb-failed-err' }, entry.error) : null),
-        h('div', { className: 'dsb-failed-acts' },
-          h('button', {
-            type: 'button',
-            className: 'dsb-failed-btn',
-            disabled: disabled || busy,
-            'aria-label': t('Retry send'),
-            onClick: () => onRetry?.(entry),
-          }, t('Retry')),
-          h('button', {
-            type: 'button',
-            className: 'dsb-failed-btn',
-            disabled: disabled || busy,
-            'aria-label': t('Restore failed message to input'),
-            onClick: () => onRestore?.(entry),
-          }, t('Restore to input')),
-          h('button', {
-            type: 'button',
-            className: 'dsb-failed-x',
-            disabled: busy,
-            'aria-label': t('Dismiss failed message'),
-            title: t('Dismiss'),
-            onClick: () => onDismiss?.(entry),
-          }, h(CloseIcon))))
+      const note = statusNoteOf(entry, reconnecting)
+      return h('div', {
+        key: entry.id,
+        className: 'dsb-failed-row',
+        role: 'alert',
+        'data-phase': entry.phase || undefined,
+        'data-reconnecting': reconnecting || undefined,
+      },
+      h('span', { className: 'dsb-failed-dot', 'aria-hidden': true }),
+      h('div', { className: 'dsb-failed-copy' },
+        h('div', { className: 'dsb-failed-top' },
+          h('span', { className: 'dsb-failed-preview', title: entry.text || undefined }, previewText(entry)),
+          hasText && attCount > 0 ? h('span', { className: 'dsb-failed-att' }, attCount === 1 ? t('1 attachment') : t('{n} attachments', { n: attCount })) : null),
+        entry.error ? h('span', { className: 'dsb-failed-err' }, entry.error) : null,
+        note ? h('span', { className: 'dsb-failed-meta' }, note) : null),
+      h('div', { className: 'dsb-failed-acts' },
+        h('button', {
+          type: 'button',
+          className: 'dsb-failed-btn',
+          disabled: disabled || busy,
+          'aria-busy': busy || undefined,
+          'aria-label': t('Retry send'),
+          onClick: () => onRetry?.(entry),
+        }, busy ? t('Retrying…') : t('Retry')),
+        h('button', {
+          type: 'button',
+          className: 'dsb-failed-btn',
+          disabled: disabled || busy,
+          'aria-label': t('Restore failed message to input'),
+          onClick: () => onRestore?.(entry),
+        }, t('Restore to input')),
+        h('button', {
+          type: 'button',
+          className: 'dsb-failed-x',
+          disabled: busy,
+          'aria-label': t('Dismiss failed message'),
+          title: t('Dismiss'),
+          onClick: () => onDismiss?.(entry),
+        }, h(CloseIcon))))
     }))
 }

@@ -20,6 +20,7 @@ import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { PasteCard, foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
 import { QuestionDock } from '../../../ds-bot/src/client/questions.js'
+import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { SecretDock } from '../../../ds-bot/src/client/secret-card.js'
 import { matchSideEnter, parseSideLine, submitSide } from '../../../ds-bot/src/client/side-model.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
@@ -29,19 +30,26 @@ import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
 import { CardDock } from '../../../ds-bot/src/client/ui/card.js'
 import { ApprovalDock } from './approval-dock.js'
 import { ClassicControls, ClassicGoalDock, ContextMeter, TodoDock } from './classic-controls.js'
-import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
+import { ClassicSessionFeedbackDialog } from './classic-feedback-ui.js'
 import { ClassicPlanReviewDock, ClassicQuestionDock } from './classic-questions.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, buildComposerMenuItems, buildSlashCommands, resolveClassicCommand } from './composer-menus.js'
 import { ImageLightbox } from './image-lightbox.js'
 import {
   FailedSendBar,
+  beginFailedSendRetry,
   clearFailedSends,
+  createSendRequestId,
+  endFailedSendRetry,
+  finishInFlightSend,
   heldFailedUrls,
   inFlightUrls,
+  notifyFailedSends,
   pendingFailedByChat,
   pruneFailedSends,
   revokeUrl,
+  subscribeFailedSends,
   trackFailedUrls,
+  trackInFlightSend,
   trackInFlightUrls,
 } from './failed-send-bar.js'
 import { DesktopQueueDock } from './queue-dock.js'
@@ -80,10 +88,12 @@ const EMPTY_OBJ = {}
 const EMPTY_LIST = Object.freeze([])
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const EMPTY_SESSIONS = { ids: [], byId: {} }
+const CONNECTED_STATE = Object.freeze({ status: 'connected' })
 const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
 const NO_LIST_HOOK = selector => selector(EMPTY_LIST)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
+const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
 
 const MemoMemberDock = memo(MemberDock)
 const MemoModelChoiceDock = memo(ModelChoiceDock)
@@ -147,6 +157,24 @@ function makeUploadAbortError() {
   return err
 }
 
+function markPreSendFailure(error) {
+  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
+  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
+  try {
+    error.phase = DELIVERY_PHASE.NOT_DELIVERED
+    return error
+  } catch {
+    return Object.assign(new Error(error.message ?? String(error)), {
+      ...(error.code !== undefined ? { code: error.code } : {}),
+      ...(error.status !== undefined ? { status: error.status } : {}),
+      ...(error.transport !== undefined ? { transport: error.transport } : {}),
+      ...(error.details !== undefined ? { details: error.details } : {}),
+      cause: error,
+      phase: DELIVERY_PHASE.NOT_DELIVERED,
+    })
+  }
+}
+
 export async function stageSingleAttachment(item, actions, { sessionId = '', onProgress, signal } = {}) {
   if (signal?.aborted) throw makeUploadAbortError()
   if (typeof actions?.uploadAttachment === 'function') {
@@ -165,28 +193,33 @@ export async function stageSingleAttachment(item, actions, { sessionId = '', onP
       return staged.id
     } catch (error) {
       if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-      if (error?.code !== 'bot/upload-unavailable') throw error
+      if (error?.code !== 'bot/upload-unavailable') throw markPreSendFailure(error)
       // Older hosts without POST /api/bot/upload fall back cleanly to base64 JSON RPC.
     }
   }
   onProgress?.(20)
-  const base64 = await fileToBase64(item.file, signal)
-  if (signal?.aborted) throw makeUploadAbortError()
-  onProgress?.(65)
-  if (item.isImage) {
-    const staged = await (typeof actions?.stageImage === 'function'
-      ? actions.stageImage(item.mediaType, base64, item.name, signal)
-      : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }, signal))
+  try {
+    const base64 = await fileToBase64(item.file, signal)
+    if (signal?.aborted) throw makeUploadAbortError()
+    onProgress?.(65)
+    if (item.isImage) {
+      const staged = await (typeof actions?.stageImage === 'function'
+        ? actions.stageImage(item.mediaType, base64, item.name, signal)
+        : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }, signal))
+      if (signal?.aborted) throw makeUploadAbortError()
+      onProgress?.(100)
+      return staged.id
+    }
+    const staged = await (typeof actions?.stageFile === 'function'
+      ? actions.stageFile(item.name, base64, item.mediaType, signal)
+      : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }, signal))
     if (signal?.aborted) throw makeUploadAbortError()
     onProgress?.(100)
     return staged.id
+  } catch (error) {
+    if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
+    throw markPreSendFailure(error)
   }
-  const staged = await (typeof actions?.stageFile === 'function'
-    ? actions.stageFile(item.name, base64, item.mediaType, signal)
-    : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }, signal))
-  if (signal?.aborted) throw makeUploadAbortError()
-  onProgress?.(100)
-  return staged.id
 }
 
 export async function stageAttachmentItems(items, actions, { forceReupload = false, pendingUploads = null, limits = null, sessionId = '' } = {}) {
@@ -194,16 +227,16 @@ export async function stageAttachmentItems(items, actions, { forceReupload = fal
   const maxBatch = limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
   const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
   if (batchCost > maxBatch) {
-    throw new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) }))
+    throw markPreSendFailure(new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) })))
   }
   const imageItems = items.filter(item => item.isImage)
   if (Number.isFinite(limits?.maxImagesPerMessage) && imageItems.length > limits.maxImagesPerMessage) {
-    throw new Error(t('Too many images (max {count})', { count: limits.maxImagesPerMessage }))
+    throw markPreSendFailure(new Error(t('Too many images (max {count})', { count: limits.maxImagesPerMessage })))
   }
   if (Number.isFinite(limits?.maxMessageImageBytes)) {
     const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
     if (totalImgBytes > limits.maxMessageImageBytes) {
-      throw new Error(t('Images too large (max {size} total)', { size: fileSizeText(limits.maxMessageImageBytes) }))
+      throw markPreSendFailure(new Error(t('Images too large (max {size} total)', { size: fileSizeText(limits.maxMessageImageBytes) })))
     }
   }
   const images = []
@@ -668,10 +701,12 @@ export const Composer = memo(function Composer({
   useSessions,
   useSessionQueues,
   useRescuedDrafts,
+  useConnection,
 }) {
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
+  const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
   const isRoomChat = Boolean(roster.roomsById?.[sessionId])
   const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
@@ -685,8 +720,7 @@ export const Composer = memo(function Composer({
   const [quotes, setQuotes] = useState(() => readSavedDraftQuotes(draftScopeId, chatKey))
   const [attachments, setAttachments] = useState([])
   const [zoomedAttachment, setZoomedAttachment] = useState(null)
-  const [failedSends, setFailedSends] = useState(() => pendingFailedByChat.get(chatKey) ?? [])
-  const [retryingFailedId, setRetryingFailedId] = useState(null)
+  const [failedSends, setFailedSends] = useState(() => (pendingFailedByChat.get(chatKey) ?? []).slice())
   const [localControls, setLocalControls] = useState(null)
   const hasExternalControls = typeof onExternalControlsChange === 'function'
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
@@ -867,19 +901,25 @@ export const Composer = memo(function Composer({
   const rescued = useRescuedDrafts?.(state => readRescuedForChat(state, chatId, sessionId)) ?? ''
 
   useEffect(() => {
-    setFailedSends(pendingFailedByChat.get(chatKey) ?? [])
+    setFailedSends((pendingFailedByChat.get(chatKey) ?? []).slice())
     if (!draftScopeId || !hasLocalDraftStorage()) {
       const savedQuotes = readSavedDraftQuotes(draftScopeId, chatKey)
       quotesRef.current = savedQuotes
       setQuotes(savedQuotes)
     }
-    setRetryingFailedId(null)
     setCommandNotice(null)
     setZoomedAttachment(null)
     setSessionFeedbackOpen(false)
     setSessionFeedbackError('')
     setContinuingFailure(false)
   }, [chatKey, draftScopeId])
+
+  useEffect(() => subscribeFailedSends((changedKey) => {
+    if (!mountedRef.current) return
+    if (changedKey === null || changedKey === chatKeyRef.current) {
+      setFailedSends((pendingFailedByChat.get(chatKeyRef.current) ?? []).slice())
+    }
+  }), [])
 
   // Load session controls (model, effort, permissions, plan, todos, goal, context meter).
   // Slash commands & skills load lazily when `/` opens or is submitted so browsing cold
@@ -1425,6 +1465,7 @@ export const Composer = memo(function Composer({
     const next = [...(pendingFailedByChat.get(targetKey) ?? []), entry]
     pendingFailedByChat.set(targetKey, next)
     if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+    notifyFailedSends(targetKey)
   }, [])
 
   const removeFailedSend = useCallback((entryId, { revoke = false, targetKey = chatKeyRef.current } = {}) => {
@@ -1446,30 +1487,78 @@ export const Composer = memo(function Composer({
       }
     }
     if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+    notifyFailedSends(targetKey)
   }, [])
 
   const retryFailedSend = useCallback(async (entry) => {
-    if (disabled || retryingFailedId !== null) return
     const targetKey = chatKeyRef.current
-    setRetryingFailedId(entry.id)
+    if (disabled || !beginFailedSendRetry(targetKey, entry)) return
+    const retryRequestId = typeof entry.requestId === 'string' && entry.requestId.trim() !== ''
+      ? entry.requestId.trim()
+      : createSendRequestId()
     setError(null)
     trackInFlightUrls(entry.items, true)
+    trackInFlightSend(targetKey, {
+      requestId: retryRequestId,
+      text: entry.text,
+      items: entry.items,
+      time: entry.time ?? Date.now(),
+      failedEntryId: entry.id,
+    })
     try {
-      await onSend(entry.text, entry.items)
+      const retryOptions = {
+        requestId: retryRequestId,
+        ...(entry.mode ? { mode: entry.mode } : {}),
+        limits: attachmentLimitsOf(rosterRef.current),
+      }
+      await onSend(entry.text, entry.items, retryOptions)
+      finishInFlightSend(targetKey, retryRequestId, { succeeded: true })
       trackInFlightUrls(entry.items, false)
       removeFailedSend(entry.id, { revoke: false, targetKey })
     } catch (failure) {
       trackInFlightUrls(entry.items, false)
+      const effectiveRequestId = typeof failure?.details?.requestId === 'string' && failure.details.requestId.trim() !== ''
+        ? failure.details.requestId.trim()
+        : retryRequestId
+      const { confirmed } = finishInFlightSend(targetKey, retryRequestId, {
+        succeeded: false,
+        confirmedRequestId: effectiveRequestId,
+        unconfirm: failure?.code === 'bot/unavailable',
+      })
+      if (confirmed) {
+        removeFailedSend(entry.id, { revoke: true, targetKey })
+        for (const item of entry.items ?? []) {
+          if (!item?.previewUrl) continue
+          ownedUrlsRef.current.delete(item.previewUrl)
+          if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+        }
+        return
+      }
       const msg = failure?.message ?? String(failure)
-      const next = (pendingFailedByChat.get(targetKey) ?? []).map(item => (
-        item.id === entry.id ? { ...item, error: msg } : item
+      const { code: errCode, transport: isTransport, phase } = classifyRpcFailure(failure)
+      const currentList = pendingFailedByChat.get(targetKey) ?? []
+      if (!currentList.some(item => item.id === entry.id)) return
+      const next = currentList.map(item => (
+        item.id === entry.id
+          ? {
+            ...item,
+            requestId: effectiveRequestId,
+            error: msg,
+            ...(errCode ? { code: errCode } : { code: undefined }),
+            // Never downgrade an earlier `delivered-unknown` send to `not-delivered` when a
+            // subsequent retry fails before reaching the host (e.g. re-uploading after bot/stale).
+            phase: item.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN ? DELIVERY_PHASE.DELIVERED_UNKNOWN : phase,
+            transport: isTransport,
+          }
+          : item
       ))
-      if (next.length > 0) pendingFailedByChat.set(targetKey, next)
-      if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next)
+      pendingFailedByChat.set(targetKey, next)
+      if (mountedRef.current && chatKeyRef.current === targetKey) setFailedSends(next.slice())
+      notifyFailedSends(targetKey)
     } finally {
-      if (mountedRef.current) setRetryingFailedId(cur => (cur === entry.id ? null : cur))
+      endFailedSendRetry(targetKey, entry)
     }
-  }, [disabled, retryingFailedId, onSend, removeFailedSend])
+  }, [disabled, onSend, removeFailedSend])
 
   const restoreFailedSend = useCallback((entry) => {
     const currentItems = attachmentsRef.current ?? []
@@ -1541,6 +1630,7 @@ export const Composer = memo(function Composer({
     if (nextList.length > 0) pendingFailedByChat.set(targetKey, nextList)
     else pendingFailedByChat.delete(targetKey)
     setFailedSends(nextList)
+    notifyFailedSends(targetKey)
     setError(null)
     const focusEnd = () => {
       field.current?.focus?.()
@@ -1975,14 +2065,19 @@ export const Composer = memo(function Composer({
     setAttachments([])
     syncSavedQuotes(originChatKey, [])
     const clearedRev = originDraftId ? writeDraft({ chatId: originDraftId, part: originSessionId, text: '', quotes: [], files: [] }) : null
+    const sentAt = Date.now()
+    const requestId = createSendRequestId()
     trackInFlightUrls(items, true)
+    trackInFlightSend(originChatKey, { requestId, text: value, items, time: sentAt })
     try {
       const sendOptions = {
+        requestId,
         ...(options?.mode ? { mode: options.mode } : {}),
         pendingUploads: uploadPromisesRef.current,
         limits: attachmentLimitsOf(rosterRef.current),
       }
       await onSend(value, items, sendOptions)
+      finishInFlightSend(originChatKey, requestId, { succeeded: true })
       trackInFlightUrls(items, false)
       // Hand previewUrl cleanup to Chat's pending-message lifecycle on success.
       for (const item of items) {
@@ -1990,7 +2085,27 @@ export const Composer = memo(function Composer({
       }
     } catch (failure) {
       trackInFlightUrls(items, false)
+      const effectiveRequestId = typeof failure?.details?.requestId === 'string' && failure.details.requestId.trim() !== ''
+        ? failure.details.requestId.trim()
+        : requestId
+      const { confirmed } = finishInFlightSend(originChatKey, requestId, {
+        succeeded: false,
+        confirmedRequestId: effectiveRequestId,
+        unconfirm: failure?.code === 'bot/unavailable',
+      })
+      if (confirmed) {
+        // Durable session/room SSE receipt already confirmed delivery before the unary RPC
+        // dropped: do not surface a failed-send row or restore the message as unsent.
+        for (const item of items) {
+          if (!item.previewUrl) continue
+          ownedUrlsRef.current.delete(item.previewUrl)
+          if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+        }
+        return
+      }
       const errMsg = failure?.message ?? String(failure)
+      const { code: errCode, transport: isTransport, phase, aborted } = classifyRpcFailure(failure)
+      const keepInFailedBar = !aborted && (isTransport || phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
       const activeBot = rosterRef.current?.byId?.[sessionIdRef.current]
       const activeRoom = rosterRef.current?.roomsById?.[sessionIdRef.current]
       const isSameChat = chatKeyRef.current === originChatKey
@@ -2011,8 +2126,24 @@ export const Composer = memo(function Composer({
           ? { ...item, status: 'error', progress: 0, stagedId: null, uploadError: errMsg }
           : item
       ))
+      const makeFailedEntry = () => ({
+        id: `fail-${++failedSendSeq}`,
+        requestId: effectiveRequestId,
+        text: value,
+        rawText: rawValue,
+        quotes: stagedQuotes.map(item => ({ quote: item.quote, note: item.note ?? '' })),
+        items: failedItems,
+        ...(options?.mode ? { mode: options.mode } : {}),
+        error: errMsg,
+        ...(errCode ? { code: errCode } : {}),
+        phase,
+        transport: isTransport,
+        time: sentAt,
+      })
       if (!mountedRef.current || !isSameChat) {
-        if (originDraftId && lruGet(draftRevisions, originDraftId) === clearedRev && !(lruGet(draftQuotesByChat, originChatKey)?.quotes?.length > 0)) {
+        // Transport and unconfirmed-delivery failures always land in FailedSendBar so returning
+        // to this chat surfaces an explicit failure state with Retry rather than a silent draft.
+        if (!keepInFailedBar && originDraftId && lruGet(draftRevisions, originDraftId) === clearedRev && !(lruGet(draftQuotesByChat, originChatKey)?.quotes?.length > 0)) {
           writeDraft({
             chatId: originDraftId,
             part: originSessionId,
@@ -2033,33 +2164,15 @@ export const Composer = memo(function Composer({
             }
           }
         } else {
-          // A newer draft was written while this send was in flight: preserve the failed
-          // message in the recovery shelf so neither the new draft nor the failed send is lost.
-          pushFailedSend(originChatKey, {
-            id: `fail-${++failedSendSeq}`,
-            text: value,
-            rawText: rawValue,
-            quotes: stagedQuotes.map(item => ({ quote: item.quote, note: item.note ?? '' })),
-            items: failedItems,
-            error: errMsg,
-            time: Date.now(),
-          })
+          pushFailedSend(originChatKey, makeFailedEntry())
         }
         return
       }
       const userAlreadyTyping = textRef.current !== '' || (quotesRef.current?.length ?? 0) > 0 || (attachmentsRef.current?.length ?? 0) > 0
-      if (userAlreadyTyping) {
-        // User already started typing the next message: keep their active draft untouched
-        // and surface the failed message in the recovery shelf with Retry & Restore actions.
-        pushFailedSend(chatKeyRef.current, {
-          id: `fail-${++failedSendSeq}`,
-          text: value,
-          rawText: rawValue,
-          quotes: stagedQuotes.map(item => ({ quote: item.quote, note: item.note ?? '' })),
-          items: failedItems,
-          error: errMsg,
-          time: Date.now(),
-        })
+      if (keepInFailedBar || userAlreadyTyping) {
+        // Keep transport/unconfirmed failures and interrupted drafts visible in the in-conversation
+        // recovery bar with Retry & Restore actions, persisting across chat switches.
+        pushFailedSend(chatKeyRef.current, makeFailedEntry())
         return
       }
       setText(() => {
@@ -2344,7 +2457,7 @@ export const Composer = memo(function Composer({
     h(FailedSendBar, {
       items: failedSends,
       disabled,
-      retryingId: retryingFailedId,
+      reconnecting,
       onRetry: entry => { void retryFailedSend(entry) },
       onRestore: restoreFailedSend,
       onDismiss: entry => removeFailedSend(entry.id, { revoke: true }),
@@ -2585,5 +2698,6 @@ export const ComposerArea = memo(function ComposerArea({
         useSessions: hooks.useSessions,
         useSessionQueues,
         useRescuedDrafts: hooks.useRescuedDrafts,
+        useConnection: hooks.useConnection,
       }))
 })

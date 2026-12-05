@@ -16,7 +16,7 @@ import {
   withdrawQueuedText,
 } from './composer-area.js'
 import { formatClassicFileMention } from './composer-menus.js'
-import { revokeUrl } from './failed-send-bar.js'
+import { createSendRequestId, reconcileFailedSends, revokeUrl } from './failed-send-bar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
 import { createClassicSessionData } from './classic-session-data.js'
@@ -38,8 +38,6 @@ export {
   mergeLatestPage,
   pruneFailedSends,
 }
-
-let pendingSendSeq = 0
 
 const WORKSPACE_FILE_MIME = 'application/x-dsb-workspace-file'
 
@@ -345,6 +343,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   const [composerRootEl, setComposerRootEl] = useState(null)
   const scroller = useRef(null)
   const seenQueuedIdsRef = useRef(new Set())
+  const activeChatKeyRef = useRef(null)
 
   useEffect(() => {
     sendGen.current += 1
@@ -374,17 +373,32 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   }, [])
 
   const clearPendingUsers = useCallback((freshUsers, initial) => {
+    if (activeChatKeyRef.current) {
+      const durableUsers = Array.isArray(freshUsers)
+        ? freshUsers.filter(item => item && item.fromQueue !== true && item.durable === true)
+        : []
+      if (durableUsers.length > 0) reconcileFailedSends(activeChatKeyRef.current, durableUsers)
+    }
     setPending((list) => {
       if (list.length === 0) return list
       const next = list.slice()
       const removed = []
       for (const item of freshUsers) {
-        const itemImages = item.images ?? item.imageRefs?.length ?? 0
-        const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
-        const at = next.findIndex(entry => entry.text === item.text
-          && entry.imageCount === itemImages
-          && entry.fileCount === itemFiles
-          && (!initial || !Number.isFinite(item.time) || item.time >= entry.time - 2000))
+        if (item?.pendingAlreadyCleared === true) continue
+        const itemRequestId = typeof item?.requestId === 'string' && item.requestId.trim() !== ''
+          ? item.requestId.trim()
+          : (typeof item?.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
+        let at = -1
+        if (itemRequestId !== '') {
+          at = next.findIndex(entry => entry.requestId === itemRequestId)
+        } else {
+          const itemImages = item.images ?? item.imageRefs?.length ?? 0
+          const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
+          at = next.findIndex(entry => entry.text === item.text
+            && entry.imageCount === itemImages
+            && entry.fileCount === itemFiles
+            && (!initial || !Number.isFinite(item.time) || item.time >= entry.time - 2000))
+        }
         if (at >= 0) removed.push(...next.splice(at, 1))
       }
       for (const entry of removed) {
@@ -401,6 +415,13 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       time,
       images: summary?.images ?? 0,
       fileCount: summary?.files ?? 0,
+      ...(Array.isArray(summary?.imageList) ? { imageList: summary.imageList } : {}),
+      ...(Array.isArray(summary?.fileList) ? { fileList: summary.fileList } : {}),
+      ...(summary?.sessionId ? { sessionId: summary.sessionId } : {}),
+      ...(Number.isSafeInteger(summary?.seq) ? { seq: summary.seq } : {}),
+      ...(summary?.requestId ? { requestId: summary.requestId } : {}),
+      ...(summary?.durable === true ? { durable: true } : {}),
+      ...(summary?.pendingAlreadyCleared === true ? { pendingAlreadyCleared: true } : {}),
     }], initial)
   }, [clearPendingUsers])
 
@@ -496,8 +517,11 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       : { type: 'file', attachment: { name: item.name, bytes: item.size } }))
     const imageCount = items.filter(item => item.isImage).length
     const fileCount = items.length - imageCount
+    const requestId = typeof options?.requestId === 'string' && options.requestId.trim() !== ''
+      ? options.requestId.trim()
+      : createSendRequestId()
     const entry = {
-      requestId: `pending-${++pendingSendSeq}`,
+      requestId,
       queued: runningRef.current && !isRoomRef.current && sendMode !== 'steer',
       kind: 'user',
       text,
@@ -523,15 +547,12 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       })
       if (!forceReupload) lastHadPreStaged = hadPreStaged
       const sendOpts = {
+        requestId,
         ...(imageIds.length > 0 ? { images: imageIds } : {}),
         ...(fileIds.length > 0 ? { files: fileIds } : {}),
         ...(sendMode === 'steer' ? { mode: 'steer' } : {}),
       }
-      if (Object.keys(sendOpts).length > 0) {
-        await actions.send(targetId, text, sendOpts)
-      } else {
-        await actions.send(targetId, text)
-      }
+      await actions.send(targetId, text, sendOpts)
     }
     try {
       try {
@@ -605,11 +626,37 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       const blocks = Array.isArray(row?.content) ? row.content : []
       let images = 0
       let files = 0
+      const imageList = []
+      const fileList = []
       for (const block of blocks) {
-        if (block?.type === 'image') images += 1
-        else if (block?.type === 'file') files += 1
+        if (block?.type === 'image') {
+          images += 1
+          imageList.push({
+            name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+            mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+            bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+          })
+        } else if (block?.type === 'file') {
+          files += 1
+          fileList.push({
+            name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+            mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+            bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+          })
+        }
       }
-      return { text: queueRowText(blocks), images, fileCount: files }
+      const rpcId = typeof row?.source?.rpcId === 'string' && row.source.rpcId.trim() !== ''
+        ? row.source.rpcId.trim()
+        : undefined
+      return {
+        text: queueRowText(blocks),
+        images,
+        fileCount: files,
+        imageList,
+        fileList,
+        fromQueue: true,
+        ...(rpcId ? { requestId: rpcId } : {}),
+      }
     })
     clearPendingUsers(queuedUsers, false)
   }, [queuedRows, clearPendingUsers])
@@ -687,6 +734,23 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
 
   const activeChatId = hooks.useRoster(r => chatOfSession(r, composerSessionId)?.id ?? null)
   const activeChatKey = activeChatId ?? composerSessionId
+  activeChatKeyRef.current = activeChatKey
+
+  useEffect(() => {
+    if (!feed || typeof feed.on !== 'function') return undefined
+    return feed.on((event, data) => {
+      if (event !== 'send-confirmed' || typeof data?.requestId !== 'string' || data.requestId.trim() === '') return
+      const reqId = data.requestId.trim()
+      const keys = new Set()
+      if (typeof data.chatId === 'string' && data.chatId !== '') keys.add(data.chatId)
+      if (typeof data.sessionId === 'string' && data.sessionId !== '') keys.add(data.sessionId)
+      if (activeChatKeyRef.current && (keys.has(activeChatKeyRef.current) || keys.has(composerSessionId) || keys.has(activeSessionId))) {
+        keys.add(activeChatKeyRef.current)
+      }
+      const receipt = [{ requestId: reqId, durable: true }]
+      for (const key of keys) reconcileFailedSends(key, receipt)
+    })
+  }, [feed, activeSessionId, composerSessionId])
   const onWithdraw = useCallback(
     text => withdrawQueuedText({ chatId: activeChatId, chatKey: activeChatKey, sessionId: composerSessionId, text }),
     [activeChatId, activeChatKey, composerSessionId],

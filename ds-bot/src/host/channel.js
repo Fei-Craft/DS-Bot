@@ -1661,9 +1661,11 @@ export function install(rt) {
                   callerRequestId,
                   body.sessionId,
                 )
-                return isConfirmedDurableNow(confirmed)
-                  ? ok(true)
-                  : fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
+                if (isConfirmedDurableNow(confirmed)) {
+                  notifySendConfirmed(confirmed)
+                  return ok(true)
+                }
+                return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
               }
             }
             return missingImage
@@ -1722,6 +1724,7 @@ export function install(rt) {
           if (!isConfirmedDurableNow(confirmed)) {
             return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
           }
+          notifySendConfirmed(confirmed)
           return ok(true)
         }
         case 'btw-delete': {
@@ -2089,13 +2092,20 @@ export function install(rt) {
     let hasUserMessage = false
     let hasPendingInbox = false
     let hasClaimed = false
+    let hasCompletedRoomClaim = false
     if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
-      return { hasUserMessage, hasPendingInbox, hasClaimed }
+      return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
     }
     const pending = { 'next-turn': [], 'next-step': [] }
     const claimed = new Set()
+    const completedRoomClaims = new Set()
     for (const ev of events) {
-      if (ev?.type === 'turn/end') claimed.clear()
+      if (ev?.type === 'turn/end') {
+        if (ev.data?.reason?.kind === 'completed') {
+          for (const id of claimed) completedRoomClaims.add(id)
+        }
+        claimed.clear()
+      }
       if (ev?.type === 'user/message') {
         if (ev.data?.id === requestId
           || ev.data?.message?.id === requestId
@@ -2128,7 +2138,13 @@ export function install(rt) {
       }
     }
     hasClaimed = claimed.has(requestId)
-    return { hasUserMessage, hasPendingInbox, hasClaimed }
+    hasCompletedRoomClaim = completedRoomClaims.has(requestId)
+    return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
+  }
+
+  function isRoomSession(sid) {
+    if (typeof sid !== 'string' || sid === '') return false
+    return rt.roomOf?.(sid) !== undefined || rt.pastOwners?.get?.(sid)?.roomId !== undefined
   }
 
   function sessionRequestState(sid, requestId) {
@@ -2149,7 +2165,7 @@ export function install(rt) {
     }
     if (typeof session?.snapshotEvents === 'function') {
       const evState = eventsHaveRequestState(session.snapshotEvents(), requestId)
-      const hasUserMessage = evState.hasUserMessage
+      const hasUserMessage = evState.hasUserMessage || (isRoomSession(sid) && evState.hasCompletedRoomClaim)
       hasPendingInbox = hasPendingInbox || evState.hasPendingInbox
       const hasClaimed = agent?.status === 'running' && evState.hasClaimed && !hasUserMessage && !hasPendingInbox
       return {
@@ -2341,7 +2357,14 @@ export function install(rt) {
     // never runs again, so the replacement part is where durability must be shown.
     // A `user/message` on the retired part is different — a turn that started there
     // stays append-only on its transcript and counts as durable history.
+    const hasPersistedRoomLedger = (sid, reqId) => {
+      if (typeof sid !== 'string' || sid === '' || typeof reqId !== 'string' || reqId.trim() === '') return false
+      const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
+      return roomId !== undefined && rt.findRoomLedgerRpc?.(roomId, reqId)?.persisted === true
+    }
+
     const durableEvidenceOnPart = async (sid) => {
+      if (hasPersistedRoomLedger(sid, confirmedRequestId)) return recordConfirmed(sid, true)
       const st = sessionRequestState(sid, confirmedRequestId)
       if (!isSupersededPart(sid)) return recordConfirmed(sid, st.hasUserMessage === true)
       if (st.live) return st.hasUserMessage === true ? recordConfirmed(sid, true) : false
@@ -2390,9 +2413,10 @@ export function install(rt) {
         const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
         if (read?.status === 'ok' && read.persisted === true) {
           const disk = eventsHaveRequestState(read.events, confirmedRequestId)
-          if (disk.hasUserMessage || (disk.hasPendingInbox && !isSupersededPart(sid))) {
-            rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: disk.hasUserMessage })
-            return recordConfirmed(sid, disk.hasUserMessage)
+          const hasTranscript = disk.hasUserMessage || (isRoomSession(sid) && disk.hasCompletedRoomClaim)
+          if (hasTranscript || (disk.hasPendingInbox && !isSupersededPart(sid))) {
+            rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: hasTranscript })
+            return recordConfirmed(sid, hasTranscript)
           }
           return false
         }
@@ -2410,9 +2434,10 @@ export function install(rt) {
           const recheck = await rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
           if (recheck?.status === 'ok' && recheck.persisted === true) {
             const disk = eventsHaveRequestState(recheck.events, confirmedRequestId)
-            if (disk.hasUserMessage || (disk.hasPendingInbox && !isSupersededPart(sid))) {
-              rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: disk.hasUserMessage })
-              return recordConfirmed(sid, disk.hasUserMessage)
+            const hasTranscript = disk.hasUserMessage || (isRoomSession(sid) && disk.hasCompletedRoomClaim)
+            if (hasTranscript || (disk.hasPendingInbox && !isSupersededPart(sid))) {
+              rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: hasTranscript })
+              return recordConfirmed(sid, hasTranscript)
             }
           }
         }
@@ -2513,6 +2538,24 @@ export function install(rt) {
     return { durable: false, requestId: confirmedRequestId }
   }
 
+  function notifySendConfirmed(confirmed) {
+    const reqId = typeof confirmed?.requestId === 'string' && confirmed.requestId.trim() !== ''
+      ? confirmed.requestId.trim()
+      : ''
+    if (reqId === '') return
+    const sid = typeof confirmed?.sessionId === 'string' && confirmed.sessionId !== ''
+      ? confirmed.sessionId
+      : undefined
+    const botId = sid ? (rt.chatOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.botId) : undefined
+    const roomId = sid ? (rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId) : undefined
+    const chatId = botId ?? roomId
+    rt.publishFeed?.('send-confirmed', {
+      requestId: reqId,
+      ...(sid ? { sessionId: sid } : {}),
+      ...(chatId ? { chatId } : {}),
+    })
+  }
+
   // Synchronous zero-await check called right before returning HTTP `ok(true)` so a
   // part switch committing on the microtask hop after `confirmSendForHttp` resolves
   // can never turn a retired inbox-only proof into a false 200 ack.
@@ -2520,6 +2563,12 @@ export function install(rt) {
     if (confirmed?.durable !== true) return false
     if (confirmed.userMessage === true) return true
     if (typeof confirmed.sessionId !== 'string' || confirmed.sessionId === '') return false
+    const roomId = rt.roomOwners?.get?.(confirmed.sessionId)
+      ?? rt.pastOwners?.get?.(confirmed.sessionId)?.roomId
+      ?? rt.roomOf?.(confirmed.sessionId)?.id
+    if (roomId !== undefined && typeof confirmed.requestId === 'string' && confirmed.requestId.trim() !== '') {
+      if (rt.findRoomLedgerRpc?.(roomId, confirmed.requestId)?.persisted === true) return true
+    }
     if (!isSupersededPart(confirmed.sessionId)) return true
     return sessionRequestState(confirmed.sessionId, confirmed.requestId).hasUserMessage === true
   }
@@ -2543,8 +2592,17 @@ export function install(rt) {
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
     const sessionId = resolveTarget()
+    const reconcileCommittedRoomRetry = async (sid) => {
+      if (typeof sid !== 'string' || sid === '') return
+      const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
+      if (roomId === undefined) return
+      const liveRoomAgent = ctx.get?.('agents')?.get?.(sid)
+      if (liveRoomAgent !== undefined) rt.pruneCommittedRoomInbox?.(roomId, liveRoomAgent)
+      await rt.recoverPendingRoomLedgerDispatches?.(roomId, liveRoomAgent)
+    }
     const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
     if (admittedBefore?.admitted === true) {
+      await reconcileCommittedRoomRetry(admittedBefore.sessionId ?? sessionId)
       return {
         sessionId: admittedBefore.sessionId,
         requestId,
@@ -2617,6 +2675,7 @@ export function install(rt) {
         }
         try {
           if (beforeGroupPrompt?.(sessionId) === false) return false
+          await reconcileCommittedRoomRetry(sessionId)
           beforePrompt?.()
           await ctx.sessionController.prompt({
             requestId,

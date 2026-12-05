@@ -130,6 +130,8 @@ var init_zh = __esm({
       "Retry send": "重新发送",
       "Restore failed message to input": "将失败的消息放回输入框",
       "Dismiss failed message": "关闭失败提示",
+      "Lost connection while waiting for a response.": "等待响应时连接中断。",
+      "Delivery unconfirmed — check before retrying": "尚未确认是否送达，重试前请先核对",
       "Skills": "技能",
       "Compact conversation": "压缩对话上下文",
       "Switch permission preset": "切换权限模式",
@@ -3980,6 +3982,8 @@ var init_ja = __esm({
       "Retry send": "再送信",
       "Restore failed message to input": "送信に失敗したメッセージを入力欄に戻す",
       "Dismiss failed message": "失敗したメッセージを閉じる",
+      "Lost connection while waiting for a response.": "応答の待機中に接続が切れました。",
+      "Delivery unconfirmed — check before retrying": "送信状況を確認できませんでした — 再試行前にご確認ください",
       "Skills": "スキル",
       "Compact conversation": "会話を圧縮",
       "Switch permission preset": "権限プリセットを切り替え",
@@ -8275,6 +8279,8 @@ var init_ko = __esm({
       "Retry send": "다시 보내기",
       "Restore failed message to input": "실패한 메시지를 입력창으로 복원",
       "Dismiss failed message": "실패 알림 닫기",
+      "Lost connection while waiting for a response.": "응답을 기다리는 중 연결이 끊겼습니다.",
+      "Delivery unconfirmed — check before retrying": "전송 여부를 확인할 수 없습니다 — 다시 보내기 전에 확인하세요",
       "Skills": "스킬",
       "Compact conversation": "대화 압축",
       "Switch permission preset": "권한 프리셋 변경",
@@ -12615,6 +12621,8 @@ var init_es = __esm({
       "Retry send": "Reintentar envío",
       "Restore failed message to input": "Restaurar el mensaje fallido en el campo de entrada",
       "Dismiss failed message": "Descartar aviso de error",
+      "Lost connection while waiting for a response.": "Se perdió la conexión al esperar la respuesta.",
+      "Delivery unconfirmed — check before retrying": "Entrega sin confirmar: comprueba antes de reintentar",
       "Skills": "Habilidades",
       "Compact conversation": "Compactar conversación",
       "Switch permission preset": "Cambiar preajuste de permisos",
@@ -16955,6 +16963,8 @@ var init_fr = __esm({
       "Retry send": "Réessayer l’envoi",
       "Restore failed message to input": "Restaurer le message en échec dans la saisie",
       "Dismiss failed message": "Fermer l’avis d’échec",
+      "Lost connection while waiting for a response.": "Connexion perdue en attendant la réponse.",
+      "Delivery unconfirmed — check before retrying": "Envoi non confirmé — vérifiez avant de réessayer",
       "Skills": "Compétences",
       "Compact conversation": "Compacter la conversation",
       "Switch permission preset": "Changer le préréglage de permissions",
@@ -21250,6 +21260,8 @@ var init_de = __esm({
       "Retry send": "Erneut senden",
       "Restore failed message to input": "Fehlgeschlagene Nachricht ins Eingabefeld holen",
       "Dismiss failed message": "Fehlerhinweis schließen",
+      "Lost connection while waiting for a response.": "Verbindung beim Warten auf die Antwort unterbrochen.",
+      "Delivery unconfirmed — check before retrying": "Zustellung unbestätigt — vor dem erneuten Senden prüfen",
       "Skills": "Skills",
       "Compact conversation": "Unterhaltung komprimieren",
       "Switch permission preset": "Berechtigungsprofil wechseln",
@@ -26066,10 +26078,66 @@ ${REST_NOTE}`);
   return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
 }
 
+// src/client/rpc-error.js
+var DELIVERY_PHASE = Object.freeze({
+  NOT_DELIVERED: "not-delivered",
+  DELIVERED_UNKNOWN: "delivered-unknown"
+});
+var TRANSPORT_ERROR_CODES = /* @__PURE__ */ new Set([
+  "NETWORK",
+  "HTTP_408",
+  "HTTP_500",
+  "HTTP_502",
+  "HTTP_503",
+  "HTTP_504",
+  "gateway/internal",
+  "gateway/timeout",
+  "gateway/unavailable",
+  "bot/network"
+]);
+var SERVER_HTTP_ERROR_CODE = /^HTTP_5\d\d$/;
+function isAbortError(error) {
+  return Boolean(error && error.name === "AbortError");
+}
+function isTransportFailure(error) {
+  if (!error || isAbortError(error)) return false;
+  if (error.transport === true) return true;
+  const code = typeof error.code === "string" ? error.code : "";
+  return TRANSPORT_ERROR_CODES.has(code) || SERVER_HTTP_ERROR_CODE.test(code);
+}
+function deliveryPhaseOf(error) {
+  if (isAbortError(error)) return DELIVERY_PHASE.NOT_DELIVERED;
+  if (error?.phase === DELIVERY_PHASE.NOT_DELIVERED || error?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+    return error.phase;
+  }
+  if (error?.code === "bot/unavailable" || error?.code === "bot/internal") return DELIVERY_PHASE.DELIVERED_UNKNOWN;
+  if (isTransportFailure(error)) return DELIVERY_PHASE.DELIVERED_UNKNOWN;
+  return DELIVERY_PHASE.NOT_DELIVERED;
+}
+function classifyRpcFailure(error) {
+  if (isAbortError(error)) {
+    return { code: null, transport: false, phase: DELIVERY_PHASE.NOT_DELIVERED, aborted: true };
+  }
+  const code = typeof error?.code === "string" && error.code !== "" ? error.code : null;
+  const transport = isTransportFailure(error);
+  const phase = deliveryPhaseOf(error);
+  return { code, transport, phase };
+}
+
 // src/client/api.js
 var ROUTE = "api/bot";
-var REFUSALS = /* @__PURE__ */ new Set(["bot/refused", "bot/invalid", "bot/read-only", "bot/not-found", "bot/browser-off"]);
+var REFUSALS = /* @__PURE__ */ new Set([
+  "bot/refused",
+  "bot/invalid",
+  "bot/read-only",
+  "bot/not-found",
+  "bot/stale",
+  "bot/browser-off",
+  "bot/forbidden"
+]);
+var GATEWAY_TRANSPORT_CODES = /* @__PURE__ */ new Set(["gateway/internal", "gateway/timeout", "gateway/unavailable"]);
 var call = async (endpoint, payload, signal) => {
+  const offlineBeforeSend = typeof navigator !== "undefined" && navigator.onLine === false;
   let response;
   try {
     response = await fetch(ROUTE, {
@@ -26081,24 +26149,55 @@ var call = async (endpoint, payload, signal) => {
     });
   } catch (error) {
     if (error?.name === "AbortError") throw error;
-    noteClientError(endpoint, Object.assign(new Error(`network error: ${error?.message ?? error}`), { code: "NETWORK" }));
-    throw markNoted(Object.assign(new Error(t("Could not reach DSH. Check that it is still running.")), { code: "NETWORK", cause: error }));
+    const phase = offlineBeforeSend ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
+    noteClientError(endpoint, Object.assign(new Error(`network error: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
+    throw markNoted(Object.assign(new Error(t("Could not reach DSH. Check that it is still running.")), { code: "NETWORK", transport: true, phase, cause: error }));
   }
   if (!response.ok) {
-    const error = Object.assign(new Error(hostText(`HTTP ${response.status}`)), { code: `HTTP_${response.status}` });
+    const status = response.status;
+    const transport = status >= 500 || status === 408;
+    const phase = transport ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
+    const error = Object.assign(new Error(hostText(`HTTP ${status}`)), {
+      code: `HTTP_${status}`,
+      status,
+      transport,
+      phase
+    });
     noteClientError(endpoint, error);
     throw error;
   }
-  const result = await response.json();
+  let result;
+  try {
+    result = await response.json();
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
+    noteClientError(endpoint, Object.assign(new Error(`invalid response: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
+    throw markNoted(Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase, cause: error }));
+  }
+  const hasStructuredError = result?.error !== null && typeof result?.error === "object" && !Array.isArray(result.error) && typeof result.error.code === "string" && result.error.code !== "";
+  if (result === null || typeof result !== "object" || Array.isArray(result) || typeof result.ok !== "boolean" || result.ok === false && !hasStructuredError || result.ok === true && endpoint === "send" && result.value !== true) {
+    const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
+    const error = Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase });
+    noteClientError(endpoint, error);
+    throw markNoted(error);
+  }
   if (!result.ok) {
-    const code = result.error?.code ?? "bot/error";
-    const message = hostText(result.error?.message ?? "Request failed");
+    const code = result.error.code;
+    const message = hostText(result.error.message ?? "Request failed");
+    const transport = GATEWAY_TRANSPORT_CODES.has(code);
+    const phase = REFUSALS.has(code) ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
     const error = Object.assign(
       new Error(code === "bot/internal" ? `${message} ${t("Settings → Feedback has the details.")}` : message),
-      { code, ...result.error?.details !== void 0 ? { details: result.error.details } : {} }
+      {
+        code,
+        ...transport ? { transport: true } : {},
+        phase,
+        ...result.error.details !== void 0 ? { details: result.error.details } : {}
+      }
     );
     if (!REFUSALS.has(code)) {
-      noteClientError(endpoint, Object.assign(new Error(result.error?.message ?? "Request failed"), { code }));
+      noteClientError(endpoint, Object.assign(new Error(result.error.message ?? "Request failed"), { code }));
       markNoted(error);
     }
     throw error;
@@ -33331,6 +33430,341 @@ function orderConversations(entries2, activityOf) {
   return entries2.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned)) || b2.at - a.at).map(({ entry }) => entry);
 }
 
+// src/client/reload-action.js
+var hostListeners = /* @__PURE__ */ new Set();
+var reloadGuards = /* @__PURE__ */ new Set();
+function registerReloadConfirmHost(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  hostListeners.add(listener);
+  return () => {
+    hostListeners.delete(listener);
+  };
+}
+function registerReloadGuard(check) {
+  if (typeof check !== "function") return () => {
+  };
+  reloadGuards.add(check);
+  return () => {
+    reloadGuards.delete(check);
+  };
+}
+function hasUnsentReloadRisk() {
+  if (hasKeptDraftFiles()) return true;
+  for (const check of Array.from(reloadGuards)) {
+    try {
+      if (check()) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+function performReload(reloadFn) {
+  try {
+    flushDrafts();
+  } catch {
+  }
+  if (typeof reloadFn === "function") reloadFn();
+  else globalThis.location?.reload?.();
+}
+function requestWindowReload({ reload, onBlocked } = {}) {
+  if (!hasUnsentReloadRisk()) {
+    performReload(reload);
+    return "reloaded";
+  }
+  const activeHost = Array.from(hostListeners).at(-1);
+  if (activeHost) {
+    activeHost({
+      confirm: () => performReload(reload)
+    });
+    return "confirming";
+  }
+  const warning = t("Unsent attachments will be removed.");
+  if (typeof globalThis.confirm === "function") {
+    if (globalThis.confirm(warning)) {
+      performReload(reload);
+      return "reloaded";
+    }
+    return "cancelled";
+  }
+  onBlocked?.(warning);
+  return "blocked";
+}
+
+// src/client/team-core/drafts.js
+var pendingFailedByChat = /* @__PURE__ */ new Map();
+var heldFailedUrls = /* @__PURE__ */ new Set();
+var inFlightUrls = /* @__PURE__ */ new Set();
+var retryingFailedIds = /* @__PURE__ */ new Set();
+var retryingRequestIds = /* @__PURE__ */ new Set();
+var inFlightSendsByChat = /* @__PURE__ */ new Map();
+var confirmedSendsByChat = /* @__PURE__ */ new Map();
+var failedSendListeners = /* @__PURE__ */ new Set();
+var MAX_CONFIRMED_PER_CHAT = 256;
+function createSendRequestId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  const hex = (len2) => {
+    let out = "";
+    for (let i = 0; i < len2; i += 1) out += Math.floor(Math.random() * 16).toString(16);
+    return out;
+  };
+  const variant = ["8", "9", "a", "b"][Math.floor(Math.random() * 4)];
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-${variant}${hex(3)}-${hex(12)}`;
+}
+function nonEmptyId(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : "";
+}
+function extractItemRequestId(item) {
+  return nonEmptyId(item?.requestId ?? item?.rpcId ?? item?.source?.rpcId);
+}
+function subscribeFailedSends(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  failedSendListeners.add(listener);
+  return () => {
+    failedSendListeners.delete(listener);
+  };
+}
+function notifyFailedSends(chatKey = null) {
+  for (const listener of Array.from(failedSendListeners)) {
+    try {
+      listener(chatKey);
+    } catch {
+    }
+  }
+}
+function isFailedSendRetrying(entryOrId) {
+  if (typeof entryOrId === "string") return retryingFailedIds.has(entryOrId);
+  if (!entryOrId || typeof entryOrId !== "object") return false;
+  if (entryOrId.id && retryingFailedIds.has(entryOrId.id)) return true;
+  const reqId = nonEmptyId(entryOrId.requestId);
+  return reqId !== "" && retryingRequestIds.has(reqId);
+}
+function beginFailedSendRetry(chatKey, entry) {
+  if (!entry?.id || isFailedSendRetrying(entry)) return false;
+  retryingFailedIds.add(entry.id);
+  const reqId = nonEmptyId(entry.requestId);
+  if (reqId !== "") retryingRequestIds.add(reqId);
+  notifyFailedSends(chatKey ?? null);
+  return true;
+}
+function endFailedSendRetry(chatKey, entry) {
+  if (!entry?.id) return;
+  let changed = retryingFailedIds.delete(entry.id);
+  const reqId = nonEmptyId(entry.requestId);
+  if (reqId !== "" && retryingRequestIds.delete(reqId)) changed = true;
+  if (changed) notifyFailedSends(chatKey ?? null);
+}
+function recordConfirmedSend(chatKey, requestId) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return;
+  let confirmed = confirmedSendsByChat.get(chatKey);
+  if (!confirmed) {
+    confirmed = /* @__PURE__ */ new Set();
+    confirmedSendsByChat.set(chatKey, confirmed);
+  }
+  if (confirmed.has(reqId)) confirmed.delete(reqId);
+  confirmed.add(reqId);
+  while (confirmed.size > MAX_CONFIRMED_PER_CHAT) {
+    const oldest = confirmed.values().next().value;
+    if (oldest === void 0) break;
+    confirmed.delete(oldest);
+  }
+  const active = inFlightSendsByChat.get(chatKey)?.get(reqId);
+  if (active) active.confirmed = true;
+}
+function isSendConfirmed(chatKey, requestId) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return false;
+  if (confirmedSendsByChat.get(chatKey)?.has(reqId)) return true;
+  return inFlightSendsByChat.get(chatKey)?.get(reqId)?.confirmed === true;
+}
+function trackInFlightSend(chatKey, { requestId, text = "", items = [], time = Date.now(), failedEntryId = null } = {}) {
+  const reqId = nonEmptyId(requestId);
+  if (!chatKey || reqId === "") return;
+  let map = inFlightSendsByChat.get(chatKey);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    inFlightSendsByChat.set(chatKey, map);
+  }
+  map.set(reqId, {
+    requestId: reqId,
+    text: typeof text === "string" ? text : "",
+    items: Array.isArray(items) ? items : [],
+    time: Number.isFinite(time) ? time : Date.now(),
+    failedEntryId: failedEntryId ?? null,
+    confirmed: isSendConfirmed(chatKey, reqId)
+  });
+}
+function finishInFlightSend(chatKey, requestId, { succeeded = false, confirmedRequestId = null, unconfirm = false } = {}) {
+  const reqId = nonEmptyId(requestId);
+  const altId = nonEmptyId(confirmedRequestId);
+  if (!chatKey || reqId === "") return { confirmed: false };
+  const map = inFlightSendsByChat.get(chatKey);
+  const record = map?.get(reqId);
+  if (map) {
+    map.delete(reqId);
+    if (map.size === 0) inFlightSendsByChat.delete(chatKey);
+  }
+  if (unconfirm) {
+    const confirmedSet = confirmedSendsByChat.get(chatKey);
+    if (confirmedSet) {
+      confirmedSet.delete(reqId);
+      if (altId !== "") confirmedSet.delete(altId);
+      if (confirmedSet.size === 0) confirmedSendsByChat.delete(chatKey);
+    }
+    return { confirmed: false };
+  }
+  if (succeeded) {
+    recordConfirmedSend(chatKey, reqId);
+    return { confirmed: true };
+  }
+  const confirmed = Boolean(
+    record?.confirmed === true || isSendConfirmed(chatKey, reqId) || altId !== "" && isSendConfirmed(chatKey, altId)
+  );
+  return { confirmed };
+}
+function hasPendingFailedAttachments() {
+  for (const list of pendingFailedByChat.values()) {
+    for (const entry of list ?? []) {
+      if (Array.isArray(entry?.items) && entry.items.length > 0) return true;
+    }
+  }
+  return false;
+}
+registerReloadGuard(hasPendingFailedAttachments);
+function revokeUrl(url) {
+  if (url && typeof URL?.revokeObjectURL === "function") URL.revokeObjectURL(url);
+}
+function trackFailedUrls(items, hold) {
+  for (const item of items ?? []) {
+    if (!item?.previewUrl) continue;
+    if (hold) heldFailedUrls.add(item.previewUrl);
+    else heldFailedUrls.delete(item.previewUrl);
+  }
+}
+function trackInFlightUrls(items, hold) {
+  for (const item of items ?? []) {
+    if (!item?.previewUrl) continue;
+    if (hold) inFlightUrls.add(item.previewUrl);
+    else inFlightUrls.delete(item.previewUrl);
+  }
+}
+function reconcileFailedSends(chatKey, freshUsers) {
+  if (!chatKey || !Array.isArray(freshUsers) || freshUsers.length === 0) return false;
+  const list = pendingFailedByChat.get(chatKey);
+  const next = Array.isArray(list) ? list.slice() : [];
+  const removed = [];
+  for (const item of freshUsers) {
+    if (!item || typeof item !== "object") continue;
+    if (item.fromQueue === true || item.durable !== true) continue;
+    const itemRequestId = extractItemRequestId(item);
+    if (itemRequestId === "") continue;
+    recordConfirmedSend(chatKey, itemRequestId);
+    const at2 = next.findIndex((entry) => entry?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN && nonEmptyId(entry.requestId) === itemRequestId);
+    if (at2 >= 0) removed.push(...next.splice(at2, 1));
+  }
+  if (removed.length === 0) return false;
+  if (next.length > 0) pendingFailedByChat.set(chatKey, next);
+  else pendingFailedByChat.delete(chatKey);
+  for (const entry of removed) {
+    for (const item of entry.items ?? []) {
+      if (!item?.previewUrl) continue;
+      heldFailedUrls.delete(item.previewUrl);
+      if (!inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl);
+    }
+  }
+  notifyFailedSends(chatKey);
+  return true;
+}
+function pruneFailedSends(chatIds) {
+  for (const chatId of chatIds ?? []) {
+    inFlightSendsByChat.delete(chatId);
+    confirmedSendsByChat.delete(chatId);
+    const list = pendingFailedByChat.get(chatId);
+    if (!list) continue;
+    pendingFailedByChat.delete(chatId);
+    for (const entry of list) {
+      retryingFailedIds.delete(entry.id);
+      const reqId = nonEmptyId(entry.requestId);
+      if (reqId !== "") retryingRequestIds.delete(reqId);
+      for (const item of entry.items ?? []) {
+        if (!item?.previewUrl) continue;
+        heldFailedUrls.delete(item.previewUrl);
+        if (!inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl);
+      }
+    }
+    notifyFailedSends(chatId);
+  }
+}
+function clearFailedSends() {
+  for (const list of pendingFailedByChat.values()) {
+    for (const entry of list) {
+      for (const item of entry.items ?? []) {
+        if (item?.previewUrl) {
+          heldFailedUrls.delete(item.previewUrl);
+          revokeUrl(item.previewUrl);
+        }
+      }
+    }
+  }
+  pendingFailedByChat.clear();
+  heldFailedUrls.clear();
+  inFlightUrls.clear();
+  retryingFailedIds.clear();
+  retryingRequestIds.clear();
+  inFlightSendsByChat.clear();
+  confirmedSendsByChat.clear();
+  notifyFailedSends(null);
+}
+function createDraftFiles() {
+  const store = /* @__PURE__ */ new Map();
+  let seq = 0;
+  return {
+    draftFiles: (ids) => {
+      if (!Array.isArray(ids) || ids.length === 0) return [];
+      const out = [];
+      for (const id of ids) {
+        const entry = store.get(id);
+        if (entry) out.push({ kind: entry.kind, file: entry.file });
+      }
+      return out;
+    },
+    restoreDraftFiles: (sessionId, files) => {
+      if (!Array.isArray(files) || files.length === 0) return [];
+      const ids = [];
+      for (const item of files) {
+        if (!item || typeof item !== "object") continue;
+        const isWrapper = item.file && typeof item.file === "object";
+        const file = isWrapper ? item.file : item;
+        if (typeof file.name !== "string" && typeof file.size !== "number" && typeof file.type !== "string") continue;
+        const mime = typeof file.type === "string" ? file.type : "";
+        const kind = isWrapper && typeof item.kind === "string" ? item.kind : mime.startsWith("image/") ? "image" : "file";
+        const id = `draft-file-${++seq}`;
+        store.set(id, { sessionId: sessionId ?? null, kind, file });
+        ids.push(id);
+      }
+      return ids;
+    },
+    releaseDraftFiles: (ids) => {
+      if (!Array.isArray(ids)) return;
+      for (const id of ids) store.delete(id);
+    },
+    pruneBySessions: (keep) => {
+      for (const [fileId, entry] of store.entries()) {
+        if (entry?.sessionId && !keep(entry.sessionId)) store.delete(fileId);
+      }
+    }
+  };
+}
+function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.localStorage } = {}) {
+  if (!Array.isArray(gone) || gone.length === 0) return;
+  questionDrafts?.pruneChats(gone);
+  pruneDrafts(gone, storage);
+  pruneFailedSends(gone);
+}
+
 // src/client/team-core/feed.js
 var DEFAULT_RECONNECT_NOTICE_MS = 2e3;
 function createFeedController({
@@ -33454,6 +33888,19 @@ function createFeedController({
         onNoteLive?.(data.sessionId, "reply", null);
       }
     }
+    if (event === "send-confirmed" && typeof data?.requestId === "string" && data.requestId.trim() !== "") {
+      const reqId = data.requestId.trim();
+      const keys = /* @__PURE__ */ new Set();
+      if (typeof data.chatId === "string" && data.chatId !== "") keys.add(data.chatId);
+      if (typeof data.sessionId === "string" && data.sessionId !== "") {
+        keys.add(data.sessionId);
+        const r = roster.getSnapshot();
+        const owner = r?.byId?.[data.sessionId]?.id ?? r?.roomsById?.[data.sessionId]?.id;
+        if (owner) keys.add(owner);
+      }
+      const receipt = [{ requestId: reqId, durable: true }];
+      for (const key of keys) reconcileFailedSends(key, receipt);
+    }
     chat.emit(event, data);
   };
   let activeRun = 0;
@@ -33538,174 +33985,6 @@ function createFeedController({
     connect(run2);
   };
   return { onFeed, start, restart };
-}
-
-// src/client/reload-action.js
-var hostListeners = /* @__PURE__ */ new Set();
-var reloadGuards = /* @__PURE__ */ new Set();
-function registerReloadConfirmHost(listener) {
-  if (typeof listener !== "function") return () => {
-  };
-  hostListeners.add(listener);
-  return () => {
-    hostListeners.delete(listener);
-  };
-}
-function registerReloadGuard(check) {
-  if (typeof check !== "function") return () => {
-  };
-  reloadGuards.add(check);
-  return () => {
-    reloadGuards.delete(check);
-  };
-}
-function hasUnsentReloadRisk() {
-  if (hasKeptDraftFiles()) return true;
-  for (const check of Array.from(reloadGuards)) {
-    try {
-      if (check()) return true;
-    } catch {
-      return true;
-    }
-  }
-  return false;
-}
-function performReload(reloadFn) {
-  try {
-    flushDrafts();
-  } catch {
-  }
-  if (typeof reloadFn === "function") reloadFn();
-  else globalThis.location?.reload?.();
-}
-function requestWindowReload({ reload, onBlocked } = {}) {
-  if (!hasUnsentReloadRisk()) {
-    performReload(reload);
-    return "reloaded";
-  }
-  const activeHost = Array.from(hostListeners).at(-1);
-  if (activeHost) {
-    activeHost({
-      confirm: () => performReload(reload)
-    });
-    return "confirming";
-  }
-  const warning = t("Unsent attachments will be removed.");
-  if (typeof globalThis.confirm === "function") {
-    if (globalThis.confirm(warning)) {
-      performReload(reload);
-      return "reloaded";
-    }
-    return "cancelled";
-  }
-  onBlocked?.(warning);
-  return "blocked";
-}
-
-// src/client/team-core/drafts.js
-var pendingFailedByChat = /* @__PURE__ */ new Map();
-var heldFailedUrls = /* @__PURE__ */ new Set();
-var inFlightUrls = /* @__PURE__ */ new Set();
-function hasPendingFailedAttachments() {
-  for (const list of pendingFailedByChat.values()) {
-    for (const entry of list ?? []) {
-      if (Array.isArray(entry?.items) && entry.items.length > 0) return true;
-    }
-  }
-  return false;
-}
-registerReloadGuard(hasPendingFailedAttachments);
-function revokeUrl(url) {
-  if (url && typeof URL?.revokeObjectURL === "function") URL.revokeObjectURL(url);
-}
-function trackFailedUrls(items, hold) {
-  for (const item of items ?? []) {
-    if (!item?.previewUrl) continue;
-    if (hold) heldFailedUrls.add(item.previewUrl);
-    else heldFailedUrls.delete(item.previewUrl);
-  }
-}
-function trackInFlightUrls(items, hold) {
-  for (const item of items ?? []) {
-    if (!item?.previewUrl) continue;
-    if (hold) inFlightUrls.add(item.previewUrl);
-    else inFlightUrls.delete(item.previewUrl);
-  }
-}
-function pruneFailedSends(chatIds) {
-  for (const chatId of chatIds ?? []) {
-    const list = pendingFailedByChat.get(chatId);
-    if (!list) continue;
-    pendingFailedByChat.delete(chatId);
-    for (const entry of list) {
-      for (const item of entry.items ?? []) {
-        if (!item?.previewUrl) continue;
-        heldFailedUrls.delete(item.previewUrl);
-        if (!inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl);
-      }
-    }
-  }
-}
-function clearFailedSends() {
-  for (const list of pendingFailedByChat.values()) {
-    for (const entry of list) {
-      for (const item of entry.items ?? []) {
-        if (item?.previewUrl) {
-          heldFailedUrls.delete(item.previewUrl);
-          revokeUrl(item.previewUrl);
-        }
-      }
-    }
-  }
-  pendingFailedByChat.clear();
-  heldFailedUrls.clear();
-  inFlightUrls.clear();
-}
-function createDraftFiles() {
-  const store = /* @__PURE__ */ new Map();
-  let seq = 0;
-  return {
-    draftFiles: (ids) => {
-      if (!Array.isArray(ids) || ids.length === 0) return [];
-      const out = [];
-      for (const id of ids) {
-        const entry = store.get(id);
-        if (entry) out.push({ kind: entry.kind, file: entry.file });
-      }
-      return out;
-    },
-    restoreDraftFiles: (sessionId, files) => {
-      if (!Array.isArray(files) || files.length === 0) return [];
-      const ids = [];
-      for (const item of files) {
-        if (!item || typeof item !== "object") continue;
-        const isWrapper = item.file && typeof item.file === "object";
-        const file = isWrapper ? item.file : item;
-        if (typeof file.name !== "string" && typeof file.size !== "number" && typeof file.type !== "string") continue;
-        const mime = typeof file.type === "string" ? file.type : "";
-        const kind = isWrapper && typeof item.kind === "string" ? item.kind : mime.startsWith("image/") ? "image" : "file";
-        const id = `draft-file-${++seq}`;
-        store.set(id, { sessionId: sessionId ?? null, kind, file });
-        ids.push(id);
-      }
-      return ids;
-    },
-    releaseDraftFiles: (ids) => {
-      if (!Array.isArray(ids)) return;
-      for (const id of ids) store.delete(id);
-    },
-    pruneBySessions: (keep) => {
-      for (const [fileId, entry] of store.entries()) {
-        if (entry?.sessionId && !keep(entry.sessionId)) store.delete(fileId);
-      }
-    }
-  };
-}
-function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.localStorage } = {}) {
-  if (!Array.isArray(gone) || gone.length === 0) return;
-  questionDrafts?.pruneChats(gone);
-  pruneDrafts(gone, storage);
-  pruneFailedSends(gone);
 }
 
 // src/client/read-page.js
@@ -35205,6 +35484,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     send: (sessionId, text, options = {}) => after(call2("send", {
       sessionId: partFor(sessionId),
       text,
+      ...typeof options.requestId === "string" && options.requestId.trim() !== "" ? { requestId: options.requestId.trim() } : {},
       ...options.mode === "steer" || options.mode === "queue" ? { mode: options.mode } : {},
       ...options.images?.length ? { images: options.images } : {},
       ...options.files?.length ? { files: options.files } : {}
@@ -87636,7 +87916,10 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     setHeard(text);
     setPhase("thinking");
     waiting.current = reply.current.split("|")[0];
-    void actions.send(sessionId, text.trim()).catch(() => setPhase("listening"));
+    void actions.send(sessionId, text.trim()).catch((error) => {
+      setNote(error?.message || t("Message could not be sent"));
+      setPhase("listening");
+    });
   };
   const dictation = useDictation((text, final) => {
     setHeard(text);
