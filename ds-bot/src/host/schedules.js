@@ -1,7 +1,7 @@
 // Scheduled tasks. DSH's schedule service stores each task with the Session it belongs
 // to and, when it is due, sends its prompt to that Session as a new message. This
-// module lists the team's tasks for Settings, creates and removes them there, and moves
-// a Bot's tasks along when its chat goes on in a fresh part, so the Bot keeps seeing
+// module manages the team's tasks from Settings and moves a Bot's tasks along when
+// its chat goes on in a fresh part, so the Bot keeps seeing
 // them. A group chat's task lives on the group's own Session, so the reminder reaches
 // the group like a message from the user (see reminderText). DSH 0.2.0 mounts the service only with its Automation tasks bundle on, so
 // the service is optional and every endpoint reports whether it is there.
@@ -79,6 +79,7 @@ const withSeconds = time => (time.length === 5 ? `${time}:00` : time)
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
+const editConflict = () => Object.assign(new Error('The task just changed. Try again.'), { code: 'bot/conflict' })
 
 const SCHEDULE_PLUGIN_MODULE = '@deepseek-ai/dsh-schedule'
 const SCHEDULE_PATCH_ID = 'schedule'
@@ -132,6 +133,8 @@ function projectSchedule(task, mask) {
   }))
 }
 const TIMING_KINDS = { at: 'at', every_seconds: 'every', daily: 'daily', weekly: 'weekly' }
+const EDIT_REQUEST_FIELDS = new Set(['id', 'sessionId', 'expectedUpdatedAt', 'title', 'prompt', 'when'])
+const EDITED_SCHEDULE_FIELDS = ['title', 'prompt', 'time', 'timeZone', 'expression', 'rrule']
 const OWN_TASK_TOOLS = ['schedule_edit', 'schedule_view']
 // DSH 0.2.2's list page: 100 by default, at most 500.
 const LIST_PAGE = 100
@@ -308,6 +311,21 @@ export function install(rt) {
     const id = sessionOf(entry)
     return id === undefined ? undefined : (ownerOf(id) ?? rt.taskOwners?.get(id))?.roomId
   }
+  const currentTaskSessionOf = (owner, sessionId) => currentSessionOf(owner, sessionId)
+    ?? (owner.botId !== undefined && owner.roomId !== undefined ? rt.roomOf(owner.roomId)?.sessions?.[owner.botId] : undefined)
+
+  function editRefusal(entry, owner, projected) {
+    if ((roomOfSchedule(entry) !== undefined && rt.groupVaultUnavailable())
+      || EDITED_SCHEDULE_FIELDS.some(field => projected[field] !== entry[field])) {
+      return 'This task contains hidden values and cannot be edited here.'
+    }
+    // DSH announces the current title to the task's earlier destinations and editors too.
+    if (rt.isPrivate(owner.botId) && entry.involvedSessionIds?.some(id => !sameOwner(owner, ownerOf(id)))) {
+      return 'This private Bot task has past recipients outside its chat and cannot be edited here.'
+    }
+    return undefined
+  }
+
   async function roomsMatchingSchedules(mask) {
     const schedule = service
     try {
@@ -357,17 +375,14 @@ export function install(rt) {
 
   // A Host-wide task delivering to this team Session (or already migrated from an earlier
   // part / retired task session onto that owner's current Session), or nothing.
-  const teamTask = async (id, sessionId) => {
+  const teamTask = async (id, sessionId, schedule = service) => {
     const owner = ownerOf(sessionId)
     if (owner === undefined) return undefined
-    const entry = (await service.catalog()).find(task => task.id === id)
+    const entry = (await schedule.catalog()).find(task => task.id === id)
     if (entry === undefined) return undefined
     const actual = sessionOf(entry)
     if (actual === sessionId) return entry
-    const current = currentSessionOf(owner, sessionId)
-      ?? (owner.botId !== undefined && owner.roomId !== undefined
-        ? rt.roomOf(owner.roomId)?.sessions?.[owner.botId]
-        : undefined)
+    const current = currentTaskSessionOf(owner, sessionId)
     return current !== undefined && actual === current ? entry : undefined
   }
 
@@ -434,10 +449,12 @@ export function install(rt) {
         : entry.status === 'paused' ? 'paused' : 'finished'
       const task = { ...entry, sessionId, ...owner, state }
       const mask = rt.groupVaultMask(sessionId)
-      tasks.push(mask === undefined ? task : projectSchedule(task, mask))
+      const projected = mask === undefined ? task : projectSchedule(task, mask)
+      if (editRefusal(task, owner, projected) !== undefined) projected.canEdit = false
+      tasks.push(projected)
     }
     // DSH 0.2.1 keeps tasks by Session and has no pause.
-    return { available: true, canPause: hostWide(service), tasks }
+    return { available: true, canPause: hostWide(service), canEdit: hostWide(service) && rt.readOnly?.() === undefined, tasks }
   }
 
   const endpoints = {
@@ -505,6 +522,65 @@ export function install(rt) {
       const selector = selectorOf(body.when)
       if (hostWide(service)) await service.create({ title, prompt, timing: timingOf(selector), target: { kind: 'session', sessionId } })
       else await service.create(sessionId, { title, prompt, ...selector })
+      return schedulesView()
+    },
+    async 'schedule-edit'(body) {
+      const schedule = service
+      if (schedule === null) throw invalid('Automation tasks are off in DSH')
+      if (!hostWide(schedule)) throw invalid('This version of DSH cannot edit scheduled tasks.')
+      if (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !EDIT_REQUEST_FIELDS.has(key))) {
+        throw invalid('Unsupported scheduled task edit fields.')
+      }
+      const { id, sessionId, expectedUpdatedAt, when } = body
+      if (typeof id !== 'string' || id === '' || typeof sessionId !== 'string' || sessionId === '') throw invalid('No such task')
+      if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || expectedUpdatedAt === '')) {
+        throw invalid('Reload the task before editing it.')
+      }
+      const entry = await teamTask(id, sessionId, schedule)
+      if (entry === undefined || !['active', 'paused'].includes(entry.status)) throw invalid('No such task')
+      if (expectedUpdatedAt !== (entry.updatedAt ?? null)) throw editConflict()
+      await rt.loadSecrets()
+      const actual = sessionOf(entry)
+      const owner = ownerOf(actual)
+      if (!known(owner)) throw invalid('No such task')
+      const mask = rt.groupVaultMask(actual)
+      const denial = editRefusal(entry, owner, mask === undefined ? entry : projectSchedule(entry, mask))
+      if (denial !== undefined) throw refused(denial)
+      const patch = {}
+      if (body.title !== undefined) {
+        const title = typeof body.title === 'string' ? body.title.trim() : ''
+        if (title === '') throw invalid('Give the task a name')
+        if (title.length > MAX_TITLE) throw invalid(`Keep the name under ${MAX_TITLE} characters`)
+        if (title !== entry.title) patch.title = title
+      }
+      if (body.prompt !== undefined) {
+        const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+        if (prompt === '') throw invalid('Say what the Bot should do')
+        if (prompt !== entry.prompt) patch.prompt = prompt
+      }
+      if (when !== undefined) {
+        patch.timing = timingOf(selectorOf(when))
+        // DSH validates the target when rearming. Repair a missed move in the same
+        // versioned edit so a task on an archived part still belongs to its chat.
+        const current = currentTaskSessionOf(owner, actual)
+        if (current !== undefined && current !== actual && sameOwner(owner, ownerOf(current))) {
+          patch.target = { kind: 'session', sessionId: current }
+        }
+      }
+      if (Object.keys(patch).length === 0) return schedulesView()
+
+      let result
+      try {
+        result = await schedule.edit({ id, action: 'update', patch, expectedUpdatedAt })
+      } catch (error) {
+        if (error?.code === 'not_future' || error?.details?.code === 'not_future') throw invalid('Pick a time in the future')
+        if (/is archived/i.test(error?.message ?? '')) throw invalid('This task’s chat has ended. Delete the task and make it again.')
+        throw error
+      }
+      // The editor opened a particular task version; retrying against a new version would
+      // silently overwrite a concurrent edit or a delivery that advanced the task.
+      if (result?.code === 'schedule_conflict') throw editConflict()
+      if (result?.code === 'schedule_not_found') throw invalid('No such task')
       return schedulesView()
     },
     async 'schedule-delete'(body) {

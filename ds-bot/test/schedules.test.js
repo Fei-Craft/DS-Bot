@@ -107,6 +107,15 @@ function hostSchedule() {
         // updateScheduleRecord recomputes a recurrence from now on every resume.
         if (!once) task.record = { ...task.record, scheduledAt: new Date(Date.now() + 3600_000).toISOString() }
       }
+      if (timing !== undefined) {
+        const { kind, at, daily, weekly, every_seconds: everySeconds } = timing
+        task.record = { ...task.record, kind, scheduledAt: at ?? new Date(Date.now() + 3600_000).toISOString(),
+          time: daily?.time ?? weekly?.time, timeZone: daily?.time_zone ?? weekly?.time_zone,
+          weekdays: weekly?.weekdays, everySeconds }
+      }
+      for (const field of ['title', 'prompt']) {
+        if (request.patch[field] !== undefined) task.record[field] = request.patch[field]
+      }
       if (target !== undefined) task.target = target
       if (active !== undefined) task.status = active ? 'active' : 'paused'
       task.updatedAt = stamp()
@@ -583,7 +592,203 @@ test('on DSH 0.2.1 there is no pause', async (t) => {
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   await call('schedule-create', { target: 'w1', title: 'Briefing', prompt: 'Sum up the day', when: { kind: 'daily', time: '09:00', timeZone: 'UTC' } })
   assert.equal((await call('schedules', {})).value.canPause, false)
+  assert.equal((await call('schedules', {})).value.canEdit, false)
   assert.match((await call('schedule-pause', { sessionId: 'w2', id: 'schedule-1', active: false })).error.message, /No such task/)
+  const edit = await call('schedule-edit', { sessionId: 'w2', id: 'schedule-1', expectedUpdatedAt: null, title: 'Changed' })
+  assert.equal(edit.error?.code, 'bot/invalid')
+  assert.equal(schedule.tasks.get('schedule-1').record.title, 'Briefing')
+})
+
+test('schedule editing changes text and timing in place while preserving the target and pause state', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const { value } = await call('schedule-create', { target: 'w1', title: 'Briefing', prompt: 'Original', when: { kind: 'daily', time: '09:00', timeZone: 'UTC' } })
+  assert.equal(value.canEdit, true)
+  const pause = await call('schedule-pause', { sessionId: 'w2', id: 'schedule-1', active: false })
+  const task = pause.value.tasks[0]
+  const edit = { sessionId: task.sessionId, id: task.id, expectedUpdatedAt: task.updatedAt,
+    title: ' New briefing ', prompt: ' Weekly update ', when: { kind: 'weekly', time: '18:25:30', timeZone: 'America/New_York', weekdays: [1, 5] } }
+  const result = await call('schedule-edit', edit)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.deepEqual(schedule.edits.at(-1), {
+    id: task.id, action: 'update', expectedUpdatedAt: task.updatedAt,
+    patch: { title: 'New briefing', prompt: 'Weekly update', timing: { kind: 'weekly', weekly: { time: '18:25:30', time_zone: 'America/New_York', weekdays: [1, 5] } } },
+  })
+  assert.equal(schedule.tasks.size, 1)
+  const [changed] = result.value.tasks
+  assert.deepEqual([changed.id, changed.sessionId, changed.target, changed.status, changed.state],
+    [task.id, task.sessionId, task.target, 'paused', 'paused'])
+  assert.notEqual(changed.updatedAt, task.updatedAt)
+
+  const at = new Date(Date.now() + 3600_000).toISOString()
+  const once = await call('schedule-edit', { sessionId: task.sessionId, id: task.id, expectedUpdatedAt: changed.updatedAt, when: { kind: 'at', at } })
+  assert.equal(once.ok, true, JSON.stringify(once))
+  assert.deepEqual(schedule.edits.at(-1).patch, { timing: { kind: 'at', at } })
+  const [rescheduled] = once.value.tasks
+  assert.deepEqual([rescheduled.id, rescheduled.scheduledAt, rescheduled.status], [task.id, at, 'paused'])
+})
+
+test('schedule editing a time moves a stranded task to the current part of the same conversation', async (t) => {
+  const schedule = hostSchedule()
+  const team = structuredClone(TEAM)
+  team.rooms.g1.sessions = { w1: 'member-current' }
+  team.rooms.g1.segments = { w1: [{ sessionId: 'member-old', endedAt: 3 }] }
+  const { ctx, home, call } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const at = new Date(Date.now() + 3600_000).toISOString()
+  for (const [sessionId, current] of [['w1', 'w2'], ['member-old', 'member-current']]) {
+    const id = `stranded-${sessionId}`
+    const target = { kind: 'session', sessionId }
+    schedule.archived.add(sessionId)
+    schedule.tasks.set(id, { record: { id, kind: 'every', title: 'Check', prompt: 'Review the list', scheduledAt: at, everySeconds: 900 }, target, status: 'paused' })
+
+    const text = await call('schedule-edit', { id, sessionId, expectedUpdatedAt: null, title: 'Review' })
+    assert.equal(text.ok, true, JSON.stringify(text))
+    assert.deepEqual(schedule.edits.at(-1).patch, { title: 'Review' })
+    assert.deepEqual(schedule.tasks.get(id).target, target)
+
+    const { updatedAt } = text.value.tasks.find(task => task.id === id)
+    const result = await call('schedule-edit', { id, sessionId, expectedUpdatedAt: updatedAt, when: { kind: 'at', at } })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const newTarget = { kind: 'session', sessionId: current }
+    assert.deepEqual(schedule.edits.at(-1), { id, action: 'update', expectedUpdatedAt: updatedAt,
+      patch: { timing: { kind: 'at', at }, target: newTarget } })
+    const changed = result.value.tasks.find(task => task.id === id)
+    assert.deepEqual([changed.target, changed.status, changed.scheduledAt], [newTarget, 'paused', at])
+  }
+})
+
+test('schedule editing preserves custom rules for text updates and skips a no-op edit', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const scheduledAt = new Date(Date.now() + 3600_000).toISOString()
+  const rrule = 'DTSTART:20301201T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=-1MO'
+  schedule.tasks.set('custom', { record: { id: 'custom', kind: 'rrule', title: 'Original', prompt: 'Same', scheduledAt, rrule }, target: { kind: 'session', sessionId: 'm1' }, status: 'active' })
+  const requested = { sessionId: 'm1', id: 'custom', expectedUpdatedAt: null, title: ' Original ' }
+  assert.equal((await call('schedule-edit', requested)).ok, true)
+  assert.deepEqual(schedule.edits, [])
+  const changed = await call('schedule-edit', { ...requested, title: 'Changed' })
+  assert.equal(changed.ok, true, JSON.stringify(changed))
+  assert.deepEqual(schedule.edits[0], { id: 'custom', action: 'update', expectedUpdatedAt: null, patch: { title: 'Changed' } })
+  assert.deepEqual(changed.value.tasks.map(task => [task.kind, task.rrule, task.scheduledAt, task.title, task.prompt, task.status]),
+    [['rrule', rrule, scheduledAt, 'Changed', 'Same', 'active']])
+})
+
+test('schedule editing refuses stale submissions and concurrent writes without retrying the edit', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const { value } = await call('schedule-create', { target: 'm1', title: 'Briefing', prompt: 'Original', when: { kind: 'every', minutes: 15 } })
+  const task = value.tasks[0]
+  const requested = { sessionId: task.sessionId, id: task.id, expectedUpdatedAt: task.updatedAt, prompt: 'Changed' }
+  schedule.touch(task.id)
+  assert.equal((await call('schedule-edit', requested)).error.code, 'bot/conflict')
+  assert.deepEqual(schedule.edits, [])
+
+  const current = (await call('schedules', {})).value.tasks[0]
+  const edit = schedule.edit.bind(schedule)
+  schedule.edit = (request) => { schedule.touch(task.id, { status: 'paused' }); return edit(request) }
+  assert.equal((await call('schedule-edit', { ...requested, expectedUpdatedAt: current.updatedAt })).error.code, 'bot/conflict')
+  assert.equal(schedule.edits.length, 1)
+  assert.equal(schedule.tasks.get(task.id).record.prompt, 'Original')
+  assert.equal(schedule.tasks.get(task.id).status, 'paused')
+})
+
+test('schedule editing rejects invalid edits, wrong owners, and ended tasks without sending a write', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const { value } = await call('schedule-create', { target: 'w1', title: 'Briefing', prompt: 'Original', when: { kind: 'every', minutes: 15 } })
+  const task = value.tasks[0]
+  const requested = { sessionId: task.sessionId, id: task.id, expectedUpdatedAt: task.updatedAt, prompt: 'Changed' }
+  for (const change of [
+    { sessionId: 'm1' }, { expectedUpdatedAt: undefined }, { active: false },
+    { target: 'm1' }, { title: ' ' }, { prompt: 42 }, { when: { kind: 'at', at: '2020-01-01T00:00:00.000Z' } },
+  ]) {
+    const result = await call('schedule-edit', { ...requested, ...change })
+    assert.equal(result.error?.code, 'bot/invalid', JSON.stringify(result))
+  }
+  schedule.touch(task.id, { status: 'ended' })
+  assert.equal((await call('schedule-edit', requested)).error.code, 'bot/invalid')
+  assert.deepEqual(schedule.edits, [])
+})
+
+test('schedule editing refuses to replace a group task whose saved text is hidden', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  assert.equal((await call('secret-set', {
+    name: 'SCHEDULE_KEY', purpose: 'private schedule purpose', value: 'synthetic-schedule-value', scope: 'all',
+  })).ok, true)
+  const stored = 'Use SCHEDULE_KEY to check our inbox'
+  const result = await call('schedule-create', { target: 'g1', title: 'Check', prompt: stored, when: { kind: 'every', minutes: 10 } })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  const [task] = result.value.tasks
+  assert.equal(task.canEdit, false)
+  assert.equal(task.prompt, 'Use [secret] to check our inbox')
+  const edited = await call('schedule-edit', { sessionId: task.sessionId, id: task.id, expectedUpdatedAt: task.updatedAt, prompt: 'Replacement' })
+  assert.equal(edited.error?.code, 'bot/refused')
+  assert.deepEqual(schedule.edits, [])
+  assert.equal(schedule.tasks.get(task.id).record.prompt, stored)
+})
+
+test('schedule editing disables projected timing and all group tasks while the vault is locked', async (t) => {
+  const schedule = hostSchedule()
+  const first = setup({ schedule })
+  let current = first
+  t.after(async () => { await current.ctx.dispose(); rmSync(first.home, { recursive: true, force: true, maxRetries: 5 }) })
+  assert.equal((await first.call('secret-set', {
+    name: 'UTC', purpose: 'schedule fixture', value: 'synthetic-schedule-value', scope: 'all',
+  })).ok, true)
+  const scheduledAt = new Date(Date.now() + 3600_000).toISOString()
+  const target = { kind: 'session', sessionId: 'g1' }
+  const marker = '[hidden until vault unlocks]'
+  schedule.tasks.set('masked-zone', { record: { id: 'masked-zone', kind: 'daily', title: 'Read', prompt: 'Review the list', scheduledAt, time: '09:00:00', timeZone: 'UTC' }, target, status: 'active' })
+  schedule.tasks.set('masked-marker', { record: { id: 'masked-marker', kind: 'at', title: marker, prompt: marker, scheduledAt }, target, status: 'paused' })
+
+  const visible = (await first.call('schedules', {})).value.tasks.find(task => task.id === 'masked-zone')
+  assert.equal(visible.timeZone, '[secret]')
+  assert.equal(visible.canEdit, false)
+  const timingEdit = await first.call('schedule-edit', { sessionId: 'g1', id: visible.id, expectedUpdatedAt: null,
+    when: { kind: 'daily', time: '10:00:00', timeZone: 'UTC' } })
+  assert.equal(timingEdit.error?.code, 'bot/refused')
+
+  assert.equal((await first.call('secret-encrypt', { passphrase: 'synthetic-schedule-passphrase' })).ok, true)
+  await first.ctx.dispose()
+  current = setup({ schedule }, TEAM, first.home)
+  const locked = (await current.call('schedules', {})).value.tasks.find(task => task.id === 'masked-marker')
+  assert.equal(locked.title, marker)
+  assert.equal(locked.canEdit, false)
+  assert.equal((await current.call('schedule-edit', { sessionId: 'g1', id: locked.id, expectedUpdatedAt: null, title: 'Read' })).error?.code, 'bot/refused')
+  assert.deepEqual(schedule.edits, [])
+})
+
+test('schedule editing keeps private Bot notifications in the same chat including its earlier parts', async (t) => {
+  const schedule = hostSchedule()
+  const team = structuredClone(TEAM)
+  team.bots.w1.private = true
+  team.rooms.g1.members = ['m1']
+  team.rooms.g1.segments = { w1: [{ sessionId: 'former-group', endedAt: 3 }] }
+  const { ctx, home, call, rt } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const scheduledAt = new Date(Date.now() + 3600_000).toISOString()
+  for (const [id, recipients] of [['same', ['w1']], ['foreign', ['m1']], ['group', ['former-group']], ['unknown', ['unknown-session']]]) {
+    schedule.tasks.set(id, { record: { id, kind: 'at', title: 'Read', prompt: 'Review the list', scheduledAt, involvedSessionIds: ['w2', ...recipients] },
+      target: { kind: 'session', sessionId: 'w2' }, status: 'active' })
+  }
+  const listed = (await call('schedules', {})).value.tasks
+  assert.deepEqual(rt.pastOwners.get('former-group'), { botId: 'w1', roomId: 'g1' })
+  for (const id of ['foreign', 'group', 'unknown']) {
+    assert.equal(listed.find(task => task.id === id).canEdit, false)
+    assert.equal((await call('schedule-edit', { sessionId: 'w2', id, expectedUpdatedAt: null, title: 'Review' })).error?.code, 'bot/refused')
+  }
+  assert.deepEqual(schedule.edits, [])
+  assert.notEqual(listed.find(task => task.id === 'same').canEdit, false)
+  const changed = await call('schedule-edit', { sessionId: 'w2', id: 'same', expectedUpdatedAt: null, title: 'Review' })
+  assert.equal(changed.ok, true, JSON.stringify(changed))
+  assert.deepEqual(schedule.edits.map(edit => [edit.id, edit.patch]), [['same', { title: 'Review' }]])
 })
 
 test('on DSH 0.2.2 a pause names the version it read, and a change in between is read again', async (t) => {
