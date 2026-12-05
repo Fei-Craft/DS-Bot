@@ -2,6 +2,14 @@
 
 English | [中文](known-issues.zh.md)
 
+## Another plugin's sidebar entry is missing when DS Bot runs inside DSH
+
+When `ds-bot` is installed as a plugin in DSH Desktop or DSH Web, its Bot sidebar can cover the host sidebar. Other enabled plugins may still be running even though their entries under the host's sidebar or footer are not visible ([#833](https://github.com/Fei-Craft/DS-Bot/issues/833)). Check the affected plugin's documentation for an alternate entry or keyboard shortcut; availability depends on that plugin and on the DSH host.
+
+For example, [dsh-usage-stats](https://github.com/Ychris12138/dsh-usage-stats) 0.3.9 provides an optional floating entry. In a compatible DSH host, press **Alt+Shift+U** (macOS: **Option+Shift+U**) outside a text field to toggle it; the same shortcut restores the original placement. The plugin also offers this option at the bottom of its panel. It requires the host to mount `shell.overlay` and may not work in every layout.
+
+This is different from missing plugin UI in the **standalone DS Bot desktop app**, where a DSH Web client is not currently mounted automatically. See [#2463](https://github.com/Fei-Craft/DS-Bot/issues/2463) and the [desktop UI plugin reference](plugin-development.md) for that case. The floating shortcut above does not by itself add DSH Web client loading to the standalone app.
+
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
 If `kiro-cli chat --list-models` shows the expected models only when you set a proxy in the terminal, configure DS Bot to start Kiro with that same proxy ([#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)).
