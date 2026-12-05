@@ -1,3 +1,4 @@
+import { groupClassicSessions } from './classic-workspaces.js'
 // Classic Agent mode sidebar, session header, and blank-session hero for the desktop
 // app's own interface (docs/plans/2026-11-21-own-frontend.md): a plain session list
 // (create, rename, archive) sharing the exact same conversation view and workspace right panel.
@@ -134,6 +135,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   const agent = (roster.agents ?? [])[0] ?? null
   const readOnly = Boolean(roster.readOnly)
   const renaming = useUi(value => value.renameAgent)
+  const collapsed = useUi(ui => ui.collapsedClassicWorkspaces)
 
   const sessionIds = agent?.sessions ?? []
   const infoKey = useSessions(list => JSON.stringify(sessionIds.map((id, order) => {
@@ -142,6 +144,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     return {
       id,
       order,
+      cwd: row?.cwd,
+      workspaceId: row?.workspaceId,
       blank,
       title: blank ? '' : (row?.displayTitle || row?.title || ''),
       at: activityTime(row?.updatedAt),
@@ -163,10 +167,16 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     }))
   }, [infoKey, statusKey])
 
-  const createSession = () => {
+  const groups = useMemo(() => groupClassicSessions(sessions), [sessions])
+
+  const renderSession = session => h(ClassicSessionRow, {
+    key: session.id, session, agent, actions, readOnly, renaming: renaming === session.id,
+  })
+
+  const createSession = (options) => {
     if (readOnly) return
     const promise = agent
-      ? actions.newAgentSession(agent.id)
+      ? actions.newAgentSession(agent.id, options)
       : actions.addAgent()
     void Promise.resolve(promise).catch(error => actions.reportError?.(error, 'agent-session'))
   }
@@ -179,7 +189,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
         disabled: readOnly,
         'aria-label': t('New session'),
         title: t('New session'),
-        onClick: createSession,
+        onClick: () => createSession(),
       }, h(PlusIcon)))
   }
 
@@ -200,7 +210,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
       type: 'button',
       className: 'dsb-classic-new',
       disabled: readOnly,
-      onClick: createSession,
+      onClick: () => createSession(),
     },
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
@@ -210,14 +220,27 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
         ? h('div', { className: 'dsb-classic-empty' },
           h('span', { className: 'dsb-classic-empty-mark', 'aria-hidden': true }, h(FishLogo, { size: 28 })),
           h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet')))
-        : sessions.map(session => h(ClassicSessionRow, {
-          key: session.id,
-          session,
-          agent,
-          actions,
-          renaming: renaming === session.id,
-          readOnly,
-        }))))
+        : groups.map(group => {
+          if (!group.cwd) return group.sessions.map(renderSession)
+          const short = folderBaseName(group.cwd)
+          const label = groups.some(other => other !== group && folderBaseName(other.cwd) === short) ? group.cwd : short
+          const expanded = !collapsed?.includes(group.key)
+          return h('div', { key: group.key, role: 'listitem', className: 'dsb-classic-workspace' },
+            h('div', { className: 'dsb-classic-row dsb-classic-workspace-heading' },
+              h('button', {
+                type: 'button', className: 'dsb-classic-btn', 'aria-expanded': expanded, title: group.cwd,
+                onClick: () => actions.setClassicWorkspaceCollapsed(group.key, expanded),
+              }, h(ChevronRightIcon, { size: 12 }), h(FolderIcon, { size: 15 }), h('span', { className: 'dsb-classic-title' }, label)),
+              h('button', {
+                type: 'button', className: 'bt-icon-btn dsb-classic-act', disabled: readOnly, title: t('New session'),
+                'aria-label': `${t('New session')} · ${group.cwd}`,
+                onClick: () => {
+                  actions.setClassicWorkspaceCollapsed(group.key, false)
+                  createSession({ workDir: group.cwd })
+                },
+              }, h(PlusIcon, { size: 14 }))),
+            expanded ? h('div', { role: 'list', 'aria-label': label }, group.sessions.map(renderSession)) : null)
+        })))
 }
 
 const NO_STATUS_MAP = new Map()

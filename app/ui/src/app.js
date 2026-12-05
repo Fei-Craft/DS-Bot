@@ -1,3 +1,4 @@
+import { groupClassicSessions } from './classic-workspaces.js'
 import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/client/characters.js'
@@ -723,7 +724,10 @@ export function App({ initialTeam } = {}) {
       const delta = hit === 'prev-chat' ? -1 : hit === 'next-chat' ? 1 : 0
       const slot = hit.startsWith('switch-bot-') ? Number(hit.slice('switch-bot-'.length)) - 1 : -1
       if (mode === 'agent') {
-        const list = visibleClassicSessions(rosterSnap, sessionsSnap.byId)
+        const sorted = visibleClassicSessions(rosterSnap, sessionsSnap.byId)
+        const list = groupClassicSessions(sorted, item => sessionsSnap.byId[item.id])
+          .filter(group => !group.cwd || !uiSnap.collapsedClassicWorkspaces?.includes(group.key))
+          .flatMap(group => group.sessions)
         if (list.length === 0) return
         let target = null
         if (slot >= 0) target = list[slot] ?? null

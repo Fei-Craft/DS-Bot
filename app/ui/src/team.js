@@ -1,8 +1,9 @@
+import { folderKey } from './classic-workspaces.js'
 // The team as the window keeps it: the Bot views' own sources and actions, fed by the
 // engine's `state` endpoint and live feed. The views also read a few Session facts that
 // DSH keeps for them in the plugin; here the window keeps those as well.
 import { useRef, useSyncExternalStore } from 'react'
-import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
+import { singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
@@ -39,7 +40,7 @@ import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 
 export { publishDesktopAccountState, subscribeDesktopAccountState }
-import { pruneFailedSends } from './failed-send-bar.js'
+import { pendingFailedByChat, pruneFailedSends } from './failed-send-bar.js'
 import { slots } from './slots.js'
 
 // Memory news and connector states change without a notice on the feed.
@@ -94,6 +95,10 @@ export function createTeam() {
   let terminalNonceSeq = 0
   const agentNewInFlight = new Map()
   const pendingAgentSession = new Map()
+  try {
+    const keys = JSON.parse(globalThis.localStorage?.getItem('ds-bot.classic.collapsed-workspaces') ?? '[]')
+    if (Array.isArray(keys) && keys.length) ui.set(state => ({ ...state, collapsedClassicWorkspaces: keys.filter(key => typeof key === 'string') }))
+  } catch { /* Restricted storage. */ }
   let classicSeq = 0
   const sessionHooks = new Map()
   const draftFilesCtrl = createDraftFiles()
@@ -222,7 +227,8 @@ export function createTeam() {
             displayTitle: item.title || prev.displayTitle || '',
             updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
             running: item.running === true,
-            blank: item.blank === true,
+            blank: !prev.hasSentMessage && !prev.userNamed && (item.updatedAt === 0 ? (prev.blank ?? item.blank) : item.blank) === true,
+            ...(item.cwd ? { cwd: item.cwd } : {}),
             ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
           }
         }
@@ -252,6 +258,8 @@ export function createTeam() {
       pruneRemovedChatDrafts(gone, questionDrafts)
     },
     onHydrated: (indexed) => {
+      // A freshly created row bridges only the gap until the next authoritative roster.
+      pendingAgentSession.clear()
       if ((indexed.agents ?? []).some(agent => (agent.sessions?.length ?? 0) > 0)) {
         void refreshClassicSessions()
       }
@@ -816,10 +824,20 @@ export function createTeam() {
       })
     },
     addAgent: async (options = {}) => {
-      const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
-      const agent = await after(call('add-agent', agentPreset ? { agentPreset } : {}))
-      await refreshClassicSessions()
-      if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
+      const agentPreset = typeof options.agentPreset === 'string' ? options.agentPreset.trim() || undefined : undefined
+      const agent = await singleFlight(agentNewInFlight, 'add-agent', async () => {
+        const created = await after(call('add-agent', agentPreset ? { agentPreset } : {}))
+        const first = created?.sessions?.[0]
+        if (first) {
+          editRow(first, row => ({ ...row, blank: true, agentPreset }))
+          actions.openAgentSession(first)
+        }
+        await refreshClassicSessions()
+        return created
+      })
+      if (agent && agentPreset !== sessions.getSnapshot().byId[agent.sessions?.[0]]?.agentPreset) {
+        await actions.newAgentSession(agent.id, options)
+      }
       return agent
     },
     openAgent: (agentId) => {
@@ -830,48 +848,68 @@ export function createTeam() {
       actions.openAgentSession(latest)
       return latest
     },
+    setClassicWorkspaceCollapsed: (key, collapsed) => ui.set(state => {
+      const current = state.collapsedClassicWorkspaces ?? []
+      if (current.includes(key) === collapsed) return state
+      const keys = collapsed ? [...current, key] : current.filter(item => item !== key)
+      try { globalThis.localStorage?.setItem('ds-bot.classic.collapsed-workspaces', JSON.stringify(keys)) } catch { /* Restricted storage. */ }
+      return { ...state, collapsedClassicWorkspaces: keys }
+    }),
     newAgentSession: async (agentId, options = {}) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
       const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
-      const flightKey = agentPreset ? `${agentId}:${agentPreset}` : agentId
+      const workDir = typeof options.workDir === 'string' ? options.workDir : undefined
+      const flightKey = JSON.stringify([agentId, agentPreset, workDir === undefined ? null : folderKey(workDir)])
       return singleFlight(agentNewInFlight, flightKey, async () => {
+        if (!agentPreset && agent.sessions?.some(id => sessions.getSnapshot().byId[id]?.blank === undefined)) {
+          await refreshClassicSessions()
+        }
         const list = sessions.getSnapshot()
         const latest = latestAgentSession(agentId)
+        const latestRow = list.byId[latest]
+        const owned = roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []
+        const current = shown.getSnapshot()
         if (!agentPreset) {
-          const pending = pendingAgentSession.get(agentId)
-          const pendingRow = pending !== undefined ? list.byId[pending] : undefined
-          const agentHasPending = pending !== undefined && (agent.sessions ?? []).includes(pending)
-          if (pending !== undefined && ((pendingRow !== undefined && agentHasPending) || pendingRow?.blank === false)) {
-            pendingAgentSession.delete(agentId)
-          }
-          const candidateLatest = pending !== undefined && !agentHasPending && pendingRow?.blank === true ? pending : latest
-          const reuse = agentSessionToReuse(list, candidateLatest, pendingAgentSession.get(agentId))
-          if (reuse !== undefined) {
+          const candidates = [current, latest, ...owned, ...pendingAgentSession.keys()]
+          const scope = workDir === undefined ? undefined : folderKey(workDir)
+          const reuse = candidates.find(id => {
+            if (!owned.includes(id) && pendingAgentSession.get(id) !== agentId) return false
+            const row = list.byId[id]
+            if (pendingFailedByChat.has(id) || !row?.blank || row.userNamed || row.hasSentMessage || row.agentPreset || row.projectionValues?.turnOutline?.length ||
+                row.running || status.getSnapshot().get(id)?.running || sent.getSnapshot()[id]?.length) return false
+            if (scope === undefined) return id === current || id === latest || pendingAgentSession.has(id)
+            return row.cwd !== undefined && scope === folderKey(row.cwd)
+          })
+          if (reuse) {
             actions.openAgentSession(reuse)
             return reuse
           }
         }
-        const latestRow = latest ? list.byId[latest] : undefined
         const { sessionId } = await after(call('agent-session', {
           agentId,
-          ...(typeof options?.workDir === 'string'
-            ? { workDir: options.workDir }
-            : (latestRow?.workspaceId ? { workspaceId: latestRow.workspaceId } : {})),
+          ...(workDir !== undefined ? { workDir } : latestRow?.workspaceId ? { workspaceId: latestRow.workspaceId } : {}),
           ...(agentPreset ? { agentPreset } : {}),
         }))
-        if (!agentPreset && sessions.getSnapshot().byId[sessionId] === undefined) {
-          pendingAgentSession.set(agentId, sessionId)
-        }
-        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
+        if (!roster.getSnapshot().agentsById?.[agentId]?.sessions.includes(sessionId)) pendingAgentSession.set(sessionId, agentId)
+        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true, agentPreset,
+          cwd: row.cwd ?? workDir ?? latestRow?.cwd,
+        }))
         actions.openAgentSession(sessionId)
         void refreshClassicSessions()
         return sessionId
       })
     },
+    send: async (sessionId, text, options) => {
+      const result = await baseActions.send(sessionId, text, options)
+      if (isAgentSessionId(sessionId) || pendingAgentSession.has(sessionId)) {
+        editRow(sessionId, row => ({ ...row, blank: false, hasSentMessage: true }))
+      }
+      return result
+    },
     archiveAgentSession: async (agentId, sessionId) => {
       await after(call('agent-archive', { agentId, sessionId }))
-      if (pendingAgentSession.get(agentId) === sessionId) pendingAgentSession.delete(agentId)
+      pendingAgentSession.delete(sessionId)
       pruneRemovedChatDrafts([sessionId], questionDrafts)
       pruneFailedSends([sessionId])
       if (lastAgentSession === sessionId) lastAgentSession = null
@@ -888,7 +926,7 @@ export function createTeam() {
     renameAgentSession: async (agentId, sessionId, title) => {
       await after(call('agent-rename', { agentId, sessionId, title }))
       const clean = String(title ?? '').trim()
-      editRow(sessionId, row => ({ ...row, title: clean, displayTitle: clean, blank: false }))
+      editRow(sessionId, row => ({ ...row, title: clean, displayTitle: clean, blank: false, userNamed: true }))
       void refreshClassicSessions()
     },
     forkSession: async (sessionId, options = {}) => {
@@ -912,12 +950,8 @@ export function createTeam() {
       if (!agentId) return undefined
       const prevRow = sessionId ? sessions.getSnapshot().byId?.[sessionId] : undefined
       const wasBlank = prevRow?.blank === true && !(Array.isArray(prevRow?.projectionValues?.turnOutline) && prevRow.projectionValues.turnOutline.length > 0)
-      const { sessionId: nextId } = await after(call('agent-session', {
-        agentId,
-        workDir: typeof path === 'string' ? path : '',
-      }))
-      editRow(nextId, row => ({ ...row, id: nextId, updatedAt: Date.now(), blank: true }))
-      actions.openAgentSession(nextId)
+      const nextId = await actions.newAgentSession(agentId, { workDir: typeof path === 'string' ? path : '' })
+      if (!nextId) return undefined
       if (wasBlank && sessionId && sessionId !== nextId) {
         void actions.archiveAgentSession(agentId, sessionId).catch(() => {})
       }
@@ -927,7 +961,7 @@ export function createTeam() {
     removeAgent: async (agentId) => {
       const owned = roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []
       const result = await after(call('remove-agent', { agentId }))
-      pendingAgentSession.delete(agentId)
+      for (const id of owned) pendingAgentSession.delete(id)
       if (owned.length > 0) {
         pruneRemovedChatDrafts(owned, questionDrafts)
         pruneFailedSends(owned)

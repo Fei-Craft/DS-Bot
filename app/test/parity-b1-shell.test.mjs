@@ -10,6 +10,18 @@ import { presetRows, presetState } from '../../ds-bot/src/client/agent-preset.js
 import { createLocale, registerBuiltinPresetLocales } from '../ui/src/locale.js'
 import { openFeed } from '../ui/src/api.js'
 
+import { groupClassicSessions } from '../ui/src/classic-workspaces.js'
+
+test('workspace groups join path-only and ID-only metadata and preserve session order', () => {
+  const rows = [
+    { id: 'legacy', cwd: 'C:/Source/Desk/' }, { id: 'other', cwd: '/desk' },
+    { id: 'known', cwd: 'c:/source/desk', workspaceId: 'w1' }, { id: 'partial', workspaceId: 'w1' },
+    { id: 'root', cwd: '/' }, { id: 'unknown' },
+  ]
+  const groups = groupClassicSessions(rows)
+  assert.deepEqual(groups.map(group => group.sessions.map(row => row.id)), [['legacy', 'known', 'partial'], ['other'], ['root'], ['unknown']])
+})
+
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PRELOAD_SOURCE = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
 
@@ -121,6 +133,8 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
   const notifications = []
   let shouldFailState = true
   let agentSessionCalls = 0
+  let rosterIds = ['cs-1']
+  let classicRows = [{ id: 'cs-1', title: 'Existing', updatedAt: 1000, blank: false }]
 
   class FakeNotification {
     constructor(title, opts) {
@@ -175,11 +189,11 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
           throw err
         }
         return {
-          revision: 1,
+          revision: rosterIds.length,
           mainBotId: 'b1',
           bots: [{ id: 'b1', name: 'Main', sessionId: 'b1' }],
           rooms: [],
-          agents: [{ id: 'a1', sessions: ['cs-1'] }],
+          agents: [{ id: 'a1', sessions: rosterIds }],
           prefs: {},
           work: { bots: {}, approvals: [] },
         }
@@ -189,7 +203,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
         return { sessionId: `cs-${agentSessionCalls + 1}` }
       }
       if (endpoint === 'engine-classic-sessions') {
-        return { sessions: [{ id: 'cs-1', title: 'Existing', updatedAt: 1000, blank: false }] }
+        return { sessions: classicRows }
       }
       if (endpoint === 'engine-account-state') return { available: false }
       if (endpoint === 'updates') return { available: false, phase: 'idle' }
@@ -250,12 +264,41 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
     const firstNew = await team.actions.newAgentSession('a1')
     assert.equal(firstNew, 'cs-2')
     assert.equal(agentSessionCalls, 1)
+    rosterIds = [...rosterIds, firstNew]
+    classicRows = [...classicRows, { id: firstNew, title: '', updatedAt: 0, blank: false }]
+    await team.actions.refreshClassicSessions()
     const reused = await team.actions.newAgentSession('a1')
     assert.equal(reused, 'cs-2', 'sequential click reuses blank session instead of creating duplicate')
     assert.equal(agentSessionCalls, 1)
     const creator = await team.actions.newAgentSession('a1', { agentPreset: 'cordis' })
     assert.equal(creator, 'cs-3', 'explicit agentPreset creates dedicated session')
     assert.equal(agentSessionCalls, 2)
+
+    classicRows = classicRows.map(row => row.id === firstNew ? { ...row, updatedAt: 1200, blank: true } : row)
+    await team.actions.refreshClassicSessions()
+    team.actions.openAgentSession(firstNew)
+    assert.equal(await team.actions.newAgentSession('a1'), firstNew)
+    await team.actions.send(firstNew, 'Hello')
+    await team.actions.refreshClassicSessions()
+    team.actions.openAgentSession(firstNew)
+    assert.notEqual(await team.actions.newAgentSession('a1'), firstNew, 'an accepted message wins over stale blank metadata')
+    const [left, right] = await Promise.all([
+      team.actions.newAgentSession('a1', { workDir: '/left' }),
+      team.actions.newAgentSession('a1', { workDir: '/right' }),
+    ])
+    assert.notEqual(left, right, 'concurrent requests for different folders get distinct sessions')
+    rosterIds = [...rosterIds, left, right]
+    classicRows = [...classicRows, { id: left, cwd: '/left', blank: true, updatedAt: 3 }, { id: right, cwd: '/right', blank: true, updatedAt: 4 }]
+    await team.actions.refreshClassicSessions()
+    const count = agentSessionCalls
+    const same = await Promise.all([team.actions.newAgentSession('a1', { workDir: '/left/' }), team.actions.newAgentSession('a1', { workDir: '/left' })])
+    assert.deepEqual([...same], [left, left])
+    assert.equal(agentSessionCalls, count, 'another folder is active but the older blank is still eligible')
+    rosterIds = rosterIds.filter(id => id !== left)
+    classicRows = classicRows.filter(row => row.id !== left)
+    await team.actions.refreshClassicSessions()
+    assert.notEqual(await team.actions.newAgentSession('a1', { workDir: '/left' }), left, 'the authoritative roster drops an externally removed draft')
+
 
     // 4) installFrameSync drops stuck panelYield when window widens enough to fit panel without yielding.
     team.actions.openFiles()

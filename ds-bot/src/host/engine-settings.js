@@ -1360,6 +1360,7 @@ export function install(rt) {
             updatedAt: meta?.updatedAt ?? 0,
             running: meta?.running === true,
             blank: meta?.blank === true,
+            ...(meta?.cwd ? { cwd: meta.cwd } : {}),
             ...(wsBySession.has(id) ? { workspaceId: wsBySession.get(id) } : {}),
           }
         })
