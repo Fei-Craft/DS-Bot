@@ -3,7 +3,7 @@ import { isAbsolute, sep } from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { cleanText } from './diagnostics.js'
 import { REFERENCE_KIND, REPLY_KIND, VAULT_SHELL_TOOL } from './constants.js'
-import { ReviewError, copyFor, reviewApproval, reviewContext, reviewError, reviewSessionIds, reverifyInspections, REVIEW_TIMEOUT_MS } from './approval-review.js'
+import { ReviewError, copyFor, reviewApproval, reviewContext, reviewError, reviewSessionIds, reverifyInspections, reviewSecondApproval, REVIEW_TIMEOUT_MS } from './approval-review.js'
 import { isFileTool, resolveFileTargets } from './native-targets.js'
 import { ESCALATION } from './extra-folders.js'
 import { hostShutdownSignal } from './resume.js'
@@ -120,7 +120,7 @@ export function install(rt) {
       try { listener(kind, data) } catch (error) { rt.warn('ds-bot: approval listener failed: %s', error) }
     }
   }
-  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, privacy: _, ...entry }) => {
+  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, secondReview, coordWait: _coordWait, privacy: _, ...entry }) => {
     const taskSessionId = rt.taskOwners?.has(entry.sessionId) ? entry.sessionId : ownerSessionId ?? entry.sessionId
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
@@ -128,6 +128,9 @@ export function install(rt) {
     const liveRoomId = entry.roomId === undefined ? (liveTask?.roomId ?? liveEntry?.roomId) : undefined
     return {
       ...entry,
+      // The chain internals — the first decision payload and the starter closure —
+      // never leave the host. What surfaces is only where the chain stands.
+      ...(secondReview ? { secondReview: { phase: secondReview.phase } } : {}),
       ...(ownerSessionId !== undefined && ownerSessionId !== entry.sessionId ? { ownerSessionId } : {}),
       ...(liveRoomId !== undefined ? { roomId: liveRoomId } : {}),
       ...(liveTask ? { taskId: liveTask.taskId, ...(liveTitle ? { taskTitle: liveTitle } : {}) } : {}),
@@ -331,6 +334,13 @@ export function install(rt) {
     if (parent && agent.session.header.origin === 'subagent') return followParent
     return undefined
   }
+  const ownerFingerprint = owner => JSON.stringify({
+    sessionId: owner?.sessionId,
+    ownerSessionId: owner?.ownerSessionId,
+    lineageSessionIds: owner?.lineageSessionIds ?? [],
+    botId: owner?.botId,
+    roomId: owner?.roomId,
+  })
   const enabled = owner => owner.botId !== undefined && (rt.roomOf(owner.roomId)?.permission ?? rt.botOf(owner.botId)?.permission) === 'review'
 
   // Audit truth is single-writer: the in-memory decision settles first and the
@@ -339,13 +349,20 @@ export function install(rt) {
   // rewrite it. Cancellation, a human answering first, or a late model reply
   // therefore cannot overwrite the terminal state the audit shows.
   async function record(entry, decision) {
+    const chain = entry.secondReview
+    const riskLevel = decision.riskLevel ?? chain?.firstDecision?.riskLevel
+    const authorization = decision.authorization ?? chain?.firstDecision?.authorization
+    const grant = decision.grant ?? chain?.grant
     const vaultShell = entry.roomId !== undefined && entry.tool === VAULT_SHELL_TOOL
     const item = {
       id: entry.id, botId: entry.botId, ...(entry.roomId ? { roomId: entry.roomId } : {}),
       tool: entry.tool, at: Date.now(), outcome: decision.decision, reason: clean((vaultShell ? undefined : rt.redactGroupVault?.(entry.ownerSessionId, decision.reason) ?? decision.reason) ?? copyFor(decision.reasonCode)),
       ...(decision.reasonCode ? { reasonCode: decision.reasonCode } : {}),
-      ...(decision.riskLevel ? { riskLevel: decision.riskLevel } : {}),
-      ...(decision.authorization ? { authorization: decision.authorization } : {}),
+      ...(riskLevel ? { riskLevel } : {}),
+      ...(authorization ? { authorization } : {}),
+      // Free-form grant text is model input, not audit data. Persist only the
+      // host's structured binding, never the scope sentence, action or rationale.
+      ...(grant ? { grant: { grantor: grant.grantor, role: grant.role, binding: 'exact-request', mode: entry.escalation?.mode ?? chain?.firstDecision?.escalation?.mode } } : {}),
       ...(entry.review?.model ? { model: entry.review.model } : {}),
     }
     rt.state.approvalReviews = [...(rt.state.approvalReviews ?? []).filter(previous => previous.id !== item.id), item].slice(-100)
@@ -419,6 +436,8 @@ export function install(rt) {
         clearTimeout(timer)
         original?.removeEventListener('abort', abort)
         reviewer.abort()
+        entry.secondReview?.finish?.(entry.secondReview.terminal ?? { outcome, reviewed, reasonCode: entry.review?.reasonCode })
+        entry.secondReview?.abort?.()
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
         // A host shutdown is not an answer: leaving the wait open is what lets the next start
@@ -431,7 +450,18 @@ export function install(rt) {
       }
       const complete = (outcome, reviewed = false) => {
         const didSettle = settle(outcome, reviewed)
-        if (didSettle) resolve(outcome)
+        if (didSettle) {
+          // A grant-chain candidate deferred its terminal audit while the chain
+          // was open. An automatic covered verdict writes its own record right
+          // after settling; everything else that closes the entry first — a
+          // manual answer, an always-grant, a race winner — leaves exactly one
+          // `manual` terminal record here. The auditWritten guard keeps either
+          // ordering single-writer.
+          if (entry.secondReview && !reviewed) {
+            auditFinal({ decision: 'manual', reasonCode: entry.review?.reasonCode ?? 'authorization-insufficient' })
+          }
+          resolve(outcome)
+        }
         return didSettle
       }
       // The original request itself ended — a shell kill, a session teardown or
@@ -467,11 +497,24 @@ export function install(rt) {
       }
       entry.answer = complete
       entry.cancel = cancelEntry
-      // Invalidation — fresh user input or a mode change — supersedes the
-      // review rather than cancelling the request: audited as superseded once,
-      // and the in-flight review's failure still opens the manual card.
+      // Invalidation before a grant does not destroy the candidate: the grant
+      // instruction itself is new conversation input. Keep the manual card open,
+      // mark the first verdict stale, and require a fresh first review if an
+      // authorized grant arrives. Once a chain is running, the same input aborts
+      // it and produces the single superseded terminal audit instead.
       entry.cancelReview = () => {
         if (!pending.has(id)) return
+        if (entry.secondReview?.phase === 'awaiting-grant') {
+          reviewer.abort()
+          entry.secondReview.stale = true
+          entry.review = { ...entry.review, reason: copyFor('superseded'), reasonCode: 'superseded' }
+          changed(entry)
+          return
+        }
+        if (entry.secondReview?.phase === 'reviewing') {
+          entry.secondReview.abort('superseded')
+          return
+        }
         auditFinal({ decision: 'superseded', reasonCode: 'superseded' })
         reviewer.abort()
       }
@@ -482,6 +525,126 @@ export function install(rt) {
         }
       }
       entry.isAborted = () => original?.aborted === true
+      // The grant chain of a second-review candidate. One host-verified grant,
+      // one independent coverage review, then the same settlement re-checks as
+      // the first pass: nothing here can widen the action, the permission mode
+      // or the risk grading. Every failure falls back to the already-open
+      // manual card — the chain never closes the human path by itself.
+      const startSecondReview = (grant) => {
+        const chainState = entry.secondReview
+        if (!chainState || chainState.phase !== 'awaiting-grant' || !pending.has(id)) return
+        const refreshFirst = chainState.stale === true
+        chainState.phase = 'reviewing'
+        chainState.grant = grant
+        chainState.stale = false
+        const chainReviewer = new AbortController()
+        let resolveCompletion
+        let completionSettled = false
+        chainState.completion = new Promise(resolve => { resolveCompletion = resolve })
+        chainState.finish = terminal => {
+          if (completionSettled) return
+          completionSettled = true
+          resolveCompletion(terminal)
+        }
+        const finalizeChain = (code, outcome = 'manual') => {
+          if (!pending.has(id)) {
+            chainState.finish(chainState.terminal ?? { outcome, reviewed: true, reasonCode: code })
+            return
+          }
+          if (chainState.phase === 'manual') return
+          chainState.phase = 'manual'
+          chainState.terminal = { outcome, reviewed: true, reasonCode: code }
+          entry.review = { ...entry.review, status: 'manual', reason: copyFor(code), reasonCode: code }
+          auditFinal({ decision: outcome, reasonCode: code })
+          chainState.finish(chainState.terminal)
+          changed(entry)
+        }
+        chainState.abort = (code = 'superseded') => {
+          chainReviewer.abort()
+          finalizeChain(code, code === 'superseded' ? 'superseded' : 'manual')
+        }
+        changed(entry)
+        let chainTimer
+        const chainTimeout = new Promise((_, fail) => {
+          chainTimer = setTimeout(() => {
+            chainState.abort('timeout')
+            fail(reviewError('timeout', 'The automatic review timed out'))
+          }, REVIEW_TIMEOUT_MS)
+        })
+        const runChain = (async () => {
+          if (!enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
+          let firstDecision = chainState.firstDecision
+          if (refreshFirst) {
+            firstDecision = await reviewApproval(rt, {
+              request, owner, evidence, validateEvidence, signal: chainReviewer.signal,
+              onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },
+            })
+            if (firstDecision.decision === 'manual'
+              && (firstDecision.reasonCode !== 'authorization-insufficient' || firstDecision.escalation === undefined
+                || request.privacy === true || rt.botOf(owner.botId)?.private === true)) {
+              throw reviewError(firstDecision.reasonCode ?? 'grant-expired', 'The fresh first review did not establish a grantable authorization gap')
+            }
+            chainState.firstDecision = firstDecision
+            entry.escalation = firstDecision.escalation
+          }
+          if (firstDecision.decision === 'manual') {
+            const verdict = await reviewSecondApproval(rt, { request, firstDecision, grant, signal: chainReviewer.signal })
+            return { verdict, firstDecision }
+          }
+          return { firstDecision }
+        })()
+        void Promise.race([runChain, chainTimeout]).then(async result => {
+          if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
+          const { verdict, firstDecision } = result
+          if (firstDecision.hardFloor === true) {
+            chainState.terminal = { outcome: OUTCOMES.reject, reviewed: true, reasonCode: firstDecision.reasonCode }
+            complete(OUTCOMES.reject, true)
+            auditFinal(firstDecision)
+            return
+          }
+          if (verdict?.outcome === 'not-covered') return finalizeChain('grant-not-covering')
+          const currentOwner = await ownerOf(request.agent)
+          if (JSON.stringify(await reviewContext(rt, owner, chainReviewer.signal)) !== JSON.stringify(firstDecision.context)) {
+            throw reviewError('stale-context', 'The conversation changed while saving the review')
+          }
+          await reverifyInspections(rt, firstDecision.observations, chainReviewer.signal)
+          // Native target/path evidence is the final asynchronous check. A slow
+          // parent-Session lookup must not reopen a window for symlink retargeting
+          // after the exact action has been revalidated.
+          await validateEvidence?.()
+          // Everything after the last await is synchronous: role, native policy,
+          // owner lineage and cancellation are judged at one settlement point.
+          if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
+          if (chainReviewer.signal.aborted || !enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
+          if (grant.grantor === owner.botId) throw reviewError('grant-expired', 'An executor cannot authorize its own request')
+          const main = rt.isMain?.(grant.grantor) === true
+          const admin = entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf(entry.roomId), grant.grantor) === true
+          const currentRole = main ? 'main' : admin ? 'group-admin' : undefined
+          if (currentRole !== grant.role) throw reviewError('grant-expired', 'The grantor no longer holds the role verified by the grant')
+          if (currentOwner === undefined || ownerFingerprint(currentOwner) !== ownerFingerprint(owner)) {
+            throw reviewError('grant-expired', 'The executor or its session and group ownership changed')
+          }
+          if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
+          if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
+          const effectiveMode = ctx.get?.('sandboxPolicy')?.resolve?.({ session: request.agent?.session })?.mode
+          const widerModes = effectiveMode === 'read-only' ? ['workspace-write', 'danger-full-access']
+            : effectiveMode === 'workspace-write' ? ['danger-full-access'] : []
+          if (!widerModes.includes(firstDecision.escalation?.mode)) {
+            throw reviewError('grant-expired', 'The native sandbox policy no longer permits this one-time escalation')
+          }
+          const outcome = firstDecision.decision === 'manual' ? 'allow' : firstDecision.decision
+          chainState.terminal = { outcome: OUTCOMES[outcome], reviewed: true, reasonCode: verdict ? 'authorization-granted' : firstDecision.reasonCode }
+          complete(OUTCOMES[outcome], true)
+          if (verdict) {
+            auditFinal({ decision: 'allow', reasonCode: 'authorization-granted' })
+          } else {
+            auditFinal(firstDecision)
+          }
+        }).catch(error => {
+          if (!pending.has(id) || entry.answering) return
+          finalizeChain(error instanceof ReviewError ? error.code : 'model-failed')
+        }).finally(() => clearTimeout(chainTimer))
+      }
       pending.set(id, entry)
       original?.addEventListener('abort', abort, { once: true })
       emit('open', view(entry))
@@ -542,6 +705,19 @@ export function install(rt) {
         if (!pending.has(id) || entry.answering) return
         if (reviewer.signal.aborted || !enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
         if (decision.decision === 'manual') {
+          // A native one-time sandbox escalation whose only gap is trusted
+          // authorization stays open behind its manual card: a verified Main Bot
+          // or group administrator may grant it for another executor, and the
+          // independent second review decides whether that grant covers this
+          // exact action. The terminal audit is deferred while that chain is
+          // open — the chain, a manual answer or an invalidation writes it once.
+          if (decision.reasonCode === 'authorization-insufficient' && decision.escalation !== undefined
+            && request.privacy !== true && rt.botOf(owner.botId)?.private !== true) {
+            entry.escalation = decision.escalation
+            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview }
+            manual(decision.reasonCode)
+            return
+          }
           manual(decision.reasonCode)
           auditFinal(decision)
           return
@@ -759,5 +935,81 @@ export function install(rt) {
       return false
     }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval })
+  // Active session owner only: selfOf also matches archived pastOwners.
+  function callerGrantContext(sessionId) {
+    const group = rt.groupOwners?.get(sessionId)
+    if (group !== undefined) return { callerId: group.botId, roomId: group.roomId }
+    const task = rt.taskOwners?.get(sessionId)
+    if (task !== undefined) return { callerId: task.botId, roomId: task.roomId }
+    const chatBot = rt.chatOwners?.get(sessionId)
+    if (chatBot !== undefined) return { callerId: chatBot, roomId: undefined }
+    return undefined
+  }
+
+  // The host's only entry into the grant chain. Identity comes exclusively
+  // from the calling Agent's Session through the ownership index — never from
+  // arguments, message text or tool results. A grant is accepted exactly once
+  // per pending request, only for a first-level authorization-insufficient
+  // sandbox escalation, never for the caller's own execution.
+  function authorizePendingEscalation(callerSessionId, { approvalId, scope } = {}) {
+    const context = callerGrantContext(callerSessionId)
+    if (context === undefined) {
+      return { ok: false, error: 'Only a Bot on the team can authorize a pending escalation.' }
+    }
+    const { callerId, roomId: callerRoomId } = context
+    const main = rt.isMain?.(callerId) === true
+    const adminOf = entry => entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf?.(entry.roomId), callerId) === true
+    const visibleToCaller = entry => entry !== undefined && entry.botId !== callerId
+      && rt.botOf(entry.botId)?.private !== true
+      && (callerRoomId !== undefined
+        ? entry.roomId === callerRoomId && (main || adminOf(entry))
+        : main)
+    if (approvalId === undefined) {
+      // Discovery follows the same authority as the grant itself: a group
+      // session or group task sees only that room, an own-chat Main sees
+      // eligible public requests, and other own-chat callers cannot enumerate.
+      const rows = [...pending.values()].filter(entry =>
+        entry.secondReview?.phase === 'awaiting-grant' && visibleToCaller(entry))
+      if (rows.length === 0) return { ok: false, error: 'No pending escalation is waiting for your grant right now.' }
+      return {
+        ok: true,
+        // The executor's free-text justification never reaches the grantor: it
+        // is untrusted executor-controlled text. What a grantor sees is the
+        // host-derived escalation mode, the tool and who asked.
+        pending: rows.map(entry => ({
+          approvalId: entry.id,
+          tool: entry.tool,
+          executor: rt.botOf?.(entry.botId)?.name ?? entry.botId,
+          ...(entry.escalation ? { escalation: entry.escalation.mode } : {}),
+        })),
+      }
+    }
+    const entry = pending.get(String(approvalId))
+    if (entry?.botId !== undefined && entry.botId === callerId) {
+      return { ok: false, error: 'This approval is unavailable for your grant.' }
+    }
+    // Do not reveal whether another role's or group's approval exists, which
+    // phase it is in, or whether it is private. Unknown and invisible are one response.
+    if (!visibleToCaller(entry)) {
+      return { ok: false, error: 'This approval is unavailable for your grant.' }
+    }
+    if (entry.secondReview?.phase !== 'awaiting-grant') {
+      return { ok: false, error: 'This approval is unavailable for your grant.' }
+    }
+    if (typeof scope !== 'string' || scope.trim() === '' || scope.trim().length > 500) {
+      return { ok: false, error: 'State the exact scope of the grant in one short sentence (at most 500 characters).' }
+    }
+    const grant = {
+      grantor: callerId,
+      role: main ? 'main' : 'group-admin',
+      scope: scope.trim(),
+      at: Date.now(),
+    }
+    entry.secondReview.start(grant)
+    if (entry.secondReview.phase !== 'reviewing') {
+      return { ok: false, error: 'This request already has a grant being reviewed.' }
+    }
+    return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.', completion: entry.secondReview.completion }
+  }
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, authorizePendingEscalation })
 }
