@@ -236,7 +236,7 @@ async function bootRealEnv(home, { bots = {}, llmHandler, registerTools, onTurnE
 }
 
 describe('Wave 3 real-runtime end-to-end coordination contracts (Scenarios 2–8)', () => {
-  it('Scenario 2: foreground fast-path bypasses background workspace lock, shared canonical writable dir (including symlinks) serializes write tasks while distinct dirs run concurrently, mid-flight revise does not kill running tool, stopping task 1 spares sibling task and unblocks queued same-dir task', async () => {
+  it('Scenario 2: foreground fast-path bypasses background workspace lock, shared canonical writable dir (including symlinks) serializes one Bot\'s write tasks while distinct dirs run concurrently, mid-flight revise does not kill running tool, stopping task 1 spares sibling task and unblocks queued same-dir task', async () => {
     const home = makeHome('s2')
     const dirA = join(home, 'ws-alpha')
     const dirALink = join(home, 'ws-alpha-link')
