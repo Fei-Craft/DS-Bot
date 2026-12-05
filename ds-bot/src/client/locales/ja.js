@@ -3131,6 +3131,7 @@ export const JA = {
   "Stop job": "ジョブを停止",
   "Always allow is not available for this request": "このリクエストでは「常に許可」を使用できません",
   "Full access is not available for this request": "このリクエストでは「フルアクセス」を使用できません",
+  "Permission scope changed. Check the updated option and try again.": "権限の適用範囲が変更されました。更新された内容を確認してもう一度お試しください。",
   "Switch {name} to Full access and allow without asking": "{name} をフルアクセスに切り替え、今後確認なしで許可します",
   "Switch this group to Full access and allow without asking": "このグループをフルアクセスに切り替え、今後確認なしで許可します",
   "Switch this chat to Full access and allow without asking": "このチャットをフルアクセスに切り替え、今後確認なしで許可します",

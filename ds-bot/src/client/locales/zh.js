@@ -2920,6 +2920,7 @@ export const ZH = {
   "Stop job": "停止任务",
   "Always allow is not available for this request": "此请求不支持“总是允许”",
   "Full access is not available for this request": "此请求不支持“完全权限”",
+  "Permission scope changed. Check the updated option and try again.": "权限作用范围已变更，请确认更新后的选项后重试。",
   "Switch {name} to Full access and allow without asking": "将 {name} 切换为完全权限，后续直接允许不再询问",
   "Switch this group to Full access and allow without asking": "将此群组切换为完全权限，后续直接允许不再询问",
   "Switch this chat to Full access and allow without asking": "将此对话切换为完全权限，后续直接允许不再询问",

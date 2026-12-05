@@ -3131,6 +3131,7 @@ export const FR = {
   "Stop job": "Arrêter la tâche",
   "Always allow is not available for this request": "« Toujours autoriser » n’est pas disponible pour cette demande",
   "Full access is not available for this request": "« Accès complet » n’est pas disponible pour cette demande",
+  "Permission scope changed. Check the updated option and try again.": "La portée de l’autorisation a changé. Vérifiez l’option mise à jour et réessayez.",
   "Switch {name} to Full access and allow without asking": "Passer {name} en Accès complet et autoriser sans demander",
   "Switch this group to Full access and allow without asking": "Passer ce groupe en Accès complet et autoriser sans demander",
   "Switch this chat to Full access and allow without asking": "Passer cette discussion en Accès complet et autoriser sans demander",

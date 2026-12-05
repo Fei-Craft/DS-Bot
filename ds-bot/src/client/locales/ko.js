@@ -3164,6 +3164,7 @@ export const KO = {
   "Stop job": "작업 중지",
   "Always allow is not available for this request": "이 요청에서는 '항상 허용'을 사용할 수 없습니다",
   "Full access is not available for this request": "이 요청에서는 '전체 권한'을 사용할 수 없습니다",
+  "Permission scope changed. Check the updated option and try again.": "권한 적용 범위가 변경되었습니다. 업데이트된 옵션을 확인한 뒤 다시 시도해 주세요.",
   "Switch {name} to Full access and allow without asking": "{name}을(를) 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",
   "Switch this group to Full access and allow without asking": "이 그룹을 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",
   "Switch this chat to Full access and allow without asking": "이 대화를 전체 권한으로 전환하고 앞으로 확인 없이 허용합니다",

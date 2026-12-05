@@ -380,7 +380,8 @@ export function install(rt) {
     if (currentPreset === FULL_ACCESS_PRESET) return undefined
     return { scope: 'session', targetId: owner.ownerSessionId }
   }
-  const makeFullAccessPreparer = (initialDescriptor, owner, request, isCancelled) => async () => {
+  const MAX_FULL_ACCESS_APPLY_RETRIES = 8
+  const makeFullAccessPreparer = (initialDescriptor, owner, request, isCancelled, onScopeChanged) => async () => {
     const readOnly = rt.readOnly?.()
     if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
     const service = ctx.get?.('permissionPresets')
@@ -395,10 +396,27 @@ export function install(rt) {
             try { service.set(request.agent.session, FULL_ACCESS_PRESET) } catch {}
           }
         },
+        rollback: async () => {},
         dispose: () => {},
       }
     }
+    if (descriptor.scope !== initialDescriptor.scope || descriptor.targetId !== initialDescriptor.targetId) {
+      onScopeChanged?.(descriptor)
+      throw Object.assign(new Error('Permission scope changed. Check the updated option and try again.'), { code: 'bot/stale' })
+    }
     const staleError = () => Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+    const subSession = owner.sessionId !== owner.ownerSessionId ? request.agent?.session : undefined
+    const prevSubPreset = subSession ? service.current?.(subSession) : undefined
+    const applySubSession = () => {
+      if (subSession) {
+        try { service.set(subSession, FULL_ACCESS_PRESET) } catch {}
+      }
+    }
+    const restoreSubSession = () => {
+      if (subSession && prevSubPreset) {
+        try { service.set(subSession, prevSubPreset) } catch {}
+      }
+    }
     if (descriptor.scope === 'bot') {
       const bot = rt.botOf(descriptor.targetId)
       if (bot === undefined) throw new Error('Unknown Bot')
@@ -412,10 +430,14 @@ export function install(rt) {
         throw error
       }
       const restoreBot = async () => {
+        restoreSubSession()
+        const fallback = hadPermission ? prevPermission : service.catalog?.()?.defaultPreset
+        if (fallback) {
+          await rt.setPermission(bot, fallback, false, { restartCli: false }).catch(() => {})
+        }
+        // Preserve original unset-field semantics so rollback never freezes a default preset on disk.
         if (!hadPermission) delete bot.permission
         else bot.permission = prevPermission
-        const fallback = hadPermission ? prevPermission : service.catalog?.()?.defaultPreset
-        if (fallback) await rt.setPermission(bot, fallback, false, { restartCli: false }).catch(() => {})
       }
       return {
         target: descriptor,
@@ -423,14 +445,16 @@ export function install(rt) {
           try {
             if (isCancelled?.()) throw staleError()
             let applied = perm.apply()
+            let retries = 0
             while (applied === undefined) {
+              if (++retries > MAX_FULL_ACCESS_APPLY_RETRIES) {
+                throw new Error('The permission changed while editing the Bot. Try again.')
+              }
               await perm.refresh()
               if (isCancelled?.()) throw staleError()
               applied = perm.apply()
             }
-            if (owner.sessionId !== owner.ownerSessionId && request.agent?.session) {
-              try { service.set(request.agent.session, FULL_ACCESS_PRESET) } catch {}
-            }
+            applySubSession()
             try {
               await rt.save({ required: true })
             } catch (saveError) {
@@ -446,31 +470,39 @@ export function install(rt) {
             perm.dispose()
           }
         },
+        rollback: async () => {
+          await restoreBot()
+          await rt.save({ required: true }).catch(() => {})
+        },
         dispose: () => perm.dispose(),
       }
     }
     if (descriptor.scope === 'group') {
       const room = rt.roomOf(descriptor.targetId)
       if (room === undefined) throw new Error('No such group.')
+      const hadPermission = Object.hasOwn(room, 'permission')
+      const prevPermission = room.permission
+      const restoreRoom = async () => {
+        restoreSubSession()
+        // Do NOT pre-assign room.permission before calling setRoomPermission: it returns
+        // early when `wanted === room.permission`, which would skip restoring live member sessions.
+        try {
+          await rt.setRoomPermission(room, hadPermission ? prevPermission : null, { restartCli: false })
+        } catch {
+          if (!hadPermission) delete room.permission
+          else room.permission = prevPermission
+        }
+      }
       return {
         target: descriptor,
         apply: async () => {
           if (isCancelled?.()) throw staleError()
-          const hadPermission = Object.hasOwn(room, 'permission')
-          const prevPermission = room.permission
-          const restoreRoom = async () => {
-            if (!hadPermission) delete room.permission
-            else room.permission = prevPermission
-            await rt.setRoomPermission(room, hadPermission ? prevPermission : null, { restartCli: false }).catch(() => {})
-          }
           await rt.setRoomPermission(room, FULL_ACCESS_PRESET, { restartCli: false })
           if (isCancelled?.()) {
             await restoreRoom()
             throw staleError()
           }
-          if (owner.sessionId !== owner.ownerSessionId && request.agent?.session) {
-            try { service.set(request.agent.session, FULL_ACCESS_PRESET) } catch {}
-          }
+          applySubSession()
           try {
             await rt.save({ required: true })
           } catch (saveError) {
@@ -483,18 +515,29 @@ export function install(rt) {
             throw staleError()
           }
         },
+        rollback: async () => {
+          await restoreRoom()
+          await rt.save({ required: true }).catch(() => {})
+        },
         dispose: () => {},
       }
     }
     const agent = await rt.resolveAgent(descriptor.targetId)
+    if (!agent?.session) throw staleError()
+    const prevSessionPreset = service.current?.(agent.session)
     return {
       target: descriptor,
       apply: async () => {
         if (isCancelled?.()) throw staleError()
         service.set(agent.session, FULL_ACCESS_PRESET)
-        if (owner.sessionId !== owner.ownerSessionId && request.agent?.session) {
-          try { service.set(request.agent.session, FULL_ACCESS_PRESET) } catch {}
+        applySubSession()
+        rt.notifyLive?.()
+      },
+      rollback: async () => {
+        if (prevSessionPreset) {
+          try { service.set(agent.session, prevSessionPreset) } catch {}
         }
+        restoreSubSession()
         rt.notifyLive?.()
       },
       dispose: () => {},
@@ -635,11 +678,22 @@ export function install(rt) {
       // gates, browser action confirmations, or working-folder change approvals, none of which
       // are bypassed by `danger-full-access`).
       if (!privacy && explicit?.kind !== 'browser' && explicit?.kind !== 'folder') {
-        const descriptor = fullAccessDescriptor(owner, request)
-        if (descriptor !== undefined) {
+        const attachFullAccess = (descriptor) => {
           entry.fullAccess = descriptor
-          entry.prepareFullAccess = makeFullAccessPreparer(descriptor, owner, request, () => !pending.has(id) || entry.isAborted())
+          entry.prepareFullAccess = makeFullAccessPreparer(
+            descriptor,
+            owner,
+            request,
+            () => !pending.has(id) || entry.isAborted(),
+            (nextDescriptor) => {
+              if (!pending.has(id)) return
+              attachFullAccess(nextDescriptor)
+              changed(entry)
+            },
+          )
         }
+        const descriptor = fullAccessDescriptor(owner, request)
+        if (descriptor !== undefined) attachFullAccess(descriptor)
       }
       pending.set(id, entry)
       original?.addEventListener('abort', abort, { once: true })
@@ -834,6 +888,7 @@ export function install(rt) {
           }
           const settled = entry.answer('allowed-once')
           if (!settled) {
+            await prepared.rollback?.()
             throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
           }
           const appliedTarget = prepared?.target ?? target
@@ -892,6 +947,7 @@ export function install(rt) {
           }
           const settled = entry.answer('allowed-once')
           if (!settled) {
+            await prepared.rollback?.()
             throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
           }
           return await prepared.commit()

@@ -377,3 +377,104 @@ test('remote channel, phone state, remote service, and read-only window strip fu
   envRo.rt.answerApproval(roEntry.id, 'reject')
   assert.equal(await pRo, 'rejected')
 })
+
+test('P1-1: group rollback on save failure and mid-save abort restores both room.permission and live member sessions', async (t) => {
+  // 1. Group save failure rollback must restore member session presets too (not early-return in setRoomPermission).
+  const envFail = setup(t, { botPermission: 'workspace-write', withRoom: true, roomPermission: 'workspace-write', saveFail: true })
+  const pFail = envFail.requestApproval({ agent: envFail.agents.get('g-b1'), toolName: 'bash', callId: 'gf1', reason: 'Group save fail' })
+  const entry = envFail.rt.approvalsView()[0]
+
+  await assert.rejects(() => envFail.rt.answerApproval(entry.id, 'full'), /disk full/)
+  assert.equal(envFail.rooms.r1.permission, 'workspace-write')
+  assert.equal(envFail.sessionPresets.get('g-b1'), 'workspace-write', 'live member session must be rolled back from danger-full-access')
+  assert.equal(envFail.rt.approvalsView().length, 1)
+  envFail.rt.answerApproval(entry.id, 'reject')
+  assert.equal(await pFail, 'rejected')
+
+  // 2. Group mid-save abort rollback must also restore live member sessions.
+  const ac = new AbortController()
+  let abortDuringSave = true
+  const envCancel = setup(t, {
+    botPermission: 'workspace-write',
+    withRoom: true,
+    roomPermission: 'workspace-write',
+    onSave: async () => {
+      if (abortDuringSave) {
+        abortDuringSave = false
+        ac.abort()
+      }
+    },
+  })
+  const pCancel = envCancel.requestApproval({ agent: envCancel.agents.get('g-b1'), toolName: 'bash', callId: 'gc1', reason: 'Group cancel mid-save', signal: ac.signal })
+  const cancelEntry = envCancel.rt.approvalsView()[0]
+
+  await assert.rejects(
+    () => envCancel.rt.answerApproval(cancelEntry.id, 'full'),
+    err => err?.code === 'bot/stale',
+  )
+  assert.equal(await pCancel, 'cancelled')
+  assert.equal(envCancel.rooms.r1.permission, 'workspace-write')
+  assert.equal(envCancel.sessionPresets.get('g-b1'), 'workspace-write')
+})
+
+test('P1-2: refuses silent scope widening when room.permission is added after card opened, and refreshes card descriptor', async (t) => {
+  // Card opens while room has NO explicit permission -> fullAccess targets Bot b1.
+  const env = setup(t, { botPermission: 'workspace-write', withRoom: true })
+  const events = []
+  const off = env.rt.onApproval((kind, data) => events.push({ kind, data }))
+  t.after(off)
+
+  const p = env.requestApproval({ agent: env.agents.get('g-b1'), toolName: 'bash', callId: 'sc1', reason: 'Scope drift check' })
+  const initial = env.rt.approvalsView()[0]
+  assert.deepEqual(initial.fullAccess, { scope: 'bot', targetId: 'b1', scopeName: 'Helper' })
+
+  // User adds a group permission override in settings while the card is still open.
+  env.rooms.r1.permission = 'read-only'
+
+  await assert.rejects(
+    () => env.rt.answerApproval(initial.id, 'full'),
+    err => err?.code === 'bot/stale' && /Permission scope changed/.test(err.message),
+  )
+  // Neither Bot nor Group was silently escalated!
+  assert.equal(env.bots.b1.permission, 'workspace-write')
+  assert.equal(env.rooms.r1.permission, 'read-only')
+  assert.notEqual(env.sessionPresets.get('g-b1'), 'danger-full-access')
+
+  // Card descriptor refreshed to group scope and emitted updated event.
+  const updated = env.rt.approvalsView()[0]
+  assert.deepEqual(updated.fullAccess, { scope: 'group', targetId: 'r1', scopeName: 'Design' })
+  assert.ok(events.some(e => e.kind === 'updated' && e.data?.fullAccess?.scope === 'group'))
+
+  // Re-answering after seeing updated scope now succeeds on group scope.
+  await env.rt.answerApproval(updated.id, 'full')
+  assert.equal(await p, 'allowed-once')
+  assert.equal(env.rooms.r1.permission, 'danger-full-access')
+  assert.equal(env.bots.b1.permission, 'workspace-write')
+})
+
+test('P2-1 & P2-4: Bot rollback preserves unset permission field and closed classic session rejects cleanly as bot/stale', async (t) => {
+  // Bot starts with NO explicit permission property.
+  const envUnset = setup(t, { saveFail: true })
+  assert.equal(Object.hasOwn(envUnset.bots.b1, 'permission'), false)
+  const pUnset = envUnset.requestApproval({ agent: envUnset.agents.get('b1'), toolName: 'bash', callId: 'u1', reason: 'Unset rollback' })
+  const unsetEntry = envUnset.rt.approvalsView()[0]
+
+  await assert.rejects(() => envUnset.rt.answerApproval(unsetEntry.id, 'full'), /disk full/)
+  assert.equal(Object.hasOwn(envUnset.bots.b1, 'permission'), false, 'rollback must not freeze defaultPreset onto bot.permission')
+  assert.equal(envUnset.sessionPresets.get('b1'), 'workspace-write')
+  envUnset.rt.answerApproval(unsetEntry.id, 'reject')
+  assert.equal(await pUnset, 'rejected')
+
+  // Closed Classic Agent session throws bot/stale instead of bare TypeError.
+  const envClosed = setup(t)
+  const pClassic = envClosed.requestApproval({ agent: envClosed.agents.get('classic-1'), toolName: 'bash', callId: 'cl1', reason: 'Closed classic' })
+  const classicEntry = envClosed.rt.approvalsView()[0]
+  envClosed.agents.delete('classic-1')
+
+  await assert.rejects(
+    () => envClosed.rt.answerApproval(classicEntry.id, 'full'),
+    err => err?.code === 'bot/stale',
+  )
+  envClosed.rt.answerApproval(classicEntry.id, 'reject')
+  assert.equal(await pClassic, 'rejected')
+})
