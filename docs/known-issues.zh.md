@@ -2,6 +2,14 @@
 
 [English](known-issues.md) | 中文
 
+## 在 DSH 中运行 DS Bot 时，其他插件的侧栏入口不见了
+
+当 `ds-bot` 作为插件运行在 DSH Desktop 或 DSH Web 中时，Bot 侧栏可能遮住宿主侧栏。其他已启用的插件可能仍在运行，但注册在宿主侧栏或底部的入口看不到（[#833](https://github.com/Fei-Craft/DS-Bot/issues/833)）。请查看受影响插件的文档，确认它是否提供其他入口或快捷键；能否使用取决于插件及 DSH 宿主。
+
+例如，[dsh-usage-stats](https://github.com/Ychris12138/dsh-usage-stats) 0.3.9 提供可选的悬浮入口。在兼容的 DSH 宿主中，先移出文本输入框，再按 **Alt+Shift+U**（macOS 为 **Option+Shift+U**）切换；再次按下可恢复原位置。用量面板底部也有此选项。该功能需要宿主挂载 `shell.overlay`，不同布局下可能不可用。
+
+这与**独立 DS Bot 桌面应用**中的插件界面缺失是两种情况：目前独立应用不会自动挂载 DSH Web 客户端。后者请参见 [#2463](https://github.com/Fei-Craft/DS-Bot/issues/2463) 和[桌面 UI 插件说明](plugin-development.md)。上述悬浮快捷键本身不能让独立应用加载 DSH Web 客户端。
+
 ## macOS 上 Kiro CLI 需要本地代理时，Bot 的模型列表不完整
 
 如果在终端给 `kiro-cli chat --list-models` 设置代理后才看到预期的模型，可以让 DS Bot 用同一个代理启动 Kiro（[#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)）。
