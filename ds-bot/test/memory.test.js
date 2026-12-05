@@ -3939,3 +3939,26 @@ test('backfill still reads archived parts when the current group Session is gone
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'group:r1': 80 })
   assert.deepEqual(warnings.filter(line => line.includes('left its log')), [])
 })
+
+test('a MEMORY.md already over its size heals on a change that does not grow it', async (t) => {
+  // The trim ran only when the write made the counted body bigger. A file already over
+  // the limit (edited by hand, or written before the limit was lowered) therefore stayed
+  // over it for good: a replace that saves a few characters changed nothing, and every
+  // conversation kept reading a memory past its budget.
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
+  const dir = join(home, 'memory', 'bots', 'b2')
+  mkdirSync(dir, { recursive: true })
+  const entry = at => `- Fact ${at} ${'y'.repeat(280)} [added: 2026-01-${String(at).padStart(2, '0')}]`
+  writeFileSync(join(dir, 'MEMORY.md'), `# Memory\n\n${Array.from({ length: 30 }, (_, at) => entry(at + 1)).join('\n')}\n\n## Index\n`)
+  const { tool, read, stop } = start({ home })
+  t.after(() => stop())
+  const counted = () => parseMemory(read('bots', 'b2', 'MEMORY.md')).entries.reduce((sum, item) => sum + item.text.length, 0)
+  assert.ok(counted() > MEMORY_LIMITS.bot, `the file starts over the limit (${counted()})`)
+  assert.equal(existsSync(join(dir, 'earlier.md')), false)
+  const answer = await tool('bot_remember', { text: `Fact 7 ${'z'.repeat(280)}`, replace: 'Fact 7 ' }, 'b2')
+  assert.match(answer, /is now/)
+  assert.ok(counted() <= MEMORY_LIMITS.bot, `the file heals (${counted()} of ${MEMORY_LIMITS.bot})`)
+  assert.equal(existsSync(join(dir, 'earlier.md')), true)
+  assert.match(read('bots', 'b2', 'earlier.md'), /Fact 1 /)
+  assert.match(read('bots', 'b2', 'MEMORY.md'), /Fact 7 /)
+})
