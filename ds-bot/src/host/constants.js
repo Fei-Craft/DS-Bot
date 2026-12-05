@@ -191,6 +191,7 @@ export const CONSECUTIVE_TOOL_ERROR_PAUSE = 8
 export const REPEAT_TOOL_CALL_PAUSE = 12
 export const REPEAT_TOOL_CYCLE_PAUSE = 6
 export const AUTO_SWITCH_RESUME_LIMIT = 3
+export const AGENT_PRESET_UNUSABLE = 'ds-bot/agent-preset-unusable'
 export const LOCAL_AGENT_SESSION_LOST_LIMIT = 2
 export const GOAL_STAGE_REWORK_LIMIT = 4
 export const ALWAYS_RETRY_MAX = 10

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
-import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
+import { AGENT_PRESET_UNUSABLE, ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
 
@@ -425,7 +425,7 @@ export function install(rt) {
   async function sessionPreset(wanted) {
     const effective = await effectivePreset(wanted)
     if (effective === undefined) return {}
-    if (!effective.usable) throw new Error(effective.problem)
+    if (!effective.usable) throw Object.assign(new Error(effective.problem), { code: AGENT_PRESET_UNUSABLE })
     return { agentPreset: effective.id }
   }
   // What a Bot's live parts are expected to run. An explicit pick resolves strictly
@@ -1010,6 +1010,7 @@ export function install(rt) {
     const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
+    const modelBefore = bot.model
     let modelChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
@@ -1067,6 +1068,11 @@ export function install(rt) {
     if (extraDirs !== undefined) {
       if (extraDirs.length === 0) delete bot.extraDirs
       else bot.extraDirs = extraDirs
+    }
+    if (bot.model !== modelBefore || bot.agentPreset !== presetBefore) {
+      for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
+        rt.clearAutoSwitchChain?.(sessionId, { retryPrecommit: true })
+      }
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
