@@ -91,6 +91,26 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // Installed right before `usage` so all earlier hooks (tool scoping, images,
   // secrets) observe the real child sessionId first, while `usage` stays the last
   // `llm/stream` listener and still journals the real child via `originalSessionId`.
+  // `cacheAffinity` decides what identity a request carries out of the model loop. The
+  // digest keeps raw ids off the wire; `passthrough` keeps the cache hit and the id;
+  // `off` changes nothing, for a host whose other plugins route model traffic and their
+  // own tool calls by `sessionId` and therefore cannot recognise a digest.
+  const cacheAffinityModes = new Set(['digest', 'passthrough', 'off'])
+  const warnedCacheAffinity = new Set()
+  const cacheAffinityMode = () => {
+    const raw = rt.config?.cacheAffinity
+    if (raw === undefined) return 'digest'
+    // YAML 1.1 readers turn a bare `off` into false; accept either spelling.
+    if (raw === false) return 'off'
+    const mode = typeof raw === 'string' ? raw.trim().toLowerCase() : raw
+    if (cacheAffinityModes.has(mode)) return mode
+    const seen = String(mode)
+    if (!warnedCacheAffinity.has(seen)) {
+      warnedCacheAffinity.add(seen)
+      rt.warn?.('ds-bot: invalid cacheAffinity "%s"; falling back to digest', String(raw))
+    }
+    return 'digest'
+  }
   const affinityOriginal = new WeakMap()
   const isCacheAffinityRewritten = options => options !== null && typeof options === 'object' && affinityOriginal.has(options)
   const originalSessionId = options => (options !== null && typeof options === 'object' ? affinityOriginal.get(options) : undefined)
@@ -106,7 +126,12 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
     if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
     if (rt.isLocalAgentRoute?.(options.provider) === true) return next()
+    const mode = cacheAffinityMode()
+    if (mode === 'off') return next()
     const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
+    // The warm cache belongs to the affinity root's own id, so `passthrough` sends it as
+    // it is; the digest is exactly what keeps other plugins from recognising it.
+    const sessionKey = mode === 'passthrough' ? affinity : stableCacheKey('session', affinity)
     let cacheSessionId
     if (options.purpose === 'session-title') {
       cacheSessionId = stableCacheKey('title', options.sessionId)
@@ -114,13 +139,13 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       // A compaction checkpoint or handoff note written on the conversation's exact
       // byte prefix shares the live session's cache key; every other checkpoint,
       // handoff retry, or steward decision stays inside the isolated compact namespace.
-      cacheSessionId = stableCacheKey('session', affinity)
+      cacheSessionId = sessionKey
     } else if (['compaction', 'handoff', 'steward'].includes(options.purpose)) {
       cacheSessionId = stableCacheKey('compact', options.sessionId)
     } else if (options.purpose !== undefined) {
       return next()
     } else {
-      cacheSessionId = stableCacheKey('session', affinity)
+      cacheSessionId = sessionKey
     }
     if (cacheSessionId === undefined || cacheSessionId === options.sessionId) return next()
     if (!Object.isFrozen(options)) {

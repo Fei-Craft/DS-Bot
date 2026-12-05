@@ -6,6 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as dshLlm from '@deepseek-ai/dsh-llm'
 import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { stableCacheKey } from '../src/host/cache-key.js'
+import { markPrefixReusableCompaction } from '../src/host/cache-prefix.js'
 import { install as installChatGPT, appChatGPTRequest } from '../src/host/chatgpt.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
@@ -258,7 +259,7 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
 
   const ipc = new EventEmitter()
   const rt = {
-    ctx, state: { bots: { b1: { id: 'b1', model: 'openai-chatgpt/gpt-5.5' } }, rooms: {}, prefs: {} },
+    ctx, config: {}, state: { bots: { b1: { id: 'b1', model: 'openai-chatgpt/gpt-5.5' } }, rooms: {}, prefs: {} },
     refresh: async () => {}, load: async () => {}, readOnly: () => undefined, phoneServe() {}, warn() {},
   }
   installModels(rt)
@@ -426,6 +427,23 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   assert.deepEqual(forkReq.body.tools, step1Req.body.tools)
   assert.deepEqual(forkReq.body.input, step1Req.body.input)
 
+  // `cacheAffinity: 'passthrough'` puts the affinity root's real id on the wire, so a host
+  // plugin that routes model traffic by sessionId still recognises the conversation.
+  rt.config.cacheAffinity = 'passthrough'
+  await runTurn('gpt-6.2-sol', undefined, { sessionId: 'sess-fork-child', tools: [toolDef], messages: [userMsg] })
+  assert.equal(requests.at(-1).body.prompt_cache_key, MAIN_SESSION)
+  assert.equal(requests.at(-1).headers['session-id'], MAIN_SESSION)
+  // Session titles never make a host plugin issue a tool call, so they stay digests.
+  await runTurn('gpt-6.2-sol', undefined, { sessionId: 'sess-fork-child', purpose: 'session-title' })
+  assert.equal(requests.at(-1).body.prompt_cache_key, stableCacheKey('title', 'sess-fork-child'))
+
+  // `cacheAffinity: 'off'` leaves the request exactly as the host built it.
+  rt.config.cacheAffinity = 'off'
+  await runTurn('gpt-6.2-sol', undefined, { sessionId: 'sess-fork-child', tools: [toolDef], messages: [userMsg] })
+  assert.equal(requests.at(-1).body.prompt_cache_key, 'sess-fork-child')
+  assert.equal(requests.at(-1).headers['session-id'], 'sess-fork-child')
+  rt.config.cacheAffinity = 'digest'
+
   // Purpose-tagged calls and DS Bot's own tagged requests (e.g. memory) must NOT be rewritten.
   await runTurn('gpt-6.2-sol', undefined, { sessionId: 'sess-fork-child', purpose: 'title' })
   assert.equal(requests.at(-1).body.prompt_cache_key, 'sess-fork-child')
@@ -574,4 +592,65 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.deepEqual({ owner: ownerRow?.owner, name: ownerRow?.name }, { owner: 'b1', name: 'Chief' })
+})
+
+test('cache affinity modes: false alias, normalisation, deduped warning and purpose matrix', () => {
+  const listeners = []
+  const ctx = { on(name, listener) { if (name === 'llm/stream') listeners.push(listener) }, llm: {} }
+  const warnings = []
+  const rt = {
+    ctx, config: {}, warn: (...args) => warnings.push(args),
+    cacheAffinityOf: id => id === 'child' ? 'parent' : undefined,
+    ownRequest: () => false, isLocalAgentRoute: () => false,
+  }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  const listener = listeners.find(fn => fn.name === 'cacheAffinitySession')
+  assert.ok(listener)
+  const invoke = (purpose, marked = false) => {
+    const request = { sessionId: 'child', messages: [], ...(purpose === undefined ? {} : { purpose }) }
+    if (marked) markPrefixReusableCompaction(request)
+    listener(request, () => 'passed')
+    return request
+  }
+  const digestSession = stableCacheKey('session', 'parent')
+  const digestCompact = stableCacheKey('compact', 'child')
+  const digestTitle = stableCacheKey('title', 'child')
+
+  rt.config.cacheAffinity = false
+  for (const purpose of [undefined, 'session-title', 'compaction', 'handoff', 'steward']) {
+    const request = invoke(purpose)
+    assert.equal(request.sessionId, 'child', 'off leaves every purpose untouched')
+    assert.equal(rt.originalSessionId(request), undefined)
+  }
+
+  rt.config.cacheAffinity = '  PaSsThRoUgH  '
+  const turn = invoke()
+  assert.equal(turn.sessionId, 'parent')
+  assert.equal(rt.originalSessionId(turn), 'child')
+  const prefix = invoke('compaction', true)
+  assert.equal(prefix.sessionId, 'parent')
+  assert.equal(rt.originalSessionId(prefix), 'child')
+  for (const purpose of ['session-title', 'compaction', 'handoff', 'steward']) {
+    const request = invoke(purpose)
+    const wanted = purpose === 'session-title' ? digestTitle : digestCompact
+    assert.equal(request.sessionId, wanted, purpose + ' stays digested under passthrough')
+    assert.equal(rt.originalSessionId(request), 'child')
+  }
+
+  rt.config.cacheAffinity = 'DISABLED '
+  invoke(); invoke()
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0].join(' '), /DISABLED/)
+  assert.match(warnings[0].join(' '), /digest/)
+  assert.equal(invoke().sessionId, digestSession)
+  rt.config.cacheAffinity = 'disabled'
+  invoke()
+  assert.equal(warnings.length, 1, 'a normalised duplicate does not warn again')
+  rt.config.cacheAffinity = 'nonsense'
+  invoke()
+  assert.equal(warnings.length, 2, 'one warning per distinct invalid value')
+  rt.config.cacheAffinity = undefined
+  const before = warnings.length
+  assert.equal(invoke().sessionId, digestSession)
+  assert.equal(warnings.length, before, 'undefined keeps the default without warning')
 })

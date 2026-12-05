@@ -173,6 +173,61 @@ test('a frozen session-title request re-enters the official llm/stream path with
   assert.equal(patchSymbol in llmContext.llm, false)
 })
 
+test('passthrough frozen requests keep the affinity root for live-cache purposes and digest the rest', async t => {
+  const llmContext = new Context()
+  await llmContext.plugin(LlmRuntime)
+  t.after(() => llmContext.fiber.dispose())
+  const delivered = []
+  class PassthroughAdapter extends LlmAdapter {
+    async *stream(options) {
+      delivered.push(options)
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  llmContext.llm.registerAdapter(['mock'], new PassthroughAdapter())
+  const rt = {
+    ctx: llmContext, config: { cacheAffinity: 'passthrough' },
+    cacheAffinityOf: id => id === 'cache-child' ? 'cache-parent' : undefined,
+    ownRequest: () => false, isLocalAgentRoute: () => false,
+  }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  const run = async (options = {}, marked = false) => {
+    const call = await llmContext.llm.prepareCall({ provider: 'mock', model: 'default' })
+    const request = deepFreeze({
+      ...call.config,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      sessionId: 'cache-child',
+      ...options,
+    })
+    if (marked) markPrefixReusableCompaction(request)
+    for await (const chunk of call.stream(request)) void chunk
+    return delivered.at(-1)
+  }
+  const digestCompact = stableCacheKey('compact', 'cache-child')
+
+  const turn = await run()
+  assert.equal(turn.sessionId, 'cache-parent', 'a frozen ordinary turn keeps the real affinity root')
+  assert.ok(Object.isFrozen(turn), 'the adapter still receives an immutable rewritten request')
+  assert.equal(rt.originalSessionId(turn), 'cache-child')
+
+  const aside = await run({ purpose: 'aside' })
+  assert.equal(aside.sessionId, 'cache-parent', '/btw shares the live session key')
+  assert.equal(rt.originalSessionId(aside), 'cache-child')
+
+  const checkpoint = { purpose: 'compaction', toolHistory: { additions: [], removals: [] } }
+  const prefix = await run(checkpoint, true)
+  assert.equal(prefix.sessionId, 'cache-parent', 'prefix-preserving compaction shares the live session key')
+  assert.equal(rt.originalSessionId(prefix), 'cache-child')
+
+  for (const purpose of ['compaction', 'handoff', 'steward']) {
+    const request = await run({ purpose, toolHistory: { additions: [], removals: [] } })
+    assert.equal(request.sessionId, digestCompact, purpose + ' without a reusable prefix stays digested')
+    assert.equal(rt.originalSessionId(request), 'cache-child')
+  }
+  const title = await run({ purpose: 'session-title' })
+  assert.equal(title.sessionId, stableCacheKey('title', 'cache-child'), 'session titles stay isolated')
+  assert.equal(rt.originalSessionId(title), 'cache-child')
+})
 test('real Agent Loop frozen main chat and prefix-preserving compaction share one cache key', async t => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
