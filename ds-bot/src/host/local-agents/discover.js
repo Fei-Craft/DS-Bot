@@ -620,9 +620,8 @@ function cmdkeyExecutable(env) {
 // localized label (e.g. `Target: LegacyGeneric:target=gemini:antigravity` or
 // `目标: LegacyGeneric:target=gemini:antigravity`, even if the localized prefix
 // came from a non-UTF-8 OEM codepage).
-export function cmdkeyHasTarget(stdout, target) {
-  const wanted = String(target ?? '').trim().toLowerCase()
-  if (wanted === '') return false
+function cmdkeyTargets(stdout) {
+  const targets = []
   let prevIndented = false
   for (const rawLine of String(stdout ?? '').split(/\r?\n/u)) {
     const trimmed = rawLine.trim()
@@ -635,22 +634,36 @@ export function cmdkeyHasTarget(stdout, target) {
     prevIndented = indented
     if (!isEntryFirstLine) continue
     const typed = /(?:^|[\s:：\ufffd])(?:[A-Za-z]+:)?target=(.+)$/u.exec(trimmed)
-    let entryTarget
     if (typed !== null) {
-      entryTarget = typed[1].trim().toLowerCase()
-    } else {
-      const sep = trimmed.search(/[:：]/u)
-      if (sep === -1) continue
-      entryTarget = trimmed.slice(sep + 1).trim().toLowerCase()
+      targets.push(typed[1].trim().toLowerCase())
+      continue
     }
-    if (entryTarget === wanted) return true
+    const sep = trimmed.search(/[:：]/u)
+    if (sep === -1) continue
+    targets.push(trimmed.slice(sep + 1).trim().toLowerCase())
   }
-  return false
+  return targets
 }
 
-async function probeWinCred({ target, targets }, { env, spawnWinCred, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline }) {
+export function cmdkeyHasTarget(stdout, target) {
+  const wanted = String(target ?? '').trim().toLowerCase()
+  if (wanted === '') return false
+  return cmdkeyTargets(stdout).includes(wanted)
+}
+
+// Some CLIs embed the account in the target (`https://github.com:<login>:github.copilot-cli`),
+// so the entry cannot be named before the user signs in. The suffix keeps the match tied to
+// the CLI and accepts whichever account is stored.
+export function cmdkeyHasTargetSuffix(stdout, suffix) {
+  const wanted = String(suffix ?? '').trim().toLowerCase()
+  if (wanted === '') return false
+  return cmdkeyTargets(stdout).some(entry => entry.endsWith(wanted))
+}
+
+async function probeWinCred({ target, targets, suffix }, { env, spawnWinCred, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline }) {
   const list = targets ?? (target === undefined ? [] : [target])
-  if (list.length === 0 || signal?.aborted) return null
+  const wantedSuffix = String(suffix ?? '').trim().toLowerCase()
+  if ((list.length === 0 && wantedSuffix === '') || signal?.aborted) return null
   const primary = cmdkeyExecutable(env)
   const candidates = primary === 'cmdkey.exe' ? [primary] : [primary, 'cmdkey.exe']
   for (const file of candidates) {
@@ -666,7 +679,9 @@ async function probeWinCred({ target, targets }, { env, spawnWinCred, timeoutMs,
     })
     if (result.error?.code === 'ENOENT' && file !== 'cmdkey.exe') continue
     if (!result.ok) return null
-    return list.every(name => cmdkeyHasTarget(result.stdout, name)) ? true : null
+    const matched = list.every(name => cmdkeyHasTarget(result.stdout, name))
+      && (wantedSuffix === '' || cmdkeyHasTargetSuffix(result.stdout, wantedSuffix))
+    return matched ? true : null
   }
   return null
 }
