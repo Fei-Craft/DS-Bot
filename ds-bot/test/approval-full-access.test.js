@@ -146,6 +146,7 @@ function setup(t, {
     closeLocalAgentSession: async (sessionId, reason) => { closedCli.push({ sessionId, reason }) },
     notifyLive: () => { liveNotified += 1 },
     bootstrap: async () => {},
+    prepareStateCatalog: async () => {},
     catalog: async () => [],
     cachedCatalog: () => [],
     cachedDefault: () => null,
