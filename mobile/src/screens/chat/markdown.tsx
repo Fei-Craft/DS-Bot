@@ -6,6 +6,7 @@ import * as Clipboard from 'expo-clipboard'
 import Svg, { Defs, LinearGradient, Rect, Stop, SvgXml } from 'react-native-svg'
 import { lexer, type Token, type Tokens } from 'marked'
 import { useTeam } from '../../team/context.tsx'
+import { fetchMarkdownImage, markdownImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { t } from '../../ui/i18n.ts'
 import { MONO, radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import {
@@ -291,39 +292,35 @@ function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
 }
 
 const MD_IMAGE_TTL_MS = 15_000
-type MdImageEntry = { uri?: string; svg?: string; rev?: string; at: number }
-const mdImageCache = new Map<string, MdImageEntry>()
-const MD_IMAGES_KEPT = 64
 let mdImageEpoch = 0
 const mdImageListeners = new Set<(epoch: number) => void>()
 
 export function bumpMarkdownImageCache(): void {
   mdImageEpoch += 1
-  for (const entry of mdImageCache.values()) entry.at = 0
+  for (const entry of markdownImageCache.values()) entry.at = 0
   for (const listener of mdImageListeners) listener(mdImageEpoch)
-}
-
-function keepMdImage(key: string, value: { uri?: string; svg?: string; rev?: string }) {
-  mdImageCache.set(key, { ...value, at: Date.now() })
-  if (mdImageCache.size > MD_IMAGES_KEPT) {
-    const oldest = mdImageCache.keys().next().value
-    if (oldest !== undefined) mdImageCache.delete(oldest)
-  }
 }
 
 function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
   href: string; alt: string; linkHref?: string; p: Palette; ink: Ink; sessionId?: string; botId?: string
 }) {
-  const { call } = useTeam()
+  const { call, callBinary } = useTeam()
   const remote = /^https?:\/\//i.test(href) || /^data:image\//i.test(href)
   const cacheKey = remote ? href : `${sessionId ?? ''}:${botId ?? ''}:${href}`
-  const [loaded, setLoaded] = useState<{ uri?: string; svg?: string; rev?: string } | null>(() => (remote ? { uri: href } : mdImageCache.get(cacheKey) ?? null))
+  const [loaded, setLoaded] = useState<CachedImage | null>(() => (remote ? { uri: href, bytes: 0, objectUrl: false, at: Date.now() } : markdownImageCache.get(cacheKey) ?? null))
+  const [fullLoaded, setFullLoaded] = useState<CachedImage | null>(null)
   const [failed, setFailed] = useState(false)
   const [aspect, setAspect] = useState<number>(16 / 9)
   const [open, setOpen] = useState(false)
   const [epoch, setEpoch] = useState(mdImageEpoch)
   const lastKeyRef = useRef(cacheKey)
   const insets = useSafeAreaInsets()
+
+  // Hold Web Blob URLs alive while this image is mounted, even if LRU evicts them.
+  useEffect(() => retainImageEntry(loaded), [loaded])
+  useEffect(() => retainImageEntry(fullLoaded), [fullLoaded])
+  // Drop stale lightbox full-res URI whenever the underlying file rev updates.
+  useEffect(() => { setFullLoaded(null) }, [loaded?.rev, cacheKey])
 
   useEffect(() => {
     const sync = (next: number) => setEpoch(next)
@@ -334,54 +331,48 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
 
   useEffect(() => {
     setFailed(false)
-    if (remote) { setLoaded({ uri: href }); return }
-    const cached = mdImageCache.get(cacheKey)
+    if (remote) { setLoaded({ uri: href, bytes: 0, objectUrl: false, at: Date.now() }); return }
+    const cached = markdownImageCache.get(cacheKey)
     if (lastKeyRef.current !== cacheKey) {
       lastKeyRef.current = cacheKey
       setLoaded(cached ?? null)
+      setFullLoaded(null)
     } else if (cached !== undefined) {
       setLoaded(cached)
     }
     if (cached !== undefined && Date.now() - cached.at < MD_IMAGE_TTL_MS) return
     if (!sessionId || !href) { setFailed(true); return }
     let active = true
-    void call('markdown-image', { sessionId, path: href, ...(botId ? { botId } : {}), ...(cached?.rev ? { knownRev: cached.rev } : {}) })
-      .then(result => {
+    void fetchMarkdownImage(call, callBinary, { sessionId, path: href, botId, preview: true, knownRev: cached?.rev }, cacheKey)
+      .then(entry => {
         if (!active) return
-        const res = result as { mime?: string; bytes?: string; rev?: string; unchanged?: boolean }
-        if (res?.unchanged === true && cached !== undefined) {
-          keepMdImage(cacheKey, { uri: cached.uri, svg: cached.svg, rev: res.rev ?? cached.rev })
-          return
-        }
-        if (typeof res?.bytes !== 'string' || res.bytes === '') { setFailed(true); return }
-        const mime = res.mime ?? 'image/png'
-        if (mime === 'image/svg+xml') {
-          try {
-            const svg = decodeURIComponent(escape(atob(res.bytes)))
-            const next = { svg, rev: res.rev }
-            keepMdImage(cacheKey, next)
-            setLoaded(prev => (prev?.rev !== undefined && prev.rev === next.rev && prev.svg === next.svg ? prev : next))
-          } catch { setFailed(true) }
-        } else {
-          const uri = `data:${mime};base64,${res.bytes}`
-          const next = { uri, rev: res.rev }
-          keepMdImage(cacheKey, next)
-          setLoaded(prev => (prev?.rev !== undefined && prev.rev === next.rev && prev.uri === next.uri ? prev : next))
-        }
+        if (entry === null) { setFailed(true); return }
+        setLoaded(prev => (prev?.rev !== undefined && prev.rev === entry.rev && prev.uri === entry.uri && prev.svg === entry.svg ? prev : entry))
       })
       .catch((err: unknown) => {
         if (!active) return
         const code = (err as { code?: string })?.code
         if (code === 'bot/not-found' || code === 'bot/forbidden' || code === 'bot/invalid' || code === 'bot/refused') {
-          mdImageCache.delete(cacheKey)
           setLoaded(null)
           setFailed(true)
           return
         }
-        if (mdImageCache.get(cacheKey) === undefined) setFailed(true)
+        if (markdownImageCache.get(cacheKey) === undefined) setFailed(true)
       })
     return () => { active = false }
-  }, [call, cacheKey, href, remote, sessionId, botId, epoch])
+  }, [call, callBinary, cacheKey, href, remote, sessionId, botId, epoch])
+
+  // Load full-resolution image lazily only when the user opens the lightbox.
+  useEffect(() => {
+    if (!open || remote || !sessionId || !href || loaded?.isPreview !== true) return
+    let active = true
+    void fetchMarkdownImage(call, callBinary, { sessionId, path: href, botId, preview: false }, `${cacheKey}:full`)
+      .then(entry => {
+        if (active && entry?.uri !== undefined) setFullLoaded(entry)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [open, remote, sessionId, href, botId, loaded?.isPreview, loaded?.rev, call, callBinary, cacheKey])
 
   const onPress = useCallback(() => {
     if (linkHref && /^https?:\/\//i.test(linkHref)) void Linking.openURL(linkHref).catch(() => {})
@@ -395,6 +386,8 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
       </View>
     )
   }
+
+  const viewerUri = fullLoaded?.uri ?? loaded?.uri
 
   return (
     <View style={{ marginVertical: 4 }}>
@@ -417,9 +410,9 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
           <View style={styles.imgFallback}><Text style={[typeScale.caption, { color: ink.muted }]}>{alt || t('Image')}</Text></View>
         )}
       </Pressable>
-      <Modal visible={open && loaded?.uri !== undefined} animationType="fade" transparent onRequestClose={() => setOpen(false)} statusBarTranslucent>
+      <Modal visible={open && viewerUri !== undefined} animationType="fade" transparent onRequestClose={() => setOpen(false)} statusBarTranslucent>
         <Pressable onPress={() => setOpen(false)} style={styles.imgViewer}>
-          {loaded?.uri ? <Image source={{ uri: loaded.uri }} style={{ width: '100%', height: '82%' }} resizeMode="contain" /> : null}
+          {viewerUri ? <Image source={{ uri: viewerUri }} style={{ width: '100%', height: '82%' }} resizeMode="contain" /> : null}
           <Pressable onPress={() => setOpen(false)} style={[styles.imgClose, { top: insets.top + 10 }]}>
             <Text style={[typeScale.settingsRow, { color: '#fff' }]}>{t('Done')}</Text>
           </Pressable>
