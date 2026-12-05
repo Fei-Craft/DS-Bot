@@ -1062,12 +1062,39 @@ export function openCoordinationDb({
     listReadyBot: db.prepare('SELECT * FROM ready WHERE bot_id = ? ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC LIMIT ?'),
     listReadyAllUnbounded: db.prepare('SELECT * FROM ready ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC'),
     listReadyBotUnbounded: db.prepare('SELECT * FROM ready WHERE bot_id = ? ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC'),
+    // One folder rule, used by both layers: skip `isolated` work (it never shares a folder), then
+    // collide when either side runs a local CLI — it needs the folder to itself whatever mode the
+    // work recorded — or when one Bot's own writable tasks would touch the same files. Different
+    // hosted Bots in one shared folder run together: that is what a fan-out across Bots expects.
+    //
+    // The CLI side comes from the caller, not from `works.execution_kind`: that column is a
+    // snapshot taken when the work was queued, and a Bot can switch engines before its turn comes.
+    // `...Stored` is the fallback for callers that pass no roster, where the row is all there is.
     hasWorkspaceWriteConflict: db.prepare(`
       SELECT work_id, bot_id FROM works
       WHERE status = 'running'
         AND kind <> 'foreground'
-        AND workspace_mode = 'write'
+        AND workspace_mode <> 'isolated'
         AND workspace_dir = ?
+        AND (
+          bot_id IN (SELECT value FROM json_each(?))
+          OR ? = 1
+          OR (bot_id = ? AND workspace_mode = 'write' AND ? = 'write')
+        )
+        AND work_id <> ?
+      LIMIT 1
+    `),
+    hasWorkspaceWriteConflictStored: db.prepare(`
+      SELECT work_id, bot_id FROM works
+      WHERE status = 'running'
+        AND kind <> 'foreground'
+        AND workspace_mode <> 'isolated'
+        AND workspace_dir = ?
+        AND (
+          execution_kind = 'local_cli'
+          OR ? = 'local_cli'
+          OR (bot_id = ? AND workspace_mode = 'write' AND ? = 'write')
+        )
         AND work_id <> ?
       LIMIT 1
     `),
@@ -2182,6 +2209,7 @@ export function openCoordinationDb({
     workId,
     owner,
     respectWorkspaceLock = false,
+    localCliBotIds,
     excludeWorkIds,
     excludeSessionIds,
     candidateFilter,
@@ -2192,6 +2220,11 @@ export function openCoordinationDb({
     const excludedSessions = excludeSessionIds instanceof Set
       ? excludeSessionIds
       : (Array.isArray(excludeSessionIds) && excludeSessionIds.length > 0 ? new Set(excludeSessionIds) : undefined)
+    // Which Bots run a local CLI right now, asked once for this claim pass.
+    const hasRoster = localCliBotIds !== undefined && localCliBotIds !== null
+    const localCliIds = new Set((Array.isArray(localCliBotIds) ? localCliBotIds : localCliBotIds instanceof Set ? [...localCliBotIds] : [])
+      .filter(id => typeof id === 'string' && id !== ''))
+    const localCliIdsJson = JSON.stringify([...localCliIds])
     return transaction(() => {
       const candidates = workId
         ? [stmt.getReady.get(workId)].filter(Boolean)
@@ -2209,8 +2242,26 @@ export function openCoordinationDb({
         if (excludedSessions && work.kind !== 'foreground' && work.session_id && excludedSessions.has(work.session_id)) continue
         if (typeof candidateFilter === 'function' && candidateFilter(mapWork(work)) !== true) continue
         // Foreground chat is never blocked by background writable tasks on the same folder.
-        if (respectWorkspaceLock && work.kind !== 'foreground' && work.workspace_mode === 'write' && work.workspace_dir) {
-          const conflict = stmt.hasWorkspaceWriteConflict.get(work.workspace_dir, work.work_id)
+        if (respectWorkspaceLock && work.kind !== 'foreground' && work.workspace_mode !== 'isolated' && work.workspace_dir) {
+          // An explicit roster (even an empty one) is the live truth; without one, fall back to the
+          // engine recorded on the rows so a direct caller keeps the CLI's exclusivity instead of
+          // silently losing it.
+          const conflict = hasRoster
+            ? stmt.hasWorkspaceWriteConflict.get(
+              work.workspace_dir,
+              localCliIdsJson,
+              localCliIds.has(work.bot_id) ? 1 : 0,
+              work.bot_id,
+              work.workspace_mode,
+              work.work_id,
+            )
+            : stmt.hasWorkspaceWriteConflictStored.get(
+              work.workspace_dir,
+              work.execution_kind,
+              work.bot_id,
+              work.workspace_mode,
+              work.work_id,
+            )
           if (conflict) {
             // Waiting on a folder used to be silent, which reads as "never dispatched" to whoever
             // delegated. One line per work says which folder and who holds it.
@@ -4987,13 +5038,36 @@ export function openCoordinationDb({
     peekReady,
     claimReady,
     // Which work holds the write lock on a folder, if one does: a delegation that lands behind it
-    // can say so instead of only "queued".
-    workspaceWriteHolder: (workspaceDir, workId) => {
+    // can say so instead of only "queued". The answer has to be the one `claimReady` acts on, so it
+    // splits the same way: a live roster (which Bots run a local CLI right now) is the truth, and
+    // without one the engine recorded on the queued row stands in for it.
+    workspaceWriteHolder: (workspaceDir, workId, { localCliBotIds } = {}) => {
       // Rows store the canonical path, so a caller's own spelling (`/var` vs `/private/var`,
       // trailing slash, relative segments) has to be normalized before the lookup.
       const canonical = canonicalizeWorkspaceDir(workspaceDir)
-      if (canonical === null) return undefined
-      return stmt.hasWorkspaceWriteConflict.get(canonical, String(workId ?? ''))
+      if (canonical === null || workId === undefined || workId === null) return undefined
+      // The queued work's own bot and mode decide which side of the conflict it is on.
+      const work = stmt.getWork.get(String(workId))
+      if (work === undefined) return undefined
+      const hasRoster = localCliBotIds !== undefined && localCliBotIds !== null
+      const localCliIds = new Set((Array.isArray(localCliBotIds) ? localCliBotIds : localCliBotIds instanceof Set ? [...localCliBotIds] : [])
+        .filter(id => typeof id === 'string' && id !== ''))
+      return hasRoster
+        ? stmt.hasWorkspaceWriteConflict.get(
+          canonical,
+          JSON.stringify([...localCliIds]),
+          localCliIds.has(work.bot_id) ? 1 : 0,
+          work.bot_id,
+          work.workspace_mode,
+          work.work_id,
+        )
+        : stmt.hasWorkspaceWriteConflictStored.get(
+          canonical,
+          work.execution_kind,
+          work.bot_id,
+          work.workspace_mode,
+          work.work_id,
+        )
     },
     claimDirectContinuation,
     beginDeliveryAttempt,

@@ -1642,6 +1642,17 @@ export function install(rt) {
     return claim
   }
 
+  // The Bots that run a local CLI right now. `works.execution_kind` is a snapshot from when the
+  // work was queued, so the workspace lock asks this instead: a Bot switched to a local CLI must
+  // own its folder before its next turn, and one switched away must stop blocking others.
+  const liveLocalCliBotIds = () => {
+    const ids = []
+    for (const bot of Object.values(rt.state?.bots ?? {})) {
+      if (bot?.id !== undefined && rt.localAgentCapability?.(bot.id)?.executionKind === 'local_cli') ids.push(bot.id)
+    }
+    return ids
+  }
+
   const collectBusySessions = () => {
     const busy = new Set()
     for (const sid of [...activeClaims.keys()]) {
@@ -2710,10 +2721,22 @@ export function install(rt) {
       coordDb.requeueInterruptedWork(work.workId, { reason: cliCap?.serialPerSession ? 'cli_session_busy' : 'session_busy' })
       return 'deferred'
     }
-    if (cliCap?.exclusiveWorkspace && work.kind !== 'foreground' && work.workspaceDir) {
+    // The folder boundary `claimReady` applied in SQL, checked again against the claims this host
+    // holds in memory, so a block never becomes a claim followed by a requeue. Isolated work never
+    // shares a folder; otherwise either side running a local CLI collides across modes, and one
+    // Bot's own writable tasks take turns. The live roster decides who runs a local CLI, because a
+    // queued row only carries the engine it had when it was queued.
+    if (work.kind !== 'foreground' && work.workspaceDir && work.workspaceMode !== 'isolated') {
       for (const active of activeClaims.values()) {
+        if (active.workId === work.workId) continue
         const runningWork = coordDb.getWork(active.workId)
-        if (runningWork && runningWork.botId === work.botId && runningWork.workspaceDir === work.workspaceDir) {
+        if (!runningWork || runningWork.kind === 'foreground') continue
+        if (runningWork.workspaceDir !== work.workspaceDir) continue
+        if (runningWork.workspaceMode === 'isolated') continue
+        const cliInvolved = cliCap?.exclusiveWorkspace === true
+          || rt.localAgentCapability?.(runningWork.botId)?.executionKind === 'local_cli'
+        const bothWritable = work.workspaceMode === 'write' && runningWork.workspaceMode === 'write'
+        if (cliInvolved || (runningWork.botId === work.botId && bothWritable)) {
           coordDb.requeueInterruptedWork(work.workId, { reason: 'cli_workspace_busy' })
           return 'deferred'
         }
@@ -3062,6 +3085,7 @@ export function install(rt) {
                 const claim = rt.coordDb.claimReady({
                   ...filter,
                   respectWorkspaceLock: true,
+                  localCliBotIds: liveLocalCliBotIds(),
                   excludeWorkIds: deferredWorkIds,
                   excludeSessionIds: collectBusySessions(),
                   candidateFilter: candidate => rt.startupDispatchHoldReason?.(candidate) === undefined,

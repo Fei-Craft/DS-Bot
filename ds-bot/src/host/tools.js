@@ -234,6 +234,15 @@ export function install(rt) {
   }
 
   const callerBot = exec => rt.botOf(rt.selfOf(exec.agent?.id))
+  // Which Bots run a local CLI right now. `claimReady` asks the same question when it decides a
+  // folder conflict, so a receipt that names a waiting lock has to ask it the same way.
+  const liveLocalCliBotIds = () => {
+    const ids = []
+    for (const bot of Object.values(state?.bots ?? {})) {
+      if (bot?.id !== undefined && rt.localAgentCapability?.(bot.id)?.executionKind === 'local_cli') ids.push(bot.id)
+    }
+    return ids
+  }
   // A photo the user names for a Bot or a group: the same input and checks either way, and
   // never a file out of a private Bot's folder, which no other Bot reads from.
   const readPhoto = (input, exec) => readAvatar(String(input), {
@@ -830,7 +839,9 @@ export function install(rt) {
       // A work queued behind another's write lock is not "busy": name the lock instead of the
       // target, and resolve the holder to a display name — a Bot id stays on the host.
       const workspaceHolder = finalStatus === 'queued' && !transientIo && finalWork?.workspaceMode === 'write'
-        ? rt.coordDb?.workspaceWriteHolder?.(finalWork?.workspaceDir, created.workId)
+        ? rt.coordDb?.workspaceWriteHolder?.(finalWork?.workspaceDir, created.workId, {
+          localCliBotIds: liveLocalCliBotIds(),
+        })
         : undefined
       const holderName = workspaceHolder === undefined
         ? undefined

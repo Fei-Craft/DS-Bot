@@ -746,30 +746,233 @@ test('DSH D2 delivery attempt keys and crash reconciliation (not_found, interrup
   assert.equal(db.peekReady({ botId: 'botA' }).some(r => r.workId === taskPaused.workId), false)
 })
 
-test('workspace serial policy for writable tasks vs parallel readonly/isolated tasks', (t) => {
+// #2917: the writable-folder lock is per Bot, not per folder. One Bot's two tasks in one
+// folder would write the same files, so they take turns; two Bots sharing a folder are the
+// fan-out a delegation across Bots expects, and 0.4.2 ran them together.
+test('workspace serial policy: one Bot serializes its writable tasks, different Bots share a folder, readonly/isolated always run', (t) => {
   const { db } = makeDb(t)
   const wWrite1 = db.createWork({ botId: 'botA', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
-  const wWrite2 = db.createWork({ botId: 'botB', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
+  const wWriteSameBot = db.createWork({ botId: 'botA', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
+  const wWriteOtherBot = db.createWork({ botId: 'botB', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
   const wRead = db.createWork({ botId: 'botC', kind: 'task', workspaceDir: '/repo', workspaceMode: 'read' }).work
   const wIso = db.createWork({ botId: 'botD', kind: 'task', workspaceDir: '/repo-wt', workspaceMode: 'isolated' }).work
 
-  for (const w of [wWrite1, wWrite2, wRead, wIso]) {
+  for (const w of [wWrite1, wWriteSameBot, wWriteOtherBot, wRead, wIso]) {
     db.receiveMessage({ workId: w.workId, kind: 'request', bodyPreview: 'run' })
   }
 
   const c1 = db.claimReady({ respectWorkspaceLock: true })
   assert.equal(c1.work.workId, wWrite1.workId)
 
+  // Another Bot's writable task takes the same folder at once; the same Bot's waits.
   const c2 = db.claimReady({ respectWorkspaceLock: true })
-  assert.equal(c2.work.workId, wRead.workId)
+  assert.equal(c2.work.workId, wWriteOtherBot.workId)
   const c3 = db.claimReady({ respectWorkspaceLock: true })
-  assert.equal(c3.work.workId, wIso.workId)
+  assert.equal(c3.work.workId, wRead.workId)
   const c4 = db.claimReady({ respectWorkspaceLock: true })
-  assert.equal(c4, undefined)
+  assert.equal(c4.work.workId, wIso.workId)
+  const c5 = db.claimReady({ respectWorkspaceLock: true })
+  assert.equal(c5, undefined)
 
   db.yieldWork({ workId: wWrite1.workId, claimToken: c1.claimToken, ackThroughSeq: c1.claimedInboxSeq })
-  const c5 = db.claimReady({ respectWorkspaceLock: true })
-  assert.equal(c5.work.workId, wWrite2.workId)
+  const c6 = db.claimReady({ respectWorkspaceLock: true })
+  assert.equal(c6.work.workId, wWriteSameBot.workId)
+})
+
+// #2917 review: `works.execution_kind` is a snapshot from when the work was queued, so a Bot that
+// switched engines before its turn came would be judged by the wrong value. The lock asks the live
+// roster instead, which is the `localCliBotIds` the caller passes on each claim.
+test('a Bot switched to a local CLI is held to its folder before its queued task runs (#2917)', (t) => {
+  const { db } = makeDb(t)
+  const claim = (workId, localCliBotIds = []) => db.claimReady({ workId, respectWorkspaceLock: true, localCliBotIds })
+  const make = (botId, executionKind) => db.createWork({
+    botId, kind: 'task', executionKind, workspaceDir: '/repo', workspaceMode: 'write',
+  }).work
+
+  // A hosted Bot is already writing the folder.
+  const running = make('botA', 'dsh')
+  db.receiveMessage({ workId: running.workId, kind: 'request', bodyPreview: 'run' })
+  assert.ok(claim(running.workId) !== undefined, 'the hosted task takes the folder')
+
+  // botB queued its task while it was hosted; it has since switched to a local CLI.
+  const switched = make('botB', 'dsh')
+  db.receiveMessage({ workId: switched.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(
+    claim(switched.workId, ['botB']),
+    undefined,
+    'the stored dsh snapshot does not let a Bot that is now a local CLI share the folder',
+  )
+})
+
+test('a Bot switched back to a hosted model stops blocking the folder (#2917)', (t) => {
+  const { db } = makeDb(t)
+  const claim = (workId, localCliBotIds = []) => db.claimReady({ workId, respectWorkspaceLock: true, localCliBotIds })
+  const make = (botId, executionKind) => db.createWork({
+    botId, kind: 'task', executionKind, workspaceDir: '/repo', workspaceMode: 'write',
+  }).work
+
+  // A task that started while its Bot was a local CLI is still running; the Bot is hosted now.
+  const running = make('botA', 'local_cli')
+  db.receiveMessage({ workId: running.workId, kind: 'request', bodyPreview: 'run' })
+  assert.ok(claim(running.workId, ['botA']) !== undefined, 'the local CLI task takes the folder')
+
+  // botB also queued while it was a local CLI, and has since switched back to hosted.
+  const switched = make('botB', 'local_cli')
+  db.receiveMessage({ workId: switched.workId, kind: 'request', bodyPreview: 'run' })
+  assert.ok(
+    claim(switched.workId, []),
+    'a stale local_cli snapshot no longer blocks the folder once the Bot is hosted',
+  )
+})
+
+// #2917 review: a blocked claim has to be blocked here, not claimed and then requeued. The requeue
+// re-inserts the ready row with a fresh `enqueued_at`, which both rewrites the database on every
+// scheduler kick and breaks FIFO among tasks of the same priority.
+test('a folder a local CLI holds blocks in the claim, not by requeueing (#2917)', (t) => {
+  const { db } = makeDb(t)
+  const claim = (workId, localCliBotIds = []) => db.claimReady({ workId, respectWorkspaceLock: true, localCliBotIds })
+  const make = (botId, mode) => db.createWork({
+    botId, kind: 'task', workspaceDir: '/repo', workspaceMode: mode,
+  }).work
+
+  // A local CLI reads in the folder; its work recorded `read`, so only the live roster says it owns.
+  const reading = make('botCli', 'read')
+  db.receiveMessage({ workId: reading.workId, kind: 'request', bodyPreview: 'read' })
+  assert.ok(claim(reading.workId, ['botCli']) !== undefined, 'the local CLI task runs')
+
+  const waiting = make('botHosted', 'write')
+  db.receiveMessage({ workId: waiting.workId, kind: 'request', bodyPreview: 'write' })
+  const queuedAt = db.peekReady().find(row => row.workId === waiting.workId)?.enqueuedAt
+  assert.ok(Number.isInteger(queuedAt), 'the work is queued')
+
+  // Every kick must be a read-only skip: nothing claimed, nothing requeued, queue position kept.
+  for (let at = 0; at < 3; at += 1) assert.equal(claim(waiting.workId, ['botCli']), undefined)
+  const after = db.peekReady().find(row => row.workId === waiting.workId)
+  assert.equal(after?.enqueuedAt, queuedAt, 'the queue position did not move')
+  assert.equal(db.getWork(waiting.workId).status, 'queued', 'and it was never claimed')
+})
+
+// #2917 review: a caller that passes no roster must not lose the local CLI's exclusivity. The rows
+// carry the engine they were queued with, and that is what such a caller gets.
+test('without a roster the claim falls back to the recorded engine (#2917)', (t) => {
+  const { db } = makeDb(t)
+  const make = (botId, executionKind) => db.createWork({
+    botId, kind: 'task', executionKind, workspaceDir: '/repo', workspaceMode: 'write',
+  }).work
+
+  const running = make('botA', 'local_cli')
+  db.receiveMessage({ workId: running.workId, kind: 'request', bodyPreview: 'run' })
+  assert.ok(db.claimReady({ workId: running.workId, respectWorkspaceLock: true }) !== undefined, 'the local CLI task runs')
+
+  const other = make('botB', 'dsh')
+  db.receiveMessage({ workId: other.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(
+    db.claimReady({ workId: other.workId, respectWorkspaceLock: true }),
+    undefined,
+    'no roster is not a licence to ignore the recorded local CLI',
+  )
+
+  // An explicit empty roster means "nobody runs a local CLI now", which releases the folder.
+  assert.ok(db.claimReady({ workId: other.workId, respectWorkspaceLock: true, localCliBotIds: [] }) !== undefined)
+})
+
+// #2917 review: the receipt asks a different question than the claim ("who holds this folder?")
+// but it has to answer the same way, or a delegation says it waits on a lock it does not wait on.
+// Both cases below are invisible to the row's `execution_kind` snapshot: only the live roster knows.
+test('the write-lock holder answer follows the roster the claim used (#2917)', (t) => {
+  const { db } = makeDb(t)
+  const make = (botId, executionKind) => db.createWork({
+    botId, kind: 'task', executionKind, workspaceDir: '/repo', workspaceMode: 'write',
+  }).work
+
+  // The holder queued while hosted and runs a local CLI by the time the next work lands.
+  const holder = make('botA', 'dsh')
+  db.receiveMessage({ workId: holder.workId, kind: 'request', bodyPreview: 'run' })
+  assert.ok(db.claimReady({ workId: holder.workId, respectWorkspaceLock: true, localCliBotIds: ['botA'] }) !== undefined)
+
+  const waiting = make('botB', 'dsh')
+  db.receiveMessage({ workId: waiting.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(
+    db.claimReady({ workId: waiting.workId, respectWorkspaceLock: true, localCliBotIds: ['botA'] }),
+    undefined,
+    'the claim waits: the folder is held by a Bot that now runs a local CLI',
+  )
+  assert.equal(
+    db.workspaceWriteHolder('/repo', waiting.workId, { localCliBotIds: ['botA'] })?.work_id,
+    holder.workId,
+    'and the receipt names that same holder',
+  )
+  // The stale row is all a roster-less caller has, and it agrees with what that caller's claim does.
+  assert.equal(db.workspaceWriteHolder('/repo', waiting.workId), undefined, 'no roster, no holder on record')
+  assert.ok(db.claimReady({ workId: waiting.workId, respectWorkspaceLock: true }) !== undefined, 'and that caller claims, as it did before')
+})
+
+test('a local CLI claimant is told which hosted work holds the folder (#2917)', (t) => {
+  const { db } = makeDb(t)
+  const make = (botId, executionKind) => db.createWork({
+    botId, kind: 'task', executionKind, workspaceDir: '/repo', workspaceMode: 'write',
+  }).work
+
+  const holder = make('botA', 'dsh')
+  db.receiveMessage({ workId: holder.workId, kind: 'request', bodyPreview: 'run' })
+  assert.ok(db.claimReady({ workId: holder.workId, respectWorkspaceLock: true }) !== undefined)
+
+  // Queued while hosted, runs a local CLI now: it needs the folder to itself either side.
+  const cli = make('botB', 'dsh')
+  db.receiveMessage({ workId: cli.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(
+    db.claimReady({ workId: cli.workId, respectWorkspaceLock: true, localCliBotIds: ['botB'] }),
+    undefined,
+    'the local CLI claimant waits for the hosted holder',
+  )
+  assert.equal(
+    db.workspaceWriteHolder('/repo', cli.workId, { localCliBotIds: ['botB'] })?.work_id,
+    holder.workId,
+    'and the receipt names it',
+  )
+  assert.equal(
+    db.workspaceWriteHolder('/repo', cli.workId, { localCliBotIds: [] }),
+    undefined,
+    'a hosted claimant may join, so there is no holder to name',
+  )
+})
+
+// #2917: a local CLI engine needs the folder to itself, in both directions. Checking only the
+// running side would let a local CLI task join a folder another Bot's hosted task is writing.
+test('workspace serial policy: a local CLI task owns its folder either side of the lock', (t) => {
+  const { db } = makeDb(t)
+  // The lock asks the live roster who runs a local CLI; `executionKind` on the row is only a
+  // snapshot from when the work was queued.
+  const claim = (workId, localCliBotIds = []) => db.claimReady({ workId, respectWorkspaceLock: true, localCliBotIds })
+  const make = (botId, executionKind) => db.createWork({
+    botId, kind: 'task', executionKind, workspaceDir: '/repo', workspaceMode: 'write',
+  }).work
+
+  const hosted = make('botA', 'dsh')
+  db.receiveMessage({ workId: hosted.workId, kind: 'request', bodyPreview: 'run' })
+  const hostedClaim = claim(hosted.workId)
+  assert.ok(hostedClaim !== undefined, 'the hosted task claims the folder')
+
+  const cliAfterHosted = make('botB', 'local_cli')
+  db.receiveMessage({ workId: cliAfterHosted.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(claim(cliAfterHosted.workId, ['botB']), undefined, 'a local CLI task must not join a folder a hosted task writes')
+
+  // The other way round: the local CLI task holds the folder, so a hosted task waits.
+  db.yieldWork({ workId: hosted.workId, claimToken: hostedClaim.claimToken, ackThroughSeq: hostedClaim.claimedInboxSeq })
+  const cliClaim = claim(cliAfterHosted.workId, ['botB'])
+  assert.ok(cliClaim !== undefined, 'the local CLI task takes the folder once it is free')
+
+  const hostedAfterCli = make('botC', 'dsh')
+  db.receiveMessage({ workId: hostedAfterCli.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(claim(hostedAfterCli.workId, ['botB']), undefined, 'a hosted task must not join a folder a local CLI task holds')
+
+  // And the local CLI task's own next task stays out too.
+  const cliSame = make('botB', 'local_cli')
+  db.receiveMessage({ workId: cliSame.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(claim(cliSame.workId, ['botB']), undefined, 'a local CLI Bot keeps one task per folder')
+
+  db.yieldWork({ workId: cliAfterHosted.workId, claimToken: cliClaim.claimToken, ackThroughSeq: cliClaim.claimedInboxSeq })
+  assert.ok(claim(cliSame.workId, ['botB']) !== undefined, 'the folder passes to the next local CLI task')
 })
 
 // #3159: waiting on a folder's write lock used to be silent, which reads as "never dispatched" to
@@ -777,11 +980,12 @@ test('workspace serial policy for writable tasks vs parallel readonly/isolated t
 test('a work waiting for a folder write lock says so once, naming the holder', (t) => {
   const warned = []
   const { db } = makeDb(t, { onWarn: (...args) => warned.push(args) })
+  // Only one Bot's own writable work on a folder blocks it: another Bot is free to run there.
   const repoDir = resolve('/repo')
   const holder = db.createWork({ botId: 'botA', kind: 'task', workspaceDir: repoDir, workspaceMode: 'write' }).work
-  const waiting = db.createWork({ botId: 'botB', kind: 'task', workspaceDir: repoDir, workspaceMode: 'write' }).work
+  const waiting = db.createWork({ botId: 'botA', kind: 'task', workspaceDir: repoDir, workspaceMode: 'write' }).work
+  const otherBot = db.createWork({ botId: 'botB', kind: 'task', workspaceDir: repoDir, workspaceMode: 'write' }).work
   for (const w of [holder, waiting]) db.receiveMessage({ workId: w.workId, kind: 'request', bodyPreview: 'run' })
-
   assert.equal(db.claimReady({ respectWorkspaceLock: true }).work.workId, holder.workId)
   assert.equal(db.claimReady({ respectWorkspaceLock: true }), undefined, 'the second work waits for the folder')
   assert.equal(db.claimReady({ respectWorkspaceLock: true }), undefined, 'and keeps waiting')
@@ -794,6 +998,10 @@ test('a work waiting for a folder write lock says so once, naming the holder', (
 
   // The holder's own work never reports waiting for itself.
   assert.equal(lines.some(args => args[1] === holder.workId), false)
+  // A different Bot is not blocked by that lock: it claims straight away and never waits.
+  db.receiveMessage({ workId: otherBot.workId, kind: 'request', bodyPreview: 'run' })
+  assert.equal(db.claimReady({ respectWorkspaceLock: true }).work.workId, otherBot.workId, 'another Bot runs in the same folder')
+  assert.equal(lines.some(args => args[1] === otherBot.workId), false, 'and never reports waiting for it')
 })
 
 // #3159: the "already reported" memory belongs to a live wait, not to the work forever. Once the
@@ -801,8 +1009,9 @@ test('a work waiting for a folder write lock says so once, naming the holder', (
 test('a work that waits twice reports twice, and only once per wait', (t) => {
   const warned = []
   const { db } = makeDb(t, { onWarn: (...args) => warned.push(args) })
+  // Same Bot on purpose: a folder lock only serializes one Bot's own writable work.
   const first = db.createWork({ botId: 'botA', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
-  const second = db.createWork({ botId: 'botB', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
+  const second = db.createWork({ botId: 'botA', kind: 'task', workspaceDir: '/repo', workspaceMode: 'write' }).work
   for (const w of [first, second]) db.receiveMessage({ workId: w.workId, kind: 'request', bodyPreview: 'run' })
   const waitingLines = () => warned.filter(args => String(args[0]).includes('waiting for the write lock'))
 

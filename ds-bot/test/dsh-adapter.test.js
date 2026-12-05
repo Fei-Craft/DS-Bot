@@ -769,6 +769,165 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  // #2917 review: a local CLI owns its folder whatever mode its queued work recorded. Here the
+  // running task recorded `read`, so only the live roster can tell the claim query the folder is
+  // owned; the in-memory guard must not let the same pair through on a mode comparison.
+  it('a local CLI Bot holding the folder defers another Bot even when its task recorded read (#2917)', async () => {
+    const home = makeHome()
+    const cliAgent = makeFakeAgent('sess-cli')
+    const hostedAgent = makeFakeAgent('sess-hosted')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-cli', cliAgent], ['sess-hosted', hostedAgent]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async (id) => ctx.get('agents').get(id),
+      localAgentCapability: (botId) => (botId === 'botCli'
+        ? { isLocalAgent: true, executionKind: 'local_cli', supportsSteer: false, serialPerSession: true, exclusiveWorkspace: true }
+        : { isLocalAgent: false, executionKind: 'dsh', supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+      state: { bots: { botCli: { id: 'botCli' }, botHosted: { id: 'botHosted' } } },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: cliWork } = rt.coordDb.createWork({ botId: 'botCli', kind: 'task', sessionId: 'sess-cli', workspaceDir: '/repo', workspaceMode: 'read' })
+    rt.coordDb.receiveMessage({ workId: cliWork.workId, kind: 'request', bodyPreview: 'read only', wake: true })
+    await rt.kickScheduler()
+    assert.equal(cliAgent.followups.length, 1, 'the local CLI task runs')
+
+    const { work: hostedWork } = rt.coordDb.createWork({ botId: 'botHosted', kind: 'task', sessionId: 'sess-hosted', workspaceDir: '/repo', workspaceMode: 'write' })
+    rt.coordDb.receiveMessage({ workId: hostedWork.workId, kind: 'request', bodyPreview: 'write', wake: true })
+    await rt.kickScheduler()
+    assert.equal(hostedAgent.followups.length, 0, 'the hosted task waits for the local CLI to give the folder back')
+    assert.equal(rt.coordDb.getWork(hostedWork.workId).status, 'queued')
+    ctx.dispose()
+  })
+
+  // #2917 review: the roster is built from the Bots the host knows about, so it can be behind the
+  // Bot that actually holds the folder. This host has no roster entry for the CLI Bot, which the
+  // claim query cannot see either; only the in-memory guard can tell the folder is owned.
+  it('a local CLI Bot the roster does not list still defers another Bot (#2917)', async () => {
+    const home = makeHome()
+    const cliAgent = makeFakeAgent('sess-cli')
+    const hostedAgent = makeFakeAgent('sess-hosted')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-cli', cliAgent], ['sess-hosted', hostedAgent]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async (id) => ctx.get('agents').get(id),
+      localAgentCapability: (botId) => (botId === 'botCli'
+        ? { isLocalAgent: true, executionKind: 'local_cli', supportsSteer: false, serialPerSession: true, exclusiveWorkspace: true }
+        : { isLocalAgent: false, executionKind: 'dsh', supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+      // Deliberately no `state.bots`: the roster cannot name the CLI Bot, so the claim query lets
+      // the hosted task through and only the dispatch guard is left to hold the folder.
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: cliWork } = rt.coordDb.createWork({ botId: 'botCli', kind: 'task', sessionId: 'sess-cli', workspaceDir: '/repo', workspaceMode: 'read' })
+    rt.coordDb.receiveMessage({ workId: cliWork.workId, kind: 'request', bodyPreview: 'read only', wake: true })
+    await rt.kickScheduler()
+    assert.equal(cliAgent.followups.length, 1, 'the local CLI task runs')
+
+    const { work: hostedWork } = rt.coordDb.createWork({ botId: 'botHosted', kind: 'task', sessionId: 'sess-hosted', workspaceDir: '/repo', workspaceMode: 'write' })
+    rt.coordDb.receiveMessage({ workId: hostedWork.workId, kind: 'request', bodyPreview: 'write', wake: true })
+    await rt.kickScheduler()
+    assert.equal(hostedAgent.followups.length, 0, 'the hosted task waits for the local CLI to give the folder back')
+    assert.equal(rt.coordDb.getWork(hostedWork.workId).status, 'queued')
+    ctx.dispose()
+  })
+
+  // #2917 review: the two layers must agree. `isolated` work shares nothing, so it neither owns a
+  // folder nor is held back by one — including when the Bot running it is a local CLI, which is
+  // where the in-memory guard used to defer a claim the SQL layer had already allowed.
+  it('isolated work shares no folder, whichever engine runs it (#2917)', async () => {
+    const home = makeHome()
+    const cliAgent = makeFakeAgent('sess-cli')
+    const hostedAgent = makeFakeAgent('sess-hosted')
+    const agents = new Map([['sess-cli', cliAgent], ['sess-hosted', hostedAgent]])
+    const ctx = makeFakeCtx({ agentsMap: agents })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async (id) => ctx.get('agents').get(id),
+      localAgentCapability: (botId) => (botId === 'botCli'
+        ? { isLocalAgent: true, executionKind: 'local_cli', supportsSteer: false, serialPerSession: true, exclusiveWorkspace: true }
+        : { isLocalAgent: false, executionKind: 'dsh', supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false }),
+      state: { bots: { botCli: { id: 'botCli' }, botHosted: { id: 'botHosted' } } },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    // A local CLI runs an isolated task in a folder.
+    const { work: cliWork } = rt.coordDb.createWork({ botId: 'botCli', kind: 'task', sessionId: 'sess-cli', workspaceDir: '/repo', workspaceMode: 'isolated' })
+    rt.coordDb.receiveMessage({ workId: cliWork.workId, kind: 'request', bodyPreview: 'isolated', wake: true })
+    await rt.kickScheduler()
+    assert.equal(cliAgent.followups.length, 1, 'the isolated task runs')
+
+    // A hosted write task in the same folder shares nothing with it, so it runs too.
+    const { work: hostedWork } = rt.coordDb.createWork({ botId: 'botHosted', kind: 'task', sessionId: 'sess-hosted', workspaceDir: '/repo', workspaceMode: 'write' })
+    rt.coordDb.receiveMessage({ workId: hostedWork.workId, kind: 'request', bodyPreview: 'write', wake: true })
+    await rt.kickScheduler()
+    assert.equal(hostedAgent.followups.length, 1, 'isolated work does not own the folder')
+    assert.equal(rt.coordDb.getWork(hostedWork.workId).status, 'running')
+
+    // And an isolated task is not held back by a folder its own Bot is writing: it shares nothing.
+    const cliAgent2 = makeFakeAgent('sess-cli-2')
+    agents.set('sess-cli-2', cliAgent2)
+    const { work: writing } = rt.coordDb.createWork({ botId: 'botCli', kind: 'task', sessionId: 'sess-cli-2', workspaceDir: '/other', workspaceMode: 'write' })
+    rt.coordDb.receiveMessage({ workId: writing.workId, kind: 'request', bodyPreview: 'write', wake: true })
+    await rt.kickScheduler()
+    assert.equal(cliAgent2.followups.length, 1, 'the local CLI writes in its own folder')
+
+    const { work: ownIsolated } = rt.coordDb.createWork({ botId: 'botCli', kind: 'task', sessionId: 'sess-cli-3', workspaceDir: '/other', workspaceMode: 'isolated' })
+    agents.set('sess-cli-3', makeFakeAgent('sess-cli-3'))
+    rt.coordDb.receiveMessage({ workId: ownIsolated.workId, kind: 'request', bodyPreview: 'isolated', wake: true })
+    await rt.kickScheduler()
+    assert.equal(agents.get('sess-cli-3').followups.length, 1, 'an isolated task waits for no folder')
+    assert.equal(rt.coordDb.getWork(ownIsolated.workId).status, 'running')
+    ctx.dispose()
+  })
+
+  // #2917 review: the folder lock is per Bot, so two hosted Bots sharing one workspace folder are
+  // dispatched in the same pass instead of queueing behind each other.
+  it('two hosted Bots sharing one workspace folder dispatch their write tasks together (#2917)', async () => {
+    const home = makeHome()
+    const agentA = makeFakeAgent('sess-a')
+    const agentB = makeFakeAgent('sess-b')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-a', agentA], ['sess-b', agentB]]) })
+    const rt = {
+      ctx,
+      home,
+      readOnly: () => undefined,
+      warn: () => {},
+      resolveAgent: async (id) => ctx.get('agents').get(id),
+      localAgentCapability: () => ({
+        isLocalAgent: false, executionKind: 'dsh', supportsSteer: true, serialPerSession: false, exclusiveWorkspace: false,
+      }),
+      state: { bots: { botA: { id: 'botA' }, botB: { id: 'botB' } } },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const { work: wA } = rt.coordDb.createWork({ botId: 'botA', kind: 'task', sessionId: 'sess-a', workspaceDir: '/shared', workspaceMode: 'write' })
+    const { work: wB } = rt.coordDb.createWork({ botId: 'botB', kind: 'task', sessionId: 'sess-b', workspaceDir: '/shared', workspaceMode: 'write' })
+    rt.coordDb.receiveMessage({ workId: wA.workId, kind: 'request', bodyPreview: 'A', wake: true })
+    rt.coordDb.receiveMessage({ workId: wB.workId, kind: 'request', bodyPreview: 'B', wake: true })
+
+    await rt.kickScheduler()
+
+    assert.equal(agentA.followups.length, 1, 'A was dispatched')
+    assert.equal(agentB.followups.length, 1, 'B was dispatched in the same pass, not queued behind A')
+    assert.equal(rt.coordDb.getWork(wA.workId).status, 'running')
+    assert.equal(rt.coordDb.getWork(wB.workId).status, 'running')
+    ctx.dispose()
+  })
+
   it('resume.js adoptLiveWork migrates legacy inflight.json once, reconciles cold via D2, and pauses on unreadable log', async () => {
     const home = makeHome()
     writeFileSync(join(home, 'inflight.json'), JSON.stringify({

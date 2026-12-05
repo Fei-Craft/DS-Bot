@@ -175,26 +175,53 @@ test('note_bot leaves silent zero-wake context via dispatchNote (SQLite note / D
   assert.match(textOf(appended[0][0].content), /^\[Note from Chief · FYI only, no reply needed\]/)
 })
 
-// #3159: two Bots without a folder of their own share the team folder, and the second writable
-// work waits for it. That wait used to be invisible in the receipt, which reads as "never ran".
-test('a delegation queued behind a folder write lock says why it waits', async (t) => {
+// #2926: the workspace write lock belongs to one Bot, not to the folder. Two Bots without a folder
+// of their own share the team folder, and the second one's writable work runs beside the first's —
+// it is not queued, and the receipt says nothing about a lock. (#3159's lock sentence covered the
+// cross-Bot queue that per-Bot removed; what it guarded is now this.)
+test('another Bot holding the folder does not queue a delegation', async (t) => {
   const { rt, ctx, tool, stop } = await start()
   t.after(stop)
-  // Give the team a folder so delegated work is writable there, and hold it with another work.
+  // Give the team a folder so delegated work is writable there, and hold it with another Bot's work.
   const teamFolder = resolve('/team-folder')
   ctx.workspaceRegistry = { get: () => ({ id: 'w-team', path: teamFolder }) }
   rt.state.workspaceId = 'w-team'
   const holder = rt.coordDb.createWork({ botId: 'c', kind: 'task', workspaceDir: teamFolder, workspaceMode: 'write' }).work
   rt.coordDb.receiveMessage({ workId: holder.workId, kind: 'request', bodyPreview: 'long job' })
-  assert.equal(rt.coordDb.claimReady({ respectWorkspaceLock: true }).work.workId, holder.workId, 'the folder is held')
+  assert.equal(rt.coordDb.claimReady({ respectWorkspaceLock: true }).work.workId, holder.workId, 'the folder is held by Reviewer')
 
   const out = await tool('delegate_work', { to: 'Writer', goal: '整理发布说明' }, 'a')
-  assert.match(out, /^(Delegated|Queued)/, 'the receipt still says what it always said')
-  assert.ok(out.includes(`write lock on ${teamFolder}`), 'and now says why it is not running yet')
-  assert.match(out, /held by Reviewer/, 'naming the Bot that holds the folder by its display name')
-  assert.doesNotMatch(out, /is busy/, 'the target is idle, so the receipt must not claim it is busy')
+  assert.match(out, /^Delegated work #W1 to Writer\./, 'Writer runs: another Bot does not hold Writer back')
+  assert.doesNotMatch(out, /write lock/, 'so the receipt says nothing about a lock')
+  assert.doesNotMatch(out, /is busy/, 'and Writer is not busy either')
   assert.doesNotMatch(out, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/, 'a Session id stays on the host')
-  assert.equal(rt.coordDb.getWork(holder.workId).status, 'running')
+  assert.equal(rt.coordDb.getWork(holder.workId).status, 'running', 'the holder keeps running')
+  const writerWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).find(work => work.kind === 'task')
+  assert.equal(writerWork?.status, 'running', "and Writer's work was dispatched beside it")
+})
+
+// #2917 review: the receipt has to name the lock the scheduler really waits on, so it asks the same
+// live roster the claim asks. Reviewer runs a local CLI here, which its queued row does not record.
+test('a delegation queued behind a local CLI holder names it', async (t) => {
+  const { rt, ctx, tool, stop } = await start()
+  t.after(stop)
+  const teamFolder = resolve('/team-folder')
+  ctx.workspaceRegistry = { get: () => ({ id: 'w-team', path: teamFolder }) }
+  rt.state.workspaceId = 'w-team'
+  const holder = rt.coordDb.createWork({ botId: 'c', kind: 'task', workspaceDir: teamFolder, workspaceMode: 'write' }).work
+  rt.coordDb.receiveMessage({ workId: holder.workId, kind: 'request', bodyPreview: 'long job' })
+  assert.equal(
+    rt.coordDb.claimReady({ respectWorkspaceLock: true, localCliBotIds: ['c'] }).work.workId,
+    holder.workId,
+    'the folder is held',
+  )
+  // Reviewer switched to a local CLI after queueing: the row says dsh, only the roster knows.
+  rt.localAgentCapability = bot => ({ executionKind: (typeof bot === 'string' ? bot : bot?.id) === 'c' ? 'local_cli' : 'dsh' })
+
+  const out = await tool('delegate_work', { to: 'Writer', goal: '整理发布说明' }, 'a')
+  assert.ok(out.includes(`queued for the write lock on ${teamFolder}, held by Reviewer`), 'the receipt names the real lock')
+  assert.doesNotMatch(out, /is busy/, 'Writer is idle, so it is not the reason')
+  assert.doesNotMatch(out, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/, 'a Session id stays on the host')
 })
 
 test('a closed result cannot create another root delegation without its work reference', async (t) => {
