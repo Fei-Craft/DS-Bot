@@ -319,15 +319,12 @@ export function install(rt) {
     })
   }
 
-  // Synchronously pre-mount legacy `config.browserPlugin` / `config.browserPluginApi`
-  // when specified at startup so callers expecting immediate tool registration work identically.
-  if (injected || hasConfigName) {
-    const initialTarget = injected ? 'builtin:injected' : `builtin:${rawName}`
-    if (rt.plugins?.desiredSlotTarget?.('browser') === initialTarget) {
-      rt.plugins.mountBuiltinSlotSync?.('browser', initialTarget)
-    }
-  } else if (rt.plugins?.desiredSlotTarget?.('browser') === 'builtin:readonly') {
-    rt.plugins.mountBuiltinSlotSync?.('browser', 'builtin:readonly')
+  // Synchronously pre-mount any built-in browser target (`builtin:readonly`, `builtin:refs`,
+  // `builtin:script`, or legacy `config.browserPlugin` / `config.browserPluginApi`) when
+  // writable so callers expecting immediate tool registration work without waiting a tick.
+  const desiredBrowser = rt.plugins?.desiredSlotTarget?.('browser')
+  if (!rt.readOnly?.() && rt.hasLoaded?.() !== false && typeof desiredBrowser === 'string' && desiredBrowser.startsWith('builtin:')) {
+    rt.plugins.mountBuiltinSlotSync?.('browser', desiredBrowser)
   }
 
   // A deleted Bot leaves no browser state behind: close its session and drop the profile dir.

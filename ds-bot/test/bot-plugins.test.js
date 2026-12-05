@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
+import { CONTENT_HASH_LIMITS } from '../src/host/plugins/content-hash.js'
 import {
   createCatalogManager,
   parsePluginRegistry,
@@ -1448,4 +1449,692 @@ test('plugins-list surfaces readable error text for real DSH incompatible-versio
   const item = listed.value.plugins.find(p => p.id === 'dsh:community-old-tool')
   assert.ok(item, 'installed incompatible bundle must remain visible in plugins-list')
   assert.match(item.error ?? '', /Incompatible with DSH 0\.2\.2-rc\.5: community-old-tool@0\.9\.0 requires engines\.dsh 0\.2\.2-rc\.1/)
+})
+
+test('saved browser MCP slot and builtin:refs survive startup and HMR reload without manual reconcilePlugins (#2730)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-2730-hmr-'))
+  const fakeLoader = { async import() { return { apply() {} } } }
+  let ctx1
+  let ctx2
+  let ctx3
+  t.after(async () => {
+    await ctx3?.dispose()
+    await ctx2?.dispose()
+    await ctx1?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  // 1. Activate chrome-devtools-mcp in runtime 1.
+  let disposed1 = 0
+  ctx1 = fakeContext({ services: { loader: fakeLoader } })
+  ctx1.plugin = () => ({
+    async await() {},
+    async dispose() { disposed1 += 1 },
+  })
+  const rt1 = createRuntime(ctx1, {
+    home,
+    mcpCommandProbe: bin => bin.startsWith('npx'),
+    pluginFetch: async () => { throw new Error('offline') },
+  })
+  await rt1.load()
+  await rt1.plugins.setSlot('browser', 'mcp:chrome-devtools-mcp')
+  assert.equal(rt1.plugins.getSlotActiveId('browser'), 'mcp:chrome-devtools-mcp')
+
+  // 2. Simulate in-place DSH HMR reload: old runtime disposes (npx exit 0), new runtime boots
+  // without any caller invoking `rt.reconcilePlugins()`.
+  await ctx1.dispose()
+  assert.equal(disposed1, 1, 'old MCP fiber disposes cleanly on HMR reload')
+
+  let releaseStartupMount
+  const startupGate = new Promise((resolve) => { releaseStartupMount = resolve })
+  const mounted2 = []
+  ctx2 = fakeContext({ services: { loader: fakeLoader } })
+  ctx2.plugin = (_plugin, cfg) => {
+    mounted2.push(cfg)
+    return {
+      async await() { await startupGate },
+      async dispose() {},
+    }
+  }
+  const rt2 = createRuntime(ctx2, {
+    home,
+    mcpCommandProbe: bin => bin.startsWith('npx'),
+    pluginFetch: async () => { throw new Error('offline') },
+  })
+  await rt2.load()
+
+  // Opening Settings -> Plugins while the MCP child is still spawning waits for the
+  // in-flight startup reconcile instead of flashing a stale builtin:readonly active state.
+  const pendingView = rt2.pluginEndpoint('list', {})
+  setTimeout(() => releaseStartupMount(), 15)
+  const view2 = await pendingView
+  assert.equal(mounted2.length, 1)
+  assert.ok(mounted2[0].args.some(arg => String(arg).includes('chrome-devtools-mcp')))
+  assert.equal(rt2.plugins.getSlotActiveId('browser'), 'mcp:chrome-devtools-mcp')
+  assert.equal(rt2.pluginsSummary().slots.browser.active, 'mcp:chrome-devtools-mcp')
+  assert.equal(view2.slots.browser.active, 'mcp:chrome-devtools-mcp')
+  assert.equal(view2.slots.browser.status, 'ready')
+
+  // 3. Built-in non-default browser slots (`builtin:refs`) pre-mount synchronously on boot.
+  await rt2.plugins.setSlot('browser', 'builtin:refs')
+  await ctx2.dispose()
+  ctx3 = fakeContext({ services: { loader: fakeLoader } })
+  const rt3 = createRuntime(ctx3, {
+    home,
+    pluginFetch: async () => { throw new Error('offline') },
+  })
+  assert.equal(rt3.plugins.getSlotActiveId('browser'), 'builtin:refs')
+  assert.equal(rt3.teamTools.some(tool => tool.name === 'browser_open'), true)
+})
+
+test('transient readOnly abort during MCP slot mount never poisons lastSyncSignature and remounts on recovery (#2730)', async (t) => {
+  const fakeLoader = { async import() { return { apply() {} } } }
+  const { ctx, rt, stop } = startRuntime({
+    config: { mcpCommandProbe: bin => bin.startsWith('npx') },
+    services: { loader: fakeLoader },
+  })
+  t.after(stop)
+
+  let transientReadOnly = false
+  const origReadOnly = rt.readOnly.bind(rt)
+  rt.readOnly = () => (transientReadOnly ? 'The Bot team is open in another dsh' : origReadOnly())
+
+  let mountAttempts = 0
+  let disposedTransient = 0
+  ctx.plugin = () => {
+    mountAttempts += 1
+    const attempt = mountAttempts
+    return {
+      async await() {
+        if (attempt === 1) {
+          // Simulate transient lock contention arriving while MCP startup is awaiting.
+          transientReadOnly = true
+        }
+      },
+      async dispose() {
+        if (attempt === 1) disposedTransient += 1
+      },
+    }
+  }
+
+  await rt.load()
+  await rt.plugins.setSlot('browser', 'mcp:chrome-devtools-mcp')
+  assert.equal(mountAttempts, 1)
+  assert.equal(disposedTransient, 1)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), null, 'slot stays unmounted while readOnly holds')
+
+  // Lock contention clears with unchanged state.json; `onPluginsStoreSync()` must NOT
+  // short-circuit on a stale writable signature and must remount `mcp:chrome-devtools-mcp`.
+  transientReadOnly = false
+  await rt.onPluginsStoreSync()
+  assert.equal(mountAttempts, 2)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'mcp:chrome-devtools-mcp')
+  assert.equal(rt.pluginsSummary().slots.browser.active, 'mcp:chrome-devtools-mcp')
+})
+
+test('slot fallback logs redacted diagnostics warning and surfaces unavailable error on desired plugin item (#2730)', async (t) => {
+  const bundles = [{
+    name: 'disabled-ext-browser',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: false,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }]
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: [],
+      revision: 1,
+      bots: {},
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:disabled-ext-browser' },
+        enabled: {},
+        offFor: {},
+        custom: {
+          'dsh:disabled-ext-browser': {
+            id: 'dsh:disabled-ext-browser',
+            name: 'Disabled Ext Browser',
+            slot: 'browser',
+            category: 'browser',
+            kind: 'dsh',
+            packageName: 'disabled-ext-browser',
+            toolPrefixes: ['dext_'],
+            install: { spec: 'disabled-ext-browser', packageName: 'disabled-ext-browser' },
+          },
+        },
+        sources: [],
+        knownPrefixes: {},
+        snapshots: {},
+        consent: {},
+      },
+    },
+    services: {
+      pluginManager: fakePm,
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  assert.equal(listed.value.slots.browser.active, 'builtin:readonly')
+  assert.equal(listed.value.slots.browser.desired, 'dsh:disabled-ext-browser')
+  assert.equal(listed.value.slots.browser.status, 'unavailable')
+  const item = listed.value.plugins.find(p => p.id === 'dsh:disabled-ext-browser')
+  assert.ok(item)
+  assert.equal(item.status, 'unavailable')
+  assert.match(item.error ?? '', /disabled in Engine plugins/)
+  const diag = await call('diagnostics-log', {})
+  assert.equal(diag.ok, true)
+  assert.match(String(diag.value ?? ''), /slot "browser" target "dsh:disabled-ext-browser" fell back to "builtin:readonly"/)
+})
+
+test('transient readOnly during native slot and general plugin mount marks signature readonly and recovers on sync (#2730)', async (t) => {
+  const { rt, stop } = startRuntime({
+    config: {
+      pluginFetch: async () => { throw new Error('offline') },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.pluginEndpoint('list', {})
+
+  let alreadyMountedDisposed = 0
+  const unregExisting = rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:already-active',
+    name: 'Already Active Helper',
+    category: 'tools',
+    toolPrefixes: ['aah_'],
+    mount(host) {
+      host.onDispose(() => { alreadyMountedDisposed += 1 })
+    },
+  }))
+  t.after(unregExisting)
+  await rt.pluginEndpoint('list', {})
+
+  let transientReadOnly = false
+  const origReadOnly = rt.readOnly.bind(rt)
+  rt.readOnly = () => (transientReadOnly ? 'The Bot team is open in another dsh' : origReadOnly())
+
+  let browserMounts = 0
+  let browserDisposed = 0
+  const unregBrowser = rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:native-browser',
+    name: 'Native Browser',
+    slot: 'browser',
+    category: 'browser',
+    toolPrefixes: ['nb_'],
+    async mount(host) {
+      browserMounts += 1
+      const attempt = browserMounts
+      host.onDispose(() => { if (attempt === 1) browserDisposed += 1 })
+      if (attempt === 1) transientReadOnly = true
+    },
+  }))
+  t.after(unregBrowser)
+
+  await rt.plugins.setSlot('browser', 'ext:native-browser')
+  assert.equal(browserMounts, 1)
+  assert.equal(browserDisposed, 1, 'native slot mount aborted during transient readOnly cleans up')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), null, 'native slot stays unmounted while readOnly holds')
+  await rt.reconcilePlugins()
+  assert.equal(alreadyMountedDisposed >= 1, true, 'existing general plugin unmounted when readOnly hits')
+
+  transientReadOnly = false
+  await rt.onPluginsStoreSync()
+  assert.equal(browserMounts, 2, 'native slot remounts once readOnly clears without state.json mutation')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'ext:native-browser')
+})
+
+test('cold-catalog baseline upgrades across restart and setSlot rolls back consent on save failure (#2730)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-2730-cold-restart-'))
+  let ctx1
+  let ctx2
+  t.after(async () => {
+    await ctx1?.dispose()
+    await ctx2?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  })
+
+  const browserBundle = {
+    name: 'offline-cat-browser',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  const generalBundle = {
+    name: 'general-enabled-pkg',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  const fakePm = {
+    async listBundles() { return [{ ...browserBundle }, { ...generalBundle }] },
+    async setBundleEnabled(name, enabled) {
+      if (name === browserBundle.name) browserBundle.enabled = enabled
+      if (name === generalBundle.name) generalBundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+
+  // 1. Offline first boot records `coldCatalog: true` baseline in persisted state.json.
+  ctx1 = fakeContext({ services: { pluginManager: fakePm } })
+  const rt1 = createRuntime(ctx1, {
+    home,
+    pluginFetch: async () => { throw new Error('offline on first boot') },
+  })
+  await rt1.load()
+  await rt1.pluginEndpoint('list', {})
+  assert.equal(rt1.state.plugins.consent['dsh:offline-cat-browser']?.coldCatalog, true)
+  const coldFp = rt1.state.plugins.consent['dsh:offline-cat-browser']?.fingerprint
+  const genFpBefore = rt1.state.plugins.consent['dsh:general-enabled-pkg']?.fingerprint
+  assert.ok(coldFp)
+  assert.ok(genFpBefore)
+  await rt1.save()
+  await ctx1.dispose()
+  ctx1 = undefined
+
+  // 2. Restart with catalog available declaring `slot: "browser"` on `dsh:offline-cat-browser`:
+  // persisted `coldCatalog` marker upgrades cleanly without disabling the bundle for drift.
+  ctx2 = fakeContext({ services: { pluginManager: fakePm } })
+  const rt2 = createRuntime(ctx2, {
+    home,
+    pluginFetch: async () => new Response(JSON.stringify({
+      schemaVersion: 1,
+      plugins: [{
+        id: 'dsh:offline-cat-browser',
+        name: 'Offline Cat Browser',
+        slot: 'browser',
+        category: 'browser',
+        kind: 'dsh',
+        packageName: 'offline-cat-browser',
+        toolPrefixes: ['ocb_'],
+        install: { spec: 'offline-cat-browser', packageName: 'offline-cat-browser' },
+      }],
+    }), { status: 200 }),
+  })
+  await rt2.load()
+  const view = await rt2.pluginEndpoint('list', { refresh: true })
+  assert.equal(browserBundle.enabled, true, 'cold-catalog browser bundle must not be disabled across restart')
+  const browserItem = view.plugins.find(p => p.id === 'dsh:offline-cat-browser')
+  assert.ok(browserItem)
+  assert.equal(browserItem.consentRequired, false)
+  assert.notEqual(rt2.state.plugins.consent['dsh:offline-cat-browser']?.fingerprint, coldFp, 'upgraded to slotted fingerprint')
+  assert.equal(rt2.state.plugins.consent['dsh:offline-cat-browser']?.coldCatalog, undefined, 'one-time coldCatalog marker cleared')
+
+  // 3. `setSlot` save failure rolls back `store.consent` so an enabled general bundle is not disabled for drift.
+  const origSave = rt2.save.bind(rt2)
+  let failSaveOnce = true
+  rt2.save = async (...args) => {
+    if (failSaveOnce) {
+      failSaveOnce = false
+      throw Object.assign(new Error('ENOSPC saving state.json'), { code: 'ENOSPC' })
+    }
+    return origSave(...args)
+  }
+  await assert.rejects(
+    () => rt2.plugins.setSlot('browser', 'dsh:general-enabled-pkg'),
+    /ENOSPC saving state\.json/,
+  )
+  assert.equal(rt2.state.plugins.consent['dsh:general-enabled-pkg']?.fingerprint, genFpBefore, 'consent rolled back on save failure')
+  await rt2.pluginEndpoint('list', { refresh: true })
+  assert.equal(generalBundle.enabled, true, 'enabled general bundle stays active after failed setSlot save')
+})
+
+test('setSlot upgrades approved oversized general bundle to ready while blocking unapproved or byte-drifted oversized trees (#2730)', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-2730-oversized-slot-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+  writeFileSync(join(pkgDir, 'bundle.bin'), '')
+  truncateSync(join(pkgDir, 'bundle.bin'), CONTENT_HASH_LIMITS.maxBytes + 1)
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: 'oversized-general-pkg',
+    version: '1.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+  }
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      if (name === bundle.name) bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+  assert.equal(bundle.enabled, false, 'unapproved oversized general bundle starts disabled')
+
+  // 1. Explicitly approving the oversized general bundle records `allowOversized: true`
+  // on the unslotted consent record; assigning it to a slot upgrades the fingerprint,
+  // preserves `allowOversized: true`, and mounts the slot as `ready`.
+  const approved = await call('plugins-consent', { id: 'dsh:oversized-general-pkg' })
+  assert.equal(approved.ok, true)
+  assert.equal(bundle.enabled, true)
+  const unslottedFp = rt.state.plugins.consent['dsh:oversized-general-pkg']?.fingerprint
+  assert.ok(unslottedFp)
+  assert.equal(rt.state.plugins.consent['dsh:oversized-general-pkg']?.allowOversized, true)
+
+  const slotted = await call('plugins-slot-set', { slot: 'browser', id: 'dsh:oversized-general-pkg' })
+  assert.equal(slotted.ok, true, 'approved oversized general bundle upgrades cleanly on setSlot')
+  assert.equal(slotted.value.slots.browser.active, 'dsh:oversized-general-pkg')
+  assert.equal(slotted.value.slots.browser.status, 'ready')
+  const slottedItem = slotted.value.plugins.find(p => p.id === 'dsh:oversized-general-pkg')
+  assert.equal(slottedItem?.consentRequired, false)
+  assert.equal(rt.state.plugins.consent['dsh:oversized-general-pkg']?.allowOversized, true)
+  assert.notEqual(rt.state.plugins.consent['dsh:oversized-general-pkg']?.fingerprint, unslottedFp)
+  await rt.plugins.reconcileAll()
+  assert.equal(bundle.enabled, true)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'dsh:oversized-general-pkg')
+
+  // Also verify upgrading from bare `dsh:<pkg>` oversized consent onto a custom slot entry
+  // when the bundle is currently disabled.
+  await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  const reapprovedGeneral = await call('plugins-consent', { id: 'dsh:oversized-general-pkg' })
+  assert.equal(reapprovedGeneral.ok, true)
+  bundle.enabled = false
+  rt.state.plugins.custom['custom:oversized-browser'] = {
+    id: 'custom:oversized-browser',
+    name: 'Oversized Browser',
+    slot: 'browser',
+    category: 'browser',
+    kind: 'dsh',
+    packageName: 'oversized-general-pkg',
+    install: { spec: `link:${pkgDir}`, packageName: 'oversized-general-pkg' },
+  }
+  await rt.save()
+  const customSlotted = await call('plugins-slot-set', { slot: 'browser', id: 'custom:oversized-browser' })
+  assert.equal(customSlotted.ok, true, 'bare dsh oversized approval upgrades onto disabled custom slot entry')
+  assert.equal(bundle.enabled, true)
+  assert.equal(customSlotted.value.slots.browser.active, 'custom:oversized-browser')
+  assert.equal(customSlotted.value.slots.browser.status, 'ready')
+  assert.equal(rt.state.plugins.consent['custom:oversized-browser']?.allowOversized, true)
+
+  // 2. Mutating a file inside the approved oversized bundle before `setSlot` still blocks
+  // with `consent-required` instead of carrying stale oversized consent across the slot switch.
+  delete rt.state.plugins.custom['custom:oversized-browser']
+  delete rt.state.plugins.consent['custom:oversized-browser']
+  await rt.save()
+  await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  const freshGeneralApproval = await call('plugins-consent', { id: 'dsh:oversized-general-pkg' })
+  assert.equal(freshGeneralApproval.ok, true)
+  assert.equal(bundle.enabled, true)
+
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+  const driftedWhileEnabled = await call('plugins-slot-set', { slot: 'browser', id: 'dsh:oversized-general-pkg' })
+  assert.equal(driftedWhileEnabled.ok, true)
+  assert.equal(driftedWhileEnabled.value.slots.browser.active, 'builtin:readonly')
+  assert.equal(driftedWhileEnabled.value.slots.browser.desired, 'dsh:oversized-general-pkg')
+  assert.equal(driftedWhileEnabled.value.slots.browser.status, 'consent-required')
+  await rt.plugins.reconcileAll()
+  assert.equal(bundle.enabled, false, 'byte-drifted oversized bundle is disabled on reconcile')
+
+  await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  const driftedWhileDisabled = await call('plugins-slot-set', { slot: 'browser', id: 'dsh:oversized-general-pkg' })
+  assert.equal(driftedWhileDisabled.ok, false, 'disabled byte-drifted oversized bundle refuses setSlot enablement')
+  assert.match(driftedWhileDisabled.error.message, /changed since it was approved/i)
+  assert.equal(bundle.enabled, false)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly')
+
+  // 3. Unapproved oversized bundle still refuses setSlot with the oversized hash-limit gate.
+  delete rt.state.plugins.consent['dsh:oversized-general-pkg']
+  await rt.save()
+  const unapprovedSlot = await call('plugins-slot-set', { slot: 'browser', id: 'dsh:oversized-general-pkg' })
+  assert.equal(unapprovedSlot.ok, false)
+  assert.match(unapprovedSlot.error.message, /exceed the content hash limit/i)
+  assert.equal(bundle.enabled, false)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:readonly')
+})
+
+test('in-pass readOnly-to-writable flip preserves readonly signature and remounts even when notifyStoreSync fires mid-pass (#2730)', async (t) => {
+  const tailBundle = {
+    name: 'tail-flip-pkg',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: false,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  let flipDuringEnforcement = false
+  const fakePm = {
+    async listBundles() {
+      return [{ ...tailBundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      if (name === tailBundle.name) tailBundle.enabled = enabled
+      if (flipDuringEnforcement) {
+        flipDuringEnforcement = false
+        transientReadOnly = true
+      }
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  let transientReadOnly = false
+  const { rt, stop } = startRuntime({
+    config: {
+      pluginFetch: async () => { throw new Error('offline') },
+    },
+    services: {
+      pluginManager: fakePm,
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.pluginEndpoint('list', {})
+
+  const origReadOnly = rt.readOnly.bind(rt)
+  rt.readOnly = () => (transientReadOnly ? 'The Bot team is open in another dsh' : origReadOnly())
+
+  // Guard check: `mountBuiltinSlotSync` itself refuses while read-only or before load.
+  transientReadOnly = true
+  assert.equal(rt.plugins.mountBuiltinSlotSync('browser', 'builtin:refs'), false)
+  transientReadOnly = false
+
+  let browserMounts = 0
+  let midPassSyncPromise = null
+  let mode = 'none'
+  const unregBrowser = rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:flip-browser',
+    name: 'Flip Browser',
+    slot: 'browser',
+    category: 'browser',
+    toolPrefixes: ['fb_'],
+    async mount(host) {
+      browserMounts += 1
+      const attempt = browserMounts
+      host.onDispose(() => {
+        if (attempt !== 2 && attempt !== 4) return
+        if (mode === 'mid-pass-sync' && transientReadOnly) {
+          // Host regains the lock BEFORE the in-flight pass finishes and triggers notifyStoreSync:
+          // `sig === pendingSyncSignature` must not drop the recovery reconcile.
+          transientReadOnly = false
+          midPassSyncPromise = rt.onPluginsStoreSync()
+        } else if (mode === 'silent-flip' && transientReadOnly) {
+          // Host becomes writable again before pass end without calling onPluginsStoreSync yet:
+          // pass tail must still keep `lastSyncSignature = 'readonly'` even after later general mounts.
+          transientReadOnly = false
+        }
+      })
+      if (attempt === 2 || attempt === 4) {
+        transientReadOnly = true
+      }
+    },
+  }))
+  t.after(unregBrowser)
+
+  const unregGeneral = rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:flip-general',
+    name: 'Flip General',
+    category: 'tools',
+    toolPrefixes: ['fg_'],
+    async mount() {},
+  }))
+  t.after(unregGeneral)
+
+  await rt.plugins.setSlot('browser', 'ext:flip-browser')
+  assert.equal(browserMounts, 1)
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'ext:flip-browser')
+
+  // Case 1: Mid-pass `readOnly -> writable` + mid-pass `onPluginsStoreSync()` while `pendingSyncSignature` matches.
+  transientReadOnly = true
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), null)
+
+  mode = 'mid-pass-sync'
+  transientReadOnly = false
+  const firstPass = rt.onPluginsStoreSync()
+  await firstPass
+  assert.ok(midPassSyncPromise, 'general plugin triggered mid-pass writable onPluginsStoreSync')
+  await midPassSyncPromise
+  assert.equal(browserMounts, 3, 'aborted attempt (2) followed automatically by queued recovery mount (3)')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'ext:flip-browser')
+
+  // Case 2: Mid-pass `readOnly -> writable` before pass end WITHOUT mid-pass `onPluginsStoreSync()`.
+  mode = 'none'
+  transientReadOnly = true
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), null)
+
+  mode = 'silent-flip'
+  transientReadOnly = false
+  await rt.onPluginsStoreSync()
+  assert.equal(browserMounts, 4, 'pass aborted slot on transient readOnly')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), null)
+  mode = 'none'
+  await rt.onPluginsStoreSync()
+  assert.equal(browserMounts, 5, 'subsequent sync remounts because pass preserved readonly signature')
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'ext:flip-browser')
+
+  // Case 3: `readOnly` flipping true INSIDE `enforceBundleGateAlignment` (after slot/general pass)
+  // hits the post-enforcement `isReadOnly()` check, unmounts active mounts, and marks `'readonly'`.
+  rt.state.plugins.slots.browser = 'builtin:refs'
+  tailBundle.enabled = true
+  rt.state.plugins.consent['dsh:tail-flip-pkg'] = {
+    fingerprint: '0'.repeat(64),
+    grantedAt: '2026-01-01T00:00:00.000Z',
+  }
+  flipDuringEnforcement = true
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), null, 'post-enforcement readOnly check unmounts active slot')
+  transientReadOnly = false
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:refs', 'recovers cleanly after post-enforcement readOnly abort')
+})
+
+test('buildPluginsView aborts wait on reconcileQueue via signal and setSlot rolls back knownPrefixes on save failure (#2730)', async (t) => {
+  const bundle = {
+    name: 'rollback-prefixes-pkg',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: false,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      if (name === bundle.name) bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, stop } = startRuntime({
+    config: {
+      pluginFetch: async () => { throw new Error('offline') },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.pluginEndpoint('list', {})
+
+  // 1. `setSlot` save failure restores `store.knownPrefixes` when enabling a disabled bundle.
+  rt.state.plugins.custom['dsh:rollback-prefixes-pkg'] = {
+    id: 'dsh:rollback-prefixes-pkg',
+    name: 'Rollback Prefixes Browser',
+    slot: 'browser',
+    category: 'browser',
+    kind: 'dsh',
+    packageName: 'rollback-prefixes-pkg',
+    toolPrefixes: ['rpb_'],
+    install: { spec: 'rollback-prefixes-pkg', packageName: 'rollback-prefixes-pkg' },
+  }
+  rt.state.plugins.knownPrefixes['rollback-prefixes-pkg'] = ['rpb_']
+  await rt.save()
+
+  const origSave = rt.save.bind(rt)
+  rt.save = async () => {
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+  }
+  await assert.rejects(
+    () => rt.plugins.setSlot('browser', 'dsh:rollback-prefixes-pkg'),
+    /disk full/,
+  )
+  rt.save = origSave
+  assert.deepEqual(rt.state.plugins.knownPrefixes['rollback-prefixes-pkg'], ['rpb_'])
+
+  // 2. `buildPluginsView({ signal })` rejects promptly on abort instead of hanging on `reconcileQueue`.
+  let releaseMount
+  const mountBlocker = new Promise((resolve) => { releaseMount = resolve })
+  const unregHung = rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:hung-plugin',
+    name: 'Hung Plugin',
+    category: 'tools',
+    toolPrefixes: ['hung_'],
+    async mount() {
+      await mountBlocker
+    },
+  }))
+  t.after(() => {
+    releaseMount?.()
+    unregHung()
+  })
+
+  const hungReconcile = rt.plugins.reconcileAll()
+  const ac = new AbortController()
+  setTimeout(() => ac.abort(new DOMException('Caller aborted', 'AbortError')), 20)
+  await assert.rejects(
+    () => rt.plugins.buildPluginsView({ signal: ac.signal }),
+    err => err?.name === 'AbortError',
+  )
+  releaseMount()
+  await hungReconcile
 })
