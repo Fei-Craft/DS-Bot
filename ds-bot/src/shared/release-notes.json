@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.4.8",
+    "date": "2026-12-05",
+    "notes": {
+      "zh": {
+        "intro": "新增右侧工作台、云账号登录与测试通道，多端更稳更快。",
+        "items": [
+          "右侧栏新增 Canvas 与 Reader 工作台，可直接预览和交互查看工作区文件",
+          "支持 Google、GitHub 与知乎云账号登录，远程连接更安全，本地使用仍免登录",
+          "设置里可选稳定版或 Alpha 测试版更新通道，抢先体验新功能",
+          "通用与快捷键设置拆分更清晰，默认权限移至「新建 Bot」分组",
+          "优化启动与日常对话流畅度，缩短冷启动等待，修复中文标点截断网址的问题",
+          "修复 Windows 跨盘更新、macOS 命令行、Slack 频道名与本地 CLI 问题"
+        ]
+      },
+      "en": {
+        "intro": "New Canvas & Reader workbench, cloud account sign-in, Alpha channel, and smoother startup.",
+        "items": [
+          "Added a right-panel Canvas and Reader workbench to preview and interact with workspace files",
+          "Added optional Google, GitHub, and Zhihu sign-in for cloud relay while keeping local use sign-in free",
+          "Added Stable and Alpha update channels in Settings so you can opt into early builds",
+          "Split General and Shortcuts into separate Settings tabs and moved Default permissions under New Bots",
+          "Faster startup and smoother daily chat, plus cleaner bare URL parsing next to CJK punctuation",
+          "Fixed Windows cross-drive updates, macOS shell PATH, Slack channel titles, and local CLI reliability"
+        ]
+      }
+    }
+  },
+  {
     "version": "0.4.7",
     "date": "2026-12-04",
     "notes": {
