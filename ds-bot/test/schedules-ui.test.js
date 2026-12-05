@@ -128,6 +128,129 @@ const ROSTER = {
   roomsById: {},
 }
 
+test('SchedulesPage edits an existing task and keeps the form open when saving fails', async (t) => {
+  const globals = { window: globalThis.window, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) }
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = () => {}
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => {
+    try { harness.unmount() } finally {
+      for (const [key, value] of Object.entries(globals)) {
+        if (value === undefined) delete globalThis[key]
+        else globalThis[key] = value
+      }
+    }
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+  const task = {
+    id: 'schedule-1', botId: 'b1', sessionId: 'chat-1', title: 'Morning report',
+    prompt: 'Report yesterday’s activity', kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Taipei',
+    status: 'active', updatedAt: '2026-12-01T00:00:00Z', scheduledAt: '2099-01-01T01:00:00Z',
+  }
+  const view = { available: true, canPause: true, tasks: [task] }
+  let fail = true
+  const calls = []
+  const actions = {
+    schedules: async () => view,
+    scheduleEdit: async edit => {
+      calls.push(edit)
+      if (fail) throw new Error('Schedule changed elsewhere')
+      return { ...view, tasks: [{ ...task, title: 'Evening report', expression: '0 18 * * *', scheduledAt: '2099-01-01T10:00:00Z' }] }
+    },
+  }
+  const render = () => harness.render(harness.React.createElement(SchedulesPage, { roster: ROSTER, actions }))
+  render()
+  await tick()
+  const before = render()
+  const edit = findAll(before, n => n.type === 'button' && n.props['aria-label'] === 'Edit task')[0]
+  assert.ok(edit, 'the existing task has an Edit task action')
+  edit.props.onClick()
+  const form = () => findAll(render(), n => n.type === 'form')[0]
+  const field = (name) => findAll(form(), n => n.type === 'input' && n.props['aria-label'] === name)[0]
+  const name = findAll(form(), n => n.type === 'input' && n.props.value === 'Morning report')[0]
+  assert.equal(field('Cron expression').props.value, '0 9 * * *')
+  assert.equal(field('Time zone').props.value, 'Asia/Taipei')
+  name.props.onChange({ target: { value: 'Evening report' } })
+  field('Cron expression').props.onChange({ target: { value: '0 18 * * *' } })
+  form().props.onSubmit({ preventDefault() {} })
+  await tick()
+  assert.match(textOf(form()), /Schedule changed elsewhere/)
+  assert.equal(field('Cron expression').props.value, '0 18 * * *')
+
+  fail = false
+  form().props.onSubmit({ preventDefault() {} })
+  await tick()
+  assert.equal(form(), undefined)
+  assert.deepEqual(calls, Array(2).fill({
+    id: task.id, sessionId: task.sessionId, expectedUpdatedAt: task.updatedAt,
+    title: 'Evening report', when: { kind: 'cron', expression: '0 18 * * *', timeZone: 'Asia/Taipei' },
+  }))
+  const after = render()
+  assert.match(textOf(after), /Evening report/)
+  const next = tree => textOf(findAll(tree, n => n.props?.className === 'bt-task-next')[0])
+  assert.match(next(after), /^Next:/)
+  assert.notEqual(next(after), next(before))
+})
+
+test('SchedulesPage distinguishes a Bot’s group task from direct and shared group delivery', async (t) => {
+  const globals = { window: globalThis.window, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) }
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = () => {}
+  const code = await loadSchedulesModule()
+  t.after(() => {
+    for (const [key, value] of Object.entries(globals)) {
+      if (value === undefined) delete globalThis[key]
+      else globalThis[key] = value
+    }
+  })
+  const room = { id: 'g1', name: 'Launch', members: ['b1'] }
+  const roster = { ...ROSTER, rooms: [room], roomsById: { g1: room } }
+  const task = {
+    id: 'schedule-1', botId: 'b1', roomId: 'g1', sessionId: 'group-member-session',
+    title: 'Morning report', prompt: 'Summarize', kind: 'every', everySeconds: 300,
+    status: 'active', updatedAt: '2026-12-01T00:00:00Z', scheduledAt: '2099-01-01T01:00:00Z',
+  }
+  const view = { available: true, canPause: true, tasks: [task] }
+  const calls = []
+  const actions = { schedules: async () => view, scheduleEdit: async edit => { calls.push(edit); return view } }
+  for (const target of [undefined, 'g1', 'b1']) await t.test(target ?? 'keep current destination', async (sub) => {
+    const harness = makeReact()
+    sub.after(() => harness.unmount())
+    const createElement = harness.React.createElement
+    let destination
+    harness.React.createElement = (type, props, ...children) => {
+      if (typeof type === 'function' && props?.['aria-label'] === 'Send to') {
+        destination = props
+        return createElement('div', null)
+      }
+      return createElement(type, props, ...children)
+    }
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
+    const draw = () => harness.render(createElement(mod.exports.SchedulesPage, { roster, actions }))
+    draw()
+    await tick()
+    findAll(draw(), node => node.props?.['aria-label'] === 'Edit task')[0].props.onClick()
+    draw()
+    assert.notEqual(destination.value, 'g1', 'the Bot’s group session is not the shared group')
+    assert.notEqual(destination.value, 'b1', 'the Bot’s group session is not its direct chat')
+    const options = destination.options.flatMap(option => option.options ?? [option])
+    assert.equal(options.find(option => option.value === destination.value)?.label, `${roster.byId.b1.name} in Launch`)
+    if (target !== undefined) destination.onChange(target)
+    findAll(draw(), node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    await tick()
+  })
+  const request = { id: task.id, sessionId: task.sessionId, expectedUpdatedAt: task.updatedAt }
+  assert.deepEqual(calls, [request, { ...request, target: 'g1' }, { ...request, target: 'b1' }])
+})
+
 test('SchedulesPage surfaces load errors with Retry instead of hanging on Loading…', async (t) => {
   const code = await loadSchedulesModule()
   const harness = makeReact()

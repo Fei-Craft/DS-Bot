@@ -83,7 +83,7 @@ function hostSchedule() {
       return { id }
     },
     async catalog() {
-      return [...tasks.values()].map(task => ({ ...task.record, target: task.target, status: task.status, ...(task.updatedAt === undefined ? {} : { updatedAt: task.updatedAt }) }))
+      return [...tasks.values()].map(task => ({ ...task.record, target: task.target, status: task.status, involvedSessionIds: task.involvedSessionIds ?? [task.target.sessionId], ...(task.updatedAt === undefined ? {} : { updatedAt: task.updatedAt }) }))
     },
     async edit(request) {
       edits.push(request)
@@ -94,7 +94,7 @@ function hostSchedule() {
         tasks.delete(request.id)
         return { id: request.id, deleted: true }
       }
-      const { active, target, timing } = request.patch
+      const { active, target, timing, title, prompt } = request.patch
       const effectiveTarget = target ?? task.target
       if ((target !== undefined || timing !== undefined || active === true) && effectiveTarget.kind === 'session' && archived.has(effectiveTarget.sessionId)) {
         throw new ScheduleInputError('invalid_rule', `target Session "${effectiveTarget.sessionId}" is archived.`)
@@ -107,7 +107,13 @@ function hostSchedule() {
         // updateScheduleRecord recomputes a recurrence from now on every resume.
         if (!once) task.record = { ...task.record, scheduledAt: new Date(Date.now() + 3600_000).toISOString() }
       }
-      if (target !== undefined) task.target = target
+      if (target !== undefined) {
+        task.involvedSessionIds = [...new Set([...(task.involvedSessionIds ?? [task.target.sessionId]), target.sessionId])]
+        task.target = target
+      }
+      if (timing?.kind === 'at') task.record = { ...task.record, kind: 'at', scheduledAt: timing.at }
+      if (title !== undefined) task.record.title = title
+      if (prompt !== undefined) task.record.prompt = prompt
       if (active !== undefined) task.status = active ? 'active' : 'paused'
       task.updatedAt = stamp()
       return { ...task.record, target: task.target, status: task.status, updatedAt: task.updatedAt }
@@ -125,6 +131,96 @@ function setup(services = {}, team = TEAM, existingHome) {
   const call = async (endpoint, payload) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
   return { ctx, home, call, rt }
 }
+
+test('schedule-edit updates a team task atomically, refuses stale edits, and returns its new next run', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const created = await call('schedule-create', { target: 'w1', title: 'Morning report', prompt: 'Summarize', when: { kind: 'daily', time: '09:00', timeZone: 'UTC' } })
+  assert.equal(created.ok, true, JSON.stringify(created.error))
+  const [task] = created.value.tasks
+  const at = '2099-01-01T18:00:00.000Z'
+  const edit = {
+    id: task.id, sessionId: task.sessionId, expectedUpdatedAt: task.updatedAt,
+    title: 'Evening report', prompt: 'Summarize today', when: { kind: 'at', at }, target: 'g1', active: false,
+  }
+  const outside = await schedule.create({ title: 'Outside', prompt: 'Not the team’s task', timing: { kind: 'at', at }, target: { kind: 'session', sessionId: 'outside' } })
+  assert.match((await call('schedule-edit', { ...edit, id: outside.id })).error.message, /No such task/)
+  assert.match((await call('schedule-edit', { ...edit, expectedUpdatedAt: null })).error.message, /changed while you were editing/)
+  assert.deepEqual(schedule.edits, [])
+
+  const saved = await call('schedule-edit', edit)
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.deepEqual(schedule.edits, [{
+    id: task.id, action: 'update', expectedUpdatedAt: task.updatedAt,
+    patch: { title: edit.title, prompt: edit.prompt, timing: { kind: 'at', at }, target: { kind: 'session', sessionId: 'g1' }, active: false },
+  }])
+  const [updated] = saved.value.tasks
+  assert.deepEqual([updated.id, updated.roomId, updated.title, updated.prompt, updated.status, updated.scheduledAt],
+    [task.id, 'g1', edit.title, edit.prompt, 'paused', at])
+  const resumed = await call('schedule-edit', { id: updated.id, sessionId: updated.sessionId, expectedUpdatedAt: updated.updatedAt, active: true })
+  assert.equal(resumed.ok, true, JSON.stringify(resumed.error))
+  assert.equal(resumed.value.tasks[0].status, 'active')
+  assert.equal(resumed.value.tasks[0].scheduledAt, at)
+})
+
+test('schedule-edit does not share private titles with historical destinations', async (t) => {
+  const schedule = hostSchedule()
+  const team = { ...TEAM, bots: { ...TEAM.bots, p1: { ...TEAM.bots.m1, id: 'p1', sessionId: 'p1', name: 'Private', private: true } } }
+  const { ctx, home, call } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const created = await call('schedule-create', { target: 'm1', title: 'Public report', prompt: 'Summarize', when: { kind: 'every', minutes: 5 } })
+  assert.equal(created.ok, true, JSON.stringify(created.error))
+  const [task] = created.value.tasks
+  const edit = extra => ({ id: task.id, sessionId: task.sessionId, expectedUpdatedAt: task.updatedAt, ...extra })
+  const move = await call('schedule-edit', edit({ target: 'p1' }))
+  assert.match(move.error?.message ?? '', /private Bot/)
+  assert.deepEqual(schedule.edits, [])
+
+  await schedule.edit({ id: task.id, action: 'update', patch: { target: { kind: 'session', sessionId: 'p1' } } })
+  const [moved] = await schedule.catalog()
+  assert.deepEqual(moved.involvedSessionIds, [task.sessionId, 'p1'])
+  const renamed = await call('schedule-edit', edit({ sessionId: 'p1', expectedUpdatedAt: moved.updatedAt, title: 'Private report' }))
+  assert.match(renamed.error?.message ?? '', /private Bot/)
+  assert.equal(schedule.edits.length, 1, 'DSH must not receive an edit that would notify the prior public destination')
+})
+
+test('schedule-edit preserves a group member Session unless explicitly retargeted', async (t) => {
+  const schedule = hostSchedule()
+  const team = { ...TEAM, rooms: { g1: { ...TEAM.rooms.g1, sessionId: 'group-session', sessions: { w1: 'member-session' } } } }
+  const { ctx, home, call } = setup({ schedule }, team)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  for (const [target, expected] of [[undefined, 'member-session'], ['g1', 'group-session'], ['w1', 'w2']]) {
+    const { id } = await schedule.create({
+      title: 'Report', prompt: 'Summarize', timing: { kind: 'every', every_seconds: 300 },
+      target: { kind: 'session', sessionId: 'member-session' },
+    })
+    const view = await call('schedules')
+    const task = view.value.tasks.find(task => task.id === id)
+    assert.deepEqual([task.botId, task.roomId, task.sessionId], ['w1', 'g1', 'member-session'])
+    const edited = await call('schedule-edit', {
+      id, sessionId: task.sessionId, expectedUpdatedAt: task.updatedAt, title: 'Updated report', target,
+    })
+    assert.equal(edited.ok, true, JSON.stringify(edited.error))
+    const destination = { kind: 'session', sessionId: expected }
+    assert.deepEqual(schedule.edits.at(-1).patch, { title: 'Updated report', ...(target === undefined ? {} : { target: destination }) })
+    assert.deepEqual(schedule.tasks.get(id).target, destination)
+  }
+})
+
+test('schedule-edit cannot move a group schedule whose details are masked', async (t) => {
+  const schedule = hostSchedule()
+  const { ctx, home, call } = setup({ schedule })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const secret = { name: 'SCHEDULE_KEY', purpose: 'private schedule purpose', value: 'synthetic-schedule-value', scope: 'all' }
+  assert.equal((await call('secret-set', secret)).ok, true)
+  const created = await call('schedule-create', { target: 'g1', title: `Review ${secret.name}`, prompt: 'Summarize', when: { kind: 'daily', time: '09:00', timeZone: 'UTC' } })
+  assert.equal(created.ok, true, JSON.stringify(created.error))
+  const [task] = created.value.tasks
+  assert.equal(task.editProtected, true)
+  assert.match((await call('schedule-edit', { id: task.id, sessionId: task.sessionId, expectedUpdatedAt: task.updatedAt, target: 'm1' })).error.message, /protected details/)
+  assert.deepEqual(schedule.edits, [])
+})
 
 test('without the schedule service the page says so and creating is refused', async (t) => {
   const { ctx, home, call } = setup()
