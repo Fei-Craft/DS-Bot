@@ -190,12 +190,13 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   for (const suffix of ['', ...SQLITE_SIDECAR_SUFFIXES]) {
     assert.ok(lists.apiProtectedFiles.includes(`coordination.sqlite${suffix}`), `apiProtectedFiles missing coordination.sqlite${suffix}`)
   }
-  for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'phone.json', 'plugin-kill-list.json', '.env']) {
+  for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'phone.json', 'plugin-kill-list.json', 'ui-plugin-consent.json', '.env']) {
     assert.ok(lists.hostProtectedBotHomeFiles.includes(file), `hostProtectedBotHomeFiles missing ${file}`)
   }
   assert.equal(lists.hostRunCodeHomeFileNames.includes('.env'), false, '.env stays excluded from bare run_code fallback')
   assert.ok(lists.hostRunCodeHomeFileNames.includes('phone.json'))
   assert.ok(lists.hostRunCodeHomeFileNames.includes('plugin-kill-list.json'))
+  assert.ok(lists.hostRunCodeHomeFileNames.includes('ui-plugin-consent.json'))
   for (const dir of ['credentials', 'secret-refs', 'secret-files', 'api-uploads']) {
     assert.ok(lists.bareKnownHostDirs.includes(dir), `bareKnownHostDirs missing ${dir}`)
   }

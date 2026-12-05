@@ -1134,6 +1134,9 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
           initialFilter: id === 'browser' ? 'browser' : null,
           ownWindow: dsh?.ownWindow,
           openEnginePlugins: hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh') : null,
+          windowPlugins: dsh?.ownWindow === true && hasSection(dsh, 'plugins')
+            ? dsh.renderSlot('settings.section', { close, onlyWindowPlugins: true }, { only: 'plugins' })
+            : null,
           engineDiagnostics: hasEngineDiagnostics ? dsh.renderSlot('settings.section', { close, subTarget: diagSubTarget, openToken: diagOpenToken }, { only: 'engine-diagnostics' }) : null,
         }) : null,
         enginePlugins ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, jump }, { only: 'plugins' })) : null,
