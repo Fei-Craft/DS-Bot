@@ -1259,9 +1259,14 @@ export function install(rt) {
     let moved = []
     let placed = new Map()
     const linked = () => [...placed.keys()].filter(name => !main.links.includes(name)).reduce((list, name) => addLink(list, name), kept)
-    // A file already past its size (edited by hand) may still shrink.
-    const grew = bodyOf(lines) > bodySize(main)
-    while (grew && bodyOf(linked()) > limit) {
+    // A file already past its size — edited by hand, or written before the limit was
+    // lowered — heals on the next change, not only on one that makes it bigger: a
+    // replace that keeps the same length left it over the limit forever, and every
+    // conversation kept reading past its budget. A write that shrinks the body is still
+    // left alone, as before; the entries that move go to a topic, where bot_recall
+    // finds them.
+    const heals = bodyOf(lines) >= bodySize(main)
+    while (heals && bodyOf(linked()) > limit) {
       const entries = parseMemory(joinLines(kept)).entries.filter(entry => kept[entry.line] !== keep && !isPinned(entry))
       if (entries.length === 0) break
       const age = entry => (isExpired(entry, today()) ? '' : String(entry.meta.added ?? ''))
