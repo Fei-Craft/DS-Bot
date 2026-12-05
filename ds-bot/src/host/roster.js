@@ -1070,7 +1070,7 @@ export function install(rt) {
       else bot.extraDirs = extraDirs
     }
     if (bot.model !== modelBefore || bot.agentPreset !== presetBefore) {
-      for (const sessionId of [...ownChatSessions(bot), ...rt.groupSessionsOf(bot.id)]) {
+      for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
         rt.clearAutoSwitchChain?.(sessionId, { retryPrecommit: true })
       }
     }
