@@ -8,12 +8,12 @@ import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { dump, load } from 'js-yaml'
 import { parse } from 'yaml'
-import { copyTree, disk, within } from './copy-tree.mjs'
+import { copyTree, disk, renameStage, whileBusy, within } from './copy-tree.mjs'
 
 export { within }
 
 const { existsSync, readdirSync, readFileSync, statSync } = disk
-const { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = disk.promises
+const { chmod, cp, lstat, mkdir, readdir, readFile, rm, writeFile } = disk.promises
 
 // The rows of a profile patch that hold model settings: DeepSeek's API and account, other
 // providers, the default model and the agent presets. Rows of other plugins may name plugins
@@ -448,8 +448,9 @@ async function moveSessionDirs(stage, to, sessions, signal) {
     signal?.throwIfAborted()
     await mkdir(join(to, 'sessions', group), { recursive: true })
     // A copy that stopped can have moved the Session in already.
-    await rm(join(to, 'sessions', group, id), { recursive: true, force: true })
-    await rename(join(stage, 'sessions', group, id), join(to, 'sessions', group, id))
+    const target = join(to, 'sessions', group, id)
+    await whileBusy(() => rm(target, { recursive: true, force: true }), signal)
+    await renameStage(join(stage, 'sessions', group, id), target, signal)
   }
 }
 
@@ -612,8 +613,8 @@ async function writeModelRows(to, rows) {
  * REGENERABLE folders out of the workspace files, `skipWork` all of them; `onProgress` hears the
  * bytes copied so far as each file is about to be copied.
  * Everything but the keys, the model settings and the workspace files is put together in a
- * folder beside the data and moved in at the end. A copy that stops or fails removes that
- * folder; one that was killed leaves it behind, and the next copy removes it.
+ * folder beside the data and moved in at the end. A stopped or failed copy removes the folder.
+ * If the process is killed or the folder stays in use, the next copy removes it once it is free.
  * @param {{ from: string, to: string, workspace: string, profile?: string, dsh?: string, currentVersion?: string, signal?: AbortSignal,
  *   leaveRegenerable?: boolean, skipWork?: boolean, onProgress?: (bytes: number) => void }} options
  */
@@ -631,7 +632,7 @@ export async function importTeam({ from, to, workspace, profile, dsh, currentVer
     const seen = (size) => { bytes += size; onProgress?.(bytes) }
     return await copyThroughStage({ found, from, to, workspace, profile, dsh, currentVersion, signal, stage, leaveRegenerable, skipWork, seen })
   } finally {
-    await rm(stage, { recursive: true, force: true, maxRetries: 5 }).catch((error) => { console.error(error) })
+    await whileBusy(() => rm(stage, { recursive: true, force: true })).catch((error) => { console.error(error) })
   }
 }
 
@@ -688,7 +689,8 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
   signal?.throwIfAborted()
   await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
   // Until this rename the data has no Bot team, so a copy that stopped can run again.
-  await rm(join(to, 'bot'), { recursive: true, force: true })
-  await rename(join(stage, 'bot'), join(to, 'bot'))
+  const target = join(to, 'bot')
+  await whileBusy(() => rm(target, { recursive: true, force: true }), signal)
+  await renameStage(join(stage, 'bot'), target, signal)
   return summary
 }
