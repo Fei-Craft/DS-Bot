@@ -29,6 +29,7 @@ import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
+import { guardTool } from './tool-guard.js'
 import { checkShownView, showViewDescription, showViewParameters, viewCardText } from 'deep-view/core'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
@@ -2491,7 +2492,8 @@ export function install(rt) {
             if (hiddenScoped.has(name)) disposeScopedTool(held, name)
           }
         }
-        for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+        for (const raw of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+          const def = guardTool(rt, raw)
           if (relayOnly && def.name !== 'group_relay') continue
           if (!relayOnly && hiddenScoped.has(def.name)) continue
           const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -2540,7 +2542,8 @@ export function install(rt) {
       const disposers = []
       const failed = []
       const registered = []
-      for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+      for (const raw of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+        const def = guardTool(rt, raw)
         if (relayOnly && def.name !== 'group_relay') continue
         if (!relayOnly && hiddenScoped.has(def.name)) continue
         const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -2586,8 +2589,12 @@ export function install(rt) {
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
-  const addTeamTool = (def) => {
-    if (rt.teamTools.some(tool => tool.name === def.name)) return
+  const addTeamTool = (raw) => {
+    if (rt.teamTools.some(tool => tool.name === raw.name)) return
+    // Guarded here rather than at each `register`: a tool added after the first scoping
+    // is pushed first and registered from the array, so wrapping only the registration
+    // would leave the array — and every later re-registration from it — unguarded.
+    const def = guardTool(rt, raw)
     rt.teamTools.push(def)
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {

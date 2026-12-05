@@ -29,6 +29,7 @@ import * as agents from './src/host/agents.js'
 import * as prompt from './src/host/prompt.js'
 import * as timeContext from './src/host/time-context.js'
 import * as tools from './src/host/tools.js'
+import { guardTool, unguarded } from './src/host/tool-guard.js'
 import * as chatIndex from './src/host/chat-index.js'
 import * as groups from './src/host/groups.js'
 import * as ledger from './src/host/ledger.js'
@@ -128,6 +129,19 @@ export function createRuntime(ctx, config = {}, codeMode) {
   }
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
+  // Guard the destructive team tools once every module has added its own: `group_goal`
+  // comes from goals.js and the group tools from groups.js, both of which install after
+  // tools.js, so wrapping inside any single module would miss the ones added later.
+  // The array is the record every registration path reads from, so replacing entries
+  // here covers them all without touching a registration site.
+  for (let at = 0; at < rt.teamTools.length; at += 1) {
+    rt.teamTools[at] = guardTool(rt, rt.teamTools[at])
+  }
+  // A policy naming a tool that is not there, or a tool that reached the array without
+  // going through `guardTool`, leaves the gate narrower than it reads. Say so at install
+  // instead of leaving it to a reader to notice.
+  const missing = unguarded(rt.teamTools)
+  if (missing.length > 0) rt.warn('ds-bot: no tool is enforcing the guard policy for: %s', missing.join(', '))
   rt.installed = true
   // A live Agent can be scoped before the last module has added its tools (the memory
   // module starts a load during install): complete the scope now that every tool is in.

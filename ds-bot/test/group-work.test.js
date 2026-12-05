@@ -9,6 +9,8 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND } from '../src/host/constants.js'
 import { lineWriteKeyOf } from '../src/host/groups.js'
+import { unguarded } from '../src/host/tool-guard.js'
+import { plainToolSchema } from '../src/host/tool-schema.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -8516,4 +8518,239 @@ test('a line is watched through its own room write, not another room line', asyn
     rt.ledger.written = realWritten
   }
   void host
+})
+
+// A destructive team tool must not act on a caller that has not been shown what it
+// takes away. `group_goal stop` is the case that started this: its parameters name a
+// goal, and it stops every member's work in the room.
+test('a destructive tool asks first and refuses to act without the receipt it issued', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const before = rt.teamTools.find(tool => tool.name === 'group_goal')
+  assert.notEqual(before, undefined, 'the tool is registered')
+
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy up' }, 'ga')
+  assert.match(seen, /This will do more than it looks like it does/, 'the first call shows the impact instead of acting')
+  assert.equal(room.goal, undefined, 'nothing was stopped, because nothing was confirmed')
+
+  // The receipt is the string the refusal returned.
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'the refusal names the confirmation to send back')
+  const done = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
+  assert.doesNotMatch(done, /This will do more than it looks like it does/, 'the confirmed call runs')
+
+  // The same receipt cannot authorize a second call.
+  const replayed = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
+  assert.match(replayed, /not valid for this call/, 'a spent confirmation is refused')
+})
+
+// The receipt is tied to the impact list it was issued for. If the room changes while
+// the caller is reading, the list they saw is no longer what the call would do, and the
+// receipt must not carry over. Driving `stop` from a room that was idle when the list
+// was shown, then busy when the call arrives, is that window.
+test('a confirmation issued for an idle group is refused once the group is busy', async (t) => {
+  const host = await start(t)
+  const realWorking = rt.workingInRoom
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy up' }, 'ga')
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt was issued for the idle room')
+  // The room gains work between reading and confirming.
+  rt.workingInRoom = () => [{ bot: rt.botOf('b'), since: Date.now() }]
+  t.after(() => { rt.workingInRoom = realWorking })
+  const refused = await host.tool('group_goal', { action: 'stop', reason: 'tidy up', confirm: receipt }, 'ga')
+  assert.match(refused, /The group changed since you read the list/, 'the stale confirmation is refused')
+  assert.match(refused, /stops Writer/, 'the refusal shows the new impact, not the old one')
+})
+
+// The tool an Agent holds is not the array entry: `index.js` guards the array once
+// every module has installed, and the registration paths in `tools.js` guard again on
+// the way to each Agent. Wrapping twice used to put a second gate behind the first —
+// the outer one spent the receipt, the inner one found it gone and answered "already
+// used", so the exact tool a Bot calls could never finish a confirmed call.
+test('the copy of a guarded tool an Agent is handed finishes the call it confirmed', async (t) => {
+  const host = await start(t)
+  await host.ctx.emitAsync('agent/created', { agent: host.ctx.scopeAgent('ga') })
+  const handed = host.ctx.registeredTools.get('cancel_work')
+  assert.notEqual(handed, undefined, 'the Agent was handed cancel_work')
+  // Guarding is idempotent, so the copy handed over is the array entry itself. That
+  // is the fix, not the test's subject: both share one receipt store, so a receipt
+  // issued through the tool the Bot holds is present for the call that follows.
+  assert.equal(handed, rt.teamTools.find(tool => tool.name === 'cancel_work'),
+    'the handed copy is the guarded definition itself, not a second wrap of it')
+  const seen = await handed.execute({ target: 'W1' }, { agent: { id: 'a' } })
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'the impact list carries a receipt')
+  const done = await handed.execute({ target: 'W1', confirm: receipt }, { agent: { id: 'a' } })
+  assert.doesNotMatch(String(done), /not valid for this call/,
+    'a receipt this tool just issued must not be spent by another layer of the same tool')
+})
+
+// A receipt is issued for what the caller was looking at. The impact list alone does
+// not change between targets — `group_goal`'s list for a quiet room says only "nothing
+// is running" — so a receipt shown for one group used to stop the next one.
+test('a receipt shown for one group does not stop another', async (t) => {
+  await start(t, {}, {}, {
+    r2: { id: 'r2', name: 'Docs', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'gd', b: 'ge' }, log: [], seq: 0, seen: {} },
+  })
+  const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
+  const open = (group, title) => goal.execute(
+    { action: 'start', group, title, objective: 'o', acceptance: 'a', stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }] },
+    { agent: { id: 'a' } })
+  await open('Ops', 'Ship Ops')
+  await open('Docs', 'Ship Docs')
+  const seen = await goal.execute({ action: 'stop', group: 'Ops', reason: 'tidy' }, { agent: { id: 'a' } })
+  const receipt = seen.match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'stopping Ops yields a receipt')
+  const crossed = await goal.execute({ action: 'stop', group: 'Docs', reason: 'tidy', confirm: receipt }, { agent: { id: 'a' } })
+  assert.match(String(crossed), /The group changed since you read the list/,
+    'the crossed receipt is refused for being about a different group')
+  assert.notEqual(rt.roomOf('r2').goal.status, 'stopped',
+    'a receipt shown while looking at Ops must not stop Docs')
+})
+
+// Every policy must be in force on a real tool. A policy whose name drifted away from
+// its tool, or a tool that reached an Agent without going through guardTool, would
+// otherwise leave the gate quietly narrower than it reads.
+test('every policy is in force on a tool that is actually guarded', async (t) => {
+  await start(t)
+  assert.deepEqual(unguarded(rt.teamTools), [],
+    'each name in NEEDS_RECEIPT is carried by a tool that guardTool actually wrapped')
+})
+
+// `confirm` has to be in the schema. Without it the model never learns the field is
+// there, and a strict client strips it before `execute` sees it — the gate would then
+// be a loop the caller cannot leave.
+test('every guarded tool declares the confirm parameter it asks for', async (t) => {
+  await start(t)
+  for (const name of ['group_goal', 'stop_bot', 'delete_group', 'cancel_work']) {
+    const def = rt.teamTools.find(tool => tool.name === name)
+    const properties = plainToolSchema(def?.parameters)?.properties ?? {}
+    assert.ok('confirm' in properties, `${name} declares confirm, which is what it asks the caller to send back`)
+    assert.notEqual(properties.confirm?.required, true, `${name}: confirm stays optional, or the first call cannot arrive`)
+  }
+})
+
+// Authorization runs before the impact list, not after it. The list names what is
+// running in a group; a member who may not stop anything must not read it by asking.
+test('a member who may not stop a goal cannot read the room through the gate', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 'the acquisition target' }] }],
+  }, 'ga')
+  const realView = rt.roomWorkView
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', task: 'the acquisition target' }] })
+  t.after(() => { rt.roomWorkView = realView })
+  const answer = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'gc')
+  assert.match(String(answer), /Only .*changes its goal|Only a Main Bot changes the goal/,
+    'the member is refused, not shown a receipt')
+  assert.doesNotMatch(String(answer), /the acquisition target/, 'the refusal carries no room state')
+  assert.doesNotMatch(String(answer), /confirm: "/, 'no receipt is issued for a call that cannot run')
+})
+
+// A refusal has to arrive the way the tool itself refuses — `stop_bot` throws, the
+// others return a line. A gate that answered with a string where the tool throws would
+// look like a broken tool to every caller that already handles the throw.
+test('a refusal from the gate has the shape the tool itself uses', async (t) => {
+  const host = await start(t)
+  // `stop_bot` refuses by throwing: a plain member asking for it must not get a string.
+  await assert.rejects(host.tool('stop_bot', { bot: 'Writer' }, 'gb'),
+    { message: 'Only a Main Bot can stop other Bots.' })
+  // `delete_group` refuses by returning a line.
+  assert.equal(await host.tool('delete_group', { group: 'Ops' }, 'gb'),
+    'Only a Main Bot can delete group chats.')
+})
+
+// Authority and the impact list must be about the same room. `authorizeOf` honoured
+// `taskOwners` while `describeImpact` did not, so a caller in a background group-task
+// session was authorized for a room and shown the impact of none — it certified
+// "nothing is running in the group right now" over a room with work in it, and the
+// confirmation then stopped that work.
+test('a caller in a group-task session is shown the room it may actually stop', async (t) => {
+  await start(t)
+  const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
+  await goal.execute({
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 'deploy' }] }],
+  }, { agent: { id: 'a' } })
+  // An active task session: known to chatOwners and taskOwners, absent from groupOwners.
+  rt.chatOwners.set('task-sess', 'a')
+  rt.taskOwners.set('task-sess', { roomId: 'r1', botId: 'a', taskId: 't1' })
+  t.after(() => { rt.chatOwners.delete('task-sess'); rt.taskOwners.delete('task-sess') })
+  const realView = rt.roomWorkView
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', task: 'LIVE-DEPLOY' }] })
+  t.after(() => { rt.roomWorkView = realView })
+
+  const shown = await goal.execute({ action: 'stop', reason: 'tidy' }, { agent: { id: 'task-sess' } })
+  assert.match(String(shown), /LIVE-DEPLOY/, 'the caller is shown the work its confirmation would stop')
+  assert.doesNotMatch(String(shown), /nothing is running/, 'and is not told the room is empty')
+})
+
+// Two quiet rooms produce the same list — "nothing is running" — and an implicit-room
+// call names no group, so the arguments are identical too. Without the room in the
+// snapshot, a receipt shown to one caller would be accepted from the other.
+test('two quiet groups do not share a receipt', async (t) => {
+  await start(t, {
+    sessions: { a: 'ga' },
+  }, {}, {
+    r2: { id: 'r2', name: 'Docs', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'gd', b: 'ge' }, log: [], seq: 0, seen: {} },
+  })
+  const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
+  const open = (group, sessionId) => goal.execute({
+    action: 'start', group, title: `Ship ${group}`, objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, { agent: { id: sessionId } })
+
+  await open('Ops', 'ga')
+  await open('Docs', 'gd')
+  assert.equal(rt.roomOf('r1').goal.status, 'active')
+  assert.equal(rt.roomOf('r2').goal.status, 'active')
+
+  // Both calls are implicit: no `group`, so the arguments carry nothing that could
+  // tell the two rooms apart.
+  const shown = await goal.execute({ action: 'stop', reason: 'tidy' }, { agent: { id: 'ga' } })
+  assert.match(String(shown), /nothing is running/, 'Ops is quiet, so its list says so')
+  const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'stopping Ops yields a receipt')
+
+  const crossed = await goal.execute({ action: 'stop', reason: 'tidy', confirm: receipt }, { agent: { id: 'gd' } })
+  assert.doesNotMatch(String(crossed), /was stopped/)
+  assert.equal(rt.roomOf('r2').goal.status, 'active', 'the other quiet room is untouched')
+})
+
+// `stop_work: false` (sibling PR #2988) stops the goal and leaves unrelated work
+// running. Nothing is destroyed, so the gate must not ask — an impact list of things
+// that survive would teach callers the prompt is noise.
+test('a stop that leaves work alone is not gated', async (t) => {
+  await start(t)
+  const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
+  await goal.execute({
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, { agent: { id: 'a' } })
+  const stopped = await goal.execute({ action: 'stop', group: 'Ops', reason: 'tidy', stop_work: false }, { agent: { id: 'a' } })
+  assert.doesNotMatch(String(stopped), /This will do more than it looks like it does/, 'no receipt is asked for')
+  assert.equal(rt.roomOf('r1').goal.status, 'stopped', 'the call ran on the first try')
+})
+
+// The gate must not touch a tool it has no policy for. A guard that wrapped every tool
+// would make every read call compute an impact list first, which is both slower and a
+// new place to fail. `list_bots` is the cheapest read to check with.
+test('a read-only tool is left exactly as it was', async (t) => {
+  const host = await start(t)
+  const read = rt.teamTools.find(tool => tool.name === 'list_bots')
+  assert.notEqual(read, undefined, 'the read tool is registered')
+  const out = await host.tool('list_bots', {}, 'ga')
+  assert.doesNotMatch(String(out), /This will do more than it looks like it does/, 'a read is not gated')
+  assert.doesNotMatch(String(out), /confirm: "/, 'a read needs no receipt')
+})
+
+// `pause` is the harmless neighbour of `stop`: it leaves every member's work alone. The
+// gate must not reach it, or the safe action becomes the one that asks questions.
+test('pause is not gated, only stop is', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', { action: 'start', title: 'Ship', objective: 'o', acceptance: 'a', stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }] }, 'ga')
+  const paused = await host.tool('group_goal', { action: 'pause' }, 'ga')
+  assert.doesNotMatch(String(paused), /This will do more than it looks like it does/, 'pause runs without a receipt')
+  assert.equal(rt.roomOf('r1').goal.status, 'paused', 'the goal is paused')
 })
