@@ -172,6 +172,7 @@ test('a question with buttons sends a vote_interaction checkbox card', async (t)
   const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
   assert.ok(sent, 'the card went out')
   assert.equal(sent.body.chatid, 'u1')
+  assert.equal(sent.body.msgtype, 'template_card', 'the card must ride a template_card frame, not markdown')
   const card = sent.body.template_card
   assert.equal(card.card_type, 'vote_interaction')
   assert.equal(card.main_title.title, 'Chief asks')
@@ -201,6 +202,7 @@ test('a multi-select question sends a mode-1 card and keeps long labels whole', 
     buttons,
   })
   const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(sent.body.msgtype, 'template_card')
   const card = sent.body.template_card
   assert.equal(card.checkbox.mode, 1)
   assert.equal(card.checkbox.option_list[1].text, longLabel)
@@ -265,6 +267,7 @@ test('a vote event greys the card out and reports the composed multi-pick', asyn
   assert.equal(update.headers.req_id, 'req-vote', 'the update rides the event req_id')
   const grey = update.body.template_card
   assert.equal(grey.card_type, 'vote_interaction')
+  assert.equal(update.body.msgtype, undefined, 'the grey-out rides update_template_card, no msgtype')
   assert.equal(grey.task_id, taskId)
   assert.equal(grey.checkbox.disable, true)
   assert.equal(grey.checkbox.mode, 1)

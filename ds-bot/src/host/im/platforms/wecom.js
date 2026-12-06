@@ -573,6 +573,7 @@ export default {
           const body = { msgtype: 'markdown', markdown: { content: chunk } }
           // Buttons ride a template card on the last chunk.
           if (index === chunks.length - 1 && buttons?.length > 0) {
+            body.msgtype = 'template_card'
             // vote_interaction + checkbox + submit_button is the shape verified
             // end-to-end against WeCom smart robots: text_notice renders NO
             // interactive fields (button_selection is silently dropped there),
