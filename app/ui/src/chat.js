@@ -2,8 +2,11 @@ import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useM
 import { createPortal } from 'react-dom'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { lruSet } from '../../../ds-bot/src/client/lru.js'
+import { newSendRequestId, updateSendRequest } from '../../../ds-bot/src/client/send-request.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
+import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
 import {
   ComposerArea,
@@ -25,6 +28,9 @@ import { consumeActiveWorkspaceDrag, matchesWorkspaceDragDrop, peekActiveWorkspa
 const EMPTY_OBJ = {}
 const EMPTY_LIST = Object.freeze([])
 const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
+const MAX_CONFIRMED_SENDS = 256
+const hasRequestId = id => typeof id === 'string' && id !== ''
+const matchesRequest = (entry, id) => entry.requestId === id || entry.request.requestId === id
 
 export {
   ComposerArea,
@@ -37,8 +43,6 @@ export {
   mergeLatestPage,
   pruneFailedSends,
 }
-
-let pendingSendSeq = 0
 
 const WORKSPACE_FILE_MIME = 'application/x-dsb-workspace-file'
 
@@ -84,16 +88,39 @@ const selectionHostT = key => (key === 'quote.add' ? t('Quote') : t(key))
 
 function selectionElementOf(node) {
   if (!node) return null
-  return node.nodeType === 1 ? node : node.parentElement ?? null
+  if (node.nodeType === 1) return node
+  if (node.parentElement) return node.parentElement
+  return node.parentNode?.nodeType === 1 ? node.parentNode : null
 }
 
-const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, disabled, actions, useRoster }) {
+function isMacPlatform() {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+}
+
+async function copySelectedText(text) {
+  if (!text) return false
+  try {
+    const ok = await writeClipboard(text)
+    if (ok !== false) return true
+  } catch { /* fall through to navigator.clipboard */ }
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch { /* ignore */ }
+  return false
+}
+
+export const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, canQuote = true, actions, useRoster }) {
   const [selection, setSelection] = useState(null)
   const [box, setBox] = useState(null)
   const hostRef = useRef(null)
   const seqRef = useRef(0)
+  const interactingRef = useRef(false)
 
   const dismiss = useCallback(() => {
+    interactingRef.current = false
     setSelection(null)
     setBox(null)
   }, [])
@@ -108,6 +135,12 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
     return selection?.text ?? null
   }, [selection])
 
+  const readCopyText = useCallback(() => {
+    const raw = window.getSelection?.()?.toString?.() ?? ''
+    if (raw.trim() !== '') return raw
+    return selection?.rawText ?? selection?.text ?? null
+  }, [selection])
+
   const inputActions = useMemo(() => {
     const insertQuote = (raw, annotation) => insertQuoteRef?.current?.(raw, annotation) === true
     return { insertQuote, insertAnnotation: insertQuote }
@@ -118,7 +151,7 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
     const pad = 12
     const vw = window.innerWidth || 1280
     const vh = window.innerHeight || 800
-    const measuredW = hostRef.current?.offsetWidth || 160
+    const measuredW = hostRef.current?.offsetWidth || 210
     const measuredH = hostRef.current?.offsetHeight || 36
     const centerX = rect.left + rect.width / 2
     const left = Math.max(pad, Math.min(vw - measuredW - pad, Math.round(centerX - measuredW / 2)))
@@ -127,65 +160,81 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
     return { left, top }
   }, [])
 
-  const interactingRef = useRef(false)
   const hasSelection = selection !== null
 
   useEffect(() => {
     interactingRef.current = false
     dismiss()
-  }, [sessionId, disabled, dismiss])
+  }, [sessionId, dismiss])
+
+  const readContainerSelection = useCallback(() => {
+    const container = containerRef.current
+    const sel = window.getSelection?.()
+    if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) return null
+    const rawText = sel.toString()
+    const text = rawText.trim()
+    if (text === '') return null
+    const range = sel.getRangeAt(0)
+    const anchorEl = selectionElementOf(range.startContainer)
+    const focusEl = selectionElementOf(range.endContainer)
+    if (!anchorEl || !focusEl || !container.contains(anchorEl) || !container.contains(focusEl)) return null
+    if (anchorEl.closest?.('input, textarea, [contenteditable="true"]') || focusEl.closest?.('input, textarea, [contenteditable="true"]')) return null
+    const rect = range.getBoundingClientRect()
+    if (!rect || (rect.width === 0 && rect.height === 0)) return null
+    const quotable = Boolean(anchorEl.closest?.('[data-text-interaction-source]') && focusEl.closest?.('[data-text-interaction-source]'))
+    return {
+      text,
+      rawText,
+      quotable,
+      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+    }
+  }, [containerRef])
 
   useEffect(() => {
-    if (disabled || typeof document === 'undefined' || typeof window === 'undefined') return undefined
+    if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
     const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
     const capture = (event) => {
+      if (event?.type === 'mouseup' && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform()))) return
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
-      const container = containerRef.current
-      const sel = window.getSelection?.()
-      if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      const found = readContainerSelection()
+      if (!found) {
         dismiss()
         return
       }
-      const text = sel.toString().trim()
-      if (text === '') {
-        dismiss()
-        return
-      }
-      const range = sel.getRangeAt(0)
-      const anchorEl = selectionElementOf(range.startContainer)
-      const focusEl = selectionElementOf(range.endContainer)
-      if (!anchorEl || !focusEl || !container.contains(anchorEl) || !container.contains(focusEl)) {
-        dismiss()
-        return
-      }
-      if (!anchorEl.closest?.('[data-text-interaction-source]') || !focusEl.closest?.('[data-text-interaction-source]')) {
-        dismiss()
-        return
-      }
-      const rect = range.getBoundingClientRect()
-      if (!rect || (rect.width === 0 && rect.height === 0)) {
-        dismiss()
-        return
-      }
-      const nextRect = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height }
       setSelection((prev) => {
-        if (prev && prev.text === text && Math.abs(prev.rect.top - nextRect.top) < 2 && Math.abs(prev.rect.left - nextRect.left) < 2) {
+        if (event?.type !== 'mouseup'
+          && prev
+          && prev.text === found.text
+          && prev.rawText === found.rawText
+          && prev.quotable === found.quotable
+          && Math.abs(prev.rect.top - found.rect.top) < 2
+          && Math.abs(prev.rect.left - found.rect.left) < 2) {
           return prev
         }
         seqRef.current += 1
-        return { key: seqRef.current, text, rect: nextRect }
+        return { key: seqRef.current, text: found.text, rawText: found.rawText, rect: found.rect, quotable: found.quotable }
       })
+    }
+    // Never preventDefault on contextmenu so the OS/browser native right-click menu
+    // opens with full system actions (Look Up, Copy, Speech, Services, etc.). Hide
+    // the floating pill bar so it does not overlap the native menu.
+    const onContextMenu = (event) => {
+      if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
+      setSelection(prev => (prev ? null : prev))
+      setBox(prev => (prev ? null : prev))
     }
     document.addEventListener('mouseup', capture)
     document.addEventListener('keyup', capture)
+    document.addEventListener('contextmenu', onContextMenu)
     return () => {
       document.removeEventListener('mouseup', capture)
       document.removeEventListener('keyup', capture)
+      document.removeEventListener('contextmenu', onContextMenu)
     }
-  }, [disabled, containerRef, dismiss])
+  }, [containerRef, dismiss, readContainerSelection])
 
   useEffect(() => {
-    if (!hasSelection || disabled || typeof document === 'undefined' || typeof window === 'undefined') {
+    if (!hasSelection || typeof document === 'undefined' || typeof window === 'undefined') {
       interactingRef.current = false
       return undefined
     }
@@ -195,6 +244,8 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
         interactingRef.current = true
         return
       }
+      // Keep selection intact on right-click so the native OS context menu receives it.
+      if (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())) return
       interactingRef.current = false
       setSelection(prev => (prev ? null : prev))
       setBox(prev => (prev ? null : prev))
@@ -222,7 +273,7 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
       document.removeEventListener('focusin', onFocusIn, true)
       scroller?.removeEventListener('scroll', onScroll)
     }
-  }, [hasSelection, disabled, containerRef, dismiss])
+  }, [hasSelection, containerRef, dismiss])
 
   useLayoutEffect(() => {
     if (!selection) { setBox(null); return undefined }
@@ -232,7 +283,7 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
     return () => window.removeEventListener('resize', reposition)
   }, [selection, place])
 
-  if (!selection || disabled || typeof document === 'undefined' || !document.body) return null
+  if (!selection || typeof document === 'undefined' || !document.body) return null
   const style = box ? { left: `${box.left}px`, top: `${box.top}px` } : { left: `${Math.max(12, Math.round(selection.rect.left))}px`, top: `${Math.max(12, Math.round(selection.rect.top - 44))}px`, visibility: 'hidden' }
   return createPortal(
     h('div', { ref: hostRef, className: 'dsb-selection-host', style },
@@ -241,12 +292,15 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
         sessionId,
         dismiss,
         readText,
+        readCopyText,
         clearSelection,
         inputActions,
         useSession: useSelectionSession,
         useRoster,
         actions,
         t: selectionHostT,
+        onCopy: copySelectedText,
+        canQuote: Boolean(canQuote && selection.quotable !== false),
       })),
     document.body,
   )
@@ -255,7 +309,7 @@ const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, con
 // One conversation in the main view, split into `Transcript` (subscribes to the live
 // streaming session log) and `ComposerArea` (composer, docks, and queue, isolated from
 // streaming frames so streaming tokens never re-render the input or docks).
-export function Chat({ sessionId, team, registry, classic = false, onViewingSubagentChange, onSubagentCatalogChange, openSubagentRef }) {
+export function Chat({ sessionId, team, registry, classic = false, sessionControls, onSessionControlsChange, onViewingSubagentChange, onSubagentCatalogChange, openSubagentRef }) {
   const { actions, hooks, chat: feed } = team
   const bot = hooks.useRoster(value => value.byId[sessionId])
   const room = hooks.useRoster(value => value.roomsById[sessionId])
@@ -294,6 +348,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   const [composerRootEl, setComposerRootEl] = useState(null)
   const scroller = useRef(null)
   const seenQueuedIdsRef = useRef(new Set())
+  const confirmedSendsRef = useRef(new Map())
 
   useEffect(() => {
     sendGen.current += 1
@@ -323,6 +378,9 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   }, [])
 
   const clearPendingUsers = useCallback((freshUsers, initial) => {
+    for (const { requestId } of freshUsers) {
+      if (hasRequestId(requestId)) lruSet(confirmedSendsRef.current, requestId, true, MAX_CONFIRMED_SENDS)
+    }
     setPending((list) => {
       if (list.length === 0) return list
       const next = list.slice()
@@ -330,10 +388,12 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       for (const item of freshUsers) {
         const itemImages = item.images ?? item.imageRefs?.length ?? 0
         const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
-        const at = next.findIndex(entry => entry.text === item.text
-          && entry.imageCount === itemImages
-          && entry.fileCount === itemFiles
-          && (!initial || !Number.isFinite(item.time) || item.time >= entry.time - 2000))
+        const at = hasRequestId(item.requestId)
+          ? next.findIndex(entry => matchesRequest(entry, item.requestId))
+          : next.findIndex(entry => entry.text === item.text
+            && entry.imageCount === itemImages
+            && entry.fileCount === itemFiles
+            && (!initial || !Number.isFinite(item.time) || item.time >= entry.time - 2000))
         if (at >= 0) removed.push(...next.splice(at, 1))
       }
       for (const entry of removed) {
@@ -348,6 +408,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     clearPendingUsers([{
       text,
       time,
+      requestId: summary?.requestId,
       images: summary?.images ?? 0,
       fileCount: summary?.files ?? 0,
     }], initial)
@@ -439,6 +500,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
   const send = useCallback(async (text, items = [], options = {}) => {
     transcriptRef.current?.followBottom?.()
     const myGen = sendGen.current
+    const request = options.request ?? { requestId: newSendRequestId() }
     const sendMode = options?.mode === 'steer' ? 'steer' : (options?.mode === 'queue' ? 'queue' : undefined)
     const pendingAttachments = items.map(item => (item.isImage
       ? { type: 'image', attachment: { name: item.name, previewUrl: item.previewUrl } }
@@ -446,7 +508,8 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     const imageCount = items.filter(item => item.isImage).length
     const fileCount = items.length - imageCount
     const entry = {
-      requestId: `pending-${++pendingSendSeq}`,
+      request,
+      requestId: request.requestId,
       queued: runningRef.current && !isRoomRef.current && sendMode !== 'steer',
       kind: 'user',
       text,
@@ -459,35 +522,42 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       revoked: false,
       time: Date.now(),
     }
-    setPending(list => [...list, entry])
+    const confirmed = () => confirmedSendsRef.current.has(request.requestId) || confirmedSendsRef.current.has(entry.requestId)
+    setPending(list => {
+      if (confirmed() || list.some(item => matchesRequest(item, request.requestId))) {
+        entry.removed = true
+        revokeEntryUrls(entry)
+        return list
+      }
+      return [...list, entry]
+    })
     const targetId = composerSessionId
-    const cancelSent = actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time })
-    let lastHadPreStaged = false
+    const cancelSent = confirmed() ? undefined
+      : actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time })
+    let staged
     const dispatchSend = async (forceReupload) => {
-      const { images: imageIds, files: fileIds, hadPreStaged } = await stageAttachmentItems(items, actions, {
-        forceReupload,
-        pendingUploads: options?.pendingUploads,
-        limits: options?.limits,
-        sessionId: targetId,
-      })
-      if (!forceReupload) lastHadPreStaged = hadPreStaged
+      if (staged === undefined || forceReupload) {
+        staged = await stageAttachmentItems(items, actions, {
+          forceReupload,
+          pendingUploads: options?.pendingUploads,
+          limits: options?.limits,
+          sessionId: targetId,
+        })
+      }
       const sendOpts = {
-        ...(imageIds.length > 0 ? { images: imageIds } : {}),
-        ...(fileIds.length > 0 ? { files: fileIds } : {}),
+        requestId: request.requestId,
+        ...(staged.images.length > 0 ? { images: staged.images } : {}),
+        ...(staged.files.length > 0 ? { files: staged.files } : {}),
         ...(sendMode === 'steer' ? { mode: 'steer' } : {}),
       }
-      if (Object.keys(sendOpts).length > 0) {
-        await actions.send(targetId, text, sendOpts)
-      } else {
-        await actions.send(targetId, text)
-      }
+      await actions.send(targetId, text, sendOpts)
     }
     try {
       try {
         await dispatchSend(false)
       } catch (firstError) {
-        if (firstError?.code === 'bot/stale' && lastHadPreStaged) {
-          await dispatchSend(true)
+        if (updateSendRequest(request, firstError) || (firstError?.code === 'bot/stale' && staged?.hadPreStaged)) {
+          await dispatchSend(firstError.code === 'bot/stale')
         } else {
           throw firstError
         }
@@ -496,7 +566,12 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       // rollover before React committed a re-render), revoke immediately via `entry.removed`.
       entry.settled = true
       if (entry.removed) revokeEntryUrls(entry)
+      if (confirmed()) {
+        if (typeof cancelSent === 'function') cancelSent()
+        if (sendGen.current === myGen) clearPendingUsers([{ requestId: request.requestId }], false)
+      }
     } catch (error) {
+      updateSendRequest(request, error)
       if (typeof cancelSent === 'function') cancelSent()
       if (sendGen.current === myGen) {
         entry.removed = true
@@ -504,7 +579,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       }
       throw error
     }
-  }, [composerSessionId, actions])
+  }, [composerSessionId, actions, clearPendingUsers])
 
   const roomId = room?.id
   const botId = bot?.id
@@ -558,7 +633,7 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
         if (block?.type === 'image') images += 1
         else if (block?.type === 'file') files += 1
       }
-      return { text: queueRowText(blocks), images, fileCount: files }
+      return { text: queueRowText(blocks), images, fileCount: files, requestId: row?.source?.rpcId }
     })
     clearPendingUsers(queuedUsers, false)
   }, [queuedRows, clearPendingUsers])
@@ -714,6 +789,8 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
       actions,
       hooks,
       feed,
+      externalSessionControls: sessionControls,
+      onExternalSessionControlsChange: onSessionControlsChange,
     }))
   return h('div', {
     ref: chatRef,
@@ -748,11 +825,11 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     })) : transcript,
   classicData ? null : composer,
   classicData && !viewingSubagent ? h(ClassicStatsFooter, { data: classicData }) : null,
-  !subagentReadOnly && !readOnly && !traceActive ? h(TextSelectionOverlay, {
+  !traceActive ? h(TextSelectionOverlay, {
     sessionId: composerSessionId,
     containerRef: scroller,
     insertQuoteRef,
-    disabled: locked,
+    canQuote: !subagentReadOnly && !readOnly && !locked,
     actions,
     useRoster: hooks.useRoster,
   }) : null)

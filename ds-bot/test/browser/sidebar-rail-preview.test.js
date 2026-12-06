@@ -20,7 +20,6 @@ const { outputFiles } = await build({
       const room = { id: 'project', name: 'Project Sync', members: ['alpha', 'beta'], preview: 'Beta Bot: The checklist is ready for tomorrow.' }
       const agent = { id: 'agent', sessions: [] }
       const sessions = { ids: [], byId: {} }
-      const work = { rooms: {} }
       const ui = { unread: {} }
       const running = new Map([['alpha', { running: true }]])
       const activity = { alpha: { said: 'Reviewing the notes' } }
@@ -36,9 +35,11 @@ const { outputFiles } = await build({
         const [pref, setPref] = useState('rail')
         const [approved, setApproved] = useState(false)
         const [roomData, setRoomData] = useState(room)
+        const [work, setWork] = useState({ rooms: {} })
         window.expandRailFixture = () => setPref('open')
         window.approveRailFixture = () => setApproved(true)
         window.renameRailFixture = () => setRoomData({ ...room, name: 'Project Sync (renamed)' })
+        window.startGroupWorkFixture = () => setWork({ rooms: { project: [{ botId: 'alpha', said: 'Checking the group' }] } })
         const snapshot = { ...roster, rooms: [roomData], roomsById: { project: roomData }, inbox: approved ? { items: [] } : inbox }
         return h(TeamSidebar, {
           actions, hideTitleToggle: true, useRoster: pick => pick(snapshot), useUi: pick => pick(ui),
@@ -92,7 +93,8 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     const room = page.getByRole('button', { name: /Project Sync/ })
     const card = page.getByRole('tooltip')
 
-    assert.equal(await alpha.getAttribute('title'), 'Alpha Bot')
+    const alphaTitle = 'Alpha Bot\nReviewing the notes…'
+    assert.equal(await alpha.getAttribute('title'), alphaTitle)
     assert.equal(await room.getAttribute('title'), 'Project Sync')
     await alpha.hover()
     await card.getByText('Reviewing the notes…').waitFor()
@@ -108,11 +110,13 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     assert.equal(await room.getAttribute('title'), '')
     assert.equal(await card.count(), 1)
     assert.equal(await card.evaluate((node, previous) => node === previous, sameCard), true)
-    assert.equal(await alpha.getAttribute('title'), 'Alpha Bot')
+    assert.equal(await alpha.getAttribute('title'), alphaTitle)
     assert.equal(await card.getByText('Beta Bot: The checklist is ready for tomorrow.').count(), 0)
 
     await page.evaluate(() => window.approveRailFixture())
     await card.getByText('Beta Bot: The checklist is ready for tomorrow.').waitFor()
+    await page.evaluate(() => window.startGroupWorkFixture())
+    await card.getByText('Alpha Bot · Checking the group…').waitFor()
     await page.evaluate(() => window.renameRailFixture())
     await card.getByText('Project Sync (renamed)', { exact: true }).waitFor()
     assert.equal(await room.getAttribute('title'), '')

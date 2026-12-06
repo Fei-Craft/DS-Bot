@@ -2,8 +2,13 @@
 // into what the platform renders (Telegram HTML) or plain text, and cuts it at the
 // platform's per-message limit without breaking inside a code fence when it can help it.
 
+import { inlineCodeRanges } from '../markdown-code.js'
+
 const escapeHtml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const INLINE_LINK = /\[([^\]]*)\]\(([^)\s]+)\)/g
+// A destination may hold balanced parentheses (".../wiki/Foo_(bar)", CommonMark's own
+// rule for links without the <...> form). Stopping at the first ")" cut such a URL one
+// character short and left the real ")" in the message as stray text.
+const INLINE_LINK = /\[([^\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/g
 const LINK_MARKER = '\x01'
 const LINK_ESCAPE = LINK_MARKER.repeat(2)
 const LINK_RESTORE = new RegExp(`${LINK_MARKER}(?:${LINK_MARKER}|(\\d+)${LINK_MARKER})`, 'g')
@@ -11,12 +16,23 @@ const LINK_RESTORE = new RegExp(`${LINK_MARKER}(?:${LINK_MARKER}|(\\d+)${LINK_MA
 // Inline Markdown inside one line or block: `code`, **bold**, _italic_, ~~strike~~,
 // [label](url). Code spans are pulled out first so markers inside them stay literal.
 function withCodeSpans(line, renderCode, renderInline) {
+  if (!line.includes('`')) return renderInline(line)
   const spans = []
-  const kept = line.replace(/`([^`]+)`/g, (_all, code) => {
+  let kept = ''
+  let at = 0
+  for (const [start, end] of inlineCodeRanges(line)) {
+    let bodyStart = start + 1
+    while (line[bodyStart] === '`') bodyStart += 1
+    const width = bodyStart - start
+    let code = line.slice(bodyStart, end - width)
+    // Multi-backtick spans can use one space on each side to pad literal backticks.
+    // Keep the existing treatment of spaces in single-backtick spans.
+    if (width > 1 && code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code)) code = code.slice(1, -1)
+    kept += line.slice(at, start) + `\x00${spans.length}\x00`
     spans.push(renderCode(code))
-    return `\x00${spans.length - 1}\x00`
-  })
-  return renderInline(kept).replace(/\u0000(\d+)\u0000/g, (_all, index) => spans[Number(index)])
+    at = end
+  }
+  return renderInline(kept + line.slice(at)).replace(/\u0000(\d+)\u0000/g, (_all, index) => spans[Number(index)])
 }
 
 // Keep link destinations out of the emphasis matches without changing their labels.
@@ -98,13 +114,19 @@ function blocks(markdown) {
   }
   while (at < lines.length) {
     const line = lines[at]
-    const fence = /^```(\S*)\s*$/.exec(line)
+    const fence = /^(`{3,})([^`]*)$/.exec(line)
     if (fence !== null) {
       flush()
-      const close = lines.slice(at + 1).findIndex(item => /^```\s*$/.test(item))
-      const body = close === -1 ? lines.slice(at + 1) : lines.slice(at + 1, at + 1 + close)
-      out.push({ kind: 'code', lang: fence[1] ?? '', lines: body, open: true })
-      at += 1 + (close === -1 ? body.length : close + 1)
+      const [, marker, info] = fence
+      let close = at + 1
+      while (close < lines.length) {
+        const ending = /^(`{3,})\s*$/.exec(lines[close])
+        if (ending !== null && ending[1].length >= marker.length) break
+        close += 1
+      }
+      // The rest of the info string is metadata, for example "js title=demo.js".
+      out.push({ kind: 'code', lang: info.trim().split(/\s+/, 1)[0], lines: lines.slice(at + 1, close), open: true })
+      at = close + 1
       continue
     }
     if (line.trim() === '') flush()
@@ -123,7 +145,7 @@ const renderPlain = block => (block.kind === 'code' ? block.lines.join('\n') : b
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)\s*$/
 const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
 const TABLE_DELIMITER = /^:?-+:?$/
-const FENCE_LIKE = /^\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*)*(?:`{3,}|~{3,})/
+const FENCE_LIKE = /^\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*)*(?:`{3,}[^`]*$|~{3,})/
 
 function tableCells(line) {
   if (/^ {0,3}[\t>]|^ {4}/.test(line) || ATX_HEADING.test(line)) return undefined
@@ -330,6 +352,9 @@ export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
   // units as well when the platform counts those.
   const fits = (text) => points(text) <= limit && (unit !== 'utf16' || text.length <= limit)
   while (rest !== '') {
+    // A message that ended on blanks and a stray space holds nothing left to send; the
+    // transport would post an empty message for it.
+    if (rest.trim() === '') break
     if (fits(rest)) { chunks.push(rest); break }
     // `limit` counts code points while `slice` and `lastIndexOf` count UTF-16 units, so
     // the cut index has to be converted: taken straight from the limit it lands one unit
@@ -349,10 +374,54 @@ export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
       const space = rest.lastIndexOf(' ', at)
       if (space > half) at = space
     }
-    chunks.push(rest.slice(0, at))
-    rest = rest.slice(at).replace(/^\s+/, '')
+    let head = rest.slice(0, at)
+    // A cut inside a CRLF leaves the `\r` on this side of the boundary; a cut just after
+    // a run of blank lines leaves them here too. Neither is content, and a transport that
+    // posts each chunk would otherwise send a message made only of line breaks.
+    if (rest[at] === '\n' && head.endsWith('\r')) head = head.slice(0, -1)
+    // A run of blank lines is walked back line by line: `(?:...)+$` on a chunk of a few
+    // thousand line breaks backtracks over every split of the run, and the work grew with
+    // the square of its length. A head with nothing but blanks carries no message at all.
+    head = trimBlankLines(head, 'end')
+    if (head.trim() !== '') chunks.push(head)
+    // Only the separator the cut landed on goes, plus any blank lines it left behind.
+    // Dropping every leading space also took the four spaces of an indented code block —
+    // and the indent of a nested list item — that happened to start the next chunk, so
+    // those lines arrived as prose and as a top-level item.
+    const next = rest.slice(at)
+    // A cut can land just before a run of blank lines, and Windows-originated messages
+    // use CRLF. Skip those whole lines (including their line break) without touching the
+    // indentation of the first line that carries content.
+    rest = trimBlankLines(next, 'start')
+    // A cut can also land inside a run of spaces that separates two words of one line.
+    // Only that separator goes: taking a single space left four or more of them at the
+    // start of the next chunk, and CommonMark reads those as an indented code block.
+    if (rest === next && next.startsWith(' ')) rest = next.replace(/^[ \t]+/, '')
   }
   return chunks
+}
+
+// Whole blank lines at one edge of `text`, dropped in a single pass. A blank line is one
+// that holds only spaces, tabs, full-width spaces or a stray CR, so `\u3000`-only lines
+// behave the same as `  `-only ones. Lines that carry content keep their own indentation.
+function trimBlankLines(text, edge) {
+  if (edge === 'start') {
+    let at = 0
+    while (at < text.length) {
+      const newline = text.indexOf('\n', at)
+      if (newline === -1 || !BLANK_EDGE_LINE.test(text.slice(at, newline))) break
+      at = newline + 1
+    }
+    return at === 0 ? text : text.slice(at)
+  }
+  let end = text.length
+  while (end > 0) {
+    const newline = text.lastIndexOf('\n', end - 1)
+    if (!BLANK_EDGE_LINE.test(text.slice(newline + 1, end))) break
+    if (newline === -1) return ''
+    end = text[newline - 1] === '\r' ? newline - 1 : newline
+  }
+  return end === text.length ? text : text.slice(0, end)
 }
 
 // The UTF-16 index of the `count`th code point of `text` (its length when it holds fewer).
@@ -391,10 +460,7 @@ export function chunkTelegram(markdown, limit = 4096) {
   }
   for (const block of blocks(markdown)) {
     let lines = []
-    if (block.kind === 'code') {
-      // A legacy opener can be an inline span or a wider fence, not an ordinary code block.
-      if (block.lang.includes('`')) formatProse = false
-    } else {
+    if (block.kind === 'text') {
       const fence = formatProse ? block.lines.findIndex(line => FENCE_LIKE.test(line)) : 0
       formatProse = fence === -1
       lines = telegramLines(block.lines, formatProse ? block.lines.length : fence, limit)

@@ -32,7 +32,10 @@ export function SidebarRailPreview({ columnRef }) {
     const restoreTitle = () => {
       observer.disconnect()
       const data = visible?.getAttribute('data-rail-preview')
-      if (data) visible.title = JSON.parse(data).name
+      if (data) {
+        const { name, title = name } = JSON.parse(data)
+        visible.title = title
+      }
     }
     const close = () => {
       clearTimeout(timer)

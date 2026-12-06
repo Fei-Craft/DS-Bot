@@ -565,14 +565,27 @@ export function install(rt) {
             partLines.unshift([{ gap: true }])
             continue
           }
-          rt.warn('ds-bot: the Session of group "%s" could not be read: %s', room.name, error?.message ?? error)
-          return
+          throw new Error(`its Session history could not be read: ${error?.message ?? error}`, { cause: error })
         }
       }
       const sessionLines = partLines.flat()
       const kept = records.filter(record => Number.isInteger(record.seq))
       const recovered = alignGroupSessionLines(sessionLines, kept)
-      if (recovered !== undefined && recovered.length > 0) rt.ledger.prepend(book, recovered)
+      // The room counts as backfilled only once the recovered lines are on disk. A failed
+      // write takes them out of the book again, so the caller hears of it, and the room
+      // stays unmarked for the next call to retry. That throw also skips the warning on
+      // missing lines below: the lines were in the Session, and the caller warns instead.
+      // A read-only host keeps the recovered lines in its cache for the lookup at hand but
+      // writes nothing, so it leaves the room unmarked: once it takes over as the writer it
+      // reads the book from disk again, and the next call recovers the lines and saves them.
+      const writable = rt.readOnly?.() === undefined
+      const added = recovered !== undefined && recovered.length > 0 ? rt.ledger.prepend(book, recovered) : 0
+      if (!writable) return
+      if (added > 0) {
+        let unsaved
+        await rt.ledger.written(book).catch((error) => { unsaved = { error } })
+        if (unsaved !== undefined) throw new Error(`the lines recovered from its Session could not be saved: ${unsaved.error?.message ?? unsaved.error}`)
+      }
       let earliestSeq = oldestSeq
       for (const record of rt.ledger.records(book)) {
         if (Number.isInteger(record.seq) && (earliestSeq === undefined || record.seq < earliestSeq)) earliestSeq = record.seq
@@ -961,6 +974,7 @@ export function install(rt) {
   rt.roomFolderNotice = roomFolderNotice
 
   async function groupSessionFor(room, member) {
+    if (rt.deletingRooms?.has(room.id)) return undefined
     room.sessions ??= {}
     const known = room.sessions[member.id]
     if (known !== undefined) {
@@ -969,7 +983,7 @@ export function install(rt) {
     }
     const dir = rt.workDirOf({ botId: member.id, roomId: room.id })
     const id = await rt.createSession(`${member.name} · ${room.name}`, { dir, bot: member })
-    const gone = rt.roomOf(room.id) !== room || !room.members.includes(member.id) || rt.botOf(member.id) === undefined
+    const gone = rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) || !room.members.includes(member.id) || rt.botOf(member.id) === undefined
     if (gone || room.sessions?.[member.id] !== undefined) {
       void ctx.workspaceRegistry.archiveSession(id, { stopActivity: true })
         .catch(error => rt.warn('ds-bot: unused group Session of %s in %s not archived: %s', member.name, room.name, error))
@@ -1202,7 +1216,6 @@ export function install(rt) {
     if (work.visibility !== 'room' || work.privacyScoped === true) return false
     if (isPrivateBot(rt.botOf(work.botId))) return false
     if (isPrivateBot(rt.botOf(work.meta?.callerBotId))) return false
-    if (rt.privacy?.isPrivacyScopedWork?.(work) === true) return false
     return true
   }
 
@@ -2912,6 +2925,7 @@ export function install(rt) {
       }
       if (await applyRoomDeliveryStatus(room, member, work, sessionId, rechecked) || !currentRoomDelivery(handle, work)) return
       if (rechecked?.status === 'running' && agent.status === 'running') {
+        rt.seedAdoptedLiveTurnEvidence?.(sessionId, key, rechecked)
         watchAdoptedRoomTurn(room, member, work, sessionId, key, rechecked.turn)
         return
       }
@@ -2925,6 +2939,7 @@ export function install(rt) {
 
     if (deliveryStatus?.status === 'running') {
       if (agent.status === 'running') {
+        rt.seedAdoptedLiveTurnEvidence?.(sessionId, work.activeDeliveryKey, deliveryStatus)
         watchAdoptedRoomTurn(room, member, work, sessionId, work.activeDeliveryKey, deliveryStatus.turn)
         return
       }
@@ -4739,8 +4754,14 @@ export function install(rt) {
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
     async execute(_args, exec) {
       await rt.load()
-      const room = rt.roomOf(exec.agent?.id)
-      if (room === undefined) return JSON.stringify({ error: 'Not a group chat' })
+      let room = rt.roomOf(exec.agent?.id)
+      if (room === undefined) {
+        const past = rt.pastOwners?.get(exec.agent?.id)
+        if (past !== undefined && past.botId === undefined && past.roomId !== undefined) {
+          room = rt.roomOf(past.roomId)
+        }
+      }
+      if (room === undefined || rt.deletingRooms?.has(room.id)) return JSON.stringify({ error: 'Not a group chat' })
       ensureRoomLog(room)
       const queued = rt.roomInbox.get(room.id) ?? []
       rt.roomInbox.delete(room.id)
@@ -5074,10 +5095,13 @@ export function install(rt) {
         const line = room.log.find(entry => entry.seq === seq)
         if (line !== undefined) return lineText(projectRoomLine(room, line), memberText(room)(line))
         let kept = await rt.groupLine(room.id, seq).catch(() => undefined)
+        let unrecovered
         if (kept === undefined && Number.isInteger(seq) && seq >= 1 && seq <= room.seq) {
-          await backfillGroupLog(room.id, seq - 1).catch(() => {})
+          await backfillGroupLog(room.id, seq - 1).catch((error) => { unrecovered = error })
           kept = await rt.groupLine(room.id, seq).catch(() => undefined)
         }
+        // A recovery that failed is not a message that does not exist: a later read may find it.
+        if (kept === undefined && unrecovered !== undefined) return `Message ${args.seq} of "${room.name}" could not be recovered just now (${unrecovered?.message ?? unrecovered}). Try again later.`
         return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, headOf(kept.text ?? '', GROUP_LINE_READ))
       }
       if (typeof args.query === 'string' && args.query.trim() !== '') {
@@ -5111,7 +5135,11 @@ export function install(rt) {
         }
         let collected = collectBefore()
         if (collected.length <= ROOM_READ_MAX && before > 1) {
-          await backfillGroupLog(room.id, 0).catch(() => {})
+          try {
+            await backfillGroupLog(room.id, 0)
+          } catch (error) {
+            return `Messages in "${room.name}" before #${before} could not be recovered just now (${error?.message ?? error}). Try again later.`
+          }
           collected = collectBefore()
         }
         const hasMore = collected.length > ROOM_READ_MAX
