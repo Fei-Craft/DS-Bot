@@ -175,6 +175,17 @@ function selectorOf(when) {
   }
 }
 
+export function scheduleRoutes(rt) {
+  return {
+    'schedule-edit': {
+      async handler({ body, remote }) {
+        await rt.load()
+        return await rt.scheduleEndpoint('schedule-edit', body, { remote })
+      },
+    },
+  }
+}
+
 export function install(rt) {
   const { ctx, state } = rt
   const SCHEDULE_ATTACH_GRACE_MS = rt.config?.scheduleAttachWaitMs ?? 10_000
