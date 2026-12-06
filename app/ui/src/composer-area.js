@@ -27,7 +27,6 @@ import { composeQuotedMessage, quotePreviewText } from '../../../ds-bot/src/clie
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
 import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
 import { CardDock } from '../../../ds-bot/src/client/ui/card.js'
-import { ApprovalDock } from './approval-dock.js'
 import { ClassicControls, ClassicGoalDock, ContextMeter, TodoDock } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ClassicPlanReviewDock, ClassicQuestionDock } from './classic-questions.js'
@@ -96,7 +95,6 @@ const MemoWorkPauseDock = memo(WorkPauseDock)
 const MemoHandoffDock = memo(HandoffDock)
 const MemoComputerHandoffDock = memo(ComputerHandoffDock)
 const MemoAppAccessDock = memo(AppAccessDock)
-const MemoApprovalDock = memo(ApprovalDock)
 const MemoClassicPlanReviewDock = memo(ClassicPlanReviewDock)
 const MemoClassicQuestionDock = memo(ClassicQuestionDock)
 const MemoBtwDock = memo(BtwDock)
@@ -2436,7 +2434,6 @@ export const Composer = memo(function Composer({
 export const ComposerArea = memo(function ComposerArea({
   activeSessionId,
   viewedSessionId,
-  botId,
   isRoom,
   isClassic,
   name,
@@ -2532,15 +2529,11 @@ export const ComposerArea = memo(function ComposerArea({
       !isRoom ? dock('handoff', h(MemoHandoffDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, actions })) : null,
       !isRoom ? dock('computer-handoff', h(MemoComputerHandoffDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, useComputer, actions })) : null,
       !isRoom ? dock('app-access', h(MemoAppAccessDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, useComputer, actions })) : null,
-      !isRoom ? dock('approval', h(MemoApprovalDock, { botId, sessionId: activeSessionId, subagentSessionId: null, useWork, actions, readOnly })) : null,
       !isRoom ? dock('classic-plan', h(MemoClassicPlanReviewDock, { sessionId: activeSessionId, useUserQuestions, useRoster: hooks.useRoster, actions, readOnly })) : null,
       !isRoom ? dock('classic-question', h(MemoClassicQuestionDock, { sessionId: activeSessionId, useUserQuestions, useRoster: hooks.useRoster, useConnection: hooks.useConnection, actions, readOnly })) : null,
       !isRoom && typeof actions.turnFacts === 'function' && typeof actions.watchTurns === 'function' ? dock('btw', h(MemoBtwDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions })) : null,
       !isRoom && typeof actions.turnFacts === 'function' && typeof actions.watchTurns === 'function' ? dock('learning', h(MemoLearningDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions })) : null)
-      : (!isRoom && isClassic
-        ? h(CardDock, null,
-          dock('approval', h(MemoApprovalDock, { botId, sessionId: activeSessionId, subagentSessionId: viewingSubagent?.sessionId ?? null, useWork, actions, readOnly })))
-        : null),
+      : null,
     !isRoom && !viewingSubagent ? dock('todo', h(TodoDock, { todos: sessionControls?.todos, classic: isClassic })) : null,
     isClassic && !viewingSubagent ? dock('classic-goal', h(ClassicGoalDock, {
       sessionId: activeSessionId,

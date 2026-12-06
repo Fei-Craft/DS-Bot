@@ -47301,6 +47301,8 @@ function ToolApprovalCard({
   actions,
   readOnly = false,
   raised = false,
+  wrap: wrap2 = false,
+  shortcuts = raised,
   title = null,
   icon: icon3 = null,
   headMeta = null,
@@ -47322,7 +47324,7 @@ function ToolApprovalCard({
   }, [actions, approval.id, canAlways, canFull]);
   const { busy, error, answer } = useAnswer(send, readOnly);
   const onKeyDown = (0, import_react29.useCallback)((event) => {
-    if (!raised || busy || readOnly || !answerable) return;
+    if (!shortcuts || busy || readOnly || !answerable) return;
     const choice = matchApprovalShortcut(event, {
       cardEl: cardRef.current ?? event.currentTarget,
       composing: composingRef.current,
@@ -47332,7 +47334,7 @@ function ToolApprovalCard({
     event.preventDefault();
     event.stopPropagation();
     void answer(choice);
-  }, [raised, busy, readOnly, answerable, answer]);
+  }, [shortcuts, busy, readOnly, answerable, answer]);
   const code = textOf(approval.detail?.code);
   const detailText = textOf(approval.detail?.text);
   const reason = cleanApprovalReason(approval, detailText);
@@ -47341,19 +47343,19 @@ function ToolApprovalCard({
   const reviewNote = approval.review ? approval.review.status === "reviewing" ? t("Reviewing this action…") : approval.review.reason || "" : "";
   const tool = approval.taskTitle && approval.tool ? `${approval.taskTitle} · ${approval.tool}` : approval.tool || approval.taskTitle || "";
   const shownTitle = title ?? t("Waiting for approval");
-  const keys = raised && !readOnly;
+  const keys = shortcuts && !readOnly;
   const off = busy || readOnly;
   return (0, import_react29.createElement)(
     ViewCard,
     {
       raised,
       as: "div",
-      wrap: false,
+      wrap: wrap2,
       cardRef,
       className: ["bt-approval", className].filter(Boolean).join(" "),
       dataAttrs: { "data-approval-card": "" },
-      role: raised ? "region" : "group",
-      tabIndex: raised && !readOnly ? 0 : void 0,
+      role: raised || shortcuts ? "region" : "group",
+      tabIndex: shortcuts && !readOnly ? 0 : void 0,
       icon: icon3,
       title: shownTitle,
       ariaLabel: ariaLabel ?? void 0,
@@ -47436,11 +47438,10 @@ var APPROVAL_CARD_CSS = `
 /* Inside a panel that already frames it (the background task deck), the card drops its own frame. */
 .bt-q.bt-approval-flat{padding:0;border:0;border-radius:0;background:none;box-shadow:none}
 .bt-q.bt-approval-flat .bt-card-dot{display:none}
-.dsb-approval-dock>.bt-q.bt-approval{width:100%;max-width:none}
 .bt-q.bt-approval.bt-q-raised{box-shadow:inset 0 0 0 1px var(--bt-q-edge),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
 .bt-q.bt-approval.bt-q-raised:focus-visible{box-shadow:inset 0 0 0 1.5px var(--bt-accent),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04);outline:none}
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-approval-tool{margin-left:auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-approval-tool{margin-left:auto;margin-top:1px;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 .bt-approval-code{margin:0;padding:8px 12px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main));font-family:var(--bt-mono);font-size:12px;line-height:18px;color:var(--bt-ink);max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-approval-text,.bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}

@@ -290,7 +290,10 @@ test('ApprovalDock keeps Allow once primary, scopes shortcuts to card focus with
     // Zero global window keydown listeners registered by ApprovalDock.
     assert.equal((winListeners.get('keydown')?.size ?? 0), 0)
 
-    // Card itself has tabIndex=0 and handles card-focused Enter/Esc, ignoring Shift+Enter.
+    // Renders inline ViewCard (.bt-q-inline, never .bt-q-raised floating above composer),
+    // keeps tabIndex=0 and card-focused Enter/Esc, and ignores Shift+Enter.
+    assert.equal(all(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-q-inline')).length, 1, 'ApprovalDock must wrap each approval in ViewCard .bt-q-inline')
+    assert.equal(all(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-q-raised')).length, 0, 'ApprovalDock must render inline rather than raised dock')
     const cardNode = all(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-approval'))[0]
     assert.equal(cardNode.props.tabIndex, 0)
     const fakeCardDom = { tagName: 'DIV', contains: node => node === fakeCardDom }

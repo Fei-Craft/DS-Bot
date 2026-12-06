@@ -740,7 +740,6 @@ export function Chat({ sessionId, team, registry, classic = false, onViewingSuba
     h(ComposerArea, {
       activeSessionId,
       viewedSessionId,
-      botId,
       isRoom,
       isClassic,
       name,

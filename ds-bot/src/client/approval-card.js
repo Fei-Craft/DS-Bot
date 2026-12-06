@@ -101,8 +101,10 @@ function useAnswer(send, readOnly) {
 const textOf = value => (typeof value === 'string' && value.trim() !== '' ? value : '')
 
 /**
- * A pending tool approval. `raised` docks it above the composer with the Enter /
- * Esc shortcuts; `icon` and `headMeta` name the Bot where the surface mixes Bots.
+ * A pending tool approval. `raised` docks it above the composer; `shortcuts`
+ * enables card-focused Enter / Esc answering (defaults to `raised`); `wrap`
+ * wraps the card in ViewCard's `.bt-q-inline` / `.bt-q-dock` row container.
+ * `icon` and `headMeta` name the Bot where the surface mixes Bots.
  * An approval the user cannot answer here offers `onOpenChat` instead.
  */
 export function ToolApprovalCard({
@@ -110,6 +112,8 @@ export function ToolApprovalCard({
   actions,
   readOnly = false,
   raised = false,
+  wrap = false,
+  shortcuts = raised,
   title = null,
   icon = null,
   headMeta = null,
@@ -132,7 +136,7 @@ export function ToolApprovalCard({
   const { busy, error, answer } = useAnswer(send, readOnly)
 
   const onKeyDown = useCallback((event) => {
-    if (!raised || busy || readOnly || !answerable) return
+    if (!shortcuts || busy || readOnly || !answerable) return
     const choice = matchApprovalShortcut(event, {
       cardEl: cardRef.current ?? event.currentTarget,
       composing: composingRef.current,
@@ -142,7 +146,7 @@ export function ToolApprovalCard({
     event.preventDefault()
     event.stopPropagation()
     void answer(choice)
-  }, [raised, busy, readOnly, answerable, answer])
+  }, [shortcuts, busy, readOnly, answerable, answer])
 
   const code = textOf(approval.detail?.code)
   const detailText = textOf(approval.detail?.text)
@@ -154,18 +158,18 @@ export function ToolApprovalCard({
     : ''
   const tool = approval.taskTitle && approval.tool ? `${approval.taskTitle} · ${approval.tool}` : (approval.tool || approval.taskTitle || '')
   const shownTitle = title ?? t('Waiting for approval')
-  const keys = raised && !readOnly
+  const keys = shortcuts && !readOnly
   const off = busy || readOnly
 
   return h(ViewCard, {
     raised,
     as: 'div',
-    wrap: false,
+    wrap,
     cardRef,
     className: ['bt-approval', className].filter(Boolean).join(' '),
     dataAttrs: { 'data-approval-card': '' },
-    role: raised ? 'region' : 'group',
-    tabIndex: raised && !readOnly ? 0 : undefined,
+    role: raised || shortcuts ? 'region' : 'group',
+    tabIndex: shortcuts && !readOnly ? 0 : undefined,
     icon,
     title: shownTitle,
     ariaLabel: ariaLabel ?? undefined,
@@ -234,11 +238,10 @@ export const APPROVAL_CARD_CSS = `
 /* Inside a panel that already frames it (the background task deck), the card drops its own frame. */
 .bt-q.bt-approval-flat{padding:0;border:0;border-radius:0;background:none;box-shadow:none}
 .bt-q.bt-approval-flat .bt-card-dot{display:none}
-.dsb-approval-dock>.bt-q.bt-approval{width:100%;max-width:none}
 .bt-q.bt-approval.bt-q-raised{box-shadow:inset 0 0 0 1px var(--bt-q-edge),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
 .bt-q.bt-approval.bt-q-raised:focus-visible{box-shadow:inset 0 0 0 1.5px var(--bt-accent),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04);outline:none}
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-approval-tool{margin-left:auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-approval-tool{margin-left:auto;margin-top:1px;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 .bt-approval-code{margin:0;padding:8px 12px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main));font-family:var(--bt-mono);font-size:12px;line-height:18px;color:var(--bt-ink);max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-approval-text,.bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}

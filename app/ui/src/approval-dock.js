@@ -34,8 +34,9 @@ export function foregroundApprovalsOf(approvals, botId, sessionId = null, subage
 }
 
 /**
- * Foreground DM tool approval dock above the composer: the same approval card the
- * island, Inbox and task deck draw, raised, with the Enter / Esc shortcuts.
+ * Foreground DM / Classic tool approvals rendered inline in the chat transcript:
+ * the same ViewCard approval card the island, Inbox, and task deck draw, with
+ * inline `.bt-q-inline` framing and card-focused Enter / Esc shortcuts.
  */
 export function ApprovalDock({ botId, sessionId, subagentSessionId = null, useWork, actions, readOnly = false }) {
   const approvals = useWork?.(work => work?.approvals) ?? EMPTY_APPROVALS
@@ -47,6 +48,8 @@ export function ApprovalDock({ botId, sessionId, subagentSessionId = null, useWo
       approval: entry,
       actions,
       readOnly,
-      raised: true,
+      raised: false,
+      wrap: true,
+      shortcuts: true,
     })))
 }

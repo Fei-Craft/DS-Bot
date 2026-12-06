@@ -11,6 +11,8 @@ import { reducedMotion } from '../../../ds-bot/src/client/motion.js'
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
+import { ApprovalDock } from './approval-dock.js'
+import { CardErrorBoundary } from './error-boundary.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
@@ -48,6 +50,7 @@ const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const MemoChatRows = memo(ChatRows)
+const MemoApprovalDock = memo(ApprovalDock)
 
 function watchMessageCenter(node, row, onStop) {
   if (typeof ResizeObserver !== 'function') return undefined
@@ -1207,7 +1210,21 @@ export const Transcript = memo(function Transcript({
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
           // The Bot views' activity row (from the header pill) draws itself in here.
-          !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),
+          !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null,
+          // Foreground DM / Classic / Classic-subagent tool approvals draw inline in the chat stream via ViewCard.
+          !isRoom && (!viewingSubagent || isClassic) ? h(CardErrorBoundary, {
+            name: 'approval',
+            resetKey: viewedSessionId,
+            raised: false,
+            actions,
+          }, h(MemoApprovalDock, {
+            botId: bot?.id,
+            sessionId: activeSessionId,
+            subagentSessionId: viewingSubagent?.sessionId ?? null,
+            useWork,
+            actions,
+            readOnly,
+          })) : null))),
     !following ? h('button', {
       type: 'button',
       className: 'bt-to-bottom',
