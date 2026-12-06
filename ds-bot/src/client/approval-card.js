@@ -166,7 +166,6 @@ export function ToolApprovalCard({
     dataAttrs: { 'data-approval-card': '' },
     role: raised ? 'region' : 'group',
     tabIndex: raised && !readOnly ? 0 : undefined,
-    dotTone: icon ? null : 'star',
     icon,
     title: shownTitle,
     ariaLabel: ariaLabel ?? undefined,
@@ -210,7 +209,6 @@ export function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswe
     ...frame,
     className: ['bt-approval', className].filter(Boolean).join(' '),
     icon,
-    dotTone: icon ? null : 'star',
     headMeta,
     busy,
     error,
@@ -237,18 +235,20 @@ export const APPROVAL_CARD_CSS = `
 .bt-q.bt-approval-flat{padding:0;border:0;border-radius:0;background:none;box-shadow:none}
 .bt-q.bt-approval-flat .bt-card-dot{display:none}
 .dsb-approval-dock>.bt-q.bt-approval{width:100%;max-width:none}
-.bt-q.bt-approval.bt-q-raised{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-star) 35%,var(--bt-line)),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
-.bt-q.bt-approval.bt-q-raised:focus-within{box-shadow:inset 0 0 0 1.5px var(--bt-accent),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
+.bt-q.bt-approval.bt-q-raised{box-shadow:inset 0 0 0 1px var(--bt-q-edge),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
+.bt-q.bt-approval.bt-q-raised:focus-visible{box-shadow:inset 0 0 0 1.5px var(--bt-accent),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04);outline:none}
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-approval-tool{margin-left:auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
-.bt-approval-code{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main));font-family:var(--bt-mono);font-size:12px;line-height:18px;color:var(--bt-ink);max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.bt-approval-code{margin:0;padding:8px 12px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main));font-family:var(--bt-mono);font-size:12px;line-height:18px;color:var(--bt-ink);max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-approval-text,.bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-approval-scope{margin:0;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 8%,transparent);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-q.bt-approval:not(.bt-q-raised){gap:8px}
 .bt-q.bt-approval:not(.bt-q-raised)>.bt-q-foot{margin-top:4px}
-.bt-q-raised.bt-approval>.bt-q-head:has(+.bt-q-foot){padding-bottom:12px}
-.bt-q-raised.bt-approval>:is(.bt-approval-code,.bt-approval-text,.bt-approval-reason,.bt-approval-review,.bt-approval-scope){margin:0 16px 8px 20px}
+.bt-q-raised.bt-approval>.bt-q-head{padding:16px 18px 10px}
+.bt-q-raised.bt-approval>.bt-q-head:has(+.bt-q-foot){padding-bottom:14px}
+.bt-q-raised.bt-approval>:is(.bt-approval-code,.bt-approval-text,.bt-approval-reason,.bt-approval-review,.bt-approval-scope){margin:0 18px 8px}
+.bt-q-raised.bt-approval>.bt-q-foot{padding:8px 18px 14px}
 .bt-approval .bt-card-kbd{display:none}
 .bt-approval:focus-within .bt-card-kbd{display:inline-flex}
 .bt-approval .bt-q-btn:disabled,.bt-approval .bt-q-submit:disabled{opacity:.5;cursor:default}

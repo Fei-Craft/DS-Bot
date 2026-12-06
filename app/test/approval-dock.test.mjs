@@ -464,6 +464,17 @@ test('Full access button renders without keycap across ApprovalDock, MemberAppro
   assert.equal(fullAccessScopeLabel({ scope: 'group', targetId: 'r1', scopeName: 'Design' }), 'Switch Design to Full access and allow without asking')
   assert.equal(fullAccessScopeLabel({ scope: 'session', targetId: 's1' }), 'Switch this chat to Full access and allow without asking')
 
+  // Localized escalation boilerplate prefixes (zh/ja/de/etc.) never leak raw `danger-full-access` jargon into the card.
+  const { cleanApprovalReason } = loadHarness().exports
+  assert.equal(cleanApprovalReason({
+    reason: 'escalate sandbox to danger-full-access: run check',
+    displayReason: { zh: '允许本次操作使用 danger-full-access 权限：需要执行系统检查' },
+  }, '', 'zh'), '需要执行系统检查')
+  assert.equal(cleanApprovalReason({
+    reason: 'escalate sandbox to danger-full-access: run check',
+    displayReason: { ja: 'danger-full-access 権限でこの操作を許可します：システムチェックを実行' },
+  }, '', 'ja'), 'システムチェックを実行')
+
   const calls = []
   const entry = {
     id: 'ap-full-1',
