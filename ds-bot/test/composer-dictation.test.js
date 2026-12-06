@@ -78,7 +78,41 @@ runInNewContext(outputFiles[0].text, {
   AbortController,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { ComposerVoice } = module.exports
+const { ComposerPartStop, ComposerVoice } = module.exports
+
+test('composer Stop controls only the current Bot or group during part preparation', () => {
+  const stops = []
+  const actions = { stopChat: id => stops.push(id), stopRoomWork: id => stops.push(id) }
+  const bot = { id: 'bot', sessionId: 'current' }
+  const room = { id: 'room', sessionId: 'group-current' }
+  const roster = { byId: { current: bot, earlier: bot }, roomsById: { 'group-current': room } }
+  const work = { bots: { bot: { checking: true } }, rooms: { room: [{ switching: true }] } }
+  const render = (sessionId, value = roster) => ComposerPartStop({
+    sessionId, actions, useRoster: select => select(value), useWork: select => select(work),
+  })
+  render('current').props.onClick()
+  render('group-current').props.onClick()
+  assert.deepEqual(stops, ['bot', 'room'])
+  assert.equal(render('earlier'), null)
+  assert.equal(render('current', { ...roster, readOnly: true }), null)
+  work.bots.bot.roomId = 'room'
+  assert.equal(render('current'), null)
+})
+
+test('composer Stop leaves active Bot and group turns to the native Stop control', () => {
+  const bot = { id: 'bot', sessionId: 'chat' }
+  const room = { id: 'room', sessionId: 'group' }
+  const roster = { byId: { chat: bot }, roomsById: { group: room } }
+  const work = { turns: { chat: 0, group: 1 }, bots: { bot: { checking: true } }, rooms: { room: [{ switching: true }] } }
+  const render = sessionId => ComposerPartStop({
+    sessionId, actions: {}, useRoster: select => select(roster), useWork: select => select(work),
+  })
+  assert.equal(render('chat'), null)
+  assert.equal(render('group'), null)
+  work.turns = { other: 2 }
+  assert.equal(render('chat')?.type, 'button')
+  assert.equal(render('group')?.type, 'button')
+})
 
 function mount(props) {
   const inst = {

@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, WaveIcon } from './icons.js'
+import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, StopIcon, WaveIcon } from './icons.js'
 import { canSetGoal } from './goal.js'
 import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
@@ -16,6 +16,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { currentPart } from './text.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -24,6 +25,27 @@ import { openCapture, speechCatalog, transcribeWave } from './speech.js'
 
 export const speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition
 const keepComposerFocus = event => event.preventDefault()
+
+export function ComposerPartStop({ sessionId, useRoster, useWork, actions }) {
+  const roster = useRoster(value => value)
+  const bot = roster.byId[sessionId]
+  const room = roster.roomsById[sessionId]
+  const stoppingAvailable = useWork((work) => {
+    if (work.turns?.[sessionId] !== undefined) return false
+    if (room !== undefined) return work.rooms?.[room.id]?.some(entry => entry.switching || entry.checking) === true
+    const entry = work.bots?.[bot?.id]
+    return entry?.roomId === undefined && (entry?.switching === true || entry?.checking === true)
+  })
+  const owner = room ?? bot
+  if (roster.readOnly || owner === undefined || currentPart(owner) !== sessionId || !stoppingAvailable) return null
+  const label = t('Stop')
+  const stop = () => {
+    const operation = room === undefined ? actions.stopChat(bot.id) : actions.stopRoomWork(room.id)
+    void Promise.resolve(operation).catch(error => actions.reportError(error, 'stop'))
+  }
+  return h('button', { type: 'button', className: 'bt-icon-btn', title: label, 'aria-label': label, onMouseDown: keepComposerFocus, onClick: stop }, h(StopIcon))
+}
+
 const WORD_EDGE = /[\p{L}\p{N}]/u
 const NON_SPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
 

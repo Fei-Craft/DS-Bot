@@ -397,6 +397,107 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
 })
 
+for (const [label, sessionId, stopWork] of [
+  ['chat Stop', 'b', ({ rt }) => rt.stopChat('b')],
+  ['member Stop', 'gb', ({ rt }) => rt.stopMemberWork('r1', 'b')],
+  ['room Stop', 'gb', ({ rt }) => rt.stopRoomWork('r1')],
+  ['stop_bot', 'gb', async ({ tool }) => {
+    assert.match(await tool('stop_bot', { bot: 'Writer' }, 'a'), /Stopped Writer in group "Ops"/)
+    return true
+  }],
+]) {
+  test(`${label} stops a pending part switch while the Agent is idle`, { timeout: 4000 }, async (t) => {
+    const host = await start(team({ group: true }))
+    const { rt, stop, agentOf } = host
+    t.after(stop)
+    const agent = agentOf(sessionId)
+    const entered = Promise.withResolvers()
+    const idle = Promise.withResolvers()
+    agent.whenIdle = () => { entered.resolve(); return idle.promise }
+    rt.botOf('b').failures = { [sessionId]: { code: 'INPUT_CONTENT_BLOCKED' } }
+    const move = rt.recoverNewPart('b', sessionId).then(value => value, error => error)
+    try {
+      await Promise.race([entered.promise, move.then(() => assert.fail('switch did not reach the idle wait'))])
+      assert.equal(agent.status, 'idle')
+      assert.equal(rt.isSwitchingPart(sessionId), true)
+      assert.equal(await stopWork(host), true)
+      assert.match((await move).message, /Could not start a new part/)
+      assert.equal(rt.isSwitchingPart(sessionId), false)
+      assert.equal(rt.state.switching[sessionId], undefined)
+      assert.deepEqual(agent.calls, [])
+    } finally {
+      idle.resolve()
+      await move
+    }
+  })
+}
+
+test('chat Stop clears queued input during a real turn with only an idle context check', { timeout: 4000 }, async (t) => {
+  const { rt, stop, ctx, emit, agentOf } = await start(team())
+  t.after(stop)
+  const agent = agentOf('b')
+  const asked = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  agent.session.requestHeader = () => ({ config: { provider: 'local-devin-cli', model: 'default' } })
+  rt.localAgentContext = () => ({ used: 220_000, size: 262_000, compactions: 0 })
+  rt.localAgentAsk = (_id, { signal }) => { asked.resolve(signal); return answer.promise }
+  const calls = []
+  agent.cancel = (cause, options) => {
+    calls.push({ cause, options })
+    if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+  }
+  ctx.emit('agent/status', { agent, status: 'idle' })
+  try {
+    const signal = await asked.promise
+    assert.equal(rt.isCheckingContext('b'), true)
+    assert.equal(rt.isSwitchingPart('b'), false)
+    emit('b', 'turn/start', { turn: 1 })
+    agent.inbox.nextTurn.push({ id: 'queued' })
+    assert.equal(await rt.stopChat('b'), true)
+    assert.equal(signal.aborted, true)
+    assert.deepEqual(calls, [{ cause: { kind: 'user' }, options: undefined }])
+    assert.deepEqual(agent.inbox.nextTurn, [])
+  } finally {
+    answer.resolve('{"action":"switch","reason":"test"}')
+  }
+})
+
+test('chat Stop keeps parked input during a real turn with a pre-commit switch', { timeout: 4000 }, async (t) => {
+  const { rt, stop, ctx, emit, agentOf } = await start(team())
+  t.after(stop)
+  const agent = agentOf('b')
+  const entered = Promise.withResolvers()
+  const idle = Promise.withResolvers()
+  agent.whenIdle = () => { entered.resolve(); return idle.promise }
+  const calls = []
+  agent.cancel = (cause, options) => {
+    calls.push({ cause, options })
+    if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+  }
+  agent.inbox.prepend = (target, message) => agent.inbox[target === 'next-turn' ? 'nextTurn' : 'nextStep'].unshift(message)
+  rt.botOf('b').failures = { b: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const move = rt.recoverNewPart('b', 'b').then(value => value, error => error)
+  try {
+    await Promise.race([entered.promise, move.then(() => assert.fail('switch did not reach the idle wait'))])
+    emit('b', 'turn/start', { turn: 1 })
+    const parked = { id: 'parked', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Wait here' }] }
+    const payload = { agent, step: 1, messages: [parked], signal: AbortSignal.timeout(1000) }
+    const step = ctx.listeners.get('agent/pre-step').reduceRight(
+      (next, hook) => () => hook(payload, next),
+      () => ({ kind: 'enter', messages: payload.messages }),
+    )
+    await step()
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+    assert.equal(await rt.stopChat('b'), true)
+    assert.match((await move).message, /Could not start a new part/)
+    assert.deepEqual(calls, [{ cause: { kind: 'user' }, options: { keepInbox: true } }])
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+  } finally {
+    idle.resolve()
+    await move
+  }
+})
+
 function turnsHost() {
   let listener
   const delivered = []

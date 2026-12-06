@@ -539,7 +539,8 @@ export function install(rt) {
   const sizeOf = session => contextRuntime.measure(session, { logTokens: tokensOf(session) }).workingTokens
   const clock = createClock(config.timeZone)
   // Replacing a handoff must shrink the request, not just create another Session.
-  async function canMakeRoom(agent, carry = [], { activeTurn = false } = {}) {
+  async function canMakeRoom(agent, carry = [], { activeTurn = false, signal } = {}) {
+    signal?.throwIfAborted()
     const session = agent.session
     const messages = session.deriveMessages()
     if (!messages.some(message => message.source?.handoff === true)) return true
@@ -552,8 +553,9 @@ export function install(rt) {
     const previousNote = segmentNoteOf(previous)
     const lines = await contextLines(session).catch(() => undefined)
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
-    const rawCarried = await handoffLines(agent.id, { budget, group: room !== undefined, number: parts.length, activeTurn })
+    const rawCarried = await handoffLines(agent.id, { budget, group: room !== undefined, number: parts.length, activeTurn, signal })
     const targetWindow = await targetWindowTokensOf(rt.botOf(place.botId), session, lines?.window)
+    signal?.throwIfAborted()
     const held = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
     const carried = applyHandoffBudget(rawCarried, {
       session,
@@ -1016,12 +1018,13 @@ export function install(rt) {
   const TOOL_ARG_KEYS = ['path', 'file_path', 'file', 'target', 'command', 'cmd', 'query', 'pattern', 'url', 'to', 'task', 'topic', 'dir', 'cwd', 'title']
   const redactText = text => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(text ?? '')) : String(text ?? ''))
   const toolArgSummary = (rawArgs, redact) => summarizeToolArg(rawArgs, { redact, argKeys: TOOL_ARG_KEYS })
+  const withDeadline = (signal, ms) => signal === undefined ? AbortSignal.timeout(ms) : AbortSignal.any([signal, AbortSignal.timeout(ms)])
 
   // Concise, redacted trail of the most recent tool calls and outcomes in a part,
   // oldest first within budget, so checkpoints and handoffs retain file paths, commands,
   // call_ids, and errors even when tool-call messages themselves are condensed or left behind.
-  function recentToolActivity(sessionId, { maxCalls = TOOL_TRAIL_MAX, maxTokens = TOOL_TRAIL_TOKENS, pages = 4 } = {}) {
-    return extractToolTrail(rt.eventsBackwards(sessionId, AbortSignal.timeout(HANDOFF_READ_MS), pages), {
+  function recentToolActivity(sessionId, { maxCalls = TOOL_TRAIL_MAX, maxTokens = TOOL_TRAIL_TOKENS, pages = 4, signal } = {}) {
+    return extractToolTrail(rt.eventsBackwards(sessionId, withDeadline(signal, HANDOFF_READ_MS), pages), {
       maxCalls,
       maxTokens,
       skipNames: TOOL_TRAIL_SKIP,
@@ -1036,7 +1039,7 @@ export function install(rt) {
   // messages word for word, and before them, in the Bot's own chat, every message to
   // the Bot (from the user or another Bot) as an anchored list. A group turn message
   // holds the whole round, so a group part carries only its latest messages.
-  async function handoffLines(sessionId, { budget, group, number, activeTurn = false }) {
+  async function handoffLines(sessionId, { budget, group, number, activeTurn = false, signal }) {
     let initiating
     let idleReplyCollected = false
     let idleExchangePaired = false
@@ -1053,7 +1056,7 @@ export function install(rt) {
     const stamp = line => (group ? `[${clock(line.time)}]` : `[part ${number} #${line.seq} · ${clock(line.time)}]`)
     const recentClipHint = line => (group ? 'the full text is in the saved record' : `read_own_chat around "part ${number} #${line.seq}" shows all of it`)
     try {
-      for await (const line of partLines(sessionId, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES, read })) {
+      for await (const line of partLines(sessionId, withDeadline(signal, HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES, read })) {
         if (activeTurn && initiating === undefined) {
           if (line.who === 'you') {
             const text = clip(line.text, RECENT_LINE_MAX, recentClipHint(line))
@@ -1124,12 +1127,15 @@ export function install(rt) {
         listed += cost
       }
     } catch (error) {
+      signal?.throwIfAborted()
       // The latest messages matter most; what could not be read is only noted.
       if (initiating === undefined && trailing.length === 0 && olderRecent.length === 0) throw error
       complete = false
       rt.warn('ds-bot: reading %s for its handoff stopped early: %s', sessionId, error)
     }
-    const tools = await recentToolActivity(sessionId, { maxTokens: Math.min(TOOL_TRAIL_TOKENS, Math.max(0, Math.floor(budget / 4))) })
+    signal?.throwIfAborted()
+    const tools = await recentToolActivity(sessionId, { signal, maxTokens: Math.min(TOOL_TRAIL_TOKENS, Math.max(0, Math.floor(budget / 4))) })
+    signal?.throwIfAborted()
     // `whole`: every message of the part is in `recent` without clipping or drops.
     complete &&= read.complete === true
     const trailingChrono = trailing.reverse()
@@ -1980,7 +1986,7 @@ export function install(rt) {
 
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
-  async function askSteward(agent, { midTurn }) {
+  async function askSteward(agent, { midTurn, signal }) {
     const session = agent.session
     const local = localPart(session)
     const own = session.requestHeader()?.config
@@ -1989,7 +1995,7 @@ export function install(rt) {
     const lines = []
     // Scan up to HISTORY_SCAN_PAGES so a long tool-heavy turn still reaches the user's
     // request, while normal turns stop on page 1 as soon as STEWARD_LINES are collected.
-    for await (const line of partLines(agent.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
+    for await (const line of partLines(agent.id, withDeadline(signal, HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
       lines.push({ who: line.who, text: line.who === 'you' || line.who === 'user' ? line.text.replace(/^(?:You|User): /, '') : line.text })
       if (lines.length >= STEWARD_LINES) break
     }
@@ -1997,9 +2003,11 @@ export function install(rt) {
     const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(session.deriveMessages())
     const request = stewardRequest({ lines, midTurn, checkpoints, group })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
-    if (local) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
+    signal?.throwIfAborted()
+    if (local) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: withDeadline(signal, STEWARD_TIMEOUT_MS) }))
     const route = own
     const { effort, limit } = await notePlan(route)
+    signal?.throwIfAborted()
     // The decision needs no long thinking.
     const callOptions = {
       provider: route.provider,
@@ -2013,7 +2021,7 @@ export function install(rt) {
       // checkpoint itself, so gateways that refuse 'compaction' still answer it,
       // while its usage stays in the "Compaction and handoff" bucket through the tag.
       purpose: 'steward',
-      signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+      signal: withDeadline(signal, STEWARD_TIMEOUT_MS),
     }
     const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
     const finish = assembler.finish
@@ -2098,7 +2106,8 @@ export function install(rt) {
   // What the steward decides. Active structured work short-circuits to compact;
   // mid-turn steward failures default to tail-preserving compact rather than
   // tearing down an active turn with a switch.
-  async function decide(agent, { midTurn }) {
+  async function decide(agent, { midTurn, signal }) {
+    signal?.throwIfAborted()
     const canCondense = localPart(agent.session) || engineOf(agent) !== undefined
     if (!canCondense) return 'switch'
     const signals = activeWorkSignals(agent)
@@ -2108,10 +2117,12 @@ export function install(rt) {
     }
     const fallback = midTurn ? 'compact' : 'switch'
     try {
-      const action = await askSteward(agent, { midTurn })
+      const action = await askSteward(agent, { midTurn, signal })
+      signal?.throwIfAborted()
       if (action !== undefined) return action
       rt.warn('ds-bot: the context steward gave no usable answer for %s; defaulting to %s', agent.id, fallback)
     } catch (error) {
+      signal?.throwIfAborted()
       rt.warn('ds-bot: the context steward failed for %s; defaulting to %s: %s', agent.id, fallback, error)
     }
     return fallback
@@ -2374,11 +2385,12 @@ export function install(rt) {
           result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
         }
       } else {
-        result = await engine.compactNow(agent, AbortSignal.timeout(NOTE_TIMEOUT_MS))
+        result = await engine.compactNow(agent, withDeadline(signal, NOTE_TIMEOUT_MS))
       }
+      if (!inTurn && signal?.aborted) return undefined
       if (result === null) return false
     } catch (error) {
-      if (!inTurn && (error?.code === 'busy' || error?.code === 'cancelled')) return undefined
+      if (!inTurn && (signal?.aborted || error?.code === 'busy' || error?.code === 'cancelled')) return undefined
       if (outcome !== undefined && isSizeError(error)) outcome.overflow = true
       rt.warn('ds-bot: condensing %s failed: %s', agent.id, formatError(error))
       return false
@@ -2410,7 +2422,7 @@ export function install(rt) {
     try {
       // Under the agent's maintenance, so no turn starts on the CLI session meanwhile.
       result = await agent.runMaintenance(held => {
-        requested = AbortSignal.any([held, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS)])
+        requested = withDeadline(signal === undefined ? held : AbortSignal.any([held, signal]), NOTE_TIMEOUT_MS)
         return rt.localAgentCompact(agent.id, requested)
       })
     } catch (error) {
@@ -2420,6 +2432,7 @@ export function install(rt) {
     } finally {
       cliCompactions.set(agent.id, rt.localAgentContext?.(agent.id)?.compactions ?? 0)
     }
+    if (requested?.aborted || signal?.aborted) return undefined
     if (result === 'unsupported') {
       partBase.set(agent.id, before ?? 0)
       return before !== undefined && before >= lines.hard ? false : undefined
@@ -2717,7 +2730,7 @@ export function install(rt) {
     delete: sessionId => contextRuntime.setDeferredPrune(sessionId, false),
   }
   // Parts the steward is deciding about at the end of a turn.
-  const checking = new Set()
+  const checking = new Map()
   // Per part on a local agent CLI: the compactions already looked at (persisted in
   // state.contextParts via ContextRuntime), and the parts the CLI condensed without
   // saying yet how full they are now.
@@ -3631,7 +3644,7 @@ export function install(rt) {
         const orphanPending = await retireOrphanFresh(sessionId, owner)
         if (orphanPending) retryNeeded = true
         let wokeNow = false
-        if (owner.contentBlocked !== true && owner.woken !== true) {
+        if (owner.contentBlocked !== true && owner.cancelled !== true && owner.woken !== true) {
           const agent = await rt.resolveAgent(sessionId, partActivationOptions())
           if (switches.has(sessionId)) continue
           if (owner.toolHistoryRepair === true) {
@@ -3883,7 +3896,22 @@ export function install(rt) {
     if (typeof id === 'string' && id !== '') autoSwitchChains.delete(id)
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function recordSwitchExchanges(job, entry, messages) {
+    const add = info => {
+      if (typeof info?.exchangeId === 'string' && info.exchangeId !== '') job.exchangeIds.add(info.exchangeId)
+    }
+    job.turn = entry?.turn ?? job.turn
+    add(job.info)
+    add(entry?.info)
+    for (const item of [...(job.joined ?? []), ...(entry?.joined ?? [])]) add(item?.info)
+    for (const message of messages ?? []) {
+      const source = message?.source
+      add(source)
+      if (Array.isArray(source?.joined)) for (const item of source.joined) add(item?.info)
+    }
+  }
+
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, parking, messages, info, joined, overflow = false, contentBlocked = false, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (idle && !isAgentIdle(agent)) return false
@@ -3895,12 +3923,19 @@ export function install(rt) {
       }
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), exchangeIds: new Set(), info, joined, resume, resumeOrigin, overflow, contentBlocked, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now(), controller: new AbortController(), cancelled: false, committing: false }
+    recordSwitchExchanges(job, rt.live?.get(agent.id), [...carry, ...(messages ?? [])])
     switches.set(agent.id, job)
-    const done = runSwitch(agent, job)
+    rt.notifyLive?.()
+    const release = () => {
+      if (switches.get(agent.id) === job) switches.delete(agent.id)
+      rt.notifyLive?.()
+    }
+    const done = runSwitch(agent, job, parking)
       .catch(error => {
         if (job.moved) job.kept = true
         const name = rt.botOf(job.botId)?.name ?? rt.roomOf(job.roomId)?.name ?? agent.id
+        if (job.controller.signal.aborted && !job.moved) return noteInfo('ds-bot: %s stopped moving to a fresh part', name)
         if (unloaded(error)) {
           job.unloaded = true
           return noteInfo('ds-bot: plugin unloaded while %s switched parts; input kept in part %s', name, agent.id)
@@ -3909,7 +3944,28 @@ export function install(rt) {
         rt.warn('ds-bot: %s did not move on to a fresh part: %s', name, error)
       })
       .finally(async () => {
-        switches.delete(agent.id)
+        if (job.cancelled && !job.moved) {
+          try {
+            const owner = job.switching
+            if (owner !== undefined && state.switching[agent.id] === owner) {
+              owner.cancelled = true
+              // Keep the stopped disposition on disk if cleanup needs a later retry.
+              await rt.save().catch(() => {})
+            }
+            const orphanPending = await retireOrphanFresh(agent.id, owner)
+            if (job.persistedNote) await rt.deleteSegmentNotes?.([agent.id])
+            restore(agent, job.carry)
+            await ctx.sessions.flush(agent.session)
+            if (state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
+            if (orphanPending) scheduleHeldBackRetry()
+            rt.dropImOrigin?.(job.resumeOrigin)
+            await rt.save()
+          } finally {
+            release()
+          }
+          return
+        }
+        release()
         if (job.moved) {
           const retainedOrigin = job.kept === true && job.resumeOrigin !== undefined && (
             state.switching[agent.id]?.handoffMeta?.resumeOrigin === job.resumeOrigin
@@ -4083,27 +4139,69 @@ export function install(rt) {
     return done.then(() => job.moved === true)
   }
 
-  async function runSwitch(agent, job) {
+  function cancelPartWork(sessionId, { reason = 'The part switch was stopped', exchangeId } = {}) {
+    const job = switches.get(sessionId)
+    const entry = rt.live?.get(sessionId)
+    if (job?.committing || job?.moved) return undefined
+    if (job?.turn !== undefined && entry?.turn === job.turn) recordSwitchExchanges(job, entry)
+    if (exchangeId !== undefined && (!job?.exchangeIds.has(exchangeId)
+      || (entry?.turn !== undefined && entry.turn !== job.turn))) return undefined
+    const check = exchangeId === undefined ? checking.get(sessionId)?.controller : undefined
+    const runningCheck = check !== undefined && !check.signal.aborted
+    const runningSwitch = job !== undefined && !job.controller.signal.aborted && !job.cancelled
+    if ((runningSwitch || job?.cancelled) && entry !== undefined) {
+      // Round cleanup and explicit Stop can reach this turn independently, even
+      // after the cancelled switch's job has released its parked input.
+      const retained = entry.stoppedSwitchExchanges ??= new Set()
+      for (const id of job.exchangeIds) retained.add(id)
+    }
+    if (!runningCheck && !runningSwitch) return undefined
+    const error = Object.assign(new Error(reason), { name: 'AbortError', retryStage: true })
+    if (runningSwitch) {
+      job.cancelled = true
+      job.controller.abort(error)
+    }
+    if (runningCheck) check.abort(error)
+    return runningSwitch ? 'switch' : 'checking'
+  }
+  const cancelPartSwitch = (sessionId, options) => cancelPartWork(sessionId, options) !== undefined
+
+  async function runSwitch(agent, job, parking) {
     // Marks the part while the switch runs; it stays marked whenever input was put
     // back, so a restart knows where to look without resolving every earlier part.
-    state.switching[agent.id] = {
+    const signal = job.controller.signal
+    job.switching = state.switching[agent.id] = {
       botId: job.botId,
       ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
       ...(job.contentBlocked ? { contentBlocked: true } : {}),
       ...(job.toolHistoryRepair === true ? { toolHistoryRepair: true } : {}),
     }
+    if (parking !== undefined) await parking
     await rt.save()
-    for (let attempt = 1; ; attempt += 1) {
-      await agent.whenIdle()
-      try {
-        // Input that arrives meanwhile waits in the old part's inbox.
-        await agent.runMaintenance(signal => moveOn(agent, job, signal))
-        break
-      } catch (error) {
-        // A turn that started first is turned away by the pre-step check below.
-        if (!job.started && attempt < SWITCH_ATTEMPTS) continue
-        throw error
+    const stopped = Promise.withResolvers()
+    signal.addEventListener('abort', stopped.resolve, { once: true })
+    try {
+      for (let attempt = 1; ; attempt += 1) {
+        signal.throwIfAborted()
+        await Promise.race([agent.whenIdle(), stopped.promise])
+        signal.throwIfAborted()
+        try {
+          // Input that arrives meanwhile waits in the old part's inbox.
+          await agent.runMaintenance(async held => {
+            try {
+              await moveOn(agent, job, AbortSignal.any([held, signal]))
+            } finally {
+              if (held.aborted && !job.moved && !job.committing) job.cancelled = true
+            }
+          })
+          break
+        } catch (error) {
+          if (!job.cancelled && !job.started && attempt < SWITCH_ATTEMPTS) continue
+          throw error
+        }
       }
+    } finally {
+      signal.removeEventListener('abort', stopped.resolve)
     }
     if (job.moved && job.kept !== true) {
       if (state.switching[agent.id] !== undefined) {
@@ -4218,6 +4316,7 @@ export function install(rt) {
   }
 
   async function moveOn(agent, job, signal) {
+    signal.throwIfAborted()
     job.started = true
     const bot = job.botId === undefined ? undefined : rt.botOf(job.botId)
     const room = rt.roomOf(job.roomId)
@@ -4239,7 +4338,7 @@ export function install(rt) {
     const taskRoom = taskEntry?.roomId !== undefined ? rt.roomOf(taskEntry.roomId) : undefined
     const effectiveRoom = room ?? taskRoom
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
-    const readLines = () => (job.bare ? { recent: [], earlier: [], tools: [], unlisted: 0, complete: true } : handoffLines(agent.id, { budget, group: effectiveRoom !== undefined, number, activeTurn: job.resume === true }))
+    const readLines = () => (job.bare ? { recent: [], earlier: [], tools: [], unlisted: 0, complete: true } : handoffLines(agent.id, { budget, group: effectiveRoom !== undefined, number, activeTurn: job.resume === true, signal }))
     const previous = parts.slice(0, -1).findLast(part => part?.endedAt !== undefined && !Number.isInteger(part.throughSeq)) ?? parts.at(-2)
     const previousNote = job.contentBlocked || job.manualClean ? undefined : segmentNoteOf(previous)
     const earlierNote = previousNote ? { note: previousNote, noteFrom: previous.noteFrom ?? previous.number } : {}
@@ -4271,6 +4370,7 @@ export function install(rt) {
     // A tool-history repair rotation starts with tool blocks stripped into plain text so
     // the handoff note succeeds even when the session contains orphan tool_use blocks.
     const tryToolRepairNote = job.toolHistoryRepair === true && !local && !job.bare && bot !== undefined
+    signal.throwIfAborted()
     if (tryToolRepairNote || (!job.bare && !job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && bot !== undefined)) {
       try {
         const timeoutMs = tryToolRepairNote ? TOOL_REPAIR_NOTE_TIMEOUT_MS : NOTE_TIMEOUT_MS
@@ -4283,6 +4383,7 @@ export function install(rt) {
         failure = error
       }
     }
+    signal.throwIfAborted()
     // Below the hard line a part without a good note stays as it is: it still works,
     // and a later try may write one. On a local CLI, a failure before the note prompt
     // ever reached the CLI (busy/pending call/process exit/resume failed) also stays
@@ -4312,11 +4413,11 @@ export function install(rt) {
       : rt.workDirOf(effectiveRoom !== undefined && job.roomId === undefined ? { ...job, roomId: effectiveRoom.id } : job)
     const intended = dir !== undefined && await rt.isFolder(dir) ? dir : rt.teamFolder()
     const presetAtCreation = bot?.agentPreset
+    signal.throwIfAborted()
     const freshId = await rt.createSession(effectiveRoom === undefined ? name : bot === undefined ? effectiveRoom.name : `${name} · ${effectiveRoom.name}`, { dir, bot })
-    if (state.switching[agent.id] !== undefined) {
-      state.switching[agent.id].freshId = freshId
-      await rt.save()
-    }
+    job.switching.freshId = freshId
+    if (state.switching[agent.id] === job.switching) await rt.save()
+    signal.throwIfAborted()
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
@@ -4324,6 +4425,7 @@ export function install(rt) {
     if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
     if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
+    signal.throwIfAborted()
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
     // left, or a part that is no longer the current one gets no fresh part.
     const isGoneOrStale = () => {
@@ -4356,7 +4458,8 @@ export function install(rt) {
     // `segment.note` if the disk write fails so no handover note is ever lost.
     let persistedNote = false
     if (noteBody !== undefined && typeof rt.writeSegmentNote === 'function') {
-      persistedNote = await rt.writeSegmentNote(agent.id, noteBody)
+      persistedNote = job.persistedNote = await rt.writeSegmentNote(agent.id, noteBody)
+      signal.throwIfAborted()
       if (isGoneOrStale()) {
         if (persistedNote) void rt.deleteSegmentNotes?.([agent.id])
         await archiveUnusedFresh()
@@ -4546,6 +4649,7 @@ export function install(rt) {
       const commit = () => {
         if (commitCalled) return
         commitCalled = true
+        job.committing = true
         if (isGoneOrStale()) {
           staleOnCommit = true
           return
@@ -4557,10 +4661,13 @@ export function install(rt) {
       try {
         await rt.save({
           required: true,
+          syncRename: true,
           beforeCommit() {
+            signal.throwIfAborted()
             if (isGoneOrStale()) throw new Error('The conversation part changed before recovery could be saved')
           },
           stage() {
+            signal.throwIfAborted()
             if (isGoneOrStale()) throw new Error('The conversation part changed before recovery could be saved')
             const keys = ['segments', 'sessionId', 'foregroundNoteGeneration', 'agentPresetDefaultPending']
             const previous = keys.map(key => bot[key])
@@ -4575,7 +4682,7 @@ export function install(rt) {
           commit,
         })
       } catch (saveError) {
-        if (!commitCalled) {
+        if (!commitCalled && !signal.aborted) {
           if (persistedNote) void rt.deleteSegmentNotes?.([agent.id])
         } else if (staleOnCommit) {
           job.moved = true
@@ -4583,7 +4690,10 @@ export function install(rt) {
         }
         throw saveError
       }
-      if (!commitCalled) commit()
+      if (!commitCalled) {
+        signal.throwIfAborted()
+        commit()
+      }
       if (staleOnCommit) {
         await abortStaleCommit()
         return
@@ -4599,6 +4709,7 @@ export function install(rt) {
       const commit = () => {
         if (commitCalled) return
         commitCalled = true
+        job.committing = true
         if (isGoneOrStale()) {
           staleOnCommit = true
           return
@@ -4610,11 +4721,15 @@ export function install(rt) {
       try {
         await rt.save({
           required: true,
-          syncRename: effectiveRoom !== undefined,
+          // The final cancellation check, disk rename, and pointer publication
+          // must run together even for an own-chat move.
+          syncRename: true,
           beforeCommit() {
+            signal.throwIfAborted()
             if (isGoneOrStale()) throw new Error('The conversation part changed before switch could be saved')
           },
           stage() {
+            signal.throwIfAborted()
             if (isGoneOrStale()) throw new Error('The conversation part changed before switch could be saved')
             const undo = snapshotMove()
             try {
@@ -4628,7 +4743,7 @@ export function install(rt) {
           commit,
         })
       } catch (saveError) {
-        if (!commitCalled) {
+        if (!commitCalled && !signal.aborted) {
           if (persistedNote) void rt.deleteSegmentNotes?.([agent.id])
         } else if (staleOnCommit) {
           job.moved = true
@@ -4636,7 +4751,10 @@ export function install(rt) {
         }
         throw saveError
       }
-      if (!commitCalled) commit()
+      if (!commitCalled) {
+        signal.throwIfAborted()
+        commit()
+      }
       if (staleOnCommit) {
         await abortStaleCommit()
         return
@@ -4848,9 +4966,10 @@ export function install(rt) {
   // already past step 1 (or carried through a steer cut), promote the switch to resume
   // with the turn's routing state so in-flight work is never dropped behind HANDOFF_ACK.
   const joinSwitch = async (agent, job, payload) => {
+    const entry = rt.live?.get(agent.id)
+    recordSwitchExchanges(job, entry, payload.messages)
     if (job.moved) job.carry.push(...payload.messages)
     else await parkClaimedMessages(agent, payload.messages, job.carriedIds, job.carry)
-    const entry = rt.live?.get(agent.id)
     if (payload.step > 1 || entry?.carried === true) {
       job.resume = true
       if (job.info === undefined && entry?.info !== undefined) job.info = entry.info
@@ -4866,7 +4985,8 @@ export function install(rt) {
   // the wrapper.
   ctx.on('agent/pre-step', async (payload, next) => {
     await rt.load()
-    const { agent } = payload
+    const { agent, signal } = payload
+    if (signal?.aborted) return next()
     // A raw user-authored prompt must never be consumed by a background task: the
     // bot-tasks consumption guard (#2231) captures or parks it first and strips it
     // from the step's messages, so nothing below can forward, park, or carry it as
@@ -4984,6 +5104,10 @@ export function install(rt) {
       }
     }
     const lines = await contextLines(agent.session, { route: payload.modelSelection }).catch(() => undefined)
+    if (signal?.aborted) return next()
+    const ignoreAbort = error => {
+      if (!signal?.aborted) throw error
+    }
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
     if (deferredPrune.has(agent.id)) {
@@ -4992,6 +5116,7 @@ export function install(rt) {
       } else if (!readOnly() && lines !== undefined && tokens !== undefined && tokens >= lines.check) {
         deferredPrune.delete(agent.id)
         const deferred = await pruneToolResults(agent, { inTurn: true, target: lines.check, signal: payload.signal })
+        if (signal?.aborted) return next()
         if (deferred.pruned > 0) {
           const afterDeferred = tokensOf(agent.session)
           if (afterDeferred !== undefined) {
@@ -5016,6 +5141,7 @@ export function install(rt) {
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
       const pruned = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
+      if (signal?.aborted) return next()
       const afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
@@ -5023,7 +5149,8 @@ export function install(rt) {
         return next()
       }
       const condensed = engineOf(agent) !== undefined
-        && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+        && await condense(agent, lines, { inTurn: true, signal, outcome: { overflow: false } }).catch(ignoreAbort)
+      if (signal?.aborted) return next()
       if (!condensed) {
         partBase.set(agent.id, afterPrune ?? tokens)
         // Throttle further mid-turn retries below hard without suppressing the idle
@@ -5033,6 +5160,7 @@ export function install(rt) {
       return next()
     }
     const pruned = await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
+    if (signal?.aborted) return next()
     if (pruned.pruned > 0) {
       const afterPrune = tokensOf(agent.session)
       if (afterPrune !== undefined && afterPrune < lines.hard) {
@@ -5051,14 +5179,19 @@ export function install(rt) {
       hardPreStepBackoff.delete(agent.id)
     }
     const outcome = { overflow: false }
-    if (await decide(agent, { midTurn: payload.step > 1 }) === 'compact' && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome })) return next()
+    const decision = await decide(agent, { midTurn: payload.step > 1, signal }).catch(ignoreAbort)
+    if (signal?.aborted) return next()
+    if (decision === 'compact' && await condense(agent, lines, { inTurn: true, signal, outcome }).catch(ignoreAbort)) return next()
+    if (signal?.aborted) return next()
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
     if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
       autoSwitchChains.delete(agent.id)
       rt.warn('ds-bot: pausing %s after %d consecutive auto-resumed part switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
     }
-    if (!await canMakeRoom(agent, payload.messages, { activeTurn: midTurn })) {
+    const fits = await canMakeRoom(agent, payload.messages, { activeTurn: midTurn, signal }).catch(ignoreAbort)
+    if (signal?.aborted) return next()
+    if (!fits) {
       hardPreStepBackoff.set(agent.id, { turn: rt.liveOf(agent.id)?.turn, until: Date.now() + 60_000 })
       return next()
     }
@@ -5079,21 +5212,11 @@ export function install(rt) {
     entry.switched = true
     const carriedIds = new Set()
     const carry = []
-    await parkClaimedMessages(agent, payload.messages, carriedIds, carry)
-    // Re-check after awaiting the park flush in case another switch started meanwhile.
-    const raced = switches.get(agent.id)
-    if (raced !== undefined) {
-      for (const id of carriedIds) raced.carriedIds.add(id)
-      raced.carry.push(...carry)
-      if (midTurn) {
-        raced.resume = true
-        if (raced.info === undefined && entry.info !== undefined) raced.info = entry.info
-        if ((raced.joined === undefined || raced.joined.length === 0) && entry.joined?.length) raced.joined = [...entry.joined]
-        if (raced.resumeOrigin === undefined) raced.resumeOrigin = rt.holdImOrigin?.(agent.id)
-      }
-      return takeOverStep(agent, payload)
-    }
-    startSwitch(agent, { resume: midTurn, carry, carriedIds, info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined, ...options })
+    const parking = parkClaimedMessages(agent, payload.messages, carriedIds, carry)
+    // Register before the inbox flush yields so Stop can already see who owns
+    // the parked input. The switch still waits for the flush before proceeding.
+    startSwitch(agent, { resume: midTurn, carry, carriedIds, parking, messages: payload.messages, info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined, ...options })
+    await parking
     return takeOverStep(agent, payload)
   }
 
@@ -5368,8 +5491,8 @@ export function install(rt) {
   // condensedUnmeasured: enforces the below-hard activeWorkSignals guard both
   // before and after `await canMakeRoom(agent)` so approvals or required waits
   // opened before or during room estimation are never interrupted below hard.
-  async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true }) {
-    if (switches.has(agent.id) || !isAgentIdle(agent)) return false
+  async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true, signal }) {
+    if (signal?.aborted || switches.has(agent.id) || !isAgentIdle(agent)) return false
     const evaluateGuard = () => {
       const currentTokens = local ? sizeOf(agent.session) : tokensOf(agent.session)
       const effectiveHard = (currentTokens ?? tokens ?? 0) >= lines.hard || overflow
@@ -5386,7 +5509,9 @@ export function install(rt) {
       deferredSwitch.add(agent.id)
       return false
     }
-    if (!await canMakeRoom(agent)) {
+    const fits = await canMakeRoom(agent, [], { signal })
+    if (signal?.aborted) return false
+    if (!fits) {
       if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: evaluateGuard().effectiveHard })
       return false
     }
@@ -5404,27 +5529,50 @@ export function install(rt) {
   // At the end of a turn past the check line, the steward decides once. Either way
   // the part ends up below the line, and nothing is decided again until it grows
   // past it.
+  const idleCheckBlocked = agent => ['error', 'aborted'].includes(lastTurnEnd(agent)?.data?.reason?.kind)
+
+  function showContextCheck(check) {
+    if (check.since !== undefined) return
+    check.since = Date.now()
+    rt.notifyLive?.()
+  }
+
   async function checkContext(agent) {
-    if (switches.has(agent.id) || freshParts.has(agent.id) || checking.has(agent.id) || readOnly()) return
-    if (lastTurnEnd(agent)?.data?.reason?.kind === 'error') return
-    if (localPart(agent.session)) return checkLocal(agent)
+    if (switches.has(agent.id) || checking.has(agent.id) || readOnly() || idleCheckBlocked(agent)) return
+    const check = { ...placeOf(agent.id), controller: new AbortController() }
+    checking.set(agent.id, check)
+    try {
+      const { signal } = check.controller
+      if (await followPreset(agent, { signal })) return
+      if (signal.aborted || switches.has(agent.id) || freshParts.has(agent.id) || !isAgentIdle(agent) || idleCheckBlocked(agent)) return
+      if (localPart(agent.session)) await checkLocal(agent, check)
+      else await checkModelContext(agent, check)
+    } catch (error) {
+      if (!check.controller.signal.aborted && error?.code !== 'busy' && error?.code !== 'cancelled') throw error
+    } finally {
+      if (checking.get(agent.id) === check) checking.delete(agent.id)
+      if (check.since !== undefined) rt.notifyLive?.()
+    }
+  }
+
+  async function checkModelContext(agent, check) {
+    const { signal } = check.controller
     // Twice in a row stopped by the route's window (nothing written, or a short answer
     // far below any real output limit): the request is over the window the route really
     // has, so the same size is not sent again. The part moves on the way an overflow
     // moves it, without a note at that size.
     if ((cutOffs.get(agent.id) ?? 0) >= 2) {
-      checking.add(agent.id)
-      try {
-        if (await canMakeRoom(agent) && startSwitch(agent, { cutoff: true, idle: true }) !== false) {
-          cutOffs.delete(agent.id)
-          return
-        }
-      } finally {
-        checking.delete(agent.id)
+      showContextCheck(check)
+      const fits = await canMakeRoom(agent, [], { signal })
+      if (signal.aborted) return
+      if (fits && startSwitch(agent, { cutoff: true, idle: true }) !== false) {
+        cutOffs.delete(agent.id)
+        return
       }
       if (!isAgentIdle(agent) || switches.has(agent.id)) return
     }
     const lines = await contextLines(agent.session)
+    if (signal.aborted || !isAgentIdle(agent) || idleCheckBlocked(agent)) return
     const measured = measureOf(agent.session)
     const tokens = measured?.totalTokens
     if (lines !== undefined && Number.isFinite(measured?.nodes?.[0]?.tokens)) {
@@ -5445,57 +5593,57 @@ export function install(rt) {
     if (!forceRecheck && !grown(agent.id, tokens, lines)) return
     const hard = tokens >= lines.hard
     if (activeCooldown(noteFailures.get(agent.id), hard) || activeCooldown(roomRetry.get(agent.id), hard)) return
-    checking.add(agent.id)
-    try {
-      // Only mutate the history with tool-result pruning before the steward when a
-      // dry-run predicts pruning alone will drop below lines.check; otherwise keep the
-      // prefix cache intact so writeNote / writeCheckpoint run on the hot KV prefix.
-      const pruner = prunerOf(agent)
-      const dry = pruner === undefined ? { count: 0, saved: 0 } : estimatePrunableSavings(agent.session, pruner)
-      // Defer only when the dry run positively says pruning alone would land below the line:
-      // an unknown saving is not that promise, and treating it as one would skip every idle
-      // maintenance pass for a part this check cannot measure.
-      const prunableOnly = pruner !== undefined && dry !== undefined && dry.count > 0 && tokens - dry.saved < lines.check
-      if (prunableOnly) {
-        // Pruning alone may land below the line, but its replacement records may only be
-        // written inside an open turn (see turnIsOpen): leave the history alone here and let
-        // the next turn's pre-step reclaim it inside the now-open turn once tokens >= lines.check.
-        // Still no LLM pass for a size pruning covers.
-        deferredPrune.add(agent.id)
-        ctx.logger.info('ds-bot: deferring tool-result pruning for %s to its next turn (%d tokens at the check line %d)', agent.id, tokens, lines.check)
-        return
-      }
-      deferredPrune.delete(agent.id)
-      if (!await tryMaintenanceIdle(agent)) return
-      if (!isAgentIdle(agent)) return
-      midTurnCondensed.delete(agent.id)
-      deferredSwitch.delete(agent.id)
-      if (engineOf(agent) === undefined && !await canMakeRoom(agent)) {
-        recordNoRoom(agent, tokens, { hard })
-        return
-      }
-      const outcome = { overflow: false }
-      if (await decide(agent, { midTurn: false }) === 'compact') {
-        const condensed = await condense(agent, lines, { inTurn: false, outcome })
-        if (condensed !== false) {
-          roomRetry.delete(agent.id)
-          return
-        }
-      }
-      await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow })
-    } finally {
-      checking.delete(agent.id)
+    showContextCheck(check)
+    // Only mutate the history with tool-result pruning before the steward when a
+    // dry-run predicts pruning alone will drop below lines.check; otherwise keep the
+    // prefix cache intact so writeNote / writeCheckpoint run on the hot KV prefix.
+    const pruner = prunerOf(agent)
+    const dry = pruner === undefined ? { count: 0, saved: 0 } : estimatePrunableSavings(agent.session, pruner)
+    // Defer only when the dry run positively says pruning alone would land below the line:
+    // an unknown saving is not that promise, and treating it as one would skip every idle
+    // maintenance pass for a part this check cannot measure.
+    const prunableOnly = pruner !== undefined && dry !== undefined && dry.count > 0 && tokens - dry.saved < lines.check
+    if (prunableOnly) {
+      // Pruning alone may land below the line, but its replacement records may only be
+      // written inside an open turn (see turnIsOpen): leave the history alone here and let
+      // the next turn's pre-step reclaim it inside the now-open turn once tokens >= lines.check.
+      // Still no LLM pass for a size pruning covers.
+      deferredPrune.add(agent.id)
+      ctx.logger.info('ds-bot: deferring tool-result pruning for %s to its next turn (%d tokens at the check line %d)', agent.id, tokens, lines.check)
+      return
     }
+    deferredPrune.delete(agent.id)
+    if (!await tryMaintenanceIdle(agent) || signal.aborted) return
+    if (!isAgentIdle(agent)) return
+    midTurnCondensed.delete(agent.id)
+    deferredSwitch.delete(agent.id)
+    if (engineOf(agent) === undefined && !await canMakeRoom(agent, [], { signal })) {
+      recordNoRoom(agent, tokens, { hard })
+      return
+    }
+    const outcome = { overflow: false }
+    const decision = await decide(agent, { midTurn: false, signal })
+    if (signal.aborted) return
+    if (decision === 'compact') {
+      const condensed = await condense(agent, lines, { inTurn: false, signal, outcome })
+      if (signal.aborted) return
+      if (condensed !== false) {
+        roomRetry.delete(agent.id)
+        return
+      }
+    }
+    await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow, signal })
   }
 
   // A part on a local agent CLI, at the end of a turn. The CLI also condenses on its
   // own near its window, which may lie below the check line: each time it did, the
   // steward decides as well, so the part moves on at a stopping point instead of being
   // condensed again and again; the compactions so far make a fresh part likelier.
-  async function checkLocal(agent) {
+  async function checkLocal(agent, check) {
+    const { signal } = check.controller
     const context = rt.localAgentContext?.(agent.id)
     const lines = await contextLines(agent.session).catch(() => undefined)
-    if (context === undefined || lines === undefined) return
+    if (signal.aborted || context === undefined || lines === undefined || !isAgentIdle(agent) || idleCheckBlocked(agent)) return
     const tokens = context.used
     lowerPartBase(agent.id, tokens)
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
@@ -5506,13 +5654,9 @@ export function install(rt) {
     // room, so the part moves on once no below-hard live activity would be interrupted.
     if (condensedUnmeasured.has(agent.id) && tokens !== undefined) {
       if (tokens >= lines.check) {
-        checking.add(agent.id)
-        try {
-          if (await tryIdleContextSwitch(agent, { tokens, lines, local: true, recordRoomFailure: false })) {
-            condensedUnmeasured.delete(agent.id)
-          }
-        } finally {
-          checking.delete(agent.id)
+        showContextCheck(check)
+        if (await tryIdleContextSwitch(agent, { tokens, lines, local: true, recordRoomFailure: false, signal })) {
+          condensedUnmeasured.delete(agent.id)
         }
         return
       }
@@ -5523,24 +5667,24 @@ export function install(rt) {
     if (!past && !condensed) return
     const hard = tokens !== undefined && tokens >= lines.hard
     if (activeCooldown(noteFailures.get(agent.id), hard) || activeCooldown(roomRetry.get(agent.id), hard)) return
-    checking.add(agent.id)
-    try {
-      deferredSwitch.delete(agent.id)
-      if (await decide(agent, { midTurn: false }) === 'compact') {
-        // The CLI has just condensed: there is nothing more to do until it grows.
-        if (!past) {
-          partBase.set(agent.id, tokens ?? 0)
-          return
-        }
-        if (await condense(agent, lines, { inTurn: false }) !== false) {
-          roomRetry.delete(agent.id)
-          return
-        }
+    showContextCheck(check)
+    deferredSwitch.delete(agent.id)
+    const decision = await decide(agent, { midTurn: false, signal })
+    if (signal.aborted) return
+    if (decision === 'compact') {
+      // The CLI has just condensed: there is nothing more to do until it grows.
+      if (!past) {
+        partBase.set(agent.id, tokens ?? 0)
+        return
       }
-      await tryIdleContextSwitch(agent, { tokens, lines, local: true })
-    } finally {
-      checking.delete(agent.id)
+      const result = await condense(agent, lines, { inTurn: false, signal })
+      if (signal.aborted) return
+      if (result !== false) {
+        roomRetry.delete(agent.id)
+        return
+      }
     }
+    await tryIdleContextSwitch(agent, { tokens, lines, local: true, signal })
   }
 
   // The newest turn/end among the Session's last events in memory.
@@ -5604,7 +5748,10 @@ export function install(rt) {
     void ctx.workspaceRegistry.unarchiveSession(sessionId)
       .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
   }
-  ctx.on('workspace/session-stop', keepCurrent)
+  ctx.on('workspace/session-stop', request => {
+    cancelPartSwitch(request?.sessionId)
+    keepCurrent(request)
+  })
   ctx.on('workspace/session-activity', (request, next) => {
     if (rt.isCheckingIdleActivity?.(request?.sessionId) !== true) keepCurrent(request)
     return next()
@@ -5623,10 +5770,10 @@ export function install(rt) {
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
           .catch(error => rt.warn('ds-bot: waking queued input in %s after a failed turn failed: %s', agent.id, error))
+      } else if (end?.data?.reason?.kind === 'aborted') {
+        checking.get(agent.id)?.controller.abort()
       } else {
-        void followPreset(agent).then(() => {
-          if (agent.status === 'idle') return checkContext(agent)
-        }).catch(error => rt.warn('ds-bot: context check for %s failed: %s', agent.id, error))
+        void checkContext(agent).catch(error => rt.warn('ds-bot: context check for %s failed: %s', agent.id, error))
       }
     }
   })
@@ -6222,11 +6369,11 @@ export function install(rt) {
 
   // Registering a switch blocks the next step, so wait for the whole turn to finish.
   // The idle event also retries saved changes after a failed switch or host restart.
-  async function followPreset(agent) {
+  async function followPreset(agent, { signal } = {}) {
     const place = placeOf(agent.id)
     if (place?.botId === undefined || agent.status !== 'idle' || readOnly() || switches.has(agent.id)) return
     // Keep the failed turn and its repair controls until the user retries successfully.
-    if (lastTurnEnd(agent)?.data?.reason?.kind === 'error') return
+    if (lastTurnEnd(agent)?.data?.reason?.kind === 'error' || (signal !== undefined && idleCheckBlocked(agent))) return
     // An owner map can still name a settled task until the next save. That session
     // is not one the Bot speaks from, so a preset change must not move it.
     const bot = rt.botOf(place.botId)
@@ -6235,8 +6382,8 @@ export function install(rt) {
     // Resolving the preset can yield to a new turn, a switch of run mode, or a task
     // that settled and left the live set while the roster was being read.
     const still = rt.botOf(place.botId)
-    if (agent.status !== 'idle' || placeOf(agent.id)?.botId !== place.botId
-      || lastTurnEnd(agent)?.data?.reason?.kind === 'error'
+    if (signal?.aborted || agent.status !== 'idle' || placeOf(agent.id)?.botId !== place.botId
+      || lastTurnEnd(agent)?.data?.reason?.kind === 'error' || (signal !== undefined && idleCheckBlocked(agent))
       || rt.isLocalAgentRef?.(still?.model ?? still?.appliedModel) === true
       || still === undefined || !presetSessionsOf(still).includes(agent.id)) return
     startSwitch(agent, { preset: true })
@@ -6541,6 +6688,7 @@ export function install(rt) {
   }
   const forgetSessionPartsPermanently = (sessionId, { keepLocalAgentBinding = false } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    cancelPartSwitch(sessionId, { reason: 'session-forgotten' })
     contextRuntime.forget(sessionId)
     rt.forgetCacheAffinity?.(sessionId)
     // Only permanent Bot/task retirements or full Agent disposal delete the persisted CLI
@@ -6765,5 +6913,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  const contextCheckJobs = () => [...checking].flatMap(([id, check]) =>
+    check.since !== undefined && !rt.taskOwners?.has(id) ? [check] : [])
+  Object.assign(rt, { cancelPartSwitch, cancelPartWork, contextCheckJobs, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
 }

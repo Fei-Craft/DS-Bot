@@ -6383,6 +6383,120 @@ test('stopRoomWork cancels all busy members concurrently instead of waiting seri
   assert.equal(result.ok, true)
 })
 
+for (const stop of ['room', 'round', 'room after turn end']) {
+  test(`group ${stop} Stop preserves input parked by a switch on step 1`, { timeout: 8000 }, async (t) => {
+    const host = await start(t)
+    const agent = host.agentOf('gb')
+    host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const idle = Promise.withResolvers()
+    agent.id = 'gb'
+    agent.status = 'idle'
+    agent.whenIdle = () => idle.promise
+    agent.inbox.prepend = (target, message) => agent.inbox[target === 'next-turn' ? 'nextTurn' : 'nextStep'].unshift(message)
+    const cancels = []
+    agent.cancel = (_cause, options) => {
+      cancels.push(options)
+      if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+    }
+    const round = host.round('part-stop', host.say('@Writer check the build'))
+    await settle(() => agent.calls.length === 1)
+
+    // Begin with an already scheduled idle switch for room Stop. For round Stop,
+    // a pending folder change starts the switch while processing the first step.
+    let moving
+    if (stop !== 'round') {
+      rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+      moving = rt.recoverNewPart('b', 'gb').catch(error => error)
+      await settle(() => rt.isSwitchingPart('gb'))
+    } else {
+      rt.roomOf('r1').workDir = host.home
+      agent.session.header = { cwd: tmpdir() }
+    }
+
+    const parked = { ...host.begin('gb'), id: 'parked' }
+    agent.status = 'running'
+    if (stop === 'round') rt.live.get('gb').info = undefined
+    const payload = { agent, step: 1, messages: [parked], signal: AbortSignal.timeout(3000) }
+    const step = host.ctx.listeners.get('agent/pre-step').reduceRight(
+      (next, hook) => () => hook(payload, next),
+      () => ({ kind: 'enter', messages: payload.messages }),
+    )
+    await step()
+    assert.equal(rt.isSwitchingPart('gb'), true)
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+
+    const allowFinalizer = Promise.withResolvers()
+    const stopRoomTurn = rt.stopRoomTurn
+    let finalizer
+    rt.stopRoomTurn = (...args) => {
+      finalizer = allowFinalizer.promise.then(() => stopRoomTurn(...args))
+      return finalizer
+    }
+    try {
+      if (stop !== 'round') {
+        assert.equal(await rt.stopRoomWork('r1'), true)
+        await settle(() => !rt.isSwitchingPart('gb'))
+        if (stop === 'room after turn end') host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
+      } else {
+        assert.equal(rt.stopRoomRound('r1'), true)
+      }
+      await settle(() => finalizer !== undefined)
+      allowFinalizer.resolve()
+      await finalizer
+      await settle(() => !rt.isSwitchingPart('gb'))
+      if (stop === 'round') assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+      assert.ok(cancels.length > 0)
+      assert.ok(cancels.every(options => options?.keepInbox === true), JSON.stringify(cancels))
+      assert.deepEqual(agent.inbox.nextTurn, [parked])
+      await waitRound(round)
+      if (stop === 'room after turn end') {
+        host.emit('gb', 'turn/start', { turn: 2 })
+        assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+        assert.equal(cancels.at(-1), undefined)
+        assert.deepEqual(agent.inbox.nextTurn, [])
+      }
+    } finally {
+      if (rt.isSwitchingPart('gb')) rt.cancelPartSwitch('gb')
+      allowFinalizer.resolve()
+      idle.resolve()
+      await moving
+    }
+  })
+}
+
+test('group member Stop still clears queued input when only a context check overlaps the turn', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  const agent = host.agentOf('gb')
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const asked = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.session.requestHeader = () => ({ config: { provider: 'local-devin-cli', model: 'default' } })
+  agent.session.deriveMessages = () => []
+  rt.localAgentContext = () => ({ used: 220_000, size: 262_000, compactions: 0 })
+  rt.localAgentAsk = (_id, { signal }) => { asked.resolve(signal); return answer.promise }
+  const cancels = []
+  agent.cancel = (_cause, options) => {
+    cancels.push(options)
+    if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+  }
+  host.ctx.emit('agent/status', { agent, status: 'idle' })
+  try {
+    const signal = await asked.promise
+    assert.equal(rt.isSwitchingPart('gb'), false)
+    host.emit('gb', 'turn/start', { turn: 1 })
+    agent.status = 'running'
+    agent.inbox.nextTurn.push({ id: 'queued' })
+    assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+    assert.equal(signal.aborted, true)
+    assert.deepEqual(cancels, [undefined])
+    assert.deepEqual(agent.inbox.nextTurn, [])
+  } finally {
+    answer.resolve('{"action":"switch","reason":"test"}')
+  }
+})
+
 test('folded open posts in one round dispatch every user @mention, late reply, and batchEnd wake without dropping earlier posts', async (t) => {
   const host = await start(t)
   const room = rt.roomOf('r1')

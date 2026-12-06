@@ -853,6 +853,8 @@ export function install(rt) {
   // delivery still waiting for the member's Session. An earlier turn there keeps going.
   async function stopRoomTurn(sessionId, exchangeId) {
     rememberStopped(stoppedRoomTurns, exchangeId)
+    const turn = live.get(sessionId)?.turn
+    const stoppedSwitch = exchangeId !== undefined && rt.cancelPartWork?.(sessionId, { exchangeId }) === 'switch'
     await stopSubagents(sessionId)
     const groupOwner = rt.groupOwners.get(sessionId)
     if (groupOwner !== undefined) {
@@ -861,10 +863,14 @@ export function install(rt) {
     const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
     if (agent === undefined) return
     const entry = live.get(sessionId)
-    if (entry?.turn !== undefined && entry.info?.exchangeId === exchangeId) {
-      agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
+    const protectedExchange = stoppedSwitch || entry?.stoppedSwitchExchanges?.has(exchangeId) === true
+      || (exchangeId !== undefined && entry?.turn === turn && rt.cancelPartWork?.(sessionId, { exchangeId }) === 'switch')
+    if (turn !== undefined && entry?.turn === turn && (entry.info?.exchangeId === exchangeId || protectedExchange)) {
+      const keepInbox = protectedExchange || entry.stoppedSwitchExchanges !== undefined
+      agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, keepInbox ? { keepInbox: true } : undefined)
       return
     }
+    if (protectedExchange) return
     for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
       if (message.source?.exchangeId === exchangeId && agent.inbox.remove(message.id)) stoppedRoomTurns.delete(exchangeId)
     }
@@ -938,12 +944,19 @@ export function install(rt) {
     const scope = typeof sessionId === 'string' && sessionId !== ''
       ? (owned.includes(sessionId) ? [sessionId] : [])
       : owned
-    const running = scope.filter(id => live.get(id)?.turn !== undefined)
-    for (const sid of running) {
-      const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sid).catch(() => undefined)
-      agent?.cancel?.({ kind: 'user' })
+    const running = scope.flatMap(id => {
+      const turn = live.get(id)?.turn
+      return turn === undefined ? [] : [{ id, turn }]
+    })
+    const stoppedParts = scope.filter(id => rt.cancelPartWork?.(id) !== undefined)
+    for (const { id, turn } of running) {
+      const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id).catch(() => undefined)
+      const entry = live.get(id)
+      if (entry?.turn !== turn) continue
+      const keepInbox = rt.cancelPartWork?.(id) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+      agent?.cancel?.({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
     }
-    return running.length > 0
+    return running.length > 0 || stoppedParts.length > 0
   }
 
   // The phone's Stop for a Bot's own-chat turn: end the running turn and any subagents.
@@ -951,13 +964,18 @@ export function install(rt) {
     await rt.load()
     const sessionId = rt.chatOf(botId)
     if (sessionId === undefined) return false
-    const turnRunning = live.get(sessionId)?.turn !== undefined
+    const stoppedPart = rt.cancelPartWork?.(sessionId)
+    const turn = live.get(sessionId)?.turn
     const subRunning = hasSubagents?.(sessionId) === true
-    if (!turnRunning && !subRunning) return false
+    if (turn === undefined && !subRunning) return stoppedPart !== undefined
     await stopSubagents(sessionId)
-    if (turnRunning) {
+    if (turn !== undefined) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
-      agent?.cancel?.({ kind: 'user' })
+      const entry = live.get(sessionId)
+      if (entry?.turn === turn) {
+        const keepInbox = rt.cancelPartWork?.(sessionId) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+        agent?.cancel?.({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
+      }
     }
     return true
   }
@@ -1284,6 +1302,11 @@ export function install(rt) {
       if (job.roomId === undefined) bots[job.botId] = work
       else bots[job.botId] ??= work
     }
+    for (const check of rt.contextCheckJobs?.() ?? []) {
+      if (check.botId !== undefined) {
+        bots[check.botId] ??= { since: check.since, checking: true, ...(check.roomId ? { roomId: check.roomId } : {}) }
+      }
+    }
     return bots
   }
 
@@ -1317,6 +1340,9 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs()) {
       if (job.roomId !== undefined) add(job.roomId, job.botId, { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.botId === undefined ? { self: true } : {}) })
+    }
+    for (const check of rt.contextCheckJobs?.() ?? []) {
+      if (check.roomId !== undefined) add(check.roomId, check.botId, { since: check.since, checking: true, ...(check.botId === undefined ? { self: true } : {}) })
     }
     return rooms
   }
@@ -1965,6 +1991,7 @@ export function install(rt) {
         if (rt.readOnly?.() === undefined) void rt.retryModel?.(rt.selfOf?.(id))
         setActivity(id, 'thinking')
         entry.turn = event.data.turn
+        entry.stoppedSwitchExchanges = undefined
         recordTurn(id, event.data?.turn)
         entry.since = event.time ?? Date.now()
         entry.texts = []

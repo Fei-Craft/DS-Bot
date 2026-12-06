@@ -5955,7 +5955,8 @@ export function install(rt) {
     const member = rt.botOf(botId)
     const sessionId = rt.own(room?.sessions, botId)
     const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
-    const turnRunning = sessionId !== undefined && rt.live.get(sessionId)?.turn !== undefined
+    const turn = sessionId === undefined ? undefined : rt.live.get(sessionId)?.turn
+    const turnRunning = turn !== undefined
     const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIds.length > 0)
     const taskRunning = rt.hasRoomTasks?.(roomId, botId) === true
     const hasOpenWork = listActiveRoomWorks(roomId, { botId }).length > 0
@@ -5968,9 +5969,10 @@ export function install(rt) {
       || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
     )
     if (room === undefined || member === undefined) return false
+    const stoppedPart = sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId)
     const closePrivateRequests = () => rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
     if (!turnRunning && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
-      if (!closePrivateRequests()) return false
+      if (!closePrivateRequests()) return stoppedPart !== undefined
       await rt.save()
       return true
     }
@@ -5982,12 +5984,16 @@ export function install(rt) {
       if (turnRunning) {
         try {
           const agent = await rt.resolveAgent(sessionId)
-          const info = rt.live.get(sessionId)?.info
-          if (!wake && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
-            writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
+          const entry = rt.live.get(sessionId)
+          if (entry?.turn === turn) {
+            const info = entry.info
+            if (!wake && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
+              writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
+            }
+            const keepInbox = rt.cancelPartWork?.(sessionId) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+            agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
+            if (wake && info?.role === 'ask_back') await abortRoomClarification(sessionId, info)
           }
-          agent.cancel({ kind: 'user' })
-          if (wake && info?.role === 'ask_back') await abortRoomClarification(sessionId, info)
         } catch (error) {
           cancelError = error
         }
@@ -6102,6 +6108,8 @@ export function install(rt) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
+    const sessionId = rt.sessionOfRoom(room)
+    let stopped = sessionId !== undefined && rt.cancelPartSwitch?.(sessionId) === true
     const failures = []
     const attempt = async (work) => {
       try {
@@ -6115,7 +6123,6 @@ export function install(rt) {
     const round = rt.roomActive(room.id)
     if (round) await attempt(async () => rt.stopRoomRound(room.id))
     const memberResults = await Promise.allSettled(room.members.map(botId => stopMemberWork(room.id, botId, { wake: false })))
-    let stopped = false
     for (const result of memberResults) {
       if (result.status === 'fulfilled') {
         if (result.value === true) stopped = true

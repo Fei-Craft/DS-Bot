@@ -208,6 +208,10 @@ export interface HostRuntime {
   cancelGroupSecretRequests: any
   /** @owner src/host/tasks.js */
   cancelMemberTasks: any
+  /** @owner src/host/parts.js */
+  cancelPartSwitch: any
+  /** @owner src/host/parts.js */
+  cancelPartWork: any
   /** @owner src/host/secrets.js */
   cancelStoppedGroupSecretRequests: any
   /** @owner src/host/handoffs.js */
@@ -370,6 +374,8 @@ export interface HostRuntime {
   connectorsView: any
   /** @owner src/host/bot-tasks.js */
   consumeEmptyTaskWake: any
+  /** @owner src/host/parts.js */
+  contextCheckJobs: any
   /** @owner src/host/context-runtime.js */
   contextRuntime: any
   /** @owner src/host/coordination-db.js */

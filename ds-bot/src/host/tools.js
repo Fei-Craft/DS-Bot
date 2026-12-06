@@ -343,9 +343,9 @@ export function install(rt) {
   const activeSessions = (botId) => {
     const bot = rt.botOf(botId)
     const own = bot === undefined ? [rt.chatOf(botId)] : ownChatSessions(bot)
-    const running = [...new Set([...own, ...rt.groupSessionsOf(botId)])]
-      .filter(sessionId => sessionId !== undefined && rt.live.get(sessionId)?.turn !== undefined)
-    return { running, idle: running.length === 0 }
+    const sessions = [...new Set([...own, ...rt.groupSessionsOf(botId)])].filter(sessionId => sessionId !== undefined)
+    const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)
+    return { sessions, running, idle: running.length === 0 }
   }
   const whereOf = (sessionId) => {
     const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
@@ -1382,13 +1382,14 @@ export function install(rt) {
       const target = rt.findBot(args.bot)
       if (target === undefined) refuse(`No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`)
       if (target.id === sender.id) refuse('You cannot stop yourself.')
-      const { running } = activeSessions(target.id)
+      const { sessions, running } = activeSessions(target.id)
+      const stoppedSwitches = sessions.filter(sessionId => rt.cancelPartSwitch?.(sessionId) === true)
       const activeTasks = (target.tasks ?? []).filter(task => task && ['running', 'waiting_work', 'waiting_approval'].includes(task.status))
       const openWorks = hasCoordDb()
         ? rt.coordDb.listWorks({ botId: target.id, activeOnly: true, limit: 200 })
             .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
         : []
-      if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
+      if (running.length === 0 && stoppedSwitches.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
         refuse(`${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.`)
       }
       const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId))
@@ -1402,7 +1403,7 @@ export function install(rt) {
           if (originalTurns.get(sessionId) === turn) originalTurns.delete(sessionId)
         }
       }
-      const places = nonTaskRunning.map(whereOf)
+      const places = [...new Set([...nonTaskRunning, ...stoppedSwitches].map(whereOf))]
       if (activeTasks.length > 0) {
         await rt.stopAllTasksOfBot?.(target, why, { tasks: activeTasks })
         places.push(`${activeTasks.length} background task${activeTasks.length === 1 ? '' : 's'}`)

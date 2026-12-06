@@ -85596,6 +85596,25 @@ var import_react102 = require("react");
 var import_react_dom18 = require("react-dom");
 var speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var keepComposerFocus = (event) => event.preventDefault();
+function ComposerPartStop({ sessionId, useRoster, useWork, actions }) {
+  const roster = useRoster((value) => value);
+  const bot = roster.byId[sessionId];
+  const room2 = roster.roomsById[sessionId];
+  const stoppingAvailable = useWork((work) => {
+    if (work.turns?.[sessionId] !== void 0) return false;
+    if (room2 !== void 0) return work.rooms?.[room2.id]?.some((entry2) => entry2.switching || entry2.checking) === true;
+    const entry = work.bots?.[bot?.id];
+    return entry?.roomId === void 0 && (entry?.switching === true || entry?.checking === true);
+  });
+  const owner = room2 ?? bot;
+  if (roster.readOnly || owner === void 0 || currentPart(owner) !== sessionId || !stoppingAvailable) return null;
+  const label = t("Stop");
+  const stop = () => {
+    const operation = room2 === void 0 ? actions.stopChat(bot.id) : actions.stopRoomWork(room2.id);
+    void Promise.resolve(operation).catch((error) => actions.reportError(error, "stop"));
+  };
+  return (0, import_react102.createElement)("button", { type: "button", className: "bt-icon-btn", title: label, "aria-label": label, onMouseDown: keepComposerFocus, onClick: stop }, (0, import_react102.createElement)(StopIcon));
+}
 var WORD_EDGE = /[\p{L}\p{N}]/u;
 var NON_SPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 function spacedDictation(text, beforeChar = "", afterChar = "") {
@@ -96447,6 +96466,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.left", { id: "bot-draft", order: -120, inject: face }, DraftKeeper),
     () => shadow("conversation.input.left", { id: "bot-paste", order: -110, inject: face }, PasteGuard),
     () => shadow("conversation.input.left", { id: "bot-plus", order: -100, inject: face }, ComposerPlus),
+    () => shadow("conversation.input.right", { id: "bot-part-stop", order: 90, inject: face }, ComposerPartStop),
     () => shadow("conversation.input.right", { id: "bot-voice", order: 100, inject: face }, ComposerVoice),
     () => shadow("conversation.composer", {
       priority: BOT_PRIORITY,

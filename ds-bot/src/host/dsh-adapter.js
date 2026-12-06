@@ -4285,6 +4285,7 @@ export function install(rt) {
         if (agent) {
           // A turn can commit or be replaced while subagents stop or the session loads.
           const stillOwnsExecutionOnSession = directAuthority || ownsLiveCommittedTurn()
+          if (stillOwnsExecutionOnSession) rt.cancelPartSwitch?.(sessionId)
           if (stillOwnsExecutionOnSession && agent.status === 'running' && typeof agent.cancel === 'function') {
             const turn = rt.live?.get?.(sessionId)?.turn
             try {
