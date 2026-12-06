@@ -52,6 +52,13 @@ function* codeRanges(text) {
 
     const blank = /^[ \t]*$/.test(body)
     const indented = /^(?: {4}| {0,3}\t)/.test(body)
+    // A code span is paired inside one block. A blank line and a fence already end
+    // the block, but a heading, a thematic break or a setext underline is a whole
+    // block of its own, and a list item starts a new one. Without these, one
+    // unmatched backtick in a list item paired with a backtick in a later block and
+    // everything between them — file links included — read as inline code (#3279).
+    const wholeBlock = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|(?:=+|-+)[ \t]*$)/
+    const listItem = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(body)
     if (indent !== undefined) {
       // Blank lines can continue a block without extending its last content line.
       if (blank) continue
@@ -74,6 +81,19 @@ function* codeRanges(text) {
       yield* inlineCodeRanges(text, paragraph, index)
       paragraph = end
       atBlockStart = true
+    } else if (wholeBlock.test(body)) {
+      // The block is one line here, so its own spans pair within it; the next
+      // paragraph starts after it.
+      yield* inlineCodeRanges(text, paragraph, index)
+      yield* inlineCodeRanges(text, index, end)
+      paragraph = end
+      atBlockStart = true
+    } else if (listItem) {
+      // A list item starts a new block but holds its own multi-line spans, so only
+      // the paragraph boundary moves — the item's lines still pair together.
+      yield* inlineCodeRanges(text, paragraph, index)
+      paragraph = index
+      atBlockStart = false
     } else if (atBlockStart && indented) {
       indent = { start: index, end: index + body.length }
     } else {

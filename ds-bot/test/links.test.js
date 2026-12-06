@@ -123,3 +123,23 @@ test('indented code examples stay literal and real links after them still resolv
   assert.equal(absoluteLinks(continuation, folder), 'Intro\n    ' + rewritten)
   assert.deepEqual(fileLinks(continuation), ['real.md'])
 })
+
+test('a stray backtick in one list item does not hide links in the next one', () => {
+  const text = '1. Press the ` key to open the console.\n2. Read [setup](docs/setup.md) and run `npm test`.'
+  assert.deepEqual(fileLinks(text), ['docs/setup.md'])
+  assert.equal(opened(absoluteLinks(text, folder)), full('docs/setup.md'))
+})
+
+test('a heading, a thematic break and a setext underline each end the code span', () => {
+  for (const text of [
+    '# Using `\nSee [notes](notes.md) and `x`.',
+    'Press `\n---\nSee [notes](notes.md) and `x`.',
+    'Press `\n===\nSee [notes](notes.md) and `x`.',
+  ]) assert.deepEqual(fileLinks(text), ['notes.md'], text)
+})
+
+test('a list item still pairs a code span across its own wrapped lines', () => {
+  const text = '1. Read `a\nb` then [n](notes.md).'
+  assert.deepEqual(fileLinks(text), ['notes.md'])
+  assert.equal(opened(absoluteLinks(text, folder)), full('notes.md'))
+})
