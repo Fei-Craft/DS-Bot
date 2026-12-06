@@ -420,7 +420,7 @@ test('B10: repeated idle turns when canMakeRoom is false back off instead of cal
 // B18 + B19 + B20: Crash-safe switch durability (handoffPending recovery,
 //                  durable pre-switch carry parking, automatic heldBack retry)
 // -----------------------------------------------------------------------------
-function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
+function makeSwitchFixture({ fail = {}, home: reuse, seed } = {}) {
   const root = reuse === undefined
     ? realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-pr1-dur-')))
     : join(reuse, '..', '..')
@@ -443,6 +443,7 @@ function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
       questions: {},
       prefs: {},
       revision: 0,
+      ...seed,
     }))
   }
 
@@ -901,13 +902,16 @@ for (const action of ['new input', 'Continue', 'model change']) {
       restarted.rt.resolveModel = async ref => ref
       restarted.rt.applyModel = async () => {}
       await restarted.rt.updateBot('b', { model: 'mock/second' })
-      assert.equal(restarted.state().switching.b, undefined)
+      assert.ok(restarted.state().switching.b.precommitPause)
+      pending.push(createUserMessage({
+        id: '3226-after-model', content: [{ type: 'text', text: 'Try again' }], source: { kind: 'user' },
+      }))
     }
     await restarted.preStep('b', pending)
     assert.ok(await waitFor(() => restarted.rt.chatOf('b') !== 'b' && !restarted.rt.isSwitchingPart('b')))
     const moved = restarted.agentOf(restarted.rt.chatOf('b'))
     const texts = [...moved.inbox.nextStep, ...moved.inbox.nextTurn].map(message => message.content?.[0]?.text)
-    assert.deepEqual(texts.filter(text => text === 'Original request' || text === 'Try again'), action === 'new input' ? ['Original request', 'Try again'] : ['Original request'])
+    assert.deepEqual(texts.filter(text => text === 'Original request' || text === 'Try again'), action === 'Continue' ? ['Original request'] : ['Original request', 'Try again'])
   })
 }
 
@@ -983,6 +987,255 @@ test('#3226: retry keeps an unarchived fresh part tracked through the next switc
   const msgs = [...fresh.inbox.nextStep, ...fresh.inbox.nextTurn]
   assert.equal(msgs.filter(msg => msg.content?.[0]?.text === 'Keep the original input').length, 1)
 })
+
+async function pausedAfter413(t) {
+  const host = makeSwitchFixture()
+  t.after(host.stop)
+  await host.rt.load()
+  const agent = host.agentOf('b')
+  const failure = { code: 'REQUEST_TOO_LARGE', status: 413, message: 'request too large' }
+  agent.status = 'running'
+  const input = createUserMessage({
+    id: '3259-kept', content: [{ type: 'text', text: 'Preserve the parked request' }], source: { kind: 'user' },
+  })
+  agent.inbox.prepend('next-turn', input)
+  const create = host.rt.createSession
+  host.rt.createSession = async () => {
+    throw Object.assign(new Error('Pick another preset in the Bot settings.'), { code: 'ds-bot/agent-preset-unusable' })
+  }
+  await host.ctx.listeners.get('agent/request-error').at(-1)({
+    agent, failure, signal: AbortSignal.timeout(5_000),
+  }, async () => 'next')
+  const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', failure } } }
+  agent.session.seq = 1
+  agent.session.eventAt = seq => seq === 0 ? end : undefined
+  agent.status = 'idle'
+  assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  host.rt.createSession = create
+  const get = host.ctx.get
+  host.ctx.get = name => {
+    if (name === 'agentPresets') return {
+      defaultId: 'standard', presetForSession: () => 'standard', serviceFor: () => undefined,
+      list: async () => [{ id: 'standard', name: 'Standard' }, { id: 'ptc', name: 'PTC' }],
+      acquireScope: async id => ({ key: id }),
+    }
+    if (name === 'systemPrompt') return { assemble: async () => ({ sections: [{ name: 'bot-identity', text: '' }] }) }
+    return get(name)
+  }
+  return { ...host, agent, input }
+}
+
+for (const [label, preset] of [['different preset', 'ptc'], ['same preset', 'standard'], ['explicit default', null]]) {
+  test(`#3259: 413 error journal recovers on ${label}`, async (t) => {
+    const host = await pausedAfter413(t)
+    await host.rt.updateBot('b', { agentPreset: preset })
+    if (preset === 'ptc') {
+      assert.ok(await waitFor(() => host.rt.chatOf('b') !== 'b'))
+      const fresh = host.agentOf(host.rt.chatOf('b'))
+      assert.ok(await waitFor(() => fresh.inbox.nextTurn.some(m => m.content?.[0]?.text === 'Preserve the parked request')))
+    } else {
+      assert.ok(await waitFor(() => host.agent.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
+      assert.equal(host.rt.chatOf('b'), 'b')
+    }
+    assert.equal(host.state().switching.b?.precommitPause, undefined)
+    assert.equal(host.state().bots.b.failures?.b, undefined)
+  })
+}
+
+test('#3259: preset pause failure is durable and a model edit cannot release it', async (t) => {
+  const host = await pausedAfter413(t)
+  const saved = host.state().bots.b.failures?.b
+  assert.equal(saved?.code, 'TURN_PAUSED_PART_SWITCH')
+  assert.match(saved.message, /Pick another preset/)
+  host.rt.resolveModel = async ref => ref
+  host.rt.applyModel = async () => {}
+  await host.rt.updateBot('b', { model: 'mock/replacement' })
+  assert.ok(host.state().switching.b.precommitPause)
+  assert.deepEqual(host.state().bots.b.failures.b, saved)
+  assert.equal(host.agent.calls.length, 0)
+})
+
+test('#3259: explicit recovery starts a fresh part from a pre-commit pause', async (t) => {
+  const host = await pausedAfter413(t)
+  const result = await host.rt.recoverNewPart('b', 'b', { manual: true })
+  assert.notEqual(result.sessionId, 'b')
+  assert.equal(host.state().bots.b.failures?.b, undefined)
+})
+
+test('#3259: a generic pause exposes only the short cause and a model edit wakes the inbox', async (t) => {
+  const privateFixturePath = join(tmpdir(), 'dsb-private-example', 'file')
+  const host = makeSwitchFixture({
+    fail: { onCreate: async () => { throw new Error(`disk full: ${privateFixturePath}\n    at internal frame`) } },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const agent = host.agentOf('b')
+  agent.status = 'running'
+  agent.inbox.prepend('next-turn', createUserMessage({ content: [{ type: 'text', text: 'Keep me' }], source: { kind: 'user' } }))
+  const overflow = () => host.ctx.listeners.get('agent/request-error').at(-1)({
+    agent, failure: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'request too large' },
+    signal: AbortSignal.timeout(5_000),
+  }, async () => 'next')
+  for (let i = 0; i < 3; i += 1) {
+    await overflow()
+    assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  }
+  const record = host.state().bots.b.failures?.b
+  assert.equal(record?.code, 'TURN_PAUSED_PART_SWITCH')
+  assert.match(record.message, /disk full/)
+  assert.ok(!record.message.includes(privateFixturePath))
+  assert.doesNotMatch(record.message, /internal frame/)
+  agent.status = 'idle'
+  agent.calls.length = 0
+  host.rt.resolveModel = async ref => ref
+  host.rt.applyModel = async () => {}
+  await host.rt.updateBot('b', { model: 'mock/second' })
+  assert.ok(await waitFor(() => agent.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
+  assert.equal(host.state().switching.b?.precommitPause, undefined)
+  assert.equal(host.state().bots.b.failures?.b, undefined)
+})
+
+test('#3259: a paused part remains visible after reload and scoped Continue clears it', async (t) => {
+  const host = await pausedAfter413(t)
+  await host.stop({ keep: true })
+  const restarted = makeSwitchFixture({ home: host.home })
+  t.after(restarted.stop)
+  await restarted.rt.load()
+  assert.equal(restarted.rt.botOf('b').failures.b.code, 'TURN_PAUSED_PART_SWITCH')
+  assert.ok(restarted.rt.isPrecommitPaused('b'))
+  await restarted.rt.resumeBot(restarted.rt.botOf('b'), 'b')
+  assert.notEqual(restarted.rt.chatOf('b'), 'b')
+  assert.equal(restarted.state().bots.b.failures?.b, undefined)
+  const fresh = restarted.agentOf(restarted.rt.chatOf('b'))
+  const calls = fresh.calls.length
+  await restarted.rt.resumeBot(restarted.rt.botOf('b'), 'b')
+  assert.equal(fresh.calls.length, calls, 'a stale Continue must not start a turn on another part')
+})
+
+test('#3259: settings re-arm only the paused group member after a 413', async (t) => {
+  const host = await pausedAfter413(t)
+  const groupId = 'group-writer'
+  const failure = host.state().bots.b.failures.b
+  host.rt.state.rooms.r = { id: 'r', name: 'Group', members: ['a', 'b'], sessions: { b: groupId }, sessionId: 'room-chat' }
+  host.rt.state.switching[groupId] = { botId: 'b', roomId: 'r', precommitPause: { reason: 'ds-bot/agent-preset-unusable', keys: [] } }
+  host.rt.state.bots.b.failures[groupId] = failure
+  await host.rt.save()
+  const group = host.agentOf(groupId)
+  group.session.seq = 1
+  group.session.eventAt = host.agent.session.eventAt
+  group.inbox.prepend('next-turn', createUserMessage({ content: [{ type: 'text', text: 'Group input' }], source: { kind: 'user' } }))
+  await host.rt.updateBot('b', { agentPreset: 'standard' })
+  assert.ok(await waitFor(() => group.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
+  assert.equal(host.state().switching[groupId]?.precommitPause, undefined)
+  assert.equal(host.state().bots.b.failures?.[groupId], undefined)
+})
+
+test('#3259: orphan journal is normalized on load and retired during deletion', async (t) => {
+  const original = makeSwitchFixture({
+    seed: {
+      partSwitchOrphans: { 'orphan-b': 'b', 'orphan-room': 'room-chat', invalid: false, same: 'same', '': 'b' },
+      rooms: { r: { id: 'r', name: 'Test group', members: ['a'], sessions: {}, sessionId: 'room-chat' } },
+    },
+  })
+  t.after(original.stop)
+  await original.rt.load()
+  assert.deepEqual(original.rt.state.partSwitchOrphans, { 'orphan-b': 'b', 'orphan-room': 'room-chat' })
+  await original.rt.deleteBot('b')
+  assert.ok(original.archived.some(([id]) => id === 'orphan-b'))
+  assert.equal(original.state().partSwitchOrphans?.['orphan-b'], undefined)
+  assert.equal(original.state().partSwitchOrphans?.['orphan-room'], 'room-chat')
+  await original.rt.deleteRoom('r')
+  assert.ok(original.archived.some(([id]) => id === 'orphan-room'))
+  assert.equal(original.state().partSwitchOrphans, undefined)
+})
+
+test('#3259: a completed turn resets consecutive pre-commit failures', async (t) => {
+  let attempts = 0
+  const host = makeSwitchFixture({
+    fail: { onCreate: async () => { attempts += 1; throw new Error('disk full') } },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const agent = host.agentOf('b')
+  agent.status = 'running'
+  const fail = async () => {
+    const nextAttempt = attempts + 1
+    await host.ctx.listeners.get('agent/request-error').at(-1)({
+      agent, failure: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'too large' },
+      signal: AbortSignal.timeout(5_000),
+    }, async () => 'next')
+    assert.ok(await waitFor(() => attempts === nextAttempt && !host.rt.isSwitchingPart('b')))
+  }
+  await fail()
+  await fail()
+  const emit = async (type, data) => {
+    for (const listener of host.ctx.listeners.get('session/event')) await listener(agent.session, { type, data, time: Date.now() })
+  }
+  await emit('turn/start', { turn: 2 })
+  await emit('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await fail()
+  await fail()
+  assert.equal(host.rt.isPrecommitPaused('b'), false)
+  await fail()
+  assert.equal(host.rt.isPrecommitPaused('b'), true)
+})
+
+test('#3259: real DSH 413 turn resumes on a usable preset', async (t) => {
+  let broken = true
+  const { root, rt, agent, agents, runTurn } = await bootRealDshBot(t, {
+    onTurn: () => broken
+      ? { error: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'request too large' } }
+      : { text: 'recovered' },
+  })
+  const create = rt.createSession
+  rt.createSession = (title, opts) => {
+    if (broken) throw Object.assign(new Error('Pick another preset in the Bot settings.'), { code: 'ds-bot/agent-preset-unusable' })
+    return create(title, opts)
+  }
+  await runTurn('the original request')
+  assert.ok(await waitFor(() => rt.isPrecommitPaused('m1')))
+  assert.equal(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind, 'error')
+  const held = createUserMessage({ content: [{ type: 'text', text: 'the parked input' }], source: { kind: 'user' } })
+  agent.inbox.prepend('next-turn', held)
+  await root.sessions.flush(agent.session)
+  root.provide('agentPresets', {
+    defaultId: 'standard', list: async () => [{ id: 'standard', name: 'Standard' }, { id: 'ptc', name: 'PTC' }],
+    serviceFor: () => undefined, presetForSession: session => session.id === 'm1' ? 'standard' : 'ptc',
+    acquireScope: async () => ({ key: undefined }),
+  })
+  await new Promise(resolve => root.inject(['agentPresets'], resolve))
+  broken = false
+  await rt.updateBot('m1', { agentPreset: 'ptc' })
+  assert.ok(await waitFor(() => rt.chatOf('m1') !== 'm1'))
+  const fresh = agents.get(rt.chatOf('m1'))
+  assert.ok(await waitFor(() => fresh.session.snapshotEvents().some(event => event.type === 'user/message'
+    && (event.data.content ?? event.data.message?.content)?.some(block => block.text === 'the parked input'))))
+  assert.equal(rt.botOf('m1').failures?.m1, undefined)
+})
+
+for (const reason of ['generic', 'ds-bot/agent-preset-unusable']) {
+  test(`#3259: a new coordination delivery re-arms only a ${reason} pause`, async (t) => {
+    const host = makeSwitchFixture({
+      seed: { switching: { b: { botId: 'b', precommitPause: { reason, keys: ['existing-claim'] } } } },
+    })
+    t.after(host.stop)
+    await host.rt.load()
+    const delivery = (idempotencyKey, text) => createUserMessage({
+      content: [{ type: 'text', text }], source: { kind: SOURCE_KIND, role: 'request', idempotencyKey },
+    })
+    await host.preStep('b', [delivery('existing-claim', 'Replay of held work')])
+    assert.ok(host.rt.isPrecommitPaused('b'))
+    assert.equal(host.rt.chatOf('b'), 'b')
+    await host.preStep('b', [delivery('new-claim', 'New peer work')])
+    if (reason === 'generic') {
+      assert.ok(await waitFor(() => host.rt.chatOf('b') !== 'b' && !host.rt.isSwitchingPart('b')))
+      assert.equal(host.rt.isPrecommitPaused('b'), false)
+    } else {
+      assert.ok(host.rt.isPrecommitPaused('b'))
+      assert.equal(host.rt.chatOf('b'), 'b')
+    }
+  })
+}
 
 test('startup resend logged on successor before handOnHeld does not duplicate the held Bot request', async (t) => {
   const host = makeSwitchFixture()

@@ -929,6 +929,44 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('#3259: restart adoption keeps a paused delivery parked with its active claim', async () => {
+    const home = makeHome()
+    const agent = makeFakeAgent('sess-paused')
+    const ctx = makeFakeCtx({ agentsMap: new Map([['sess-paused', agent]]) })
+    let paused = true
+    const rt = {
+      ctx, home, state: { bots: {}, rooms: {}, works: {} },
+      readOnly: () => undefined, warn: () => {},
+      isPrecommitPaused: id => id === 'sess-paused' && paused,
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+    rt.resolveAgent = async () => agent
+    const workId = 'w-paused'
+    rt.coordDb.createWork({ workId, botId: 'botA', kind: 'task', sessionId: 'sess-paused' })
+    rt.coordDb.receiveMessage({ workId, kind: 'request', bodyPreview: 'park this', wake: true })
+    const claim = rt.coordDb.claimReady({ workId })
+    const { deliveryKey } = rt.coordDb.beginDeliveryAttempt({
+      workId, claimToken: claim.claimToken, throughSeq: claim.claimedInboxSeq, sessionId: 'sess-paused',
+    })
+    const parked = { id: 'm-paused', content: [{ type: 'text', text: 'park this' }], source: { kind: SOURCE_KIND, idempotencyKey: deliveryKey } }
+    agent.inbox.nextTurn.push(parked)
+    try {
+      const adopted = await rt.adoptActiveDelivery(rt.coordDb.getWork(workId), 'sess-paused', { status: 'queued' })
+      assert.equal(adopted.adopted, true)
+      assert.equal(adopted.woken, false)
+      assert.equal(rt.hasActiveWorkClaim(workId), true)
+      assert.deepEqual(agent.inbox.nextTurn, [parked])
+      assert.equal(agent.followups.length, 0)
+      paused = false
+      const resumed = await rt.adoptActiveDelivery(rt.coordDb.getWork(workId), 'sess-paused', { status: 'queued' })
+      assert.equal(resumed.woken, true)
+      assert.equal(agent.followups.length, 1)
+    } finally {
+      ctx.dispose()
+    }
+  })
+
   it('B2a adoptLiveWork wakes parked queued delivery without duplicating and settles on turn/ended (native & fallback)', async () => {
     // 1. Native D2 mode (`agent.send` with `idempotencyKey`)
     {

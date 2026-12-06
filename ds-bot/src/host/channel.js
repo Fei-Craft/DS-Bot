@@ -1222,7 +1222,7 @@ export function install(rt) {
           await rt.load()
           const bot = rt.botOf(String(body.botId ?? ''))
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
-          await rt.resumeBot(bot)
+          await rt.resumeBot(bot, typeof body.sessionId === 'string' && body.sessionId !== '' ? body.sessionId : undefined)
           return ok(true)
         }
         // Start a fresh part: recovery after overflow/block/repeated failures, or manual `/new-part`.

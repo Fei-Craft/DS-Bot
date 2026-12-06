@@ -10,6 +10,7 @@ import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { TURN_PAUSED_PART_SWITCH } from '../shared/failure-recovery.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -1260,14 +1261,14 @@ export function install(rt) {
 
   const rememberFailure = (id, turn, failure, session) => {
     const bot = rt.botOf(rt.selfOf(id))
-    if (bot === undefined || turn === undefined) return
+    if (bot === undefined || turn === undefined || rt.isPrecommitPaused?.(id)) return
     const provider = session?.requestHeader?.()?.config?.provider
     const message = failure.message ? cleanText(failure.message, { redact: rt.redactSecrets }).slice(0, 500) : ''
     const failures = bot.failures ??= {}
     const prev = failures[id]
     const consecutive = prev !== undefined && prev.turn !== turn ? (prev.consecutive ?? 1) + 1 : (prev?.consecutive ?? 1)
     failures[id] = { turn, ...failure, message, consecutive, ...(provider ? { provider } : {}), at: Date.now() }
-    const keys = Object.keys(failures)
+    const keys = Object.keys(failures).filter(key => failures[key].code !== TURN_PAUSED_PART_SWITCH)
     if (keys.length > 6) {
       for (const key of keys.sort((a, b) => (failures[a].at ?? 0) - (failures[b].at ?? 0)).slice(0, keys.length - 6)) delete failures[key]
     }
@@ -1281,7 +1282,7 @@ export function install(rt) {
   }
   const forgetFailure = (id) => {
     const bot = rt.botOf(rt.selfOf(id))
-    if (bot?.failures?.[id] === undefined) return
+    if (bot?.failures?.[id] === undefined || rt.isPrecommitPaused?.(id)) return
     delete bot.failures[id]
     if (Object.keys(bot.failures).length === 0) delete bot.failures
     void rt.save().catch(() => {})
@@ -1589,7 +1590,11 @@ export function install(rt) {
   // The repair card's Retry. A greeting that failed goes out again; otherwise the Bot
   // answers the user's last message, which is not sent again. A greeting on its way, or
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
-  async function resumeBot(bot) {
+  async function resumeBot(bot, sessionId) {
+    if (sessionId !== undefined) {
+      if (rt.isPrecommitPaused?.(sessionId)) await rt.recoverNewPart(bot.id, sessionId)
+      return
+    }
     const currentId = rt.chatOf(bot.id)
     // A runaway pause keeps a compact note of what kept failing: the Continue below must
     // carry it to the model or it repeats the same calls and pauses again in a ping-pong
@@ -2392,7 +2397,7 @@ export function install(rt) {
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id)
+          rt.clearAutoSwitchChain?.(id, { completed: reason?.kind === 'completed' })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.selfOf(id))

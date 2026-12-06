@@ -35167,7 +35167,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     saveProvider: (body) => after(call2("provider-save", body)),
     removeProvider: (provider) => after(call2("provider-remove", { provider })),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
-    resume: (botId) => after(call2("resume", { botId })),
+    resume: (botId, sessionId) => after(call2("resume", { botId, ...sessionId === void 0 ? {} : { sessionId } })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call2("new-part", {
       botId,
@@ -55820,6 +55820,7 @@ var CONNECTOR_CSS = `
 `;
 
 // src/shared/failure-recovery.js
+var TURN_PAUSED_PART_SWITCH = "TURN_PAUSED_PART_SWITCH";
 var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
   "MISSING_CREDENTIAL",
   "INVALID_CREDENTIAL",
@@ -55840,7 +55841,8 @@ var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
   "INVALID_CONFIG",
   "CLIENT_UPGRADE_REQUIRED",
   "TURN_PAUSED_LOOP",
-  "TURN_PAUSED_SWITCH_LIMIT"
+  "TURN_PAUSED_SWITCH_LIMIT",
+  TURN_PAUSED_PART_SWITCH
 ]);
 function isConsecutiveRecoverableCode(code, status) {
   if (typeof code !== "string" || code === "" || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false;
@@ -85585,6 +85587,39 @@ function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
     showViewChat: true
   })));
 }
+function PartSwitchPauseDock({ sessionId, useRoster, actions }) {
+  const roster = useRoster((value) => value);
+  const bot = roster.byId?.[sessionId];
+  const room2 = roster.roomsById?.[sessionId];
+  const entries2 = room2 === void 0 ? bot === void 0 ? [] : [[bot, sessionId]] : (room2.members ?? []).flatMap((id) => {
+    const member = roster.byId?.[id];
+    return member === void 0 ? [] : (room2.parts ?? []).map((partId) => [member, partId]);
+  });
+  return entries2.map(([owner, partId]) => {
+    const failure = owner.failures?.[partId];
+    if (failure?.code !== TURN_PAUSED_PART_SWITCH) return null;
+    return (0, import_react103.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions });
+  });
+}
+function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
+  const [busy, setBusy] = (0, import_react103.useState)(false);
+  return (0, import_react103.createElement)(ViewCard, {
+    mode: "dock",
+    title: owner.name,
+    detail: hostText(failure.message),
+    buttons: readOnly ? [] : [{
+      key: "continue",
+      label: t("Continue"),
+      variant: "primary",
+      disabled: busy,
+      onClick() {
+        if (busy) return;
+        setBusy(true);
+        void Promise.resolve().then(() => actions.resume(owner.id, partId)).catch((error) => actions.reportError?.(error, "part-switch-pause")).finally(() => setBusy(false));
+      }
+    }]
+  });
+}
 
 // src/client/header-navigation.js
 var navigationEntry = (entries2) => entries2.find((entry) => entry.store && typeof entry.inject === "function");
@@ -94801,6 +94836,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.dock", { id: "bot-connector", order: -89, inject: face }, ConnectorDock),
     () => shadow("conversation.input.dock", { id: "bot-mail", order: -88, inject: face }, MailDock),
     () => shadow("conversation.input.dock", { id: "bot-work-pause", order: -86, inject: face }, WorkPauseDock),
+    () => shadow("conversation.input.dock", { id: "bot-part-switch-pause", order: -85, inject: face }, PartSwitchPauseDock),
     () => shadow("conversation.input.dock", { id: "bot-handoff", order: -85, inject: face }, HandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-computer-handoff", order: -84, inject: face }, ComputerHandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-computer-app", order: -83, inject: face }, AppAccessDock),

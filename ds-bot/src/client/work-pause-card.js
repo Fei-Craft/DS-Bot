@@ -1,5 +1,6 @@
 import { createElement as h, useId, useRef, useState } from 'react'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
+import { TURN_PAUSED_PART_SWITCH } from '../shared/failure-recovery.js'
 import { ViewCard } from './ui/card.js'
 
 // -------------------------------------------------------------------------
@@ -82,4 +83,45 @@ export function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
     inline: false,
     showViewChat: true,
   })))
+}
+
+// A create failure can stop before DSH emits a failed-turn row. Read the Bot's
+// persisted pause directly so the recovery action survives a reload.
+export function PartSwitchPauseDock({ sessionId, useRoster, actions }) {
+  const roster = useRoster(value => value)
+  const bot = roster.byId?.[sessionId]
+  const room = roster.roomsById?.[sessionId]
+  const entries = room === undefined
+    ? (bot === undefined ? [] : [[bot, sessionId]])
+    : (room.members ?? []).flatMap(id => {
+        const member = roster.byId?.[id]
+        return member === undefined ? [] : (room.parts ?? []).map(partId => [member, partId])
+      })
+  return entries.map(([owner, partId]) => {
+    const failure = owner.failures?.[partId]
+    if (failure?.code !== TURN_PAUSED_PART_SWITCH) return null
+    return h(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions })
+  })
+}
+
+function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
+  const [busy, setBusy] = useState(false)
+  return h(ViewCard, {
+    mode: 'dock',
+    title: owner.name,
+    detail: hostText(failure.message),
+    buttons: readOnly ? [] : [{
+      key: 'continue',
+      label: t('Continue'),
+      variant: 'primary',
+      disabled: busy,
+      onClick() {
+        if (busy) return
+        setBusy(true)
+        void Promise.resolve().then(() => actions.resume(owner.id, partId))
+          .catch(error => actions.reportError?.(error, 'part-switch-pause'))
+          .finally(() => setBusy(false))
+      },
+    }],
+  })
 }

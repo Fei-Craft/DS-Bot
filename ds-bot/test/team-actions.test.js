@@ -117,6 +117,12 @@ test('Retry after a failed turn asks the host to resume the Bot, with nothing bu
   assert.equal(pulls(), 1)
 })
 
+test('#3259: Continue on a paused part sends the selected session id', async () => {
+  const { actions, sent } = bench()
+  await actions.resume('chief', 'paused-part')
+  assert.deepEqual(sent, [['resume', { botId: 'chief', sessionId: 'paused-part' }]])
+})
+
 test('openModels opens DS Bot settings on the Models page and closes the menus', () => {
   const { actions, ui } = bench()
   actions.openModels()

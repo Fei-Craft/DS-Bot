@@ -12,6 +12,7 @@ const { outputFiles } = await build({
       "export { ToolCell, TriggerCell, ChatRows, callTree, CellEmpty, Bubbles } from './src/client/cells.js'",
       "export { stackReplies } from './src/shared/group-replies.js'",
       "export { QuestionDock, SettledQuestion } from './src/client/questions.js'",
+      "export { PartSwitchPauseDock } from './src/client/work-pause-card.js'",
       "export { SecretDock } from './src/client/secret-card.js'",
       "export { countCards } from './src/client/sources.js'",
       "export { ViewMenuList, WidgetView, WidgetDock, SettledView, AnsweredView, ClosedView } from './src/client/widget-cell.js'",
@@ -70,7 +71,7 @@ runInNewContext(outputFiles[0].text, {
     throw new Error(`Unexpected platform module ${name}`)
   },
 })
-const { ToolCell, TriggerCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock, SettledView, AnsweredView, ClosedView } = module.exports
+const { PartSwitchPauseDock, ToolCell, TriggerCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock, SettledView, AnsweredView, ClosedView } = module.exports
 
 // Runs the effects collected since the last render; returns the cleanups.
 const mount = () => {
@@ -1497,4 +1498,31 @@ test('a group post trigger and ChatRows earlier part pass openFile through to pr
   earlierCards[0].props.onClick()
   await Promise.resolve()
   assert.deepEqual(opened, ['/work/plan.pdf', '/work/old.pdf'])
+})
+
+
+test('#3259: persisted group part pause renders without a turn/error row and continues the selected part', async () => {
+  const bot = { id: 'b', name: 'Writer', failures: {
+    'member-part': { code: 'TURN_PAUSED_PART_SWITCH', message: 'disk full', at: 1 },
+    'other-part': { code: 'TURN_PAUSED_PART_SWITCH', message: 'another scope', at: 2 },
+  } }
+  const resumed = []
+  const roster = {
+    byId: { b: bot },
+    roomsById: { room: { members: ['b'], parts: ['member-part'] } },
+  }
+  const render = (readOnly) => expand(PartSwitchPauseDock({
+    sessionId: 'room', useRoster: select => select({ ...roster, readOnly }),
+    actions: { resume: (...args) => resumed.push(args) },
+  }))
+  const content = render(false)
+  assert.match(text(content), /disk full/)
+  assert.doesNotMatch(text(content), /another scope/)
+  const button = findAll(content, entry => entry.type === 'button').find(entry => text(entry) === 'Continue')
+  assert.ok(button)
+  button.props.onClick()
+  await Promise.resolve()
+  assert.deepEqual(resumed, [['b', 'member-part']])
+  assert.equal(findAll(render(true), entry => entry.type === 'button').length, 0)
+  effects = []
 })

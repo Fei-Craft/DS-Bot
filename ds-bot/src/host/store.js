@@ -579,6 +579,20 @@ export function install(rt) {
     if (!Array.isArray(state.exchanges)) state.exchanges = []
     state.prefs ??= {}
     if (state.contextParts === null || typeof state.contextParts !== 'object' || Array.isArray(state.contextParts)) state.contextParts = {}
+    const rawOrphans = state.partSwitchOrphans
+    if (rawOrphans !== undefined) {
+      const entries = rawOrphans !== null && typeof rawOrphans === 'object' && Object.getPrototypeOf(rawOrphans) === Object.prototype
+        ? Object.entries(rawOrphans) : []
+      const valid = entries.filter(([freshId, sourceId]) => freshId.trim() !== ''
+        && typeof sourceId === 'string' && sourceId.trim() !== '' && freshId !== sourceId)
+      if (valid.length === 0) {
+        delete state.partSwitchOrphans
+        migrated = true
+      } else if (valid.length !== entries.length) {
+        state.partSwitchOrphans = Object.fromEntries(valid)
+        migrated = true
+      }
+    }
     // Teams saved before the DSH Agent existed carry no `agents`; corrupt values reset.
     if (state.agents === null || typeof state.agents !== 'object' || Array.isArray(state.agents)) state.agents = {}
     // `computer` is the computer-use switch; absent or corrupt means off.
@@ -1604,7 +1618,7 @@ export function install(rt) {
     || Object.values(state.rooms).some(room => room.segments?.[botId]?.length > 0)
     || (botOf(botId)?.tasks ?? []).some(task => typeof task?.roomId === 'string' && task.roomId !== ''
       && (sessionIdOf(task.sessionId) !== undefined || task.segments?.some(segment => sessionIdOf(segment?.sessionId) !== undefined)))
-  const dropGroupSession = (room, botId) => {
+  const dropGroupSession = (room, botId, { deferOrphans = false } = {}) => {
     rt.clearGroupPresented?.(room.id, botId)
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
     const sessionId = room.sessions?.[botId]
@@ -1619,7 +1633,7 @@ export function install(rt) {
     for (const segId of segIds) {
       delete state.switching[segId]
       rt.renewMemory?.(segId)
-      rt.forgetSessionParts?.(segId)
+      rt.forgetSessionParts?.(segId, { deferOrphans })
       rt.forgetSessionTurn?.(segId)
       rt.forgetHeldSteps?.(segId)
       rt.forgetSessionModel?.(segId)
@@ -1640,7 +1654,7 @@ export function install(rt) {
     groupOwners.delete(sessionId)
     rt.cancelApprovals?.(sessionId)
     rt.renewMemory?.(sessionId)
-    rt.forgetSessionParts?.(sessionId)
+    rt.forgetSessionParts?.(sessionId, { deferOrphans })
     rt.forgetSessionTurn?.(sessionId)
     rt.forgetHeldSteps?.(sessionId)
     rt.forgetSessionModel?.(sessionId)
