@@ -5,6 +5,15 @@
 import { inlineCodeRanges } from '../markdown-code.js'
 
 const escapeHtml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const unescapeHtml = text => text.replace(/&(amp|lt|gt|quot);/g, (_all, entity) =>
+  entity === 'amp' ? '&' : entity === 'lt' ? '<' : entity === 'gt' ? '>' : '"')
+const unescapeText = text => text.replace(/&(amp|lt|gt);/g, (_all, entity) =>
+  entity === 'amp' ? '&' : entity === 'lt' ? '<' : '>')
+const OPEN_LINK_TAG = /<a href="([^"]*)">/y
+const OPEN_SIMPLE_TAG = /<(b|i|s|code)>/y
+const CLOSE_TAG = /<\/(b|i|s|code|a)>/y
+const SIMPLE_TAG = /<\/?(?:b|i|s|code|a)>/y
+const TEXT_ENTITY = /&(?:amp|lt|gt);/y
 // A destination may hold balanced parentheses (".../wiki/Foo_(bar)", CommonMark's own
 // rule for links without the <...> form). Stopping at the first ")" cut such a URL one
 // character short and left the real ")" in the message as stray text.
@@ -239,6 +248,356 @@ export function toPlain(markdown) {
 
 const points = text => Array.from(text).length
 
+function htmlToPlain(html) {
+  let out = ''
+  const linkStack = []
+  let at = 0
+  while (at < html.length) {
+    if (html[at] === '<') {
+      OPEN_LINK_TAG.lastIndex = at
+      const openLink = OPEN_LINK_TAG.exec(html)
+      if (openLink !== null) {
+        linkStack.push({ url: unescapeHtml(openLink[1]), start: out.length })
+        at += openLink[0].length
+        continue
+      }
+      SIMPLE_TAG.lastIndex = at
+      const tag = SIMPLE_TAG.exec(html)
+      if (tag !== null) {
+        if (tag[0] === '</a>' && linkStack.length > 0) {
+          const { url, start } = linkStack.pop()
+          const label = out.slice(start)
+          if (label !== url) out += ` (${url})`
+        }
+        at += tag[0].length
+        continue
+      }
+    }
+    const nextTag = html.indexOf('<', at + 1)
+    const end = nextTag === -1 ? html.length : nextTag
+    out += unescapeText(html.slice(at, end))
+    at = end
+  }
+  return out
+}
+
+function tokenizeEscapedText(escaped) {
+  const out = []
+  let at = 0
+  while (at < escaped.length) {
+    if (escaped[at] === '&') {
+      TEXT_ENTITY.lastIndex = at
+      const entity = TEXT_ENTITY.exec(escaped)
+      if (entity !== null) {
+        out.push({ kind: 'char', html: entity[0], text: unescapeText(entity[0]), cost: entity[0].length })
+        at += entity[0].length
+        continue
+      }
+    }
+    const step = escaped.codePointAt(at) > 0xffff ? 2 : 1
+    const ch = escaped.slice(at, at + step)
+    out.push({ kind: 'char', html: ch, text: ch, cost: 1 })
+    at += step
+  }
+  return out
+}
+
+function tokenizeTelegramHtml(html) {
+  const raw = []
+  let at = 0
+  while (at < html.length) {
+    if (html[at] === '<') {
+      OPEN_LINK_TAG.lastIndex = at
+      const link = OPEN_LINK_TAG.exec(html)
+      if (link !== null) {
+        raw.push({ kind: 'open', name: 'a', raw: link[0], cost: points(link[0]), closeCost: 4 })
+        at += link[0].length
+        continue
+      }
+      OPEN_SIMPLE_TAG.lastIndex = at
+      const open = OPEN_SIMPLE_TAG.exec(html)
+      if (open !== null) {
+        raw.push({ kind: 'open', name: open[1], raw: open[0], cost: open[0].length, closeCost: open[1].length + 3 })
+        at += open[0].length
+        continue
+      }
+      CLOSE_TAG.lastIndex = at
+      const close = CLOSE_TAG.exec(html)
+      if (close !== null) {
+        raw.push({ kind: 'close', name: close[1], raw: close[0] })
+        at += close[0].length
+        continue
+      }
+    }
+    if (html[at] === '&') {
+      TEXT_ENTITY.lastIndex = at
+      const entity = TEXT_ENTITY.exec(html)
+      if (entity !== null) {
+        raw.push({ kind: 'char', html: entity[0], text: unescapeText(entity[0]), cost: entity[0].length })
+        at += entity[0].length
+        continue
+      }
+    }
+    const step = html.codePointAt(at) > 0xffff ? 2 : 1
+    const ch = html.slice(at, at + step)
+    raw.push({ kind: 'char', html: ch, text: ch, cost: 1 })
+    at += step
+  }
+  // Normalize into strictly balanced LIFO tags so overlapped inline markers
+  // (e.g. `<b>a <i>b</b> c</i>`) never leave unclosed tags when split.
+  const tokens = []
+  const stack = []
+  for (const tok of raw) {
+    if (tok.kind === 'char') {
+      tokens.push(tok)
+    } else if (tok.kind === 'open') {
+      const node = { ...tok }
+      stack.push(node)
+      tokens.push(node)
+    } else {
+      let idx = stack.length - 1
+      while (idx >= 0 && stack[idx].name !== tok.name) idx -= 1
+      if (idx === -1) continue
+      const reopen = []
+      while (stack.length - 1 > idx) {
+        const inner = stack.pop()
+        tokens.push({ kind: 'close', name: inner.name, raw: `</${inner.name}>` })
+        reopen.push(inner)
+      }
+      const matched = stack.pop()
+      tokens.push({ kind: 'close', name: matched.name, raw: `</${matched.name}>` })
+      for (let k = reopen.length - 1; k >= 0; k -= 1) {
+        const clone = { ...reopen[k] }
+        stack.push(clone)
+        tokens.push(clone)
+      }
+    }
+  }
+  while (stack.length > 0) {
+    const inner = stack.pop()
+    tokens.push({ kind: 'close', name: inner.name, raw: `</${inner.name}>` })
+  }
+  return tokens
+}
+
+const stackOpenCost = stack => stack.reduce((sum, tag) => sum + tag.cost, 0)
+const stackCloseCost = stack => stack.reduce((sum, tag) => sum + tag.closeCost, 0)
+
+function prepareLinkTokens(tokens, maxPoints) {
+  const out = []
+  const outerStack = []
+  let i = 0
+  while (i < tokens.length) {
+    const tok = tokens[i]
+    if (tok.kind === 'open' && tok.name === 'a') {
+      let depth = 1
+      let closeIdx = i + 1
+      while (closeIdx < tokens.length && depth > 0) {
+        if (tokens[closeIdx].kind === 'open') depth += 1
+        else if (tokens[closeIdx].kind === 'close') depth -= 1
+        if (depth > 0) closeIdx += 1
+      }
+      let linkHtmlCost = tok.cost
+      let maxInnerCharNeeded = 0
+      let hasChars = false
+      let rawLinkHtml = tok.raw
+      const innerStack = []
+      for (let k = i + 1; k < closeIdx; k += 1) {
+        const inner = tokens[k]
+        if (inner.kind === 'open') {
+          innerStack.push(inner)
+          linkHtmlCost += inner.cost
+          rawLinkHtml += inner.raw
+        } else if (inner.kind === 'close') {
+          innerStack.pop()
+          linkHtmlCost += inner.raw.length
+          rawLinkHtml += inner.raw
+        } else {
+          hasChars = true
+          linkHtmlCost += inner.cost
+          rawLinkHtml += inner.html
+          const needed = stackOpenCost(innerStack) + stackCloseCost(innerStack) + inner.cost
+          if (needed > maxInnerCharNeeded) maxInnerCharNeeded = needed
+        }
+      }
+      if (closeIdx < tokens.length) {
+        linkHtmlCost += tokens[closeIdx].raw.length
+        rawLinkHtml += tokens[closeIdx].raw
+      }
+      const outerCost = stackOpenCost(outerStack) + stackCloseCost(outerStack)
+      if (!hasChars) {
+        const plain = htmlToPlain(rawLinkHtml)
+        if (outerCost + linkHtmlCost <= maxPoints) {
+          out.push({ kind: 'char', html: rawLinkHtml, text: plain, cost: linkHtmlCost })
+        } else {
+          out.push(...tokenizeEscapedText(escapeHtml(plain)))
+        }
+        i = closeIdx + 1
+        continue
+      }
+      if (outerCost + tok.cost + maxInnerCharNeeded + tok.closeCost <= maxPoints) {
+        tok.linkHtmlCost = linkHtmlCost
+        out.push(tok)
+        for (let k = i + 1; k <= closeIdx && k < tokens.length; k += 1) out.push(tokens[k])
+      } else {
+        // An oversized href cannot fit inside a single Telegram HTML chunk; degrade
+        // this link to escaped plain text so no URL characters are lost or mangled.
+        out.push(...tokenizeEscapedText(escapeHtml(htmlToPlain(rawLinkHtml))))
+      }
+      i = closeIdx + 1
+      continue
+    }
+    if (tok.kind === 'open') outerStack.push(tok)
+    else if (tok.kind === 'close') outerStack.pop()
+    out.push(tok)
+    i += 1
+  }
+  return out
+}
+
+// Split one oversized Telegram HTML line into balanced HTML chunks within `limit`
+// code points, deriving each chunk's plain-text fallback directly from that chunk's
+// finalized HTML so the two never drift out of sync or leave an empty fallback.
+function splitHtmlLine(lineHtml, limit) {
+  const maxPoints = Math.max(1, Math.trunc(limit))
+  const tokens = prepareLinkTokens(tokenizeTelegramHtml(lineHtml), maxPoints)
+  const chunks = []
+  let desiredStack = []
+  let emittedStack = []
+  let out = ''
+  let used = 0
+  let hasContent = false
+  let hasNonSpace = false
+  let lastDepth0Break = null
+  let lastAnyBreak = null
+
+  const flush = () => {
+    if (!hasContent) return
+    let html = out
+    for (let k = emittedStack.length - 1; k >= 0; k -= 1) html += `</${emittedStack[k].name}>`
+    chunks.push({ html, text: htmlToPlain(html) })
+    out = ''
+    used = 0
+    emittedStack = []
+    hasContent = false
+    hasNonSpace = false
+    lastDepth0Break = null
+    lastAnyBreak = null
+  }
+
+  const transition = (from, to) => {
+    let common = 0
+    while (common < from.length && common < to.length && from[common] === to[common]) common += 1
+    let closeStr = ''
+    let closeCost = 0
+    for (let k = from.length - 1; k >= common; k -= 1) {
+      closeStr += `</${from[k].name}>`
+      closeCost += from[k].closeCost
+    }
+    let openStr = ''
+    let openCost = 0
+    for (let k = common; k < to.length; k += 1) {
+      openStr += to[k].raw
+      openCost += to[k].cost
+    }
+    return { closeStr, closeCost, openStr, openCost }
+  }
+
+  const tryBreakAndFlush = () => {
+    const bp = lastDepth0Break ?? lastAnyBreak
+    if (bp !== null) {
+      out = out.slice(0, bp.outLen)
+      emittedStack = bp.emittedStack
+      desiredStack = bp.desiredStack
+      flush()
+      return bp.nextIndex
+    }
+    flush()
+    return null
+  }
+
+  let i = 0
+  while (i < tokens.length) {
+    const tok = tokens[i]
+    if (tok.kind === 'open') {
+      if (tok.name === 'a' && hasContent) {
+        const { closeCost, openCost } = transition(emittedStack, desiredStack)
+        const fitsHere = used + closeCost + openCost + tok.linkHtmlCost + stackCloseCost(desiredStack) <= maxPoints
+        if (!fitsHere) {
+          const fitsFresh = stackOpenCost(desiredStack) + tok.linkHtmlCost + stackCloseCost(desiredStack) <= maxPoints
+          if (fitsFresh || used > maxPoints / 2) {
+            flush()
+            continue
+          }
+        }
+      }
+      desiredStack.push(tok)
+      i += 1
+      continue
+    }
+    if (tok.kind === 'close') {
+      desiredStack.pop()
+      i += 1
+      continue
+    }
+
+    const { closeStr, closeCost, openStr, openCost } = transition(emittedStack, desiredStack)
+    const endCloseCost = stackCloseCost(desiredStack)
+    if (used + closeCost + openCost + tok.cost + endCloseCost <= maxPoints) {
+      out += closeStr + openStr + tok.html
+      used += closeCost + openCost + tok.cost
+      emittedStack = desiredStack.slice()
+      hasContent = true
+      if (tok.text.trim() !== '') hasNonSpace = true
+      if (tok.text === ' ' && hasNonSpace && used + endCloseCost > maxPoints / 2) {
+        const bp = {
+          outLen: out.length,
+          emittedStack: emittedStack.slice(),
+          desiredStack: desiredStack.slice(),
+          nextIndex: i + 1,
+        }
+        lastAnyBreak = bp
+        if (desiredStack.length === 0) lastDepth0Break = bp
+      }
+      i += 1
+      continue
+    }
+
+    if (hasContent) {
+      const rollbackTo = tryBreakAndFlush()
+      if (rollbackTo !== null) i = rollbackTo
+      continue
+    }
+
+    // Even an empty chunk cannot fit `desiredStack` + `tok` + closing tags (only
+    // possible with a tiny limit or deep nesting). Keep whichever tags fit, or emit
+    // the token bare so the loop always makes forward progress.
+    const fitted = []
+    let wrapperCost = 0
+    for (const tag of desiredStack) {
+      if (wrapperCost + tag.cost + tag.closeCost + tok.cost <= maxPoints) {
+        fitted.push(tag)
+        wrapperCost += tag.cost + tag.closeCost
+      }
+    }
+    let openFitted = ''
+    let openFittedCost = 0
+    for (const tag of fitted) {
+      openFitted += tag.raw
+      openFittedCost += tag.cost
+    }
+    out = openFitted + tok.html
+    used = openFittedCost + tok.cost
+    emittedStack = fitted
+    hasContent = true
+    if (tok.text.trim() !== '') hasNonSpace = true
+    i += 1
+  }
+
+  flush()
+  return chunks
+}
+
 // Split oversized blocks at line boundaries and code fences into several fenced blocks.
 function forceCut(block, limit, lines) {
   if (block.kind !== 'code') {
@@ -252,31 +611,25 @@ function forceCut(block, limit, lines) {
       text = ''
     }
     for (const { html: lineHtml, text: lineText } of lines) {
-      const candidate = html === '' ? lineHtml : `${html}\n${lineHtml}`
-      if (points(candidate) <= limit) {
-        html = candidate
-        text = text === '' ? lineText : `${text}\n${lineText}`
+      const candidateHtml = html === '' ? lineHtml : `${html}\n${lineHtml}`
+      const candidateText = text === '' ? lineText : `${text}\n${lineText}`
+      if (points(candidateHtml) <= limit && points(candidateText) <= limit) {
+        html = candidateHtml
+        text = candidateText
         continue
       }
       flush()
-      if (points(lineHtml) <= limit) {
+      if (points(lineHtml) <= limit && points(lineText) <= limit) {
         html = lineHtml
         text = lineText
         continue
       }
-      const htmlChars = Array.from(lineHtml)
-      const textChars = Array.from(lineText)
-      const width = Math.max(1, Math.trunc(limit))
-      let at = 0
-      while (htmlChars.length - at > limit) {
-        chunks.push({
-          html: htmlChars.slice(at, at + width).join(''),
-          text: textChars.slice(at, at + width).join(''),
-        })
-        at += width
+      const pieces = splitHtmlLine(lineHtml, limit)
+      for (let idx = 0; idx < pieces.length - 1; idx += 1) chunks.push(pieces[idx])
+      if (pieces.length > 0) {
+        html = pieces.at(-1).html
+        text = pieces.at(-1).text
       }
-      html = htmlChars.slice(at).join('')
-      text = textChars.slice(at).join('')
     }
     flush()
     return chunks
@@ -467,14 +820,15 @@ export function chunkTelegram(markdown, limit = 4096) {
     }
     const blockHtml = block.kind === 'code' ? renderCodeHtml(block) : lines.map(line => line.html).join('\n')
     const blockText = block.kind === 'code' ? renderPlain(block) : lines.map(line => line.text).join('\n')
-    const candidate = html === '' ? blockHtml : `${html}\n${blockHtml}`
-    if (points(candidate) <= limit) {
-      html = candidate
-      text = text === '' ? blockText : `${text}\n${blockText}`
+    const candidateHtml = html === '' ? blockHtml : `${html}\n${blockHtml}`
+    const candidateText = text === '' ? blockText : `${text}\n${blockText}`
+    if (points(candidateHtml) <= limit && points(candidateText) <= limit) {
+      html = candidateHtml
+      text = candidateText
       continue
     }
     flush()
-    if (points(blockHtml) <= limit) {
+    if (points(blockHtml) <= limit && points(blockText) <= limit) {
       html = blockHtml
       text = blockText
       continue

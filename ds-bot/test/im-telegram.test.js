@@ -303,6 +303,28 @@ test('a chunk Telegram cannot parse goes again as plain text', async () => {
   } finally { await api.close() }
 })
 
+test('oversized formatted line plain-text fallback never sends an empty or duplicated chunk (#3318)', async (t) => {
+  const api = await fakeApi()
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  let nextId = 10
+  api.replies.sendMessage = (params) => {
+    if (params.parse_mode === 'HTML') return { error: 400, description: "Bad Request: can't parse entities" }
+    if (!params.text || params.text.trim() === '') return { error: 400, description: 'Bad Request: message text is empty' }
+    return { result: { message_id: ++nextId } }
+  }
+  const markdown = '- **Priority 1**: fix the reconnect loop in the relay when the phone sleeps. '.repeat(55).trim()
+  await handle.send({ key: '5' }, { text: markdown })
+  const plainSends = api.calls.filter(call => call.method === 'sendMessage' && call.params.parse_mode === undefined)
+  assert.equal(plainSends.length, 2)
+  for (const call of plainSends) {
+    assert.ok(call.params.text.length > 0, 'fallback chunk must not be empty')
+    assert.ok(pointCount(call.params.text) <= 4096)
+  }
+  const expected = '- Priority 1: fix the reconnect loop in the relay when the phone sleeps. '.repeat(55).trim()
+  assert.equal(plainSends.map(call => call.params.text).join(''), expected)
+})
+
 const pointCount = text => Array.from(text).length
 
 // Every opened element in the rendered HTML is closed again by the time the string ends.

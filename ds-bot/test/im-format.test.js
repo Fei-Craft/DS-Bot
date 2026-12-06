@@ -354,11 +354,11 @@ test('Telegram leaves an empty ATX heading as literal text', () => {
   assert.deepEqual(chunkTelegram('### ###'), [{ html: '### ###', text: '### ###' }])
 })
 
-test('an oversized Telegram heading keeps legacy chunks with its inline code intact', () => {
+test('an oversized Telegram heading keeps its inline code intact and syncs plain-text chunks', () => {
   const markdown = '# Run `**keep**` ' + 'x'.repeat(4096)
   assert.deepEqual(chunkTelegram(markdown), [
-    { html: '# Run <code>**keep**</code> ' + 'x'.repeat(4068), text: '# Run **keep** ' + 'x'.repeat(4081) },
-    { html: 'x'.repeat(28), text: 'x'.repeat(15) },
+    { html: '# Run <code>**keep**</code> ' + 'x'.repeat(4068), text: '# Run **keep** ' + 'x'.repeat(4068) },
+    { html: 'x'.repeat(28), text: 'x'.repeat(28) },
   ])
 })
 
@@ -448,27 +448,36 @@ test('IM does not open a code span at an escaped backtick', () => {
   assert.equal(toPlain(markdown), text)
 })
 
-test('long Telegram table cells use legacy HTML and plain-text cuts', () => {
+test('long Telegram table cells stay unconverted with intact entities, emoji, and synced plain text', () => {
   const value = '😀 & < '.repeat(500).trim()
   const header = 'Bot | Status\n--- | ---'
   const line = 'Alpha | ' + value
-  const html = Array.from(line.replaceAll('&', '&amp;').replaceAll('<', '&lt;'))
-  assert.deepEqual(chunkTelegram('## Results\n' + header + '\n' + line), [
-    { html: '<b>Results</b>\n' + header, text: 'Results\n' + header },
-    { html: html.slice(0, 4096).join(''), text: line },
-    { html: html.slice(4096).join(''), text: '' },
-  ])
+  const chunks = chunkTelegram('## Results\n' + header + '\n' + line)
+  assert.equal(chunks.length, 3)
+  assert.deepEqual(chunks[0], { html: '<b>Results</b>\n' + header, text: 'Results\n' + header })
+  for (const chunk of chunks.slice(1)) {
+    assert.ok(Array.from(chunk.html).length <= 4096)
+    assert.ok(Array.from(chunk.text).length <= 4096)
+    assert.ok(chunk.text.length > 0, 'plain-text fallback chunk must never be empty')
+    assert.equal(chunk.html.replace(/&(?:amp|lt|gt);/g, '').includes('&'), false, 'no split HTML entity')
+    assert.ok(!/[\uD800-\uDBFF]$/.test(chunk.html) && !/^[\uDC00-\uDFFF]/.test(chunk.html), 'no split surrogate pair')
+  }
+  assert.equal(chunks.slice(1).map(chunk => chunk.text).join(''), line)
 })
 
-test('Telegram preserves legacy chunks for an oversized table cell with inline code', () => {
+test('Telegram keeps balanced inline code tags and synced plain text for an oversized table cell', () => {
   const value = 'cat *.log *.txt ' + 'x'.repeat(4200)
   const header = 'Command | Output\n--- | ---'
-  const html = 'Run | <code>' + value + '</code>'
-  const text = 'Run | ' + value
   assert.deepEqual(chunkTelegram(header + '\nRun | `' + value + '`'), [
     { html: header, text: header },
-    { html: html.slice(0, 4096), text: text.slice(0, 4096) },
-    { html: html.slice(4096), text: text.slice(4096) },
+    {
+      html: 'Run | <code>cat *.log *.txt ' + 'x'.repeat(4061) + '</code>',
+      text: 'Run | cat *.log *.txt ' + 'x'.repeat(4061),
+    },
+    {
+      html: '<code>' + 'x'.repeat(139) + '</code>',
+      text: 'x'.repeat(139),
+    },
   ])
 })
 
@@ -515,13 +524,113 @@ test('an oversized line is hard cut and stays under the limit', () => {
   for (const chunk of chunks) assert.ok(chunk.html.length <= 4096)
 })
 
-test('an oversized unconverted line preserves the legacy HTML and plain chunk cuts', () => {
+test('an oversized unconverted line keeps balanced HTML and synced plain-text chunks', () => {
   const markdown = '~~~sh\necho `**keep**` ' + 'x'.repeat(4096) + '\n~~~'
   assert.deepEqual(chunkTelegram(markdown), [
     { html: '~~~sh', text: '~~~sh' },
-    { html: 'echo <code>**keep**</code> ' + 'x'.repeat(4069), text: 'echo **keep** ' + 'x'.repeat(4082) },
-    { html: 'x'.repeat(27) + '\n~~~', text: 'x'.repeat(14) + '\n~~~' },
+    { html: 'echo <code>**keep**</code> ' + 'x'.repeat(4069), text: 'echo **keep** ' + 'x'.repeat(4069) },
+    { html: 'x'.repeat(27) + '\n~~~', text: 'x'.repeat(27) + '\n~~~' },
   ])
+})
+
+const assertValidTelegramChunk = (chunk, limit) => {
+  const stack = []
+  for (const match of chunk.html.matchAll(/<\/?(?:pre|code|b|i|a|s)\b[^>]*>/g)) {
+    if (match[0].startsWith('</')) {
+      assert.equal(stack.pop(), match[0].slice(2, -1), `mismatched close in ${chunk.html}`)
+    } else {
+      stack.push(match[0].slice(1).split(/[ >]/)[0])
+    }
+  }
+  assert.deepEqual(stack, [], `unclosed tags in ${chunk.html}`)
+  assert.equal(/<(b|i|s|code)><\/\1>/.test(chunk.html), false, `empty tag in ${chunk.html}`)
+  const textOnly = chunk.html.replace(/<a href="[^"]*">/g, '').replace(/<\/?(?:pre|code|b|i|a|s)(?:\s[^>]*)?>/g, '')
+  const withoutEntities = textOnly.replace(/&(?:amp|lt|gt);/g, '')
+  assert.equal(withoutEntities.includes('&'), false, `broken entity in ${chunk.html}`)
+  assert.equal(withoutEntities.includes('<'), false, `raw < in ${chunk.html}`)
+  assert.equal(withoutEntities.includes('>'), false, `raw > in ${chunk.html}`)
+  assert.ok(Array.from(chunk.html).length <= limit, `html length ${Array.from(chunk.html).length} > ${limit}`)
+  assert.ok(Array.from(chunk.text).length <= limit, `text length ${Array.from(chunk.text).length} > ${limit}`)
+  assert.ok(chunk.text.length > 0, 'chunk.text must not be empty')
+  assert.ok(!/[\uD800-\uDBFF]$/.test(chunk.html) && !/^[\uDC00-\uDFFF]/.test(chunk.html), 'split surrogate in html')
+  assert.ok(!/[\uD800-\uDBFF]$/.test(chunk.text) && !/^[\uDC00-\uDFFF]/.test(chunk.text), 'split surrogate in text')
+}
+
+test('chunkTelegram keeps plain-text fallback synced and non-empty on an oversized formatted line (#3318)', () => {
+  const markdown = '- **Priority 1**: fix the reconnect loop in the relay when the phone sleeps. '.repeat(55).trim()
+  const chunks = chunkTelegram(markdown, 4096)
+  assert.equal(chunks.length, 2)
+  for (const chunk of chunks) assertValidTelegramChunk(chunk, 4096)
+  assert.equal(chunks.map(chunk => chunk.text).join(''), toPlain(markdown))
+  assert.ok(chunks[1].text.includes('Priority 1'), 'trailing chunk plain text carries its visible content')
+})
+
+test('chunkTelegram handles links cleanly across single-line chunk boundaries (#3318)', () => {
+  // Short links with entities and quotes stay intact in a single chunk when they fit.
+  const repeatedLinks = '[A & B](https://example.com/?a=1&b="x"&c=&amp;) '.repeat(60).trim()
+  const repeatedChunks = chunkTelegram(repeatedLinks, 200)
+  assert.ok(repeatedChunks.length > 1)
+  for (const chunk of repeatedChunks) assertValidTelegramChunk(chunk, 200)
+  assert.equal(repeatedChunks.map(chunk => chunk.text).join(''), toPlain(repeatedLinks))
+
+  // A single link whose label exceeds the limit splits into balanced clickable links
+  // whose plain-text fallback matches each chunk's own HTML.
+  const longLabelLink = '[' + 'click here '.repeat(500).trim() + '](https://example.com/short)'
+  const labelChunks = chunkTelegram(longLabelLink, 4096)
+  assert.equal(labelChunks.length, 2)
+  for (const chunk of labelChunks) {
+    assertValidTelegramChunk(chunk, 4096)
+    assert.ok(chunk.html.startsWith('<a href="https://example.com/short">'))
+    assert.ok(chunk.html.endsWith('</a>'))
+    assert.ok(chunk.text.endsWith(' (https://example.com/short)'))
+  }
+  const joinedLabels = labelChunks.map(chunk => chunk.text.slice(0, -' (https://example.com/short)'.length)).join('')
+  assert.equal(joinedLabels, 'click here '.repeat(500).trim())
+
+  // A single link whose URL alone exceeds the limit degrades to escaped plain text
+  // without losing any URL characters or breaking outer formatting.
+  const hugeUrl = 'https://example.com/' + 'a'.repeat(120)
+  const hugeLinkChunks = chunkTelegram(`**See [click](${hugeUrl}) now**`, 50)
+  assert.ok(hugeLinkChunks.length >= 3)
+  for (const chunk of hugeLinkChunks) assertValidTelegramChunk(chunk, 50)
+  assert.equal(hugeLinkChunks.map(chunk => chunk.text).join(''), `See click (${hugeUrl}) now`)
+
+  // Links whose label equals URL keep the bare URL in plain text.
+  const selfLinks = '[https://example.com/a](https://example.com/a) '.repeat(12).trim()
+  const selfChunks = chunkTelegram(selfLinks, 120)
+  assert.ok(selfChunks.length > 1)
+  for (const chunk of selfChunks) assertValidTelegramChunk(chunk, 120)
+  assert.equal(selfChunks.map(chunk => chunk.text).join(''), toPlain(selfLinks))
+})
+
+test('chunkTelegram preserves entities, nested tags, emoji, and long words without spaces (#3318)', () => {
+  const cases = [
+    ['entities', '<&>'.repeat(2000), 4096],
+    ['nested formatting', '**bold _italic ~~strike~~_ end** '.repeat(40).trim(), 80],
+    ['overlapped markers', '**bold *and** italic* '.repeat(25).trim(), 60],
+    ['emoji and entities', '😀&<>'.repeat(1500), 4096],
+    ['emoji only', '😀'.repeat(5000), 4096],
+    ['long bold word without spaces', '**' + 'w'.repeat(4200) + '**', 4096],
+    ['long inline code without spaces', '`' + 'c'.repeat(4200) + '`', 4096],
+  ]
+  for (const [label, markdown, limit] of cases) {
+    const chunks = chunkTelegram(markdown, limit)
+    assert.ok(chunks.length >= 2, `${label}: expected multiple chunks`)
+    for (const chunk of chunks) assertValidTelegramChunk(chunk, limit)
+    assert.equal(chunks.map(chunk => chunk.text).join(''), toPlain(markdown), `${label}: plain text mismatch`)
+  }
+})
+
+test('chunkTelegram mixes fenced code blocks and oversized formatted lines cleanly (#3318)', () => {
+  const longLine = '- **Task**: check `a < b & c > d` in relay. '.repeat(120).trim()
+  const markdown = '```js\nconst ok = a < b && c > d\n```\n\n' + longLine + '\n\nDone'
+  const chunks = chunkTelegram(markdown, 4096)
+  assert.ok(chunks.length >= 3)
+  for (const chunk of chunks) assertValidTelegramChunk(chunk, 4096)
+  assert.equal(chunks[0].html, '<pre><code class="language-js">const ok = a &lt; b &amp;&amp; c &gt; d</code></pre>')
+  assert.equal(chunks[0].text, 'const ok = a < b && c > d')
+  assert.equal(chunks.at(-1).text, 'Done')
+  assert.equal(chunks.slice(1, -1).map(chunk => chunk.text).join(''), toPlain(longLine))
 })
 
 test('chunkMarkdown drops blank lines at the start and end of a message', () => {
