@@ -2498,8 +2498,10 @@ export function install(rt) {
     const choice = data.slice(cut + 1)
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
-      const label = found?.question.options?.[Number(choice)]?.label
-      if (label === undefined) {
+      // choice is one option index, or comma-separated indices for a
+      // multi-select vote pick (the WeCom checkbox card composes them).
+      const labels = choice.split(',').map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
+      if (labels.length === 0) {
         // The question (or this button index) is gone. Never dismiss a
         // deterministic action as stale before its own receipt was checked:
         // the question can be gone because this very action answered it, and
@@ -2509,7 +2511,7 @@ export function install(rt) {
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
         return
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin)
+      const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
@@ -2540,6 +2542,25 @@ export function install(rt) {
   }
 
   // ------------------------------------------------------------------ cards
+  // Surface the tool's primary argument (rt.callDetail hands detail.code over
+  // verbatim: file_path for write-like tools, the command line for shells, a
+  // URL for fetchers; a JSON body is the legacy fallback) so IM cards can show
+  // what is being approved. Path-like values shorten to their last two
+  // segments for card budgets. Returns '' when absent.
+  const approvalDetailPath = (entry) => {
+    try {
+      const code = entry?.detail?.code
+      if (typeof code !== 'string' || code.length === 0) return ''
+      const value = code.trim().startsWith('{')
+        ? ((code.match(/"file_path"\s*:\s*"([^"]+)"/) ?? [])[1] ?? '')
+        : code.trim()
+      if (value === '') return ''
+      const short = /^(\/|~|[A-Za-z]:\\)/.test(value)
+        ? value.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
+        : value
+      return ` — ${short}`
+    } catch { return '' }
+  }
   const cardText = {
     question: (bot, question) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
@@ -2548,10 +2569,20 @@ export function install(rt) {
     },
     approval: (bot, entry) => (isPrivacyApprovalEntry(entry)
       ? text('privacyApproval', { bot })
-      : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
+      // IM cards have a tight subtitle budget: keep tool + primary argument +
+      // reason + a trimmed text, and drop the full code body (it never fits
+      // and the desktop panel shows it).
+      : `${text('approval', { bot })}${entry.tool}${approvalDetailPath(entry)}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${String(entry.detail.text).slice(0, 150)}` : ''}`),
   }
   const cardButtons = {
-    question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
+    question: (question) => {
+      const buttons = (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))
+      // Multi-select questions vote too: the WeCom adapter reads the flag off
+      // the array and renders a mode-1 checkbox card (multi-pick + submit);
+      // the number-reply path keeps working everywhere.
+      if (question.multiSelect === true) buttons.multiSelect = true
+      return buttons
+    },
     approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
   }
 
@@ -2627,7 +2658,11 @@ export function install(rt) {
         if (origin === undefined || origin.conn.id !== conn.id) continue
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
+        // Multi-select questions vote only where the button card can carry a
+    // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
+    // the number-reply path, whose in-range check already accepts several picks.
+    const questionPlatform = imPlatform(conn.platform)
+    const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.

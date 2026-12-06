@@ -1,0 +1,34 @@
+# 企微投票交互卡（ask_user 与审批的原生卡片）
+
+- 日期：2026-12-06
+- 相关：企微智能机器人模板卡片官方 schema（developer.work.weixin.qq.com/document/path/101032）；IM 平台能力表（`src/shared/im-platforms.js`）
+
+## 为什么
+
+企微渠道原来把带按钮的交互文本整段塞进 `text_notice` 的 `main_title.title`，企微窄屏对标题只显示约 13 个字就省略，而 `text_notice` 根本不渲染任何交互字段（`button_selection` 被服务端静默丢弃）；改用 `button_interaction` 时按钮横排一行、每个只剩约 4 个字。结果是：用户在手机上既看不到问题全文，也没有可用的选项控件，审批卡更是看不到要批的是什么。
+
+实测约束（全部在真机验证过）：
+
+- `text_notice` 不渲染交互字段；`button_interaction + button_selection` 单独下发返回 40016 "invalid button size"。
+- `vote_interaction` 官方支持 `checkbox`（`mode` 0=单选 1=多选、`option_list[].is_checked` 默认选中）+ `submit_button`，回调以 `selected_items` 回传选项 id，是智能机器人上唯一可用的选择题控件。
+- 回调事件字段扁平地落在 `body.event` 上，判别字段叫 `eventtype`（无下划线），没有嵌套的 `template_card_event` 对象。
+- 选项每项只渲染一行（约 14 个字）自带省略号，永不换行；`main_title.desc`（建议 ≤160 字）按段渲染，是放置事实信息的官方字段；`sub_title_text` 在 vote_interaction 上被服务端丢弃。
+
+## 已定的行为
+
+### 卡片形态
+
+- 带按钮的交互文本最后一段改为 `vote_interaction` 卡：`checkbox`（`question_key: 'choice'`，模式随 `multiSelect` 取 0/1，选项 id 沿用按钮 data 载荷 `q:<qid>:<index>` / `a:<id>:…`）+ `submit_button`（`key: 'submit'`，文案留空由客户端默认"提交"）。
+- 标题/描述拆分：首个冒号前（≤14 字）作为 `main_title.title`（问候头），其余事实进 `main_title.desc`。审批卡的 desc 为 `工具 ｜ 主参数 ｜ 原因`（主参数取自 `detail.code` 的原样主参数，路径形取末两段；"escalate sandbox to …" 是机制文案不是人工理由，剥掉）；问题卡的 desc 为问题行。
+- 选项文案上限 60 字：官方"建议 ≤11 字"是软建议，硬切会把长标签腰斩在到达客户端之前；单行省略交给客户端。
+- 问题内容超卡（任一选项 >14 字或 desc >24 字）时，卡前先发一条普通 markdown 明细（完整问题+选项全文，markdown 可自由换行）；短内容零变化。明细为尽力而为：卡片段重试时可能重复一条。
+- 提交事件到达时立即用同一 `req_id` 发 `aibot_respond_update_msg`（必须在企微 5 秒窗口内）：卡片置灰（`disable: true`）并用 `is_checked` 保留勾选态。
+
+### 回传
+
+- `selected_items` 的选项 id 合成一个动作：多选为 `q:<qid>:i1,i2`，核心侧按逗号拆分逐个解析标签后整组作答；`selected_items` 优先于 `event_key`（提交按钮的 key 也走 `event_key`，不能遮蔽真实选择）。
+- 多选题只在声明了 `multiPickButtons` 的平台（目前企微）下发按钮卡；其余按钮平台保持数字回复路径（其多选 in-range 检查本就接受多选）。
+
+### 作用域
+
+- 只影响企微渠道的卡片渲染与回传；桌面端、其他 IM 渠道除"多选题不再下发按钮卡"（原为 undefined，行为不变）外无变化。

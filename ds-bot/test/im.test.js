@@ -728,6 +728,28 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   assert.equal(s.fake.edited.length, 2)
 })
 
+test('question card: a comma-separated multi-pick answers with every picked option', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  // The WeCom checkbox vote composes the picked option indices into one action.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,2', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'the multi-pick answers the card')
+  const answer = s.agentOf('a')?.lastFollowup
+  assert.ok(answer, 'the answer reached the Bot')
+  const payload = JSON.parse(String(answer.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen', 'GLM'], 'exactly the picked options answer')
+})
+
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
   const s = await start()
   t.after(s.stop)

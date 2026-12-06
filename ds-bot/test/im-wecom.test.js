@@ -156,6 +156,124 @@ test('a single chat is direct, a template-card event reports the action', async 
   assert.equal(actions[0].data, 'q:q1:0')
 })
 
+// A question with buttons rides a vote_interaction card: text_notice renders no
+// interactive fields on smart robots (button_selection is silently dropped), so
+// the checkbox card with a submit button is the only shape that answers.
+test('a question with buttons sends a vote_interaction checkbox card', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which card?\n1. 910\n2. 910B',
+    buttons: [{ data: 'q:q1:0', label: '910' }, { data: 'q:q1:1', label: '910B' }],
+  })
+  const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.ok(sent, 'the card went out')
+  assert.equal(sent.body.chatid, 'u1')
+  const card = sent.body.template_card
+  assert.equal(card.card_type, 'vote_interaction')
+  assert.equal(card.main_title.title, 'Chief asks')
+  assert.equal(card.main_title.desc, 'Which card?')
+  assert.equal(card.checkbox.question_key, 'choice')
+  assert.equal(card.checkbox.mode, 0)
+  assert.deepEqual(card.checkbox.option_list, [{ id: 'q:q1:0', text: '910' }, { id: 'q:q1:1', text: '910B' }])
+  assert.deepEqual(card.submit_button, { key: 'submit' })
+  assert.equal(card.button_selection, undefined)
+})
+
+// A multi-select question renders the mode-1 checkbox card, and the official
+// "<=11 chars" per option is a soft suggestion: labels reach the client whole
+// (the client ellipsizes what a line cannot hold) instead of being sliced
+// mid-word before WeCom ever sees them.
+test('a multi-select question sends a mode-1 card and keeps long labels whole', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longLabel = 'DeepSeek-V4，旗舰 MoE 架构，生产级高并发推理首选'
+  const buttons = [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: longLabel }]
+  buttons.multiSelect = true
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons,
+  })
+  const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const card = sent.body.template_card
+  assert.equal(card.checkbox.mode, 1)
+  assert.equal(card.checkbox.option_list[1].text, longLabel)
+  assert.ok(card.checkbox.option_list[1].text.length > 11)
+})
+
+// WeCom renders each checkbox option on a single line and never wraps, so a
+// question whose options outgrow the card is preceded by a plain markdown
+// message holding the full text while the card stays interactive.
+test('a question with long options is preceded by a full-text markdown message', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longLabel = 'DeepSeek-V4，旗舰 MoE 架构，生产级高并发推理首选，资源成本较高'
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `Chief asks: Which model?\n1. ${longLabel}`,
+    buttons: [{ data: 'q:q1:0', label: longLabel }],
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown !== undefined))
+  assert.ok(detail.body.markdown.content.includes(longLabel), 'the full text reached the chat as markdown')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.card_type, 'vote_interaction', 'the card still went out after the detail')
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail preceded the card')
+})
+
+// A checkbox vote answers with selected_items whose option ids are the button
+// data payloads, and the fields arrive FLAT on body.event under "eventtype".
+// The submit event immediately greys the card out through the same req_id —
+// update_template_card must land inside WeCom's 5-second window — with the
+// pick highlighted, and the core receives the picks as one comma-composed
+// "q:<qid>:i1,i2" action for a multi-select vote.
+test('a vote event greys the card out and reports the composed multi-pick', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action) }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: Object.assign([{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }], { multiSelect: true }),
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0', 'q:q1:1'] } }] },
+      },
+    },
+  })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.ok(update, 'the grey-out update went out')
+  assert.equal(update.headers.req_id, 'req-vote', 'the update rides the event req_id')
+  const grey = update.body.template_card
+  assert.equal(grey.card_type, 'vote_interaction')
+  assert.equal(grey.task_id, taskId)
+  assert.equal(grey.checkbox.disable, true)
+  assert.equal(grey.checkbox.mode, 1)
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.is_checked), [true, true], 'the pick stays visible')
+  const action = await until(() => actions.length === 1)
+  assert.ok(action)
+  assert.equal(actions[0].data, 'q:q1:0,1', 'the multi-pick composes into one action')
+})
+
 test('a send replies through the callback req_id, and after that window aibot_send_msg', async (t) => {
   const fake = await fakeWecom()
   const messages = []
