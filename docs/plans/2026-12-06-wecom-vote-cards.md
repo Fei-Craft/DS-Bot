@@ -18,16 +18,18 @@
 
 ### 卡片形态
 
-- 带按钮的交互文本最后一段改为 `vote_interaction` 卡：`checkbox`（`question_key: 'choice'`，模式随 `multiSelect` 取 0/1，选项 id 沿用按钮 data 载荷 `q:<qid>:<index>` / `a:<id>:…`）+ `submit_button`（`key: 'submit'`，文案留空由客户端默认"提交"）。
-- 标题/描述拆分：首个冒号前（≤14 字）作为 `main_title.title`（问候头），其余事实进 `main_title.desc`。审批卡的 desc 为 `工具 ｜ 主参数 ｜ 原因`（主参数取自 `detail.code` 的原样主参数，路径形取末两段；"escalate sandbox to …" 是机制文案不是人工理由，剥掉）；问题卡的 desc 为问题行。
-- 选项文案上限 60 字：官方"建议 ≤11 字"是软建议，硬切会把长标签腰斩在到达客户端之前；单行省略交给客户端。
-- 问题内容超卡（任一选项 >14 字或 desc >24 字）时，卡前先发一条普通 markdown 明细（完整问题+选项全文，markdown 可自由换行）；短内容零变化。明细为尽力而为：卡片段重试时可能重复一条。
-- 提交事件到达时立即用同一 `req_id` 发 `aibot_respond_update_msg`（必须在企微 5 秒窗口内）：卡片置灰（`disable: true`）并用 `is_checked` 保留勾选态。
+- 带按钮的交互文本最后一段改为 `vote_interaction` 卡：`checkbox`（`question_key: 'choice'`，模式随 `multiSelect` 取 0/1，选项 id 沿用按钮 data 载荷 `q:<qid>:<index>` / `a:<id>:…`）+ `submit_button`（`key: 'submit'`，文案「提交」，置灰后「已提交」）。
+- 标题/描述拆分：首个冒号前（≤14 字）作为 `main_title.title`（问候头），其余事实进 `main_title.desc`。审批卡的 desc 为 `工具 ｜ 主参数 ｜ 原因`（主参数取自 `detail.code` 的原样主参数，路径形取末两段；"escalate sandbox to …" 是机制文案不是人工理由，剥掉）；问题卡的 desc 为问题行。冒号超出标题预算时回退为整段文本，不做固定偏移截断。
+- 选项文案与 id 上限 **120 UTF-8 字节**（网关硬限 128 字节；官方"建议 ≤11 字"是软建议，但纯中文 60 字即 180 字节会被拒收）——按码点截断，不劈开代理对。
+- 问题内容超卡（任一选项 >14 字、desc >24 字、选项超过 20 个、desc 被截断，或正文出现超出"头+问题"骨架的长行）时，卡前先发一条普通 markdown 明细（完整问题+选项全文，markdown 可自由换行）；**审批卡 desc 被截断或原文超长时同样前置明细**——破坏性命令必须在批准前可读。短内容零变化。明细为尽力而为：卡片段重试时可能重复一条。
+- `sub_title_text` 在 vote_interaction 上被服务端丢弃，不下发。
+- 提交事件先交核心鉴权与受理（内存操作，远小于企微 5 秒窗口）；**仅受理成功**后用同一 `req_id` 发 `aibot_respond_update_msg`：卡片置灰（`disable: true`）并用 `is_checked` 保留勾选态。未受理（未配对者、过期卡、受理抛错）不动卡片——群聊中旁人点击不再能把卡置灰给所有人。
 
 ### 回传
 
-- `selected_items` 的选项 id 合成一个动作：多选为 `q:<qid>:i1,i2`，核心侧按逗号拆分逐个解析标签后整组作答；`selected_items` 优先于 `event_key`（提交按钮的 key 也走 `event_key`，不能遮蔽真实选择）。
+- `selected_items` 的选项 id 合成一个动作：多选为 `q:<qid>:i1,i2`，核心侧按逗号拆分（严格 `/^\d+$/` 过滤 + Set 去重，空段/非数字段不会经 `Number('') === 0` 误选首项）后整组作答；`selected_items` 优先于 `event_key`（提交按钮的 key 也走 `event_key`，不能遮蔽真实选择）。
 - 多选题只在声明了 `multiPickButtons` 的平台（目前企微）下发按钮卡；其余按钮平台保持数字回复路径（其多选 in-range 检查本就接受多选）。
+- 置灰注册表按 200 条封顶（淘汰最旧），连接停止时整体清空。
 
 ### 作用域
 

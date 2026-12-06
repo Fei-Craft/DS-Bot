@@ -24,10 +24,29 @@ const TEXT_LIMIT = 4000
 // suggestion, and the client ellipsizes whatever a line cannot hold anyway);
 // the detail trigger is where a card stops being able to carry its own text.
 const CARD_DESC_MAX = 60
-const CARD_OPTION_MAX = 60
-const CARD_SUBTITLE_MAX = 112
 const CARD_DETAIL_OPTION_CHARS = 14
 const CARD_DETAIL_DESC_CHARS = 24
+// A question line longer than this cannot be the plain "<header>: <question>"
+// skeleton — it carries option descriptions or extra body a card would lose.
+const CARD_DETAIL_LINE_CHARS = 24
+// Wire fields are byte-limited by the gateway (option text/id <= 128 UTF-8
+// bytes); keep a margin under the cap.
+const CARD_OPTION_BYTES = 120
+// Bound the grey-out registry: entries expire after 30 minutes anyway, but a
+// burst of cards must not grow the map without limit.
+const CARD_REGISTRY_MAX = 200
+// Truncate to a UTF-8 byte budget without splitting a code point (UTF-8
+// encodes whole code points, so walking code points is surrogate-pair-safe).
+const byteTruncate = (text, maxBytes) => {
+  const value = String(text ?? '')
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
+  let out = ''
+  for (const ch of value) {
+    if (Buffer.byteLength(out + ch, 'utf8') > maxBytes) break
+    out += ch
+  }
+  return out
+}
 const LAST_REQ_ID_MAX = 1000
 // A callback req_id dies with the socket session that issued it, and the passive
 // reply window itself is short-lived. Past it, aibot_respond_msg goes nowhere —
@@ -341,45 +360,13 @@ export default {
       if (!isCardEvent) return
       const card = evt.template_card_event ?? evt
       const key = String(body.chattype === 'single' ? body.from?.userid ?? '' : body.chatid ?? card.chatid ?? '')
-      // Grey the card out immediately: update_template_card must ride the event
-      // frame's req_id and land inside WeCom's 5-second window, and the pick
-      // stays visible on the answered card.
-      const selItems0 = card.selected_items?.selected_item ?? []
-      const ids0 = selItems0.flatMap(item => item?.option_ids?.option_id ?? item?.option_ids ?? [])
-      const greyTaskId = card.task_id ?? evt.task_id
-      const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
-      if (reg !== undefined && headers?.req_id !== undefined && ids0.length > 0) {
-        const selSet = new Set(ids0)
-        sendFrame({
-          cmd: 'aibot_respond_update_msg',
-          headers: { req_id: headers.req_id },
-          body: {
-            response_type: 'update_template_card',
-            ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
-            template_card: {
-              card_type: 'vote_interaction',
-              task_id: greyTaskId,
-              main_title: { title: reg.title, ...(reg.desc ? { desc: reg.desc } : {}) },
-              ...(reg.sub ? { sub_title_text: reg.sub } : {}),
-              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
-              checkbox: {
-                question_key: 'choice',
-                disable: true,
-                mode: reg.mode ?? 0,
-                option_list: reg.optionList.map(o => ({ id: o.id, text: o.text, is_checked: selSet.has(o.id) })),
-              },
-              submit_button: { key: 'submit' },
-            },
-          },
-        })
-        cardRegistry.delete(greyTaskId)
-      }
       // Checkbox votes answer with selected_items, whose option ids are this
       // adapter's button data payloads; button taps answer with event_key.
       // selected_items wins over event_key: the submit button's key ("submit")
       // also arrives in event_key and must not shadow the real selection.
       let actionData = ''
-      const ids = ids0
+      const selItems = card.selected_items?.selected_item ?? []
+      const ids = selItems.flatMap(item => item?.option_ids?.option_id ?? item?.option_ids ?? [])
       if (ids.length > 0) {
         // Compose multi-pick answers as "q:<qid>:i1,i2" — the cardKey prefix is
         // shared, the core splits the comma-separated indices.
@@ -387,12 +374,47 @@ export default {
         actionData = ids.length === 1 ? String(ids[0]) : `${prefix}:${ids.map(id => id.slice(id.lastIndexOf(':') + 1)).join(',')}`
       }
       if (actionData === '') actionData = String(card.event_key ?? card.key ?? '')
-      await handlers.onAction({
+      // The core owns authorization and state: let it accept or reject the
+      // action BEFORE the card is touched. Greying out unconditionally let an
+      // unpaired group member disable the card for everyone (the update frame
+      // carries no userids in groups) and locked in a stranger's pick even
+      // when the core then rejected the action. The core's answer path is
+      // in-memory work, well inside WeCom's 5-second update window.
+      const accepted = await handlers.onAction({
         chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
         data: actionData,
         messageId: String(body.msgid ?? ''),
+      }) === true
+      const greyTaskId = card.task_id ?? evt.task_id
+      const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
+      if (!accepted || reg === undefined || headers?.req_id === undefined || ids.length === 0) return
+      // Accepted: grey the card out — update_template_card rides the event
+      // frame's req_id and must land inside WeCom's 5-second window, with the
+      // pick kept visible on the answered card.
+      const selSet = new Set(ids)
+      sendFrame({
+        cmd: 'aibot_respond_update_msg',
+        headers: { req_id: headers.req_id },
+        body: {
+          response_type: 'update_template_card',
+          ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
+          template_card: {
+            card_type: 'vote_interaction',
+            task_id: greyTaskId,
+            main_title: { title: reg.title, ...(reg.desc ? { desc: reg.desc } : {}) },
+            card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+            checkbox: {
+              question_key: 'choice',
+              disable: true,
+              mode: reg.mode ?? 0,
+              option_list: reg.optionList.map(o => ({ id: o.id, text: o.text, is_checked: selSet.has(o.id) })),
+            },
+            submit_button: { text: '已提交', key: 'submit' },
+          },
+        },
       })
+      cardRegistry.delete(greyTaskId)
     }
 
     const open = async () => {
@@ -582,8 +604,7 @@ export default {
             // button data prefix ("a:" vs "q:").
             const plain = chunk.replace(/[#*>|`]/g, '').replace(/\s+/g, ' ').trim()
             // Split the markdown chunk at a natural break (。/，/—/space) so the
-            // main title stays within WeCom's ~26-char ellipsis budget and the
-            // remaining text lands in sub_title_text.
+            // main title stays within WeCom's ~26-char ellipsis budget.
             let cardTitle = plain.slice(0, 26)
             const cutAt = Math.max(
               plain.lastIndexOf('。', 26),
@@ -592,10 +613,9 @@ export default {
               plain.lastIndexOf(' ', 26),
             )
             if (cutAt > 10) cardTitle = plain.slice(0, cutAt + 1).trim()
-            const rawSub = plain.slice(cardTitle.length).trim()
-            const cardSub = rawSub.length > CARD_SUBTITLE_MAX ? rawSub.slice(0, CARD_SUBTITLE_MAX - 2) + '…' : rawSub
             const isApproval = buttons.some(b => String(b.data ?? '').startsWith('a:'))
             let cardDesc = ''
+            let descTruncated = false
             const headAt = plain.search(/[:：]/)
             if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
             if (isApproval) {
@@ -605,49 +625,69 @@ export default {
               // header in a short title and pack the decision facts
               // (tool ｜ primary argument ｜ reason) into main_title.desc,
               // which vote_interaction renders. The "escalate sandbox to …"
-              // phrasing is harness mechanism copy, not a human reason.
-              const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 12)
+              // phrasing is harness mechanism copy, not a human reason. A bot
+              // name long enough to push the first colon past the title budget
+              // leaves no header to strip: keep the full text instead of
+              // slicing at a fixed offset that would cut mid-word.
+              const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
                 .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
                 .replace(/(.{4,}) \1/g, '$1')
               cardDesc = packed.split(/\s+—\s+/).filter(Boolean).join(' ｜ ')
-              if (cardDesc.length > CARD_DESC_MAX) cardDesc = cardDesc.slice(0, CARD_DESC_MAX - 2) + '…'
+              if (cardDesc.length > CARD_DESC_MAX) {
+                cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+                descTruncated = true
+              }
             } else {
               // Question cards: header in the title, the question line in desc.
               const qLine = (chunk.split('\n').find(l => l.trim() !== '') ?? '').replace(/[#*>|`]/g, '').trim()
               const qAt = qLine.search(/[:：]/)
-              if (qAt > 0) cardDesc = qLine.slice(qAt + 1).trim().slice(0, CARD_DESC_MAX)
+              if (qAt > 0) {
+                cardDesc = qLine.slice(qAt + 1).trim()
+                if (cardDesc.length > CARD_DESC_MAX) {
+                  cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+                  descTruncated = true
+                }
+              }
             }
             // WeCom renders each checkbox option on a single line (~14 chars)
             // with its own ellipsis and never wraps, so long question/option
             // text cannot live on the card alone. When the content outgrows
-            // the card, precede it with a plain markdown message holding the
-            // full text (markdown wraps freely); the card stays interactive.
-            // Best effort: a retried card chunk can duplicate it.
-            const needDetail = !isApproval && (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS) || cardDesc.length > CARD_DETAIL_DESC_CHARS)
+            // the card — a long option label, a long question line, option
+            // descriptions riding the text, more options than the schema
+            // carries, or a truncated desc — precede it with a plain markdown
+            // message holding the full text (markdown wraps freely); the card
+            // stays interactive. Approvals get the same treatment when their
+            // facts were truncated: a destructive command must be readable
+            // before it is approved. Best effort: a retried card chunk can
+            // duplicate the detail message.
+            const needDetail = !isApproval
+              ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
+                || cardDesc.length > CARD_DETAIL_DESC_CHARS
+                || buttons.length > 20
+                || descTruncated
+                || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+              : (descTruncated || plain.length > 120)
             if (needDetail) {
               try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chat.key }) } catch { /* best effort */ }
             }
-            const optionList = buttons.slice(0, 20).map(b => ({ id: String(b.data ?? '').slice(0, 120), text: String(b.label ?? '').slice(0, CARD_OPTION_MAX) }))
+            const optionList = buttons.slice(0, 20).map(b => ({ id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES), text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES) }))
             body.template_card = {
               card_type: 'vote_interaction',
               task_id: `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
               main_title: { title: cardTitle, ...(cardDesc ? { desc: cardDesc } : {}) },
-              ...((!isApproval && cardSub) ? { sub_title_text: cardSub } : {}),
               card_action: { type: 1, url: 'https://work.weixin.qq.com' },
               checkbox: {
                 question_key: 'choice',
                 mode: buttons.multiSelect === true ? 1 : 0,
                 option_list: optionList,
               },
-              // The client defaults the label to "提交" (official schema), so no
-              // hardcoded text rides the card.
-              submit_button: { key: 'submit' },
+              submit_button: { text: '提交', key: 'submit' },
             }
             // Registered so the submit event can grey this card out with the
             // pick highlighted; the entry dies with the question's own budget.
+            while (cardRegistry.size >= CARD_REGISTRY_MAX) cardRegistry.delete(cardRegistry.keys().next().value)
             cardRegistry.set(body.template_card.task_id, {
               title: cardTitle,
-              sub: cardSub,
               desc: cardDesc,
               mode: buttons.multiSelect === true ? 1 : 0,
               optionList,
@@ -676,6 +716,9 @@ export default {
         clearTimeout(subscribeTimer)
         subscribeTimer = undefined
         clearSessionReqIds()
+        // Pending grey-outs die with the connection: their update frames could
+        // not land after the socket went away anyway.
+        cardRegistry.clear()
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a

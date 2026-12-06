@@ -2499,8 +2499,11 @@ export function install(rt) {
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
       // choice is one option index, or comma-separated indices for a
-      // multi-select vote pick (the WeCom checkbox card composes them).
-      const labels = choice.split(',').map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
+      // multi-select vote pick (the WeCom checkbox card composes them). Parts
+      // are validated strictly: an empty or non-numeric part would coerce
+      // Number('') === 0 and silently pick the first option.
+      const labels = [...new Set(choice.split(',').filter(part => /^\d+$/.test(part)))]
+        .map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
       if (labels.length === 0) {
         // The question (or this button index) is gone. Never dismiss a
         // deterministic action as stale before its own receipt was checked:
@@ -2509,14 +2512,14 @@ export function install(rt) {
         // back instead of being acked as consumed.
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return
+        return false
       }
       const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('v:') && cut > 2) {
       const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin)
@@ -2524,7 +2527,7 @@ export function install(rt) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      return false
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
@@ -2532,13 +2535,15 @@ export function install(rt) {
         const answered = await answerApprovalCard(conn, chat, cardKey, choice)
         if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
+        return answered === 'answered'
       }
-      return
+      return false
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
       if (isPrivacyApprovalId(cardKey.slice(2))) await sendCardReply(conn, chat, text('privacyApprovalRefused'))
       else await sendCardReply(conn, chat, text('stale'))
     }
+    return false
   }
 
   // ------------------------------------------------------------------ cards

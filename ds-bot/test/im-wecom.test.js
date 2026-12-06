@@ -180,7 +180,7 @@ test('a question with buttons sends a vote_interaction checkbox card', async (t)
   assert.equal(card.checkbox.question_key, 'choice')
   assert.equal(card.checkbox.mode, 0)
   assert.deepEqual(card.checkbox.option_list, [{ id: 'q:q1:0', text: '910' }, { id: 'q:q1:1', text: '910B' }])
-  assert.deepEqual(card.submit_button, { key: 'submit' })
+  assert.deepEqual(card.submit_button, { text: '提交', key: 'submit' })
   assert.equal(card.button_selection, undefined)
 })
 
@@ -232,15 +232,15 @@ test('a question with long options is preceded by a full-text markdown message',
 
 // A checkbox vote answers with selected_items whose option ids are the button
 // data payloads, and the fields arrive FLAT on body.event under "eventtype".
-// The submit event immediately greys the card out through the same req_id —
-// update_template_card must land inside WeCom's 5-second window — with the
-// pick highlighted, and the core receives the picks as one comma-composed
-// "q:<qid>:i1,i2" action for a multi-select vote.
+// The submit event greys the card out through the same req_id AFTER the core
+// accepted the action — update_template_card must land inside WeCom's
+// 5-second window — with the pick highlighted, and the core receives the picks
+// as one comma-composed "q:<qid>:i1,i2" action for a multi-select vote.
 test('a vote event greys the card out and reports the composed multi-pick', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
   const actions = []
-  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action) }, onStatus: status => statuses.push(status) })
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
   await until(() => statuses.some(status => status.state === 'ready'))
@@ -272,9 +272,60 @@ test('a vote event greys the card out and reports the composed multi-pick', asyn
   assert.equal(grey.checkbox.disable, true)
   assert.equal(grey.checkbox.mode, 1)
   assert.deepEqual(grey.checkbox.option_list.map(o => o.is_checked), [true, true], 'the pick stays visible')
-  const action = await until(() => actions.length === 1)
-  assert.ok(action)
-  assert.equal(actions[0].data, 'q:q1:0,1', 'the multi-pick composes into one action')
+  assert.equal(await until(() => actions.length === 1) && actions[0].data, 'q:q1:0,1', 'the multi-pick composes into one action')
+})
+
+// The core owns authorization: when it rejects the action (an unpaired group
+// member, a stale card), the card must stay untouched — greying it out
+// unconditionally let a stranger disable the card for everyone in a group.
+test('a rejected action never greys the card out', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => false, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the rejected action left the card interactive')
+})
+
+// The gateway limits option text to 128 UTF-8 bytes: a pure-CJK label at 60
+// chars is 180 bytes and would be refused. The truncation walks code points,
+// so it never splits a surrogate pair either.
+test('an option label is truncated on a UTF-8 byte budget without splitting code points', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const cjk = '深'.repeat(45) // 45 chars = 135 UTF-8 bytes
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: cjk }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const text = card.body.template_card.checkbox.option_list[0].text
+  assert.ok(Buffer.byteLength(text, 'utf8') <= 120, `the label fits the byte budget (got ${Buffer.byteLength(text, 'utf8')})`)
+  assert.ok(text.endsWith('深'), 'the cut lands on a code point boundary')
+  assert.ok(text.length < 45, 'the label was actually shortened')
 })
 
 test('a send replies through the callback req_id, and after that window aibot_send_msg', async (t) => {

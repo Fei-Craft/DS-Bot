@@ -742,6 +742,10 @@ test('question card: a comma-separated multi-pick answers with every picked opti
   await s.rt.save()
   await s.rt.imWhenIdle()
   // The WeCom checkbox vote composes the picked option indices into one action.
+  // Empty or non-numeric parts must be dropped, not coerced: Number('') === 0
+  // would silently pick the first option.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:,,x', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a pick of only invalid parts answers nothing')
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,2', messageId: 1 })
   assert.ok(s.rt.state.questions.a === undefined, 'the multi-pick answers the card')
   const answer = s.agentOf('a')?.lastFollowup
