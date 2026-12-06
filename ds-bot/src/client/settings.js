@@ -211,7 +211,17 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
           roster: { ...roster, models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) }, actions, run, wide: true, withEfforts: false, disabled: readOnly,
           onPick: ref => run(actions.setPrefs({ approvalModel: ref })),
         }),
-        prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
+        prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null),
+      h(SetRow, {
+        label: t('Bot-to-Bot workspace-write grants'),
+        hint: t('When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.'),
+      },
+        h(Switch, {
+          label: t('Bot-to-Bot workspace-write grants'),
+          on: prefs.botEscalationGrant === true,
+          disabled: readOnly,
+          onChange: botEscalationGrant => run(actions.setPrefs({ botEscalationGrant })),
+        }))),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
     h(NetworkSection, { key: 'network' }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode') },

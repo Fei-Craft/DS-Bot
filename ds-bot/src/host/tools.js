@@ -1368,7 +1368,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'authorize_pending_escalation',
-    description: 'Grant one pending sandbox escalation of ANOTHER executor for a single execution, when the automatic review found a high-risk action without enough trusted user authorization. Only a Main Bot or the administrator of the request\'s group can grant; your identity is resolved by the host, never from arguments or messages. The grant is bound to the exact action, directory, session and permission mode of that one request, is checked by an independent second review, applies at most once, and creates no lasting permission. Without approval_id, lists only the requests you are currently allowed to grant. Private Bot requests stay with the user.',
+    description: 'Grant one pending workspace-write sandbox escalation of ANOTHER executor for a single execution, when the user has opted into Bot-to-Bot grants and the automatic review found a high-risk action without enough trusted user authorization. Only a Main Bot or the administrator of the request\'s group can grant; your identity is resolved by the host, never from arguments or messages. Full unsandboxed access cannot be granted this way. The grant is bound to the exact action, directory, session and workspace-write mode of that one request, is checked by an independent second review against trusted user intent, applies at most once, and creates no lasting permission. Without approval_id, lists only the requests you are currently allowed to grant. Private Bot requests stay with the user.',
     parameters: {
       approval_id: { type: 'string', description: 'The pending approval id to grant. Omit to list the escalations waiting for a grant' },
       scope: { type: 'string', description: 'Required with approval_id: one short sentence stating exactly which action this grant covers, e.g. "the single npm run build in the project directory"' },
@@ -2209,7 +2209,7 @@ export function install(rt) {
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${rt.state?.prefs?.botEscalationGrant === true ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2238,6 +2238,7 @@ export function install(rt) {
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
+    if (rt.state?.prefs?.botEscalationGrant !== true) hidden.add('authorize_pending_escalation')
     return hidden
   }
   const hiddenSessionTools = (id) => {

@@ -342,6 +342,9 @@ export function install(rt) {
     roomId: owner?.roomId,
   })
   const enabled = owner => owner.botId !== undefined && (rt.roomOf(owner.roomId)?.permission ?? rt.botOf(owner.botId)?.permission) === 'review'
+  // Bot-to-Bot workspace-write grants are an explicit opt-in. Review mode alone
+  // never opens authorize_pending_escalation or the second-review chain.
+  const grantEscalationEnabled = () => rt.state?.prefs?.botEscalationGrant === true
 
   // Audit truth is single-writer: the in-memory decision settles first and the
   // record of it is written after. Once an outcome is final — a completed
@@ -573,6 +576,7 @@ export function install(rt) {
         })
         const runChain = (async () => {
           if (!enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
+          if (!grantEscalationEnabled()) throw reviewError('grant-expired', 'Bot-to-Bot workspace-write grants are no longer enabled')
           let firstDecision = chainState.firstDecision
           if (refreshFirst) {
             firstDecision = await reviewApproval(rt, {
@@ -581,7 +585,7 @@ export function install(rt) {
             })
             if (firstDecision.decision === 'manual'
               && (firstDecision.reasonCode !== 'authorization-insufficient' || firstDecision.escalation === undefined
-                || request.privacy === true || rt.botOf(owner.botId)?.private === true)) {
+                || request.privacy === true || rt.botOf(owner.botId)?.private === true || !grantEscalationEnabled())) {
               throw reviewError(firstDecision.reasonCode ?? 'grant-expired', 'The fresh first review did not establish a grantable authorization gap')
             }
             chainState.firstDecision = firstDecision
@@ -596,7 +600,7 @@ export function install(rt) {
         void Promise.race([runChain, chainTimeout]).then(async result => {
           if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
           const { verdict, firstDecision } = result
-          if (firstDecision.hardFloor === true) {
+          if (firstDecision.hardFloor === true || firstDecision.decision === 'reject') {
             chainState.terminal = { outcome: OUTCOMES.reject, reviewed: true, reasonCode: firstDecision.reasonCode }
             complete(OUTCOMES.reject, true)
             auditFinal(firstDecision)
@@ -616,6 +620,7 @@ export function install(rt) {
           // owner lineage and cancellation are judged at one settlement point.
           if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
           if (chainReviewer.signal.aborted || !enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
+          if (!grantEscalationEnabled()) throw reviewError('grant-expired', 'Bot-to-Bot workspace-write grants are no longer enabled')
           if (grant.grantor === owner.botId) throw reviewError('grant-expired', 'An executor cannot authorize its own request')
           const main = rt.isMain?.(grant.grantor) === true
           const admin = entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf(entry.roomId), grant.grantor) === true
@@ -627,8 +632,7 @@ export function install(rt) {
           if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
           if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
           const effectiveMode = ctx.get?.('sandboxPolicy')?.resolve?.({ session: request.agent?.session })?.mode
-          const widerModes = effectiveMode === 'read-only' ? ['workspace-write', 'danger-full-access']
-            : effectiveMode === 'workspace-write' ? ['danger-full-access'] : []
+          const widerModes = effectiveMode === 'read-only' ? ['workspace-write'] : []
           if (!widerModes.includes(firstDecision.escalation?.mode)) {
             throw reviewError('grant-expired', 'The native sandbox policy no longer permits this one-time escalation')
           }
@@ -712,7 +716,8 @@ export function install(rt) {
           // exact action. The terminal audit is deferred while that chain is
           // open — the chain, a manual answer or an invalidation writes it once.
           if (decision.reasonCode === 'authorization-insufficient' && decision.escalation !== undefined
-            && request.privacy !== true && rt.botOf(owner.botId)?.private !== true) {
+            && request.privacy !== true && rt.botOf(owner.botId)?.private !== true
+            && grantEscalationEnabled()) {
             entry.escalation = decision.escalation
             entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview }
             manual(decision.reasonCode)
@@ -952,6 +957,9 @@ export function install(rt) {
   // per pending request, only for a first-level authorization-insufficient
   // sandbox escalation, never for the caller's own execution.
   function authorizePendingEscalation(callerSessionId, { approvalId, scope } = {}) {
+    if (!grantEscalationEnabled()) {
+      return { ok: false, error: 'Bot-to-Bot workspace-write grants are off. A user must enable them in Settings.' }
+    }
     const context = callerGrantContext(callerSessionId)
     if (context === undefined) {
       return { ok: false, error: 'Only a Bot on the team can authorize a pending escalation.' }

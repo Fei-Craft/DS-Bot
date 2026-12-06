@@ -965,6 +965,11 @@ export function install(rt) {
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
     }
+    if (body.botEscalationGrant !== undefined) {
+      if (body.botEscalationGrant === true) state.prefs.botEscalationGrant = true
+      else if (body.botEscalationGrant === false || body.botEscalationGrant === null) delete state.prefs.botEscalationGrant
+      else throw invalid('Bot-to-Bot workspace-write grants must be on or off')
+    }
     rt.appearancePrefs(body)
     return { secretShellModeChanged, secretProvidersChanged }
   }

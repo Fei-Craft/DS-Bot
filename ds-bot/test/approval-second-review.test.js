@@ -4,7 +4,16 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
-import { review, setupV2, ticks, user } from './approval-v2-helpers.js'
+import { review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
+
+function setupV2(t, options = {}) {
+  const { prefs, nativeMode, botEscalationGrant, ...rest } = options
+  return setupReview(t, {
+    nativeMode: nativeMode ?? 'read-only',
+    prefs: { botEscalationGrant: botEscalationGrant !== false, ...prefs },
+    ...rest,
+  })
+}
 
 // Independent second-review integration matrix (docs/plans/2026-11-10-approval-review.md,
 // 二级授权复核). The vertical-slice lifecycle cases in approval-review.test.js are not
@@ -14,7 +23,7 @@ import { review, setupV2, ticks, user } from './approval-v2-helpers.js'
 // escalation reason ("escalate sandbox to <mode>: …") — the strict gate that separates
 // a real sandbox escalation from any other approval carrying the same arguments.
 
-const ESCALATED = command => ({ command, sandbox_permissions: 'danger-full-access' })
+const ESCALATED = command => ({ command, sandbox_permissions: 'workspace-write' })
 const highAllow = (overrides = {}) => review({ risk: 'high', auth: 'unknown', outcome: 'allow', rationale: 'Destructive but narrow.', ...overrides })
 const covered = JSON.stringify({ outcome: 'covered', rationale: 'The grant names this exact action.' })
 const notCovered = JSON.stringify({ outcome: 'not-covered', rationale: 'The grant does not name this action.' })
@@ -110,11 +119,25 @@ test('gate: escalation arguments behind another approval reason never open the c
   assert.equal(await result, 'rejected')
 })
 
-test('gate: workspace-write escalations are candidates exactly like danger-full-access', async t => {
+test('gate: danger-full-access never enters the grant chain', async t => {
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
+  const result = ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'danger-full-access' } })
   const entry = await waitManual()
-  assert.equal(entry.secondReview?.phase, 'awaiting-grant', 'both one-time permission raises are sandbox escalations')
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.secondReview, undefined, 'unsandboxed host execution always stays on the human card')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('gate: the grant chain stays closed until the user opts in', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { botEscalationGrant: false, script: secondScript(highAllow(), covered) })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.secondReview, undefined, 'review mode alone does not open Bot-to-Bot grants')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
+  assert.equal(rt.authorizePendingEscalation('m', {}).ok, false)
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await result, 'rejected')
 })
@@ -190,7 +213,7 @@ test('identity: the group administrator grants a group executor; role reaches mo
   assert.equal(listing.ok, true, 'the administrator may enumerate its own room candidates')
   assert.equal(listing.pending.length, 1)
   assert.equal(listing.pending[0].approvalId, entry.id)
-  assert.equal(listing.pending[0].escalation, 'danger-full-access')
+  assert.equal(listing.pending[0].escalation, 'workspace-write')
   const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact escalated build once' })
   assert.equal(grant.ok, true)
   assert.equal(await outcome(result), 'allowed-once')
@@ -234,7 +257,7 @@ test('identity: an unknown session cannot forge a grantor identity', async t => 
 
 test('identity: discovery and unknown ids do not disclose raw justification or another role\'s approval', async t => {
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: { ...ESCALATED('npm run build'), justification: 'synthetic-private-marker' }, reason: 'escalate sandbox to danger-full-access: synthetic-private-marker' })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: { ...ESCALATED('npm run build'), justification: 'synthetic-private-marker' }, reason: 'escalate sandbox to workspace-write: synthetic-private-marker' })
   const entry = await waitManual()
   const discovery = rt.authorizePendingEscalation('m', {})
   assert.equal(discovery.ok, true)
@@ -389,7 +412,7 @@ test('covered: execution is exact-once and the next identical request goes throu
 test('covered: the second payload preserves edit replace_all and cwd', async t => {
   const { rt, ask, calls, waitManual, outcome, project } = setupV2(t, { script: secondScript(highAllow(), covered) })
   const file = `${project}/package.json`
-  const result = ask({ toolName: 'edit', args: { file_path: file, old_string: 'x', new_string: 'y', replace_all: true, sandbox_permissions: 'danger-full-access', justification: 'scope test' } })
+  const result = ask({ toolName: 'edit', args: { file_path: file, old_string: 'x', new_string: 'y', replace_all: true, sandbox_permissions: 'workspace-write', justification: 'scope test' } })
   const entry = await waitManual()
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'replace every x in this file once' })
   assert.equal(await outcome(result), 'allowed-once')
@@ -511,8 +534,10 @@ test('verdict: the second pass carries no risk input and its verdict cannot re-g
   assert.equal(typeof second === 'object' && second !== null, true)
   assert.equal(Object.keys(second).some(key => key === 'risk_level'), false, 'the second input has no risk field to re-grade')
   assert.equal(second.first_review?.risk_level, 'high', 'the first grading arrives as read-only fact')
+  assert.equal(Array.isArray(second.context), true, 'the second review sees the verified conversation')
   const system = calls.find(isSecond).system
   assert.equal(system.includes('cannot change the risk grading'), true, 'the prompt closes the grading question')
+  assert.equal(system.includes('trusted user intent'), true, 'coverage must be grounded in verified user intent, not a copied scope string')
 })
 
 // ---------------------------------------------------------------------------
@@ -720,7 +745,7 @@ test('binding: a file target cannot be retargeted while the parent Session resol
   const file = join(link, 'target.txt')
   const result = ask({
     sessionId: 'groupChild', toolName: 'edit', command: undefined,
-    args: { file_path: file, old_string: 'x', new_string: 'y', sandbox_permissions: 'danger-full-access', justification: 'one reviewed replacement' },
+    args: { file_path: file, old_string: 'x', new_string: 'y', sandbox_permissions: 'workspace-write', justification: 'one reviewed replacement' },
   })
   const entry = await waitManual()
   rt.resolveAgent = async id => {
@@ -759,6 +784,32 @@ test('binding: the native sandbox mode is rechecked at the settlement point', as
   assert.equal(await settledOrOpen(result), 'unsettled')
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: a stale re-review reject settles as reject even if the grantor role later drifts', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  let firstCalls = 0
+  const script = ({ args }) => {
+    if (isSecond(args)) return covered
+    firstCalls += 1
+    if (firstCalls === 1) return highAllow()
+    return { text: review({ risk: 'high', auth: 'unknown', outcome: 'reject', rationale: 'The fresh review refused it.' }), hold }
+  }
+  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, { script })
+  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.cancelApprovalReviews({ roomId: 'r' })
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  await waitPhase(rt, entry.id, 'reviewing')
+  delete rooms.r.admin
+  release()
+  assert.equal(await outcome(result), 'rejected', 'a first-review reject is not downgraded to manual when the grantor role drifts')
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit[0].outcome, 'reject')
+  assert.equal(audit[0].reasonCode, 'policy-denied')
+  assert.equal(firstCalls, 2)
 })
 
 test('binding: a fresh direct allow cannot win after invalidation during final ownership resolution', async t => {
@@ -861,7 +912,7 @@ test('audit: the grant terminal record is complete and carries no action payload
   assert.equal(item.grant?.grantor, 'm')
   assert.equal(item.grant?.role, 'main')
   assert.equal(item.grant?.binding, 'exact-request')
-  assert.equal(item.grant?.mode, 'danger-full-access')
+  assert.equal(item.grant?.mode, 'workspace-write')
   assert.equal('scope' in item.grant, false, 'the free-form grant sentence is never persisted')
   assert.equal(item.reason, copyFor('authorization-granted'), 'audit copy is host-controlled')
   const raw = JSON.stringify(item)
@@ -896,36 +947,39 @@ test('parseSecondReview: the closed schema accepts only its two outcomes', () =>
   }
 })
 
-test('sandboxEscalationOf: only a sandbox-reason native tool escalation qualifies', () => {
+test('sandboxEscalationOf: only a workspace-write sandbox-reason native tool escalation qualifies', () => {
   const escalation = mode => `escalate sandbox to ${mode}: because tests`
   const evidenceOf = mode => ({
     kind: 'tool', tool: 'bash', arguments: { command: 'x' },
     execution: { tool: 'bash', arguments: { command: 'x', sandbox_permissions: mode }, cwd: process.cwd() },
   })
-  assert.deepEqual(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('danger-full-access') }), { mode: 'danger-full-access' })
+  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('danger-full-access') }), undefined,
+    'full unsandboxed execution is never a grant candidate')
   assert.deepEqual(sandboxEscalationOf(evidenceOf('workspace-write'), { reason: escalation('workspace-write') }), { mode: 'workspace-write' })
-  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: 'Requires approval' }), undefined,
+  assert.equal(sandboxEscalationOf(evidenceOf('workspace-write'), { reason: 'Requires approval' }), undefined,
     'the argument alone is not proof of a sandbox escalation')
-  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('workspace-write') }), undefined,
+  assert.equal(sandboxEscalationOf(evidenceOf('workspace-write'), { reason: escalation('danger-full-access') }), undefined,
     'the reason and the requested mode must agree')
-  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), { reason: escalation('danger-full-access'), privacy: true }), undefined,
+  assert.equal(sandboxEscalationOf(evidenceOf('workspace-write'), { reason: escalation('workspace-write'), privacy: true }), undefined,
     'privacy gates never enter the chain')
-  assert.equal(sandboxEscalationOf({ kind: 'tool', tool: 'bash', arguments: { command: 'x' } }, { reason: escalation('danger-full-access') }), undefined,
+  assert.equal(sandboxEscalationOf({ kind: 'tool', tool: 'bash', arguments: { command: 'x' } }, { reason: escalation('workspace-write') }), undefined,
     'no execution evidence, no candidate')
   assert.equal(sandboxEscalationOf(evidenceOf(''), { reason: escalation('') }), undefined, 'an empty mode is no escalation')
-  assert.equal(sandboxEscalationOf({ kind: 'external-agent', execution: { arguments: { sandbox_permissions: 'danger-full-access' } } }, { reason: escalation('danger-full-access') }), undefined,
+  assert.equal(sandboxEscalationOf({ kind: 'external-agent', execution: { arguments: { sandbox_permissions: 'workspace-write' } } }, { reason: escalation('workspace-write') }), undefined,
     'external agents never enter the chain')
-  assert.equal(sandboxEscalationOf({ execution: { arguments: { sandbox_permissions: 'danger-full-access' } } }, { reason: escalation('danger-full-access') }), undefined,
+  assert.equal(sandboxEscalationOf({ execution: { arguments: { sandbox_permissions: 'workspace-write' } } }, { reason: escalation('workspace-write') }), undefined,
     'a non-tool evidence kind never enters the chain')
-  assert.equal(sandboxEscalationOf(undefined, { reason: escalation('danger-full-access') }), undefined)
-  assert.equal(sandboxEscalationOf(evidenceOf('danger-full-access'), {}), undefined, 'no reason string, no candidate')
-  const unbound = evidenceOf('danger-full-access')
+  assert.equal(sandboxEscalationOf(undefined, { reason: escalation('workspace-write') }), undefined)
+  assert.equal(sandboxEscalationOf(evidenceOf('workspace-write'), {}), undefined, 'no reason string, no candidate')
+  const unbound = evidenceOf('workspace-write')
   delete unbound.execution.cwd
-  assert.equal(sandboxEscalationOf(unbound, { reason: escalation('danger-full-access') }), undefined, 'no real cwd, no candidate')
-  assert.equal(sandboxEscalationOf({ kind: 'tool', tool: 'run_code', execution: { tool: 'run_code', arguments: { sandbox_permissions: 'danger-full-access' } } }, { reason: escalation('danger-full-access') }), undefined,
+  assert.equal(sandboxEscalationOf(unbound, { reason: escalation('workspace-write') }), undefined, 'no real cwd, no candidate')
+  assert.equal(sandboxEscalationOf({ kind: 'tool', tool: 'run_code', execution: { tool: 'run_code', arguments: { sandbox_permissions: 'workspace-write' } } }, { reason: escalation('workspace-write') }), undefined,
     'PTC run_code stays manual until its execution scope is supported')
-  const file = { kind: 'tool', tool: 'edit', execution: { tool: 'edit', cwd: process.cwd(), targets: [{ path: process.cwd() + '/fixture.txt' }], arguments: { sandbox_permissions: 'danger-full-access' } } }
-  assert.deepEqual(sandboxEscalationOf(file, { reason: escalation('danger-full-access') }), { mode: 'danger-full-access' }, 'a fully bound native file action is eligible')
+  const file = { kind: 'tool', tool: 'edit', execution: { tool: 'edit', cwd: process.cwd(), targets: [{ path: process.cwd() + '/fixture.txt' }], arguments: { sandbox_permissions: 'workspace-write' } } }
+  assert.deepEqual(sandboxEscalationOf(file, { reason: escalation('workspace-write') }), { mode: 'workspace-write' }, 'a fully bound native file action is eligible')
   file.execution.targets = []
-  assert.equal(sandboxEscalationOf(file, { reason: escalation('danger-full-access') }), undefined, 'file actions require real targets')
+  assert.equal(sandboxEscalationOf(file, { reason: escalation('workspace-write') }), undefined, 'file actions require real targets')
+  const full = { kind: 'tool', tool: 'edit', execution: { tool: 'edit', cwd: process.cwd(), targets: [{ path: process.cwd() + '/fixture.txt' }], arguments: { sandbox_permissions: 'danger-full-access' } } }
+  assert.equal(sandboxEscalationOf(full, { reason: escalation('danger-full-access') }), undefined, 'a bound full-access file action still stays with the user')
 })

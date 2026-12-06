@@ -472,7 +472,7 @@ function decide(body) {
     if (/写成文字/.test(userLine) && !leads) return [text(WRITTEN_CALL)]
     const shell = ['pwsh', 'bash'].find(name => tools.has(name))
     if (/提权/.test(userLine) && !leads && shell) {
-      return [text('这一步要写工作区外的文件，我申请一次提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'danger-full-access' })]
+      return [text('这一步要写工作区外的文件，我申请一次工作区写入提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'workspace-write' })]
     }
     // 授权 <范围>: the speaker grants the pending escalation with that scope.
     // Only a Main Bot or the group's administrator passes the host check.

@@ -322,6 +322,12 @@ test('the client channel answers from the saved state', async (t) => {
   assert.equal('enterToSend' in (await call('set-prefs', { enterToSend: true })).value, false)
   await call('set-prefs', { enterToSend: false })
   assert.equal('enterToSend' in (await call('set-prefs', { enterToSend: null })).value, false)
+  // Bot-to-Bot workspace-write grants stay off unless the user turns them on.
+  assert.equal((await call('set-prefs', { botEscalationGrant: true })).value.botEscalationGrant, true)
+  assert.equal('botEscalationGrant' in (await call('set-prefs', { botEscalationGrant: false })).value, false)
+  await call('set-prefs', { botEscalationGrant: true })
+  assert.equal('botEscalationGrant' in (await call('set-prefs', { botEscalationGrant: null })).value, false)
+  assert.deepEqual((await call('set-prefs', { botEscalationGrant: 'yes' })).error, { code: 'bot/invalid', message: 'Bot-to-Bot workspace-write grants must be on or off', details: {} })
   // A refusal from the team code keeps its message for the user.
   assert.deepEqual((await call('delete-bot', { id: 'nobody' })).error, { code: 'bot/refused', message: 'Unknown Bot', details: {} })
   // Off the Desktop profile there are no Bot browsers.
