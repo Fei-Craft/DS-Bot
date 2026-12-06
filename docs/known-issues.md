@@ -4,11 +4,13 @@ English | [中文](known-issues.zh.md)
 
 ## Another plugin's sidebar entry is missing when DS Bot runs inside DSH
 
-When `ds-bot` is installed as a plugin in DSH Desktop or DSH Web, its Bot sidebar can cover the host sidebar. Other enabled plugins may still be running even though their entries under the host's sidebar or footer are not visible ([#833](https://github.com/Fei-Craft/DS-Bot/issues/833)). Check the affected plugin's documentation for an alternate entry or keyboard shortcut; availability depends on that plugin and on the DSH host.
+When `ds-bot` runs as a plugin in DSH Desktop or DSH Web, Bot mode takes over the left column and collapses the host sidebar. Other enabled plugins may still be running even if their sidebar or footer entries are not visible ([#833](https://github.com/Fei-Craft/DS-Bot/issues/833)); visibility can vary by host and platform.
 
-For example, [dsh-usage-stats](https://github.com/Ychris12138/dsh-usage-stats) 0.3.9 provides an optional floating entry. In a compatible DSH host, press **Alt+Shift+U** (macOS: **Option+Shift+U**) outside a text field to toggle it; the same shortcut restores the original placement. The plugin also offers this option at the bottom of its panel. It requires the host to mount `shell.overlay` and may not work in every layout.
+To access the host sidebar, open the account avatar menu at the bottom left and select **Classic Agent mode**. Use the host sidebar to open the other plugin, then select the return-to-Bot button in the sidebar footer to return to Bot mode. On a narrow window, you may need to open the host sidebar first. You can also use the command palette action **Switch to classic Agent mode**.
 
-This is different from missing plugin UI in the **standalone DS Bot desktop app**, where a DSH Web client is not currently mounted automatically. See [#2463](https://github.com/Fei-Craft/DS-Bot/issues/2463) and the [desktop UI plugin reference](plugin-development.md) for that case. The floating shortcut above does not by itself add DSH Web client loading to the standalone app.
+Some plugins provide an optional floating entry or keyboard shortcut; check their documentation for setup and host requirements. Such an entry may depend on `shell.overlay` and its availability in the current layout. Plugins without an alternate entry may require switching to Classic Agent mode.
+
+This differs from missing plugin UI in the **standalone DS Bot desktop app**: support for third-party DSH Web clients declared as `dsh.client` is still being developed ([#2463](https://github.com/Fei-Craft/DS-Bot/issues/2463)). The desktop app also has its own `dsBot.ui` plugin mechanism; see the [desktop UI plugin reference](plugin-development.md). Switching modes or using a floating shortcut does not itself load a DSH Web client into the standalone app.
 
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
