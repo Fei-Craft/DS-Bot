@@ -1037,8 +1037,10 @@ for (const [label, preset] of [['different preset', 'ptc'], ['same preset', 'sta
       assert.ok(await waitFor(() => host.agent.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
       assert.equal(host.rt.chatOf('b'), 'b')
     }
-    assert.equal(host.state().switching.b?.precommitPause, undefined)
-    assert.equal(host.state().bots.b.failures?.b, undefined)
+    assert.ok(await waitFor(() => {
+      const saved = host.state()
+      return saved.switching?.b?.precommitPause === undefined && saved.bots.b.failures?.b === undefined
+    }))
   })
 }
 
@@ -1091,8 +1093,10 @@ test('#3259: a generic pause exposes only the short cause and a model edit wakes
   host.rt.applyModel = async () => {}
   await host.rt.updateBot('b', { model: 'mock/second' })
   assert.ok(await waitFor(() => agent.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
-  assert.equal(host.state().switching.b?.precommitPause, undefined)
-  assert.equal(host.state().bots.b.failures?.b, undefined)
+  assert.ok(await waitFor(() => {
+    const saved = host.state()
+    return saved.switching?.b?.precommitPause === undefined && saved.bots.b.failures?.b === undefined
+  }))
 })
 
 test('#3259: a paused part remains visible after reload and scoped Continue clears it', async (t) => {
@@ -1126,8 +1130,10 @@ test('#3259: settings re-arm only the paused group member after a 413', async (t
   group.inbox.prepend('next-turn', createUserMessage({ content: [{ type: 'text', text: 'Group input' }], source: { kind: 'user' } }))
   await host.rt.updateBot('b', { agentPreset: 'standard' })
   assert.ok(await waitFor(() => group.calls.some(([op, , , wake]) => op === 'send' && wake === true)))
-  assert.equal(host.state().switching[groupId]?.precommitPause, undefined)
-  assert.equal(host.state().bots.b.failures?.[groupId], undefined)
+  assert.ok(await waitFor(() => {
+    const saved = host.state()
+    return saved.switching?.[groupId]?.precommitPause === undefined && saved.bots.b.failures?.[groupId] === undefined
+  }))
 })
 
 test('#3259: orphan journal is normalized on load and retired during deletion', async (t) => {
