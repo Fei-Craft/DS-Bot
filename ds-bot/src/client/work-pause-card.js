@@ -1,4 +1,4 @@
-import { createElement as h, useId, useRef, useState } from 'react'
+import { createElement as h, Fragment, useId, useRef, useState } from 'react'
 import { hostText, t } from './i18n.js'
 import { TURN_PAUSED_PART_SWITCH } from '../shared/failure-recovery.js'
 import { ViewCard } from './ui/card.js'
@@ -67,15 +67,15 @@ export function WorkPauseCard({ work, roster, actions, inline = false, showViewC
   })
 }
 
-// Mounted in conversation.input.dock: surfaces paused Bot-to-Bot works involving the open Bot.
-export function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
+// The composer shares one dock for paused Bot-to-Bot work and part switches.
+export function WorkPauseDock({ sessionId, useRoster, useWork, actions, showWorkPause = true }) {
   const roster = useRoster(value => value)
-  const paused = useWork(state => state.paused ?? EMPTY)
-  const bot = roster.byId[sessionId]
-  if (!bot || paused.length === 0) return null
-  const own = paused.filter(item => item.from === bot.id || item.to === bot.id)
-  if (own.length === 0) return null
-  return h('div', null, own.map(item => h(WorkPauseCard, {
+  const paused = useWork(state => showWorkPause ? state.paused ?? EMPTY : EMPTY)
+  const bot = roster.byId?.[sessionId]
+  const own = bot ? paused.filter(item => item.from === bot.id || item.to === bot.id) : EMPTY
+  const partCards = partSwitchPauseCards(sessionId, roster, actions)
+  if (own.length === 0 && partCards.length === 0) return null
+  const workCards = own.length === 0 ? null : h('div', null, own.map(item => h(WorkPauseCard, {
     key: item.id,
     work: item,
     roster,
@@ -83,12 +83,12 @@ export function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
     inline: false,
     showViewChat: true,
   })))
+  return h(Fragment, null, workCards, partCards)
 }
 
 // A create failure can stop before DSH emits a failed-turn row. Read the Bot's
 // persisted pause directly so the recovery action survives a reload.
-export function PartSwitchPauseDock({ sessionId, useRoster, actions }) {
-  const roster = useRoster(value => value)
+function partSwitchPauseCards(sessionId, roster, actions) {
   const bot = roster.byId?.[sessionId]
   const room = roster.roomsById?.[sessionId]
   const entries = room === undefined
@@ -97,10 +97,10 @@ export function PartSwitchPauseDock({ sessionId, useRoster, actions }) {
         const member = roster.byId?.[id]
         return member === undefined ? [] : (room.parts ?? []).map(partId => [member, partId])
       })
-  return entries.map(([owner, partId]) => {
+  return entries.flatMap(([owner, partId]) => {
     const failure = owner.failures?.[partId]
-    if (failure?.code !== TURN_PAUSED_PART_SWITCH) return null
-    return h(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions })
+    if (failure?.code !== TURN_PAUSED_PART_SWITCH) return EMPTY
+    return [h(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions })]
   })
 }
 

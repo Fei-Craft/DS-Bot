@@ -87032,14 +87032,14 @@ function WorkPauseCard({ work, roster, actions, inline = false, showViewChat = f
     ]
   });
 }
-function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
+function WorkPauseDock({ sessionId, useRoster, useWork, actions, showWorkPause = true }) {
   const roster = useRoster((value) => value);
-  const paused = useWork((state) => state.paused ?? EMPTY2);
-  const bot = roster.byId[sessionId];
-  if (!bot || paused.length === 0) return null;
-  const own = paused.filter((item) => item.from === bot.id || item.to === bot.id);
-  if (own.length === 0) return null;
-  return (0, import_react104.createElement)("div", null, own.map((item) => (0, import_react104.createElement)(WorkPauseCard, {
+  const paused = useWork((state) => showWorkPause ? state.paused ?? EMPTY2 : EMPTY2);
+  const bot = roster.byId?.[sessionId];
+  const own = bot ? paused.filter((item) => item.from === bot.id || item.to === bot.id) : EMPTY2;
+  const partCards = partSwitchPauseCards(sessionId, roster, actions);
+  if (own.length === 0 && partCards.length === 0) return null;
+  const workCards = own.length === 0 ? null : (0, import_react104.createElement)("div", null, own.map((item) => (0, import_react104.createElement)(WorkPauseCard, {
     key: item.id,
     work: item,
     roster,
@@ -87047,19 +87047,19 @@ function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
     inline: false,
     showViewChat: true
   })));
+  return (0, import_react104.createElement)(import_react104.Fragment, null, workCards, partCards);
 }
-function PartSwitchPauseDock({ sessionId, useRoster, actions }) {
-  const roster = useRoster((value) => value);
+function partSwitchPauseCards(sessionId, roster, actions) {
   const bot = roster.byId?.[sessionId];
   const room2 = roster.roomsById?.[sessionId];
   const entries2 = room2 === void 0 ? bot === void 0 ? [] : [[bot, sessionId]] : (room2.members ?? []).flatMap((id) => {
     const member = roster.byId?.[id];
     return member === void 0 ? [] : (room2.parts ?? []).map((partId) => [member, partId]);
   });
-  return entries2.map(([owner, partId]) => {
+  return entries2.flatMap(([owner, partId]) => {
     const failure = owner.failures?.[partId];
-    if (failure?.code !== TURN_PAUSED_PART_SWITCH) return null;
-    return (0, import_react104.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions });
+    if (failure?.code !== TURN_PAUSED_PART_SWITCH) return EMPTY2;
+    return [(0, import_react104.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions })];
   });
 }
 function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
@@ -96481,7 +96481,6 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.dock", { id: "bot-connector", order: -89, inject: face }, ConnectorDock),
     () => shadow("conversation.input.dock", { id: "bot-mail", order: -88, inject: face }, MailDock),
     () => shadow("conversation.input.dock", { id: "bot-work-pause", order: -86, inject: face }, WorkPauseDock),
-    () => shadow("conversation.input.dock", { id: "bot-part-switch-pause", order: -85, inject: face }, PartSwitchPauseDock),
     () => shadow("conversation.input.dock", { id: "bot-handoff", order: -85, inject: face }, HandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-computer-handoff", order: -84, inject: face }, ComputerHandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-computer-app", order: -83, inject: face }, AppAccessDock),

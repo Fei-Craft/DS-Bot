@@ -13,7 +13,7 @@ const { outputFiles } = await build({
       "export { ToolCell, TriggerCell, ProfileUpdateCell, ChatRows, callTree, CellEmpty, Bubbles } from './src/client/cells.js'",
       "export { stackReplies } from './src/shared/group-replies.js'",
       "export { QuestionDock, SettledQuestion } from './src/client/questions.js'",
-      "export { PartSwitchPauseDock } from './src/client/work-pause-card.js'",
+      "export { WorkPauseDock } from './src/client/work-pause-card.js'",
       "export { SecretDock } from './src/client/secret-card.js'",
       "export { countCards } from './src/client/sources.js'",
       "export { DetailsDrawer } from './src/client/details-drawer.js'",
@@ -74,7 +74,7 @@ runInNewContext(outputFiles[0].text, {
     throw new Error(`Unexpected platform module ${name}`)
   },
 })
-const { PartSwitchPauseDock, ToolCell, TriggerCell, ProfileUpdateCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock, SettledView, AnsweredView, ClosedView } = module.exports
+const { WorkPauseDock, ToolCell, TriggerCell, ProfileUpdateCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionDock, SettledQuestion, SecretDock, countCards, ViewMenuList, WidgetView, WidgetDock, SettledView, AnsweredView, ClosedView } = module.exports
 const { DetailsDrawer, installLocale } = module.exports
 
 // Runs the effects collected since the last render; returns the cleanups.
@@ -1549,8 +1549,9 @@ test('#3259: persisted group part pause renders without a turn/error row and con
     byId: { b: bot },
     roomsById: { room: { members: ['b'], parts: ['member-part'] } },
   }
-  const render = (readOnly) => expand(PartSwitchPauseDock({
+  const render = (readOnly) => expand(WorkPauseDock({
     sessionId: 'room', useRoster: select => select({ ...roster, readOnly }),
+    useWork: select => select({ paused: [] }), showWorkPause: false,
     actions: { resume: (...args) => resumed.push(args) },
   }))
   const content = render(false)
@@ -1562,6 +1563,38 @@ test('#3259: persisted group part pause renders without a turn/error row and con
   await Promise.resolve()
   assert.deepEqual(resumed, [['b', 'member-part']])
   assert.equal(findAll(render(true), entry => entry.type === 'button').length, 0)
+  effects = []
+})
+
+test('#3259: the shared pause dock can render either card alone or both with their own Continue action', async () => {
+  const work = { id: 'held-work', from: 'b', to: 'peer', goal: 'held delegation' }
+  const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'persisted part pause', at: 1 }
+  const resumed = []
+  const actions = {
+    resumeWork: id => resumed.push([id]),
+    resume: (ownerId, partId) => resumed.push([ownerId, partId]),
+  }
+  const render = (paused, failures, showWorkPause = true) => expand(WorkPauseDock({
+    sessionId: 'part-b', actions, showWorkPause,
+    useRoster: select => select({ byId: { 'part-b': { id: 'b', name: 'Writer', failures } } }),
+    useWork: select => select({ paused }),
+  }))
+  const continueButtons = card => findAll(card, entry => entry.type === 'button' && text(entry) === 'Continue')
+  const workOnly = render([work], {})
+  assert.match(text(workOnly), /held delegation/)
+  assert.equal(continueButtons(workOnly).length, 1)
+  const partOnly = render([], { 'part-b': failure })
+  assert.match(text(partOnly), /persisted part pause/)
+  assert.equal(continueButtons(partOnly).length, 1)
+  const both = render([work], { 'part-b': failure })
+  assert.match(text(both), /held delegation.*persisted part pause/)
+  const buttons = continueButtons(both)
+  assert.equal(buttons.length, 2)
+  buttons.forEach(button => button.props.onClick())
+  await Promise.resolve()
+  assert.deepEqual(resumed, [['held-work'], ['b', 'part-b']])
+  assert.equal(continueButtons(render([work], { 'part-b': failure }, false)).length, 1)
+  assert.equal(render([], {}), null)
   effects = []
 })
 
