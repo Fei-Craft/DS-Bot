@@ -3455,6 +3455,17 @@ export function install(rt) {
     for (const waiter of waiters) waiter.fail(failure)
     return waiters.length > 0
   }
+  rt.settleUnadmittedRoomCall = (sessionId, source, failure) => {
+    if (typeof source.work !== 'string' || typeof source.idempotencyKey !== 'string') return false
+    const owner = rt.groupOwners.get(sessionId)
+    const room = owner === undefined ? undefined : rt.roomOf(owner.roomId)
+    if (room === undefined) return false
+    const work = writableDb()?.getWork(source.work)
+    if (work?.sessionId !== sessionId || work.activeDeliveryKey !== source.idempotencyKey) return false
+    void settleRoomCallWork(room, work.workId, failure === undefined ? 'stopped' : 'failed', { error: failure })
+      .catch(error => rt.warn('ds-bot: group recovery for %s failed to settle: %s', work.workId, error))
+    return true
+  }
   rt.yieldRoomTurn = (sessionId) => { for (const waiter of waitersOf(sessionId)) waiter.approval() }
   // Starting a slow work tool arms the 15s grace timer without clearing idle streaks;
   // only a successful tool result (`workRoomTurn`) proves real progress.
@@ -5975,7 +5986,7 @@ export function install(rt) {
     const sessionId = rt.own(room?.sessions, botId)
     const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
     const turn = sessionId === undefined ? undefined : rt.live.get(sessionId)?.turn
-    const turnRunning = turn !== undefined
+    const turnRunning = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
     const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIds.length > 0)
     const taskRunning = rt.hasRoomTasks?.(roomId, botId) === true
     const hasOpenWork = listActiveRoomWorks(roomId, { botId }).length > 0
@@ -5992,8 +6003,9 @@ export function install(rt) {
     const switchHasWaiter = part !== undefined
       && [...part.exchangeIds].some(exchangeId => rt.roomWaiters.get(exchangeId)?.sessionId === sessionId)
     const stoppedPart = sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId, { allRoomCalls: wake })
+    const stoppedReplay = sessionId !== undefined && rt.cancelEffortReplay?.(sessionId)
     const closePrivateRequests = () => rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
-    if (!turnRunning && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
+    if (!turnRunning && !stoppedReplay && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
       if (!closePrivateRequests()) return stoppedPart !== undefined
       await rt.save()
       return true
@@ -6034,6 +6046,7 @@ export function install(rt) {
       rt.cancelApprovals?.(sessionId)
     }
     if (cancelError !== undefined) throw cancelError
+    await stoppedReplay
     rt.goalTaskReset?.(roomId, botId, 'Stopped by the user')
     rt.blockTasks?.(roomId, botId, { cause: 'stopped' })
     if (wake) {

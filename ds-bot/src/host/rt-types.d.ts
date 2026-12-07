@@ -204,6 +204,8 @@ export interface HostRuntime {
   cancelApprovalReviews: any
   /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
   cancelApprovals: any
+  /** @owner src/host/models.js */
+  cancelEffortReplay: any
   /** @owner src/host/secrets.js */
   cancelGroupSecretRequests: any
   /** @owner src/host/tasks.js */
@@ -222,6 +224,8 @@ export interface HostRuntime {
   canMoveForeground: any
   /** @owner src/host/schedules.js */
   canScheduleInGroup: any
+  /** @owner src/host/models.js */
+  canStopEffortReplay: any
   /** @owner src/host/turns.js */
   canStopRoomActivity: any
   /** @owner src/host/secrets.js */
@@ -490,6 +494,8 @@ export interface HostRuntime {
   duplicateBot: any
   /** @owner src/host/parts.js */
   earlierPage: any
+  /** @owner src/host/models.js */
+  effortReplayTurn: any
   /** @owner src/host/dsh-adapter.js */
   emitWorkSettled: any
   /** @owner src/host/room-reports.js */
@@ -1356,6 +1362,8 @@ export interface HostRuntime {
   resolveWorkspaceRoots: any
   /** @owner src/host/workspace-panel.js */
   resolveWorkspaceTarget: any
+  /** @owner src/host/parts.js */
+  restoreStepInput: any
   /** @owner src/host/turns.js */
   resumeBot: any
   /** @owner src/host/tools.js */
@@ -1542,6 +1550,8 @@ export interface HostRuntime {
   setTeamWorkspace: any
   /** @owner src/host/turns.js */
   settleCancelledPartSwitch: any
+  /** @owner src/host/turns.js */
+  settleEffortReplay: any
   /** @owner src/host/issue-report.js */
   settleIssueReport: any
   /** @owner src/host/groups.js */
@@ -1550,6 +1560,10 @@ export interface HostRuntime {
   settleRoomReports: any
   /** @owner src/host/handoffs.js */
   settleSubWork: any
+  /** @owner src/host/dsh-adapter.js */
+  settleUnadmittedDelivery: any
+  /** @owner src/host/groups.js */
+  settleUnadmittedRoomCall: any
   /** @owner src/host/handoffs.js */
   setWorkTargetSession: any
   /** @owner src/host/steer.js */

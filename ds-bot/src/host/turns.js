@@ -468,7 +468,7 @@ export function install(rt) {
       if (part.cancelled || part.committing || part.moved) return false
       if (liveTurn === undefined || liveTurn === turn) return true
     }
-    return liveTurn === turn || (liveTurn === undefined
+    return liveTurn === turn || rt.canStopEffortReplay?.(id, turn) === true || (liveTurn === undefined
       && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
   }
 
@@ -720,7 +720,8 @@ export function install(rt) {
       ? await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId) : undefined
     verify()
     const parentRunning = live.get(sessionId)?.turn === turn
-    if (parentRunning && !agent?.cancel) return false
+    const stoppedReplay = rt.cancelEffortReplay?.(sessionId, { turn })
+    if (parentRunning && !stoppedReplay && !agent?.cancel) return false
     const children = [...(subagentsByParent.get(sessionId)?.values() ?? [])]
       .filter(child => child.parentTurn === turn)
       .map(child => child.childId)
@@ -735,14 +736,15 @@ export function install(rt) {
     if (parentRunning) {
       if (!stoppedSwitch) rt.cancelPartWork?.(sessionId)
       // A pinned turn's Stop leaves unrelated queued work alone.
-      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      if (!stoppedReplay) agent.cancel({ kind: 'user' }, { keepInbox: true })
     }
     const [stoppedJobs, stoppedChildren] = await Promise.all([
       jobIds.size > 0 && stopSessionJobs(sessionId, 'stopped in group', { jobIds, agent }),
       children.length > 0 && stopSubagents(sessionId, { childIds: children }),
+      stoppedReplay,
     ])
     if (closedSecrets) await rt.save?.()
-    const stopped = Boolean(parentRunning || stoppedSwitch || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets)
+    const stopped = Boolean(parentRunning || stoppedReplay || stoppedSwitch || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets)
     if (!stopped) throw Object.assign(new Error('This group activity is no longer active'), { code: 'bot/stale' })
     return true
   }
@@ -867,6 +869,11 @@ export function install(rt) {
     const turn = live.get(sessionId)?.turn
     const stoppedSwitch = exchangeId !== undefined && rt.cancelPartWork?.(sessionId, { exchangeId }) === 'switch'
     const retainedExchange = live.get(sessionId)?.stoppedSwitchExchanges?.has(exchangeId) === true
+    const stoppedReplay = exchangeId !== undefined && rt.cancelEffortReplay?.(sessionId, { exchangeId })
+    if (stoppedReplay) {
+      await stoppedReplay
+      return
+    }
     await stopSubagents(sessionId)
     const groupOwner = rt.groupOwners.get(sessionId)
     if (groupOwner !== undefined) {
@@ -959,9 +966,10 @@ export function install(rt) {
       : owned
     const running = scope.flatMap(id => {
       const turn = live.get(id)?.turn
-      return turn === undefined ? [] : [{ id, turn }]
+      return turn === undefined || turn === rt.effortReplayTurn?.(id) ? [] : [{ id, turn }]
     })
     const stoppedParts = scope.filter(id => rt.cancelPartWork?.(id) !== undefined)
+    const stoppedReplays = scope.map(id => rt.cancelEffortReplay?.(id)).filter(Boolean)
     for (const { id, turn } of running) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id).catch(() => undefined)
       const entry = live.get(id)
@@ -970,7 +978,8 @@ export function install(rt) {
       const keepInbox = entry.stoppedSwitchExchanges !== undefined
       agent?.cancel?.({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
     }
-    return running.length > 0 || stoppedParts.length > 0
+    await Promise.all(stoppedReplays)
+    return running.length > 0 || stoppedParts.length > 0 || stoppedReplays.length > 0
   }
 
   // The phone's Stop for a Bot's own-chat turn: end the running turn and any subagents.
@@ -980,10 +989,12 @@ export function install(rt) {
     if (sessionId === undefined) return false
     const stoppedPart = rt.cancelPartWork?.(sessionId)
     const turn = live.get(sessionId)?.turn
+    const turnRunning = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
+    const stoppedReplay = rt.cancelEffortReplay?.(sessionId)
     const subRunning = hasSubagents?.(sessionId) === true
-    if (turn === undefined && !subRunning) return stoppedPart !== undefined
+    if (!turnRunning && !subRunning) return (await stoppedReplay) === true || stoppedPart !== undefined
     await stopSubagents(sessionId)
-    if (turn !== undefined) {
+    if (turnRunning) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
       const entry = live.get(sessionId)
       if (entry?.turn === turn) {
@@ -992,6 +1003,7 @@ export function install(rt) {
         agent?.cancel?.({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
       }
     }
+    await stoppedReplay
     return true
   }
 
@@ -1212,6 +1224,38 @@ export function install(rt) {
       }
     } finally {
       for (const waiter of waiters) waiter.resolve(null)
+    }
+  }
+
+  rt.settleEffortReplay = (id, turn, sources, error) => {
+    const failure = error === undefined ? undefined : turnFailure(error)
+    const settled = new Set()
+    for (const source of sources) {
+      if (source?.kind !== SOURCE_KIND) continue
+      const key = source.coordWorkId ?? source.exchangeId
+      if (key === undefined || settled.has(key)) continue
+      settled.add(key)
+      if (source.role === 'room') {
+        const waiter = roomWaiters.get(source.exchangeId)
+        if (waiter?.sessionId === id) {
+          roomWaiters.delete(source.exchangeId)
+          if (failure === undefined) waiter.resolve(null)
+          else waiter.fail(failure)
+          continue
+        }
+        if (waiter === undefined) {
+          rt.finishLateRoomExchange?.(source.exchangeId)
+          if (rt.settleUnadmittedRoomCall?.(id, source, failure)) continue
+        }
+      }
+      if (source.coordWorkId !== undefined) {
+        rt.settleUnadmittedDelivery?.(id, turn, source, failure)
+      } else if (expectsReply(source) && !answersUser(source) && rt.closedWorkOf?.(source.exchangeId) === undefined) {
+        rt.forgetDelivery?.(source.exchangeId)
+        const name = rt.botOf(rt.selfOf(id))?.name ?? 'The other Bot'
+        if (failure === undefined) tellSender(id, source, `${name} was stopped before it could answer your message.`, undefined, { aborted: true })
+        else tellSender(id, source, `${name} could not answer your message: its model call failed (${failureLine(failure)}).`, undefined, { failure })
+      }
     }
   }
 

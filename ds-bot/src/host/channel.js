@@ -1828,16 +1828,21 @@ export function install(rt) {
           const botId = String(body.botId ?? '')
           if (!rt.botOf(botId)) return fail('Unknown Bot', 'bot/not-found')
           const sessionId = rt.chatOf(botId)
-          if (sessionId !== undefined) rt.cancelPartWork?.(sessionId)
-          const turn = rt.live.get(sessionId)?.turn
-          if (sessionId && turn !== undefined) {
-            const agent = await rt.resolveAgent(sessionId)
-            const entry = rt.live.get(sessionId)
-            if (entry?.turn === turn) {
-              rt.cancelPartWork?.(sessionId)
-              const keepInbox = entry.stoppedSwitchExchanges !== undefined
-              agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
+          if (sessionId) {
+            rt.cancelPartWork?.(sessionId)
+            const turn = rt.live.get(sessionId)?.turn
+            const running = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
+            const stoppedReplay = rt.cancelEffortReplay?.(sessionId)
+            if (running) {
+              const agent = await rt.resolveAgent(sessionId)
+              const entry = rt.live.get(sessionId)
+              if (entry?.turn === turn) {
+                rt.cancelPartWork?.(sessionId)
+                const keepInbox = entry.stoppedSwitchExchanges !== undefined
+                agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
+              }
             }
+            await stoppedReplay
           }
           for (const room of Object.values(rt.state.rooms ?? {})) {
             if (room.members?.includes(botId)) await rt.stopMemberWork?.(room.id, botId)
