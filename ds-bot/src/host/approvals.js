@@ -6,6 +6,7 @@ import { REFERENCE_KIND, REPLY_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { ReviewError, copyFor, reviewApproval, reviewContext, reviewError, reviewSessionIds, reverifyInspections, REVIEW_TIMEOUT_MS } from './approval-review.js'
 import { isFileTool, resolveFileTargets } from './native-targets.js'
 import { ESCALATION } from './extra-folders.js'
+import { hostShutdownSignal } from './resume.js'
 
 const OUTCOMES = { allow: 'allowed-once', reject: 'rejected' }
 const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
@@ -95,6 +96,8 @@ function extractDiagnosticOperand(command) {
 export function install(rt) {
   const { ctx } = rt
   const pending = new Map()
+  // Set while the plugin tears down: a shutdown leaves its approval waits open for the next start.
+  let shuttingDown = false
   // Bounded in-process record of privacy approval IDs so post-settlement lookups
   // (e.g. scrubbing legacy IM `a:` cards on settle) stay fail-closed even without coordDb.
   const recentPrivacyIds = new Set()
@@ -117,7 +120,7 @@ export function install(rt) {
       try { listener(kind, data) } catch (error) { rt.warn('ds-bot: approval listener failed: %s', error) }
     }
   }
-  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, privacy: _, ...entry }) => {
+  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, activityTurn: _activityTurn, privacy: _, ...entry }) => {
     const taskSessionId = rt.taskOwners?.has(entry.sessionId) ? entry.sessionId : ownerSessionId ?? entry.sessionId
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
@@ -382,6 +385,7 @@ export function install(rt) {
     if (privacy) rememberPrivacyId(id)
     const entry = {
       id, sessionId: owner.sessionId, ownerSessionId: owner.ownerSessionId, lineageSessionIds: owner.lineageSessionIds,
+      activityTurn: owner.sessionId === owner.ownerSessionId ? rt.live?.get(owner.sessionId)?.turn : undefined,
       ...(owner.botId !== undefined ? { botId: owner.botId } : {}),
       ...(owner.roomId ? { roomId: owner.roomId } : {}),
       ...(owner.taskId ? { taskId: owner.taskId, ...(owner.taskTitle ? { taskTitle: owner.taskTitle } : {}) } : {}),
@@ -418,8 +422,10 @@ export function install(rt) {
         reviewer.abort()
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
-        rt.noteApproval?.(owner.ownerSessionId, undefined)
-        settleCoordWait(entry.coordWait, entry, outcome, reviewed)
+        // A host shutdown is not an answer: leaving the wait open is what lets the next start
+        // tell the Bot it was waiting for this approval, instead of cancelling it on the way out.
+        // The signal can reach us before the teardown does, so its reason counts as well.
+        if (!shuttingDown && !hostShutdownSignal(request.signal?.reason)) settleCoordWait(entry.coordWait, entry, outcome, reviewed)
         const settledTaskId = entry.taskId ?? rt.taskOwners?.get(owner.sessionId)?.taskId ?? rt.taskOwners?.get(owner.ownerSessionId)?.taskId
         emit('settled', { id, outcome, ...(settledTaskId ? { taskId: settledTaskId } : {}) })
         return true
@@ -478,7 +484,6 @@ export function install(rt) {
       }
       entry.isAborted = () => original?.aborted === true
       pending.set(id, entry)
-      rt.noteApproval?.(owner.ownerSessionId, { tool: entry.tool, reason: entry.reason.slice(0, 200), ...(entry.privacy ? { privacy: true } : {}) })
       original?.addEventListener('abort', abort, { once: true })
       emit('open', view(entry))
       // "Always allow" is offered only for direct (non-subagent) Bot/group file-tool sandbox
@@ -613,6 +618,9 @@ export function install(rt) {
     return live
   }
   const approvalById = id => pending.get(String(id ?? ''))
+  rt.groupTurnApprovalIds = (sessionId, turn) => [...pending.values()]
+    .filter(entry => entry.sessionId === sessionId && entry.activityTurn === turn && entry.answer && !entry.privacy)
+    .map(entry => entry.id)
   const approvalReviewsView = () => rt.state.approvalReviews ?? []
   const waitsForApproval = (sessionId) => {
     if ([...pending.values()].some(entry => entry.sessionId === sessionId || entry.lineageSessionIds?.includes(sessionId))) return true
@@ -721,10 +729,15 @@ export function install(rt) {
     }
     throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
   }
-  const cancelApprovals = sessionId => {
+  const cancelApprovals = (sessionId, turn) => {
+    let cancelled = false
     for (const entry of pending.values()) {
-      if (entry.lineageSessionIds.includes(sessionId)) entry.cancel()
+      if (!entry.lineageSessionIds.includes(sessionId)) continue
+      if (Number.isInteger(turn) && (entry.sessionId !== sessionId || entry.activityTurn !== turn)) continue
+      entry.cancel()
+      cancelled = true
     }
+    return cancelled
   }
   const cancelApprovalReviews = ({ botId, roomId } = {}) => {
     for (const entry of pending.values()) {
@@ -732,6 +745,7 @@ export function install(rt) {
     }
   }
   ctx.effect?.(() => () => {
+    shuttingDown = true
     for (const entry of Array.from(pending.values())) entry.cancel?.()
     pending.clear()
     approvalListeners.clear()

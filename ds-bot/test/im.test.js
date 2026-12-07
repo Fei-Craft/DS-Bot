@@ -107,8 +107,21 @@ async function start({ platform = 'telegram', adapter, seed, home, services = {}
     if (!agents.has(id)) agents.set(id, {
       id,
       session: { id, requestHeader: () => undefined },
-      followup(message) { this.lastFollowup = message; this.followed = (this.followed ?? 0) + 1 },
-      steer(message) { this.lastFollowup = message; this.followed = (this.followed ?? 0) + 1 },
+      followup(message) {
+        this.lastFollowup = message
+        this.followed = (this.followed ?? 0) + 1
+        // A followup/steer user message is part of the session transcript the
+        // moment the session flushes, exactly like in production: record it
+        // on the session's events (with its source rpcId) so the real
+        // admission and durability helpers can verify it.
+        const session = this.session
+        if (!Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session.promptEvents.push({ type: 'user/message', data: { content: message.content, source: message.source ?? {} } })
+      },
+      steer(message) { this.followup(message) },
       cancel() { this.cancelled = true },
       inbox: { nextStep: [], nextTurn: [], remove: () => false },
       async whenIdle() {},
@@ -119,12 +132,27 @@ async function start({ platform = 'telegram', adapter, seed, home, services = {}
     llm: { listProviders: () => [] },
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
     sessionController: {
-      prompt: async (request) => { prompts.push(request); return { ok: true } },
+      prompt: async (request) => {
+        prompts.push(request)
+        // Record the admission on the receiving session the way a live DSH
+        // Session exposes it, so the real confirmSessionFlushed / admission
+        // dedupe machinery can verify durability exactly like in production.
+        const session = agentOf(request.sessionId).session
+        if (!Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session.promptEvents.push({ type: 'user/message', data: { content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+        return { ok: true }
+      },
       resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
       selectModel: async () => {},
     },
-    sessions: { flush: async () => {} },
+    sessions: { flush: async () => true },
   })
+  // The real admission/durability helpers reach the live agents through this service.
+  const ctxGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : ctxGet(name))
   const fake = adapter ?? fakeAdapter()
   const real = adapters[platform]
   adapters[platform] = fake
@@ -170,17 +198,25 @@ const gm = (s, senderId, text, { mentioned = true, chat = { key: 'g1', kind: 'gr
   chat, sender: { id: senderId, name: `User ${senderId}` }, text, mentioned, ...extra,
 })
 
+// The budget is a number of event-loop turns (`timeoutMs` worth of `stepMs` polls at full
+// speed), not a wall-clock deadline: everything these tests await costs a fixed number of
+// event-loop turns, so a heavily loaded Windows CI runner — where one 10 ms sleep can take
+// seconds because disk and CPU are contended — still finishes the chain inside the same
+// number of polls, while a genuinely stuck condition fails instead of hiding behind a
+// clock frozen by sync disk I/O.
 const waitFor = async (check, options = {}) => {
   const { timeoutMs = 10_000, stepMs = 10, label = 'condition was not reached' } = typeof options === 'number'
     ? { timeoutMs: options }
     : options
-  const deadline = Date.now() + timeoutMs
+  const turns = Math.max(1, Math.ceil(timeoutMs / stepMs))
+  const began = Date.now()
   let value = await check()
-  while (!value && Date.now() < deadline) {
+  for (let turn = 0; !value && turn < turns; turn += 1) {
     await delay(stepMs)
     value = await check()
   }
-  assert.ok(value, label)
+  const wall = ((Date.now() - began) / 1000).toFixed(1)
+  assert.ok(value, `${label} (after ${turns} event-loop turns, ${wall} s wall elapsed)`)
   return value
 }
 
@@ -4510,7 +4546,10 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
     return origSave(...args)
   }
   const promptsBeforeWx = s.prompts.length
-  await dm(s, 'u1', 'weixin retryable text', { messageId: 'wx-retry-1' })
+  // The failed delivery now rejects all the way back to the platform adapter:
+  // silently swallowing it was exactly what let polling adapters advance their
+  // cursor past a message nobody received.
+  await assert.rejects(dm(s, 'u1', 'weixin retryable text', { messageId: 'wx-retry-1' }), /disk full during rememberWeixinRequest/)
   assert.equal(s.prompts.length, promptsBeforeWx, 'failed rememberWeixinRequest must not prompt')
   await dm(s, 'u1', 'weixin retryable text', { messageId: 'wx-retry-1' })
   one.platform = origPlatform
@@ -4520,12 +4559,12 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
 
   // 5) Redelivered ordinary numeric message "1" must NOT answer a newly opened question card,
   //    EVEN when `conn.seenInbound` is missing after a crash/restart and only DSH retains the prompt!
-  const origConfirm = s.rt.confirmSessionFlushed
-  s.rt.confirmSessionFlushed = async () => true
+  //    The harness now exercises the real confirmSessionFlushed: the recorded session events
+  //    and a flushing session make the first admission durably confirmed.
   await dm(s, 'u1', '1', { messageId: 'num-msg-1' })
   assert.equal(s.prompts.at(-1).content[0].text, '1')
   const numReqId = s.prompts.at(-1).requestId
-  assert.equal(one.seenInbound?.includes(`${one.id}:dm-u1:num-msg-1`), true, 'persisted seenInbound written once session flush confirmed true')
+  assert.equal(one.seenInbound?.some(key => key.endsWith(':dm-u1:num-msg-1')), true, 'persisted seenInbound written once session flush confirmed true')
   // Register a REAL open question card with IM via the real turn + state.questions + save path.
   s.imTurn('a')
   s.fake.sent.length = 0
@@ -4534,7 +4573,7 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
   await waitFor(() => s.fake.sent.some(entry => entry.text?.includes('Pick one')), { label: 'question card must actually be registered and sent to IM' })
   // Simulate crash/restart before `conn.seenInbound` was persisted: strip seenInbound AND record
   // `numReqId` in DSH's persisted session events on a fresh runtime sharing the same home!
-  one.seenInbound = one.seenInbound.filter(k => k !== `${one.id}:dm-u1:num-msg-1`)
+  one.seenInbound = one.seenInbound.filter(k => !k.endsWith(':dm-u1:num-msg-1'))
   await s.rt.save()
   await s.close()
   const sRestart = await start({ home: s.home })
@@ -4544,6 +4583,11 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
   const restartedAgent = sRestart.agentOf(sRestart.rt.chatOf('a'))
   restartedAgent.session.snapshotEvents = () => [
     { type: 'user/message', seq: 1, data: { id: 'm-num-1', content: [{ type: 'text', text: '1' }], source: { kind: 'user', rpcId: numReqId } } },
+    // Answers the harness itself records on the transcript (the followup
+    // fake) belong to the durable session evidence exactly like in
+    // production — the seeded pre-restart message is prepended, not a wall
+    // that hides everything written after it.
+    ...(restartedAgent.session.promptEvents ?? []),
   ]
   sRestart.ctx.get = (name) => (name === 'agents' ? sRestart.agents : undefined)
   let answeredQ = 0
@@ -4572,12 +4616,24 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
     requestHeader: () => undefined,
     snapshotEvents: () => [],
   }
+  // The replacement agents record followup admissions on their session's
+  // promptEvents exactly like the shared fake does — durability verification
+  // of card answers in the later steps depends on that transcript evidence.
+  const recordingFollowup = function (message) {
+    const session = this.session
+    if (!Array.isArray(session.promptEvents)) {
+      session.promptEvents = []
+      const base = session.snapshotEvents?.() ?? []
+      session.snapshotEvents = () => [...base, ...session.promptEvents]
+    }
+    session.promptEvents.push({ type: 'user/message', data: { content: message.content, source: message.source ?? {} } })
+  }
   sRestart.agents.set('a', {
     id: 'a',
     session: s1Session,
     inbox: { nextStep: [], nextTurn: [], remove: () => false },
-    followup() {},
-    steer() {},
+    followup: recordingFollowup,
+    steer: recordingFollowup,
     cancel() {},
     async whenIdle() {},
   })
@@ -4585,8 +4641,8 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
     id: 'a-moved-fg',
     session: s2Session,
     inbox: { nextStep: [], nextTurn: [], remove: () => false },
-    followup() {},
-    steer() {},
+    followup: recordingFollowup,
+    steer: recordingFollowup,
     cancel() {},
     async whenIdle() {},
   })
@@ -4606,9 +4662,16 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
     // S1 ('a') fails to flush (returns false); S2 ('a-moved-fg') would return true!
     return session.id === 'a-moved-fg'
   }
-  await dm(sRestart, 'u1', 'unflushed prompt on S1', { messageId: 'unflushed-s1-1' })
+  // The admission is inside DSH but can never be confirmed durable while S1 fails
+  // its flush: the delivery rejects retryably so a polling adapter holds its
+  // cursor instead of confirming past a message a crash could still lose.
+  await assert.rejects(
+    dm(sRestart, 'u1', 'unflushed prompt on S1', { messageId: 'unflushed-s1-1' }),
+    error => error?.durable === false,
+    'an admitted-but-unflushed message must reject retryably, never resolve as success',
+  )
   assert.deepEqual(flushedSessions, ['a'], 'confirmSessionFlushed must flush exact receiving session S1 ("a"), NEVER moved foreground S2')
-  assert.equal(oneR.seenInbound?.includes(`${one.id}:dm-u1:unflushed-s1-1`), false, 'unflushed S1 must NOT persist seenInbound even though S2 flushes true')
+  assert.equal(oneR.seenInbound?.some(key => key.endsWith(':dm-u1:unflushed-s1-1')), false, 'unflushed S1 must NOT persist seenInbound even though S2 flushes true')
   sRestart.ctx.sessionController.prompt = origPromptR
 
   // 7) An unrelated Bot B with a corrupt cold archive must NOT block fresh `!card` or numbered card replies on Bot A!
@@ -4655,7 +4718,9 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
   await sRestart.rt.save()
   await waitFor(() => sRestart.fake.sent.some(entry => entry.text?.includes('Confirm rebound?')), { label: 'rebound question card must be sent to IM' })
   const promptsBeforeCorruptRebound = sRestart.prompts.length
-  await dm(sRestart, 'u1', '1', { messageId: 'maybe-rebound-redelivery-1' })
+  // The admission precheck fails closed with a thrown corrupt-archive error, and
+  // that failure now reaches the platform adapter instead of being swallowed.
+  await assert.rejects(dm(sRestart, 'u1', '1', { messageId: 'maybe-rebound-redelivery-1' }), /not found in surface/)
   assert.equal(sRestart.rt.state.questions['a-moved-fg']?.id, 'q-rebound-corrupt', 'question card must remain unanswered when former binding history is corrupt')
   assert.equal(sRestart.prompts.length, promptsBeforeCorruptRebound, 'failed precheck must not fall through to sendUser')
   delete sRestart.rt.state.questions['a-moved-fg']
@@ -4670,11 +4735,10 @@ test('IM /steer, /background, and platform messageId redelivery deduplication (#
   sRestart.rt.state.questions['a-moved-fg'] = { id: 'q-implicit-rebound-corrupt', question: 'Confirm implicit?', options: [{ label: 'Yes' }, { label: 'No' }] }
   await sRestart.rt.save()
   await waitFor(() => sRestart.fake.sent.some(entry => entry.text?.includes('Confirm implicit?')), { label: 'implicit rebound question card must be sent to IM' })
-  await dm(sRestart, 'u1', '1', { messageId: 'maybe-implicit-rebound-1' })
+  await assert.rejects(dm(sRestart, 'u1', '1', { messageId: 'maybe-implicit-rebound-1' }), /not found in surface/)
   assert.equal(sRestart.rt.state.questions['a-moved-fg']?.id, 'q-implicit-rebound-corrupt', 'implicit direct-chat rebind via conn.botId must fail closed when former default Bot is corrupt')
   delete sRestart.rt.state.questions['a-moved-fg']
   sRestart.ctx.get = origGetR
-  s.rt.confirmSessionFlushed = origConfirm
 })
 
 
@@ -5851,7 +5915,13 @@ test('withdrawing a failed postToRoom via synchronous DSH inbox.remove suppresse
   const failedWebWithReport = await tool('post_to_group', { group: 'Ops', message: '@Writer 失败的 Web 回报帖', report_back: true }, 'a')
   s.ctx.sessions.flush = origFlush
   assert.match(failedWebWithReport, /Could not post/)
-  await waitFor(() => chiefFollowups.length >= 1)
+  // R2 settles through a fire-and-forget chain: the withdrawal schedules settleRoomReports,
+  // whose SQLite settleWork wakes the caller's foreground work, which the scheduler pump then
+  // dispatches as Chief's followup. Nothing here is awaitable directly, and on a heavily
+  // loaded CI runner each event-loop turn can take far longer than wall-clock budgets allow.
+  await waitFor(() => chiefFollowups.length >= 1, {
+    label: 'the sibling IM report settles into exactly one Chief followup after the failed post is withdrawn',
+  })
   await s.flush()
   assert.equal(chiefFollowups.length, 1, 'withdrawn failed post must not deliver a bogus stopped report alongside R2')
   const r2Report = chiefFollowups[0]
@@ -6239,4 +6309,120 @@ test('dispose drains an in-flight token card send and persists delivered state s
     0,
     'restart must not resend a form card that finished delivering during dispose',
   )
+})
+
+test('#3337: Telegram bound group reply survives workspace instruction load/refresh while preserving isolation', async (t) => {
+  const s = await start({ platform: 'telegram' })
+  t.after(s.stop)
+  const { conn, one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Private Group', target: { roomId: 'r1' }, at: 1 }
+  one.chats.g2 = { kind: 'group', title: 'Other Group', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args)
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+
+  const runGroupTurn = async (turn, text, extraMessages = [], chat = { key: 'g1', kind: 'group', title: 'Private Group' }) => {
+    const beforeSent = s.fake.sent.length
+    await gm(s, 'u1', text, { mentioned: true, chat })
+    const requestId = s.prompts.at(-1).requestId
+    s.emitEvent(roomSid, 'turn/start', { turn })
+    s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text }] })
+    for (const msg of extraMessages) s.emitEvent(roomSid, 'user/message', msg)
+    s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: `reply-${turn}` })
+    s.emitEvent(roomSid, 'turn/end', { turn, reason: { kind: 'completed' } })
+    await s.flush()
+    return s.fake.sent.slice(beforeSent)
+  }
+
+  // Turn 1: initial workspace instructions load (agent-instructions, form: 'instructions').
+  const t1 = await runGroupTurn(1, '@fakebot ping 1', [{
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      baseline: true,
+      changes: [{ action: 'load', scope: 'workspace', path: 'AGENTS.md' }],
+    },
+    content: [{ type: 'text', text: '# Workspace instructions' }],
+  }])
+  assert.equal(t1.length, 1, 'initial workspace instructions load must not drop Telegram group reply')
+  assert.equal(t1[0].chat.key, 'g1')
+  assert.equal(t1[0].text, '**Writer**: reply-1')
+
+  // Turn 2: steady turn with unchanged instructions.
+  const t2 = await runGroupTurn(2, '@fakebot ping 2')
+  assert.equal(t2.length, 1)
+  assert.equal(t2[0].chat.key, 'g1')
+  assert.equal(t2[0].text, '**Writer**: reply-2')
+
+  // Turn 3: workspace instructions refresh after a one-line edit.
+  const t3 = await runGroupTurn(3, '@fakebot ping 3', [{
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      changes: [{ action: 'update', scope: 'workspace', path: 'AGENTS.md' }],
+    },
+    content: [{ type: 'text', text: '# Updated workspace instructions' }],
+  }])
+  assert.equal(t3.length, 1, 'workspace instructions refresh must not drop Telegram group reply')
+  assert.equal(t3[0].chat.key, 'g1')
+  assert.equal(t3[0].text, '**Writer**: reply-3')
+
+  // Turn 4: other safe DSH context forms (skill-invocation, catalog) also keep the origin.
+  const t4 = await runGroupTurn(4, '@fakebot ping 4', [
+    { source: { kind: 'skill-invocation', name: 'demo', form: 'instructions' }, content: [{ type: 'text', text: 'skill' }] },
+    { source: { kind: 'custom-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'catalog' }] },
+  ])
+  assert.equal(t4.length, 1)
+  assert.equal(t4[0].chat.key, 'g1')
+  assert.equal(t4[0].text, '**Writer**: reply-4')
+  assert.equal(warnings.length, 0, 'no withheld warning during normal context-only injections')
+
+  // Isolation 1: cross-session recall (form: 'recall', e.g. session-reference) must still drop origin and withhold.
+  const t5Recall = await runGroupTurn(5, '@fakebot ping recall', [{
+    source: { kind: 'session-reference', form: 'recall' },
+    content: [{ type: 'text', text: 'private text from another session' }],
+  }])
+  assert.equal(t5Recall.length, 0, 'cross-session recall joining a group turn must still withhold IM reply')
+  assert.ok(warnings.some(args => args[1] === 'turn origin was dropped or mixed'))
+
+  // Isolation 2: non-IM (Web/Desktop) user message joining the turn still drops origin.
+  const t5 = await runGroupTurn(6, '@fakebot ping 5', [{
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'desktop interruption' }],
+  }])
+  assert.equal(t5.length, 0, 'non-IM input joining a group turn must still withhold IM reply')
+  assert.ok(warnings.some(args => args[1] === 'turn origin was dropped or mixed'))
+
+  // Isolation 3: another Telegram group joining the same turn still mixes and withholds.
+  const beforeMixed = s.fake.sent.length
+  await gm(s, 'u1', '@fakebot from g1', { mentioned: true, chat: { key: 'g1', kind: 'group', title: 'Private Group' } })
+  const req1 = s.prompts.at(-1).requestId
+  await gm(s, 'u1', '@fakebot from g2', { mentioned: true, chat: { key: 'g2', kind: 'group', title: 'Other Group' } })
+  const req2 = s.prompts.at(-1).requestId
+  s.emitEvent(roomSid, 'turn/start', { turn: 7 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req1 }, content: [{ type: 'text', text: 'from g1' }] })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req2 }, content: [{ type: 'text', text: 'from g2' }] })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'reply-7' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.fake.sent.length, beforeMixed, 'conflicting IM group claims must still withhold reply')
+
+  // Isolation 4: rebinding g1 away from r1 mid-turn still blocks reply to g1.
+  const beforeRebind = s.fake.sent.length
+  await gm(s, 'u1', '@fakebot before rebind', { mentioned: true, chat: { key: 'g1', kind: 'group', title: 'Private Group' } })
+  const req3 = s.prompts.at(-1).requestId
+  s.emitEvent(roomSid, 'turn/start', { turn: 8 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req3 }, content: [{ type: 'text', text: 'before rebind' }] })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'agent-instructions', form: 'instructions', changes: [{ action: 'update', scope: 'workspace', path: 'AGENTS.md' }] },
+    content: [{ type: 'text', text: '# Refreshed' }],
+  })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { botId: 'a' } })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'reply-8' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
 })

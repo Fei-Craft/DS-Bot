@@ -29,8 +29,7 @@ import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { viewCardText } from './parts.js'
-import { checkShownView, showViewDescription, showViewParameters } from 'deep-view/core'
+import { checkShownView, showViewDescription, showViewParameters, viewCardText } from 'deep-view/core'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -198,6 +197,7 @@ const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
+const GROUP_SCHEDULE_TARGET_REFUSAL = `${SCHEDULE_TARGET_REFUSAL} To create a scheduled message in your current group chat, use group_schedule_create.`
 const SCHEDULE_UPDATE_FIELDS = new Set(['id', 'action', 'title', 'prompt', 'rrule', 'target', 'active', 'expectedUpdatedAt'])
 const DELEGATION_REFUSAL = 'Bots do not start subagents, teammates or workflows. Do the work yourself, or delegate it to another Bot with delegate_work.'
 const MODE_PARAM = {
@@ -467,7 +467,23 @@ export function install(rt) {
         ...(workRef ? { workRef } : {}),
       },
     })
-    const fgWork = writableCoordDb() ? rt.ensureForegroundWorkForBot?.(targetId) : undefined
+    const dispatchLease = rt.teamWriteLease?.()
+    const hasLiveWriteLease = () => {
+      if (rt.readOnly?.() !== undefined) return false
+      if (typeof rt.teamWriteLease !== 'function') return true
+      if (dispatchLease === undefined) return false
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        try {
+          rt.assertTeamWriteLease(dispatchLease)
+        } catch {
+          return false
+        }
+      } else if (rt.teamWriteLease() === undefined) {
+        return false
+      }
+      return true
+    }
+    const fgWork = writableCoordDb() && hasLiveWriteLease() ? rt.ensureForegroundWorkForBot?.(targetId) : undefined
     const notePayload = {
       role,
       text,
@@ -481,7 +497,7 @@ export function install(rt) {
       exchangeId,
     }
     if (typeof rt.dispatchNote === 'function') {
-      await rt.dispatchNote(targetAddr, message, {
+      const dispatchResult = await rt.dispatchNote(targetAddr, message, {
         ...(fgWork ? { workId: fgWork.workId } : {}),
         ...(resolvedSession ? { sessionId: resolvedSession } : {}),
         senderAddress: senderAddress ?? (senderId ? foregroundAddress(senderId) : 'system:user'),
@@ -491,6 +507,36 @@ export function install(rt) {
         bodyPreview: oneLine(text, 400),
         payload: notePayload,
       })
+      const deliveredNow = dispatchResult === undefined
+        ? true
+        : (dispatchResult === true || dispatchResult?.delivered === true)
+      const queuedInDb = dispatchResult?.queuedInDb === true
+      const leaseStillValid = hasLiveWriteLease()
+      if (!deliveredNow && !queuedInDb) {
+        const readOnlyReason = rt.readOnly?.()
+        const error = new Error(
+          readOnlyReason !== undefined
+            ? `Not sent: silent note could not be delivered (${readOnlyReason})`
+            : !leaseStillValid
+              ? 'Not sent: silent note could not be delivered because this host lost the team write lease.'
+              : 'Not sent: silent note could not be delivered to the target Bot.',
+        )
+        error.code = readOnlyReason !== undefined ? 'bot/read-only' : (!leaseStillValid ? 'ELOCKLOST' : 'bot/note-not-delivered')
+        error.delivered = false
+        error.queued = false
+        throw error
+      }
+      if (!leaseStillValid) {
+        const error = new Error(
+          deliveredNow
+            ? 'Silent note was delivered, but this host lost the team write lease before finalizing history; do not retry blindly.'
+            : 'Silent note was queued in the coordination store, but this host lost the team write lease before delivery could be confirmed; do not retry blindly.',
+        )
+        error.code = 'ELOCKLOST'
+        error.delivered = deliveredNow
+        error.queued = queuedInDb
+        throw error
+      }
       void Promise.resolve(rt.recordPairExchange?.({
         id: exchangeId,
         from: senderId,
@@ -501,8 +547,20 @@ export function install(rt) {
         workRef,
         length,
         files,
+        delivered: deliveredNow || queuedInDb,
       })).catch(err => rt.warn?.('ds-bot: recording pair exchange failed: %s', err?.message ?? err))
       return exchangeId
+    }
+    if (!hasLiveWriteLease()) {
+      const readOnlyReason = rt.readOnly?.()
+      const error = new Error(
+        readOnlyReason !== undefined
+          ? `Not sent: silent note could not be delivered (${readOnlyReason})`
+          : 'Not sent: silent note could not be delivered because this host lost the team write lease.',
+      )
+      error.code = readOnlyReason !== undefined ? 'bot/read-only' : 'ELOCKLOST'
+      error.delivered = false
+      throw error
     }
     if (fgWork !== undefined) {
       rt.coordDb.receiveMessage({
@@ -548,6 +606,7 @@ export function install(rt) {
       }
       return err
     }
+    const transientDispatchError = error => error?.code === 'EIO' || error?.code === 'coordination/dispatch-timeout' || error?.code === 'session/activation-timeout'
 
     if (writableCoordDb() && typeof rt.kickScheduler === 'function') {
       if (toUser) {
@@ -613,7 +672,7 @@ export function install(rt) {
             || error?.adoptedLive === true
             || fgNow?.status === 'needs_verification'
             || fgNow?.status === 'paused'
-          if (error?.code !== 'EIO' && !heldOrAdopted) {
+          if (!transientDispatchError(error) && !heldOrAdopted) {
             if (error?.delivered !== true && admittedSeq !== undefined && fgNow !== undefined && fgNow.status !== 'running' && fgNow.status !== 'needs_verification' && fgNow.activeDeliveryKey === null) {
               const dropped = rt.coordDb?.dropUnreadInboxSeq?.(fgTarget.workId, admittedSeq)
               if (dropped === true && error?.sendAttempted !== true) markUnsent(error)
@@ -641,15 +700,16 @@ export function install(rt) {
           delivered: typeof rt.markPairExchangeDelivered !== 'function' || userDeliveredNow,
         })).catch(err => rt.warn?.('ds-bot: recording pair exchange failed: %s', err?.message ?? err))
 
-        const transientUserIo = userDispatchError !== undefined && userDispatchError?.delivered !== true
+        const transientUserIo = transientDispatchError(userDispatchError) && userDispatchError?.delivered !== true
         const userIoLabel = userDispatchError?.code === 'EIO' ? 'an I/O error' : 'a delivery error'
+        const userRetryReason = userDispatchError?.code === 'coordination/dispatch-timeout' || userDispatchError?.code === 'session/activation-timeout' ? 'delivery timed out before it reached the session' : 'a transient I/O error'
         if (finalFgStatus === 'needs_verification' || finalFgStatus === 'paused') {
           return userDispatchError !== undefined
             ? `Delivery to ${target.name} hit ${userIoLabel} and could not be verified, so its chat is paused waiting for verification (the user can continue or cancel it from the paused work card once storage recovers). Do not re-send it (to avoid duplicate execution), and do not point the user to ${target.name}'s chat as if it already started.`
             : `Queued for ${target.name}, whose chat is currently paused waiting for verification (the user must continue or cancel it from the paused work card before it runs). Do not re-send it; tell the user to check ${target.name}'s paused card.`
         }
         if (transientUserIo && finalFgStatus === 'queued') {
-          return `Delegated to ${target.name} (queued for retry after a transient I/O error; not delivered yet). Once delivered, it will answer the user in its own chat and nothing comes back to you; do not re-send it.`
+          return `Delegated to ${target.name} (queued for retry after ${userRetryReason}; not delivered yet). Once delivered, it will answer the user in its own chat and nothing comes back to you; do not re-send it.`
         }
         return `Delegated to ${target.name}. It will answer the user in its own chat; nothing comes back to you, so point the user to ${target.name}'s chat instead of relaying.`
       }
@@ -737,7 +797,7 @@ export function install(rt) {
         const heldOrAdopted = error?.adoptedLive === true
           || w?.status === 'needs_verification'
           || w?.status === 'paused'
-        if (error?.code !== 'EIO' && !heldOrAdopted) {
+        if (!transientDispatchError(error) && !heldOrAdopted) {
           if (error?.delivered !== true && w !== undefined && w.status !== 'running' && w.status !== 'needs_verification' && w.activeDeliveryKey === null) {
             rt.dropWork?.(created.workId)
             if (error?.sendAttempted !== true) markUnsent(error)
@@ -761,28 +821,47 @@ export function install(rt) {
       const theWork = label || ' the work'
       const parentResolved = parentWorkId ? rt.resolveWork?.(parentWorkId) : undefined
       const asker = parentResolved !== undefined && rt.ownsWork?.(sender.id, parentWorkId) ? rt.botOf(parentResolved.work.from)?.name : undefined
-      const transientIo = dispatchError !== undefined && dispatchError?.delivered !== true
+      const transientIo = transientDispatchError(dispatchError) && dispatchError?.delivered !== true
       const receiptState = (finalStatus === 'needs_verification' || finalStatus === 'paused')
         ? 'needs_verification'
         : finalStatus === 'queued'
           ? 'queued'
           : 'running'
+      const retryReason = dispatchError?.code === 'coordination/dispatch-timeout' || dispatchError?.code === 'session/activation-timeout' ? 'delivery timed out before it reached the session' : 'a transient I/O error'
+      // A work queued behind another's write lock is not "busy": name the lock instead of the
+      // target, and resolve the holder to a display name — a Bot id stays on the host.
+      const workspaceHolder = finalStatus === 'queued' && !transientIo && finalWork?.workspaceMode === 'write'
+        ? rt.coordDb?.workspaceWriteHolder?.(finalWork?.workspaceDir, created.workId)
+        : undefined
+      const holderName = workspaceHolder === undefined
+        ? undefined
+        : rt.botOf?.(workspaceHolder.bot_id)?.name ?? 'another Bot'
+      // Only a lock held by someone else, while the target itself is free, makes the folder the
+      // reason. A busy target — or its own earlier work holding the folder — is just busy.
+      const holderIsTarget = workspaceHolder !== undefined
+        && (workspaceHolder.bot_id === target.id || workspaceHolder.bot_id === rt.chatOf?.(target.id))
+      const waitingOnOther = holderName !== undefined && !holderIsTarget && status === 'idle'
       const queuedReason = transientIo
-        ? 'queued for retry after a transient I/O error; not delivered yet'
-        : `queued while ${target.name} is busy`
+        ? `queued for retry after ${retryReason}; not delivered yet`
+        : waitingOnOther
+          ? `queued for the write lock on ${finalWork?.workspaceDir}, held by ${holderName}`
+          : `queued while ${target.name} is busy`
       const ioLabel = dispatchError?.code === 'EIO' ? 'an I/O error' : 'a delivery error'
       const receipts = {
         needs_verification: `Delivery of${workNoun} to ${target.name} hit ${ioLabel} and could not be verified, so${theWork} is paused waiting for verification (the user can continue or cancel it from the paused work card once storage recovers). Do not re-send it (to avoid duplicate execution) and do not wait or poll.`,
         queued: when === 'queue'
           ? (transientIo
-            ? `Queued${label} for ${target.name} (kept queued for retry after a transient I/O error; not delivered yet): it will run and return the result once delivered and done. Do not re-send, wait, or poll.`
+            ? `Queued${label} for ${target.name} (kept queued for retry after ${retryReason}; not delivered yet): it will run and return the result once delivered and done. Do not re-send, wait, or poll.`
             : `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`)
           : `Delegated${label} to ${target.name} (${queuedReason}). Its result returns automatically and closes${theWork} ${transientIo ? 'once delivered and done; do not re-send, wait, or poll' : 'when done; do not wait or poll'}.`,
         running: when === 'queue'
           ? `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`
           : `Delegated${label} to ${target.name}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`,
       }
-      const sent = receipts[receiptState]
+      // The lock is already named in the receipt; only say what happens next.
+      const sent = holderName === undefined
+        ? receipts[receiptState]
+        : `${receipts[receiptState]} It starts on its own once that work finishes.`
       const notes = [
         status === 'idle' ? '' : `${target.name} now: ${status}.`,
         asker ? `When you have handed on everything, end your turn: each completed sub-work brings you back, and your answer goes to ${asker} once all of it is back.` : '',
@@ -842,7 +921,7 @@ export function install(rt) {
     if (resolved === undefined) return false
     const snapshot = rt.cancelWork?.(resolved.id, { by: 'user', reason, cascadeChildren: true })
     if (snapshot === undefined) return false
-    await rt.abortWorkExecution?.(resolved.id, { reason, by: 'user', cascadeChildren: true }).catch(() => {})
+    await rt.abortWorkExecution?.(snapshot, { reason, by: 'user' }).catch(() => {})
     if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
       await sendSilentNote({
         senderName: 'The user',
@@ -1231,7 +1310,7 @@ export function install(rt) {
         const snapshot = rt.cancelWork?.(item.id, { by: sender.id, reason, cascadeChildren: true })
         if (snapshot === undefined) continue
         cancelledRefs.push(snapshot.ref ? `#${snapshot.ref}` : snapshot.id)
-        await rt.abortWorkExecution?.(item.id, { reason, by: sender.id, sender, cascadeChildren: true }).catch(() => {})
+        await rt.abortWorkExecution?.(snapshot, { reason, by: sender.id }).catch(() => {})
         if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
           const note = reason || `Work ${snapshot.ref ? `#${snapshot.ref} ` : ''}was cancelled.`
           await sendSilentNote({
@@ -1313,19 +1392,28 @@ export function install(rt) {
         refuse(`${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.`)
       }
       const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId))
+      const originalTurns = new Map(nonTaskRunning.map(sessionId => [sessionId, rt.live.get(sessionId)?.turn]))
       const why = String(args.reason ?? '').trim() || `Stopped by ${sender.name}; previous turn was ended on purpose.`
       for (const work of openWorks) {
-        rt.cancelWork?.(work.workId, { by: sender.id, reason: why, cascadeChildren: true })
-        await rt.abortWorkExecution?.(work.workId, { reason: why, by: sender.id, sender, cascadeChildren: true }).catch(() => {})
+        const snapshot = rt.cancelWork?.(work.workId, { by: sender.id, reason: why, cascadeChildren: true })
+        if (snapshot === undefined) continue
+        const result = await rt.abortWorkExecution?.(snapshot, { reason: why, by: sender.id }).catch(() => {})
+        for (const { sessionId, turn } of result?.cancelledTurns ?? []) {
+          if (originalTurns.get(sessionId) === turn) originalTurns.delete(sessionId)
+        }
       }
       const places = nonTaskRunning.map(whereOf)
       if (activeTasks.length > 0) {
         await rt.stopAllTasksOfBot?.(target, why, { tasks: activeTasks })
         places.push(`${activeTasks.length} background task${activeTasks.length === 1 ? '' : 's'}`)
       }
-      for (const sessionId of nonTaskRunning) {
+      for (const [sessionId, turn] of originalTurns) {
+        // The work stop may have removed a queued delivery while the original turn kept running.
+        if (rt.live.get(sessionId)?.turn !== turn) continue
         const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
-        agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
+        if (rt.live.get(sessionId)?.turn === turn) {
+          agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
+        }
       }
       if (places.length === 0 && openWorks.length > 0) {
         places.push(`${openWorks.length} open work${openWorks.length === 1 ? '' : 's'}`)
@@ -2095,7 +2183,8 @@ export function install(rt) {
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}`
+    const canScheduleInGroup = rt.canScheduleInGroup?.(id)
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2104,6 +2193,7 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
+    if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
     if (!groupVaultShell(id)) hidden.add(VAULT_SHELL_TOOL)
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
@@ -2226,10 +2316,104 @@ export function install(rt) {
     }
   }
 
-  const flushScheduledReapply = () => {
+  const burstConnectorOff = new Map()
+  const burstPluginRules = new Map()
+  let knownGlobalTools
+
+  const clearBurstRuleCaches = () => {
+    burstConnectorOff.clear()
+    burstPluginRules.clear()
+  }
+
+  const addIncrementalDenials = (agent, names, lifts, denied) => {
+    if (names.length === 0) return
+    try {
+      const lift = runSelfToolOp(() => agent.ctx.tools.restrict({ deny: names }))
+      if (typeof lift === 'function') lifts.push(lift)
+      for (const name of names) denied.add(name)
+    } catch {
+      for (const name of names) {
+        try {
+          const lift = runSelfToolOp(() => agent.ctx.tools.restrict({ deny: [name] }))
+          if (typeof lift === 'function') lifts.push(lift)
+          denied.add(name)
+        } catch { /* a scoped name cannot be restricted via inherited deny */ }
+      }
+    }
+  }
+
+  // Synchronously deny newly added global tools on each scoped Bot whose
+  // connector, plugin, or task rules cover them, without walking any Bot's
+  // schemas. Keeps the full reapply pass coalesced per burst while ensuring
+  // turned-off connector or denied plugin tools are never visible in scoped
+  // schema reads or pre-queued SystemPrompt.assemble() calls (#3000).
+  const syncMaskAddedGlobalTools = () => {
+    const current = toolNamesOf(ctx, undefined)
+    if (current === undefined) {
+      knownGlobalTools = undefined
+      return
+    }
+    const before = knownGlobalTools
+    knownGlobalTools = current
+    const added = before === undefined
+      ? [...current]
+      : [...current].filter(name => !before.has(name))
+    if (added.length === 0) return
+    withToolMutation(undefined, () => {
+      for (const [id, held] of scoped.entries()) {
+        const agent = held.agent
+        if (agent === undefined || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
+        const fresh = added.filter(name => !held.added?.has(name))
+        if (fresh.length === 0) continue
+        const botId = rt.selfOf(id)
+        try {
+          if (!burstConnectorOff.has(botId)) {
+            const raw = rt.connectorOffFor?.(botId) ?? []
+            burstConnectorOff.set(botId, raw.length === 0 ? raw : raw.filter(Boolean))
+          }
+          const prefixes = burstConnectorOff.get(botId)
+          if (prefixes.length > 0 && !maskingConnectors.has(agent)) {
+            const denied = (held.connectorDenied ??= new Set())
+            const toDeny = fresh.filter(name => !denied.has(name) && prefixes.some(prefix => name.startsWith(prefix)))
+            addIncrementalDenials(agent, toDeny, (held.connectorLifts ??= []), denied)
+          }
+          if (!burstPluginRules.has(botId)) {
+            const rules = rt.pluginDeniedRules?.(botId)
+            const rawPrefixes = rules?.prefixes ?? []
+            const pluginPrefixes = rawPrefixes.length === 0 ? rawPrefixes : rawPrefixes.filter(Boolean)
+            const exact = new Set(rules?.exact ?? [])
+            const protectedTools = rules?.protectedTools ?? new Set()
+            burstPluginRules.set(botId, { prefixes: pluginPrefixes, exact, protectedTools })
+          }
+          const { prefixes: pluginPrefixes, exact, protectedTools } = burstPluginRules.get(botId)
+          if ((pluginPrefixes.length > 0 || exact.size > 0) && !maskingPlugins.has(agent)) {
+            const denied = (held.pluginDenied ??= new Set())
+            const toDeny = fresh.filter(name => !denied.has(name) && (exact.has(name)
+              || (!protectedTools.has(name) && pluginPrefixes.some(prefix => name.startsWith(prefix)))))
+            addIncrementalDenials(agent, toDeny, (held.pluginLifts ??= []), denied)
+          }
+          if (isTaskGlobalMasked(id) && !maskingTaskGlobals.has(agent)) {
+            const denied = (held.taskGlobalDenied ??= new Set())
+            const toDeny = fresh.filter(name => !denied.has(name) && TASK_HIDDEN_GLOBAL_TOOLS.includes(name))
+            addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
+          }
+        } catch (error) {
+          rt.warn('ds-bot: new tool mask failed: %s', error)
+        }
+      }
+    }, { notify: false })
+  }
+
+  // Drop the scheduled flag before the pass so tools/change during it can re-arm
+  // a follow-up. An external change while `reapplying` sets `reapplyQueued`
+  // instead, and that pass loops until clean rather than waiting for this
+  // microtask. Read/assemble entry points call this synchronously so callers
+  // never observe the unmasked window between the burst and the microtask.
+  const flushPendingToolMasks = () => {
     if (!reapplyScheduled) return
     reapplyScheduled = false
     if (isContextDisposing()) {
+      clearBurstRuleCaches()
       externalToolsChanged = false
       return
     }
@@ -2240,7 +2424,7 @@ export function install(rt) {
     externalToolsChanged = true
     if (reapplyScheduled) return
     reapplyScheduled = true
-    queueMicrotask(flushScheduledReapply)
+    queueMicrotask(flushPendingToolMasks)
   }
 
   const createServedReader = (agent) => {
@@ -2312,6 +2496,27 @@ export function install(rt) {
     || isFiberInactive(agent.ctx?.fiber)
     || (agent.session?.id !== undefined && rt.isSessionDisposing?.(agent.session.id) === true)
 
+  // Track room orchestrator Sessions with a live turn so a part that rotates out
+  // mid-turn keeps `group_relay` registered until its turn actually ends (preventing
+  // `UNKNOWN_TOOL` on an already-selected `group_relay` call across a part switch).
+  // Match the CURRENT room Session strictly via `rt.sessionOfRoom(room) === id` (never
+  // `rt.roomOf(id) !== undefined` alone, since a room's canonical `room.id` equals its
+  // first part's Session id even after the first part rotates out).
+  const liveRoomPartTurns = new Set()
+  const isCurrentRoomSession = (id) => {
+    const room = rt.roomOf(id)
+    return room !== undefined && rt.sessionOfRoom?.(room) === id && rt.deletingRooms?.has(room.id) !== true
+  }
+  const isActiveRotatedRoomPart = (id) => {
+    const past = rt.pastOwners?.get(id)
+    if (past === undefined || past.botId !== undefined || past.roomId === undefined) return false
+    const room = rt.roomOf(past.roomId)
+    if (room === undefined || rt.deletingRooms?.has(room.id) === true) return false
+    if (liveRoomPartTurns.has(id) || rt.live?.get(id)?.turn !== undefined) return true
+    return scoped.get(id)?.agent?.status === 'running'
+  }
+  const isRoomRelaySession = (id) => isCurrentRoomSession(id) || isActiveRotatedRoomPart(id)
+
   const syncScopedSession = (id) => {
     if (id === undefined) return
     const held = scoped.get(id)
@@ -2320,7 +2525,7 @@ export function install(rt) {
   const syncScopedTools = () => {
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) {
-        if (!rt.isBotSession(id) && rt.roomOf(id) === undefined) unscope(id)
+        if (!rt.isBotSession(id) && !isRoomRelaySession(id)) unscope(id)
       }
       const agents = ctx.get?.('agents')
       const seen = new Set()
@@ -2364,7 +2569,7 @@ export function install(rt) {
     const id = agent.session?.id
     withToolMutation(id, () => {
       const owns = rt.isBotSession(id)
-      const relayOnly = !owns && rt.roomOf(id) !== undefined
+      const relayOnly = !owns && isRoomRelaySession(id)
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
@@ -2408,15 +2613,21 @@ export function install(rt) {
               held.disposers.push(dispose)
             }
             ;(held.added ??= new Set()).add(def.name)
+            held.foreign?.delete(def.name)
             held.unlisted.add(def.name)
           } catch (error) {
-            if (/already registered/i.test(String(error?.message ?? error))) continue
+            if (/already registered/i.test(String(error?.message ?? error))) {
+              // Another scope holds the name: retrying cannot free it, so it must not keep the
+              // retry timer alive. The next prompt assembly tries again once that scope lets go.
+              ;(held.foreign ??= new Set()).add(def.name)
+              continue
+            }
             if (held.missed?.has(def.name) === true) continue
             ;(held.missed ??= new Set()).add(def.name)
             rt.warn('ds-bot: team tool %s not added to %s: %s', def.name, id, error)
           }
         }
-        if ([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].some(def => (!relayOnly || def.name === 'group_relay') && (relayOnly || !hiddenScoped.has(def.name)) && !scopedDenied.has(def.name) && (relayOnly || !connectorDenied(def.name)) && !held.added?.has(def.name))) {
+        if ([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].some(def => (!relayOnly || def.name === 'group_relay') && (relayOnly || !hiddenScoped.has(def.name)) && !scopedDenied.has(def.name) && (relayOnly || !connectorDenied(def.name)) && !held.added?.has(def.name) && !held.foreign?.has(def.name))) {
           retryBotTools(agent, held)
         } else {
           clearTimeout(held.retryTimer)
@@ -2473,11 +2684,10 @@ export function install(rt) {
     })
   }
 
-  const isConnectorDeniedTool = (botId, name) => {
-    if (!botId) return false
-    const prefixes = rt.connectorOffFor?.(botId) ?? []
-    return prefixes.some(prefix => prefix && name.startsWith(prefix))
-  }
+  const connectorPrefixesFor = botId => botId ? (rt.connectorOffFor?.(botId) ?? []) : []
+  const matchesConnectorPrefix = (name, prefixes) =>
+    typeof name === 'string' && prefixes.some(prefix => prefix && name.startsWith(prefix))
+  const isConnectorDeniedTool = (botId, name) => matchesConnectorPrefix(name, connectorPrefixesFor(botId))
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
@@ -2965,6 +3175,7 @@ export function install(rt) {
   let reapplying = false
   let reapplyQueued = false
   const reapplyToolMasks = () => {
+    clearBurstRuleCaches()
     reapplyScheduled = false
     if (isContextDisposing()) {
       reapplyQueued = false
@@ -3071,6 +3282,16 @@ export function install(rt) {
       }
       return
     }
+    // External change: self-originated register/restrict already consumed a
+    // credit above. If a mask pass is in flight, mark dirty and let that pass
+    // loop until clean so already-visited Bots still see the new tool. Otherwise
+    // coalesce into one microtask; flushPendingToolMasks closes the window.
+    if (reapplying) {
+      externalToolsChanged = true
+      reapplyQueued = true
+      return
+    }
+    if (scoped.size > 0) syncMaskAddedGlobalTools()
     scheduleReapplyToolMasks()
   })
   ctx.tools.guard((exec) => {
@@ -3089,24 +3310,64 @@ export function install(rt) {
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
-      if (SCHEDULE_TARGET_TOOLS.includes(exec.name)) return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
+      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))
       if (unsupported.length > 0) return `These schedule_edit fields are not editable: ${unsupported.join(', ')}. To change frequency, send rrule with a DTSTART anchor in the intended time zone followed by an RRULE line (for example, "DTSTART;TZID=Asia/Taipei:20261118T090000\nRRULE:FREQ=HOURLY;INTERVAL=3"); this converts the task to kind rrule.`
     }
     const target = exec.arguments?.target
-    if (SCHEDULE_TARGET_TOOLS.includes(exec.name) && target !== undefined && target !== 'this_session') return SCHEDULE_TARGET_REFUSAL
+    if (SCHEDULE_TARGET_TOOLS.includes(exec.name) && target !== undefined && target !== 'this_session') {
+      return rt.canScheduleInGroup?.(exec.agent.id) ? GROUP_SCHEDULE_TARGET_REFUSAL : SCHEDULE_TARGET_REFUSAL
+    }
     return DELEGATION_TOOLS.includes(exec.name) ? DELEGATION_REFUSAL : undefined
   })
-  ctx.on('agent/created', async ({ agent }) => {
+  ctx.on('agent/created', async ({ agent, signal }) => {
     try {
+      flushPendingToolMasks()
+      signal?.throwIfAborted?.()
       await rt.load()
+      signal?.throwIfAborted?.()
+      flushPendingToolMasks()
       hideBotUnusedTools(agent)
       scoped.get(agent?.session?.id)?.unlisted?.clear()
     } catch (error) {
       rt.warn('ds-bot: hiding %s on agent/created failed: %s', HIDDEN_TOOLS.join(', '), error)
     }
+  })
+
+  ctx.on('agent/pre-step', async function flushToolMasks(_payload, next) {
+    flushPendingToolMasks()
+    return next()
+  })
+
+  const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
+  const assemblyToolSets = new WeakMap()
+  // DSH reads the assembly's tool set after prompt variables and before the
+  // presentation waterfall. Keep registered names intact for toolOrder.
+  systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
+    const { agent, scope } = context
+    const previous = assemblyToolSets.get(context)
+    const toolSet = previous?.filtered === context.toolSet ? previous?.original : context.toolSet
+    if (previous !== undefined) {
+      context.toolSet = toolSet
+      assemblyToolSets.delete(context)
+    }
+    const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
+    if (scope === undefined || !rt.isBotSession(id)) return
+    const prefixes = connectorPrefixesFor(rt.selfOf(id))
+    if (!prefixes.some(Boolean)) return
+    if (typeof ctx.tools.definitions !== 'function') return
+    const filtered = {
+      dispose() {},
+      view(viewScope) {
+        if (viewScope !== scope) return new Map()
+        const tools = ctx.tools.definitions(scope, toolSet)
+        return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
+      },
+    }
+    context.toolSet = filtered
+    assemblyToolSets.set(context, { original: toolSet, filtered })
   })
 
   const filterAssembled = (agent, id, assembled) => {
@@ -3142,11 +3403,13 @@ export function install(rt) {
   }
 
   ctx.on('system-prompt/assemble', async function scopeTeamTools(_assembly, context, next) {
+    flushPendingToolMasks()
     const agent = context?.agent
     if (agent === undefined) return next()
     const id = agent.session?.id ?? agent.id
     try {
       await rt.load()
+      flushPendingToolMasks()
       hideBotUnusedTools(agent)
     } catch (error) {
       rt.warn('ds-bot: scoping the tools of %s failed: %s', id, error)
@@ -3190,9 +3453,13 @@ export function install(rt) {
   const plainSchemas = new WeakMap()
   const resolvedSchemas = new WeakMap()
   ctx.on('llm/stream', function plainConnectorSchemas(options, next) {
+    flushPendingToolMasks()
     if (rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
-    let changed = false
-    const tools = options.tools.map((tool) => {
+    // A connector can be switched off after the Agent captured its tools.
+    const prefixes = rt.isBotSession(options.sessionId) ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []
+    const enabled = prefixes.some(Boolean) ? options.tools.filter(tool => !matchesConnectorPrefix(tool?.name, prefixes)) : options.tools
+    let changed = enabled.length !== options.tools.length
+    const tools = enabled.map((tool) => {
       if (tool === null || typeof tool !== 'object' || tool.parameters === null || typeof tool.parameters !== 'object') return tool
       const connector = tool.name?.startsWith('mcp__') === true
       const cache = connector ? plainSchemas : resolvedSchemas
@@ -3232,11 +3499,23 @@ export function install(rt) {
     }
   }
   ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/start') {
+      const id = session?.id
+      if (id !== undefined) {
+        const past = rt.pastOwners?.get(id)
+        if (rt.roomOf(id) !== undefined || (past !== undefined && past.botId === undefined && past.roomId !== undefined)) {
+          liveRoomPartTurns.add(id)
+        }
+      }
+      return
+    }
     if (event.type === 'turn/end') {
       const id = session?.id
       if (id !== undefined) {
+        liveRoomPartTurns.delete(id)
         calledInPosts.delete(id)
         keptUp.delete(id)
+        if (scoped.get(id)?.relay === true && !isCurrentRoomSession(id)) unscope(id)
       }
       return
     }
@@ -3248,11 +3527,13 @@ export function install(rt) {
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined) return
+    liveRoomPartTurns.delete(id)
     if (scoped.get(id)?.agent === agent) unscope(id)
     calledInPosts.delete(id)
     keptUp.delete(id)
   })
   rt.onSessionReleased?.((id) => {
+    liveRoomPartTurns.delete(id)
     unscope(id)
     calledInPosts.delete(id)
     keptUp.delete(id)
@@ -3393,7 +3674,8 @@ export function install(rt) {
       output,
       async execute(args, exec) {
         try {
-          return await rt[name === 'use_pack' ? 'usePack' : 'dropPack'](exec.agent?.session?.id ?? exec.agent?.id, args.name)
+          const runPackAction = name === 'use_pack' ? rt.usePack : rt.dropPack
+          return await runPackAction(exec.agent?.session?.id ?? exec.agent?.id, args.name)
         } catch (error) { return error.message }
       },
     }))
@@ -3425,6 +3707,7 @@ export function install(rt) {
     addTeamTool,
     removeTeamTool,
     reapplyToolMasks,
+    flushPendingToolMasks,
     resumePausedWork,
     cancelWorkByUser,
   })

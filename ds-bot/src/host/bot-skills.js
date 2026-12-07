@@ -7,6 +7,15 @@ const BUILTIN_PROVIDERS = new Set(['ds-bot-office', 'ds-bot-goal', 'ds-bot-maint
 const POLICY_PROVIDER = 'ds-bot-inherited-skill-selection'
 const inherited = skill => !BUILTIN_PROVIDERS.has(skill.provider)
 
+export function botSkillRoutes(rt) {
+  return {
+    'bot-skill-catalog': {
+      readOnly: true,
+      handler: async ({ body, signal }) => await rt.botSkillCatalog(String(body.botId ?? ''), signal),
+    },
+  }
+}
+
 export function cleanDshSkills(value) {
   if (value === null || value === undefined) return value
   const names = Array.isArray(value) ? [...new Set(value)] : null

@@ -55,7 +55,7 @@ export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined'
   if (uiSnap.releaseNotes) return 'dialog'
   if (uiSnap.memory) return 'memory'
   if (uiSnap.settings) return 'settings'
-  if (uiSnap.newChat || uiSnap.exchange || uiSnap.voice || uiSnap.signIn) return 'dialog'
+  if (uiSnap.newChat || uiSnap.exchange || uiSnap.groupActivity || uiSnap.voice || uiSnap.signIn) return 'dialog'
   if (uiSnap.inbox) return 'inbox'
   if (doc && typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"]')) return 'dialog'
   return null
@@ -152,6 +152,7 @@ export function ShortcutsDialog({
         { id: 'fixed:stop-esc', keys: ['Esc', 'Esc'], label: t('Stop generating') },
         { id: 'fixed:approval-allow', keys: ['Enter'], label: t('Allow approval (card focused)') },
         { id: 'fixed:approval-reject', keys: ['Esc'], label: t('Reject approval (card focused)') },
+        { id: 'fixed:close-active', keys: [mod, 'W'], label: t('Close active tab or overlay') },
         { id: 'fixed:esc', keys: ['Esc'], label: t('Close dialog or menu') },
       ],
     })

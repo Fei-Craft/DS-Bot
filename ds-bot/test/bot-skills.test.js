@@ -123,6 +123,10 @@ test('Bot settings restrict both real DSH invocation paths across current and ne
   assert.deepEqual(cold.skills.map(s => s.name), ['manual', ...selected])
   const member = await create('member')
   assert.deepEqual(await names(member, groupCwd), ['manual', ...selected])
+  assert.deepEqual(
+    rt.channelRoutes().find(entry => entry.endpoint === 'bot-skill-catalog'),
+    { endpoint: 'bot-skill-catalog', domain: 'bot-skills', kind: 'registered', readOnly: true },
+  )
   const catalog = await rt.channelCall('bot-skill-catalog', { botId: 'chief' })
   assert.equal(catalog.ok, true, JSON.stringify(catalog))
   const available = catalog.value.map(s => s.name)

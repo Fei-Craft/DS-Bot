@@ -846,7 +846,11 @@ test('a failed lock claim does not announce a takeover', async t => {
   await rt.load()
   assert.match(rt.readOnly(), /another dsh/)
   fs.rmSync(lockPath)
-  const restore = patchSync('writeFileSync', original => (path, ...args) => {
+  const restoreLink = patchSync('linkSync', original => (existingPath, newPath, ...args) => {
+    if (newPath === lockPath) throw Object.assign(new Error('synthetic lock failure'), { code: 'EACCES' })
+    return original(existingPath, newPath, ...args)
+  })
+  const restoreOpen = patchSync('openSync', original => (path, ...args) => {
     if (path === lockPath) throw Object.assign(new Error('synthetic lock failure'), { code: 'EACCES' })
     return original(path, ...args)
   })
@@ -855,7 +859,8 @@ test('a failed lock claim does not announce a takeover', async t => {
     assert.equal(rt.teamWriteAccess(), 'unlocked')
     assert.deepEqual(notices, [])
   } finally {
-    restore()
+    restoreOpen()
+    restoreLink()
   }
 })
 
@@ -885,9 +890,13 @@ test('a team write lease dies on lock loss and never revives after the lock is r
 test('an unusable state lock warns and keeps the team saving', async (t) => {
   const { rt, home, statePath, warnings } = runtime(t)
   const lockPath = join(home, 'state.lock')
-  const restore = patchSync('writeFileSync', originalWrite => (path, ...args) => {
+  const restoreLink = patchSync('linkSync', originalLink => (existingPath, newPath, ...args) => {
+    if (newPath === lockPath) throw Object.assign(new Error('synthetic lock failure'), { code: 'EACCES' })
+    return originalLink(existingPath, newPath, ...args)
+  })
+  const restoreOpen = patchSync('openSync', originalOpen => (path, ...args) => {
     if (path === lockPath) throw Object.assign(new Error('synthetic lock failure'), { code: 'EACCES' })
-    return originalWrite(path, ...args)
+    return originalOpen(path, ...args)
   })
   try {
     await rt.load()
@@ -902,7 +911,8 @@ test('an unusable state lock warns and keeps the team saving', async (t) => {
     assert.equal(rt.state.prefs.marker, 'saved without a lock')
     assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).prefs.marker, 'saved without a lock')
   } finally {
-    restore()
+    restoreOpen()
+    restoreLink()
   }
 })
 

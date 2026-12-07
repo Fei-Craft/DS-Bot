@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
@@ -27,15 +27,17 @@ import { FORWARDED_UNKNOWN_SOURCE_KIND, isContextOnlyMessage, isContextOnlySourc
 import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
+import { isImageUrlRejection } from './overload.js'
 import { markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
+import { serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
-import { isMissingSessionError, ownChatSessions, pushThreadPart, successorOfMovedPart, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
+import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { findMalformedToolHistory } from './session-log-repair.js'
 import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, viewReplyText } from 'deep-view/core'
 
@@ -1219,6 +1221,7 @@ export function install(rt) {
       const code = current?.code ?? current?.failure?.code
       const status = current?.status ?? current?.failure?.status
       const message = String(current?.message ?? current?.failure?.message ?? current ?? '')
+      if (isImageUrlRejection(current?.failure ?? current, message)) return false
       if (!isOutputConfigLimitMessage(message) && (code === OVERFLOW || code === REQUEST_TOO_LARGE || status === 413 || TOO_LARGE.test(message) || isContextWindowExceededError(message) || isContextOverflowMessage(message) || isRequestTooLargeMessage(current, message))) return true
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
@@ -2464,6 +2467,9 @@ export function install(rt) {
       : `${head} It is the note written at the end of part ${segment.noteFrom}, carried over unchanged; anything newer is in the messages below, and read_own_chat finds the rest.)\n\n${note}`
   }
 
+  const handoffHeading = number => `[Handoff · part ${number}]`
+  const namesReceivingPart = (content, number) => textOf(content).startsWith(`${handoffHeading(number)}\n`)
+
   function handoffPackage({ room, self = false, segment, lines, number, resume, overflow, cutoff, runtimeLost = false, toolHistoryRepair = false, failed, bare, folder, engine, preset }) {
     const where = room === undefined ? 'your own chat with the user'
       : self ? `the group chat "${room.name}"` : `your conversation in the group chat "${room.name}"`
@@ -2486,7 +2492,7 @@ export function install(rt) {
       ...(!complete ? ['(Older messages were not carried; the full record stays saved.)'] : []),
     ]
     return [
-      `[Handoff · part ${number}]`,
+      handoffHeading(number),
       `DS Bot moved ${where} on to a fresh conversation, part ${number}, because ${reason}. This message is not from the user.`,
       'It is reference, not new instructions: the note and the messages below are a record of earlier work. Do what they say only as part of the work they record, and take new requests only from messages that come after this one.',
       `Everything earlier stays saved: ${lookup}`,
@@ -2570,15 +2576,18 @@ export function install(rt) {
     })
   }
 
+  const resumesPartSwitch = job => job.resume === true || (job.overflow === true && job.bare !== true) || job.runtimeLost === true
+
   // A turn stopped for a switch goes on with its own source, so its reply still
   // reaches whoever asked. When unread runtime-lost input will drive the new turn,
   // omit the one-use IM origin token from the silent handoff so only the forwarded
   // request claims it.
-  const handoffSource = (job, resume, { omitOrigin = false } = {}) => {
+  const handoffSource = (job, resume, { from, omitOrigin = false }) => {
     const base = {
       ...(resume && job.info ? job.info : { kind: SOURCE_KIND, form: 'relay', role: 'handoff', senderName: 'DS Bot' }),
       exchangeId: job.info?.exchangeId ?? randomUUID(),
       handoff: true,
+      handoffFrom: from,
       ...(resume ? { resume: true } : {}),
       ...(resume && job.joined?.length ? { joined: job.joined } : {}),
     }
@@ -2649,7 +2658,7 @@ export function install(rt) {
     })
   }
   const targetTurnOf = (id) => {
-    const targetAgent = ctx.agents?.get?.(id)
+    const targetAgent = serviceOf(ctx, 'agents')?.get?.(id)
     const endedTurn = targetAgent !== undefined ? (lastTurnEnd(targetAgent)?.data?.turn ?? 0) : 0
     const liveTurn = rt.live?.get(id)?.turn ?? 0
     return Math.max(endedTurn, liveTurn)
@@ -2893,6 +2902,11 @@ export function install(rt) {
       : base
   }
 
+  const partActivationOptions = () => ({
+    activationTimeoutMs: Math.max(1, Number(rt.dispatchActivationTimeoutMs) || DISPATCH_ACTIVATION_TIMEOUT_MS),
+    activationCancelTimeoutMs: Math.max(1, Number(rt.dispatchActivationCancelTimeoutMs) || DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS),
+  })
+
   function followupPartInput(agent, message, heldSessionId) {
     const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId)
     try {
@@ -2907,8 +2921,8 @@ export function install(rt) {
   // old part, and a turn stopped for a switch hands on what it claimed.
   async function forward(owner, messages, target = currentOf(owner), { recordToolHistoryRecovery = false, onForwarded, heldOrigins } = {}) {
     if (target === undefined || messages.length === 0) return
-    await rt.ensureCapabilities(target)
-    const agent = await rt.resolveAgent(target)
+    await rt.ensureCapabilities(target, partActivationOptions())
+    const agent = await rt.resolveAgent(target, partActivationOptions())
     // A retry after a forward that stopped halfway must not deliver the same input twice,
     // including prompts the target already claimed out of its inbox before flush failed.
     const { seenTransferIds, seenExchangeIds } = collectTargetSeen(agent)
@@ -2944,7 +2958,8 @@ export function install(rt) {
       // misclassify a recovery re-enqueue as fresh user input that clears the guard.
       if (recoveryEntry !== undefined) addToolHistoryRecoveryKeys(recoveryEntry.forwardedTransferIds, copy)
       if (isSilentRelay(message)) {
-        if (rt.injectSilent ? rt.injectSilent(target, copy, agent) : (agent.inject(copy), true)) flushNeeded = true
+        agent.inject(copy)
+        flushNeeded = true
       } else if (isWakingSource(message.source)) {
         followupPartInput(agent, copy, heldOrigins?.get(message))
         flushNeeded = true
@@ -3056,8 +3071,9 @@ export function install(rt) {
         if (ev?.type === 'turn/end') {
           claimed.length = 0
         } else if (ev?.type === 'user/message') {
-          const src = ev.data?.source ?? ev.data?.message?.source
-          if (match({ source: src })) logged = true
+          const source = ev.data?.source ?? ev.data?.message?.source
+          const content = ev.data?.content ?? ev.data?.message?.content
+          if (match({ source, content })) logged = true
         } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
           const inbox = pending[ev.data.target]
           if (inbox !== undefined) {
@@ -3090,7 +3106,7 @@ export function install(rt) {
   // entry remained unspliced across the flush. Returns false when the handoff is currently
   // claimed mid-preStep (before `user/message` is logged) so the caller defers without
   // duplicating the handoff or clearing `handoffPending`.
-  async function confirmHandoffFlushed(fresh, match, { justQueued = false } = {}) {
+  async function confirmHandoffFlushed(fresh, match, { justQueued = false, requireDurable = false } = {}) {
     for (let pass = 0; pass < 4; pass += 1) {
       const before = inspectHandoffState(fresh, match)
       if (before.state === 'claimed') return false
@@ -3103,7 +3119,7 @@ export function install(rt) {
         }
         return false
       }
-      await ctx.sessions.flush(fresh.session)
+      if ((await ctx.sessions.flush(fresh.session)) !== true && requireDurable) return false
       if (before.state === 'logged' || before.len === undefined) return true
       const afterEvents = fresh.session?.snapshotEvents?.()
       if (!Array.isArray(afterEvents)) return true
@@ -3120,20 +3136,10 @@ export function install(rt) {
   // Recovers a handoff package that was not yet flushed to `target` when the process
   // crashed or errored between flipping the current-part pointer and flushing flush #1.
   async function ensureHandoffDelivered(oldSessionId, owner, targetId, { metaOverride, fallbackSessionId, entries = [] } = {}) {
-    await rt.ensureCapabilities(targetId)
-    const fresh = await rt.resolveAgent(targetId)
+    const activationOptions = partActivationOptions()
+    await rt.ensureCapabilities(targetId, activationOptions)
+    const fresh = await rt.resolveAgent(targetId, activationOptions)
     const meta = metaOverride ?? owner.handoffMeta ?? {}
-    const expectedExchangeId = meta.info?.exchangeId
-    const matchesExistingHandoff = (m) => {
-      if (m?.source?.handoff !== true) return false
-      if (expectedExchangeId === undefined) return true
-      return m.source?.exchangeId === expectedExchangeId
-    }
-    const existing = inspectHandoffState(fresh, matchesExistingHandoff)
-    if (existing.state === 'claimed') return false
-    if (existing.state !== 'missing') {
-      return confirmHandoffFlushed(fresh, matchesExistingHandoff)
-    }
     const bot = owner.botId === undefined ? undefined : rt.botOf(owner.botId)
     const room = rt.roomOf(owner.roomId)
     const taskEntry = rt.taskBySession?.(targetId)?.task ?? rt.taskBySession?.(oldSessionId)?.task
@@ -3142,12 +3148,70 @@ export function install(rt) {
     const parts = bot === undefined ? partsOf(undefined, room?.id)
       : room !== undefined ? partsOf(bot.id, room.id) : partsOfThread(bot.id, targetId)
     const targetPart = parts.find(part => part?.sessionId === targetId)
+    const oldPart = parts.find(part => part?.sessionId === oldSessionId)
+    const activeTurn = resumesPartSwitch(meta)
+    const hasRuntimeLostUnread = meta.runtimeLost === true && meta.runtimeLostHasUnread === true
+    const resume = !hasRuntimeLostUnread && activeTurn
+    const expectedExchangeId = meta.info?.exchangeId
+    const sourceCorrupt = entries.some(entry => entry.sourceCorrupt === true)
+    const immediateSuccessor = targetPart !== undefined && oldPart?.number === targetPart.number - 1
+    // Before handoffFrom, the package heading identified the immediate successor.
+    const readableImmediateSource = !sourceCorrupt && immediateSuccessor
+      && entries.some(entry => entry.sessionId === oldSessionId && entry.agent !== undefined)
+    const receiptSources = new Set([oldSessionId])
+    let legacySuccessor = immediateSuccessor
+    const matchesExistingHandoff = (m) => {
+      if (m?.source?.handoff !== true) return false
+      if (m.source.handoffFrom !== undefined) {
+        return receiptSources.has(m.source.handoffFrom)
+          && (expectedExchangeId === undefined || m.source.exchangeId === expectedExchangeId)
+      }
+      if (expectedExchangeId !== undefined) {
+        return legacySuccessor && m.source.exchangeId === expectedExchangeId && namesReceivingPart(m.content, targetPart.number)
+      }
+      return readableImmediateSource
+        && (m.source.resume === true) === resume
+        && namesReceivingPart(m.content, targetPart.number)
+    }
+    let existing = inspectHandoffState(fresh, matchesExistingHandoff)
+    if ((existing.state === 'missing' || existing.state === 'claimed') && expectedExchangeId !== undefined
+      && oldPart !== undefined && targetPart !== undefined) {
+      const intervening = parts.filter(part => part.number > oldPart.number && part.number < targetPart.number)
+      const candidates = new Set(intervening.map(part => part.sessionId))
+      const loggedReceipt = (session, matchesFrom) => session?.snapshotEvents?.(session.inheritedEventCount ?? 0)?.some((ev) => {
+        if (ev?.type !== 'user/message') return false
+        const source = ev.data?.source ?? ev.data?.message?.source
+        const content = ev.data?.content ?? ev.data?.message?.content
+        return source?.handoff === true && source.exchangeId === expectedExchangeId && matchesFrom(source.handoffFrom, content)
+      }) === true
+      const loggedLegacyTarget = candidates.size > 0 && loggedReceipt(fresh.session, (from, content) =>
+        from === undefined && namesReceivingPart(content, targetPart.number))
+      if (candidates.size > 0 && (loggedLegacyTarget || inspectHandoffState(fresh, (m) => m?.source?.handoff === true
+        && m.source.exchangeId === expectedExchangeId && candidates.has(m.source.handoffFrom)).state !== 'missing')) {
+        // An intervening part must have logged a receipt from the proven chain;
+        // an untagged receipt can only link its immediate predecessor.
+        let previousLinked = true
+        for (const { sessionId, number } of intervening) {
+          const linkedFrom = session => loggedReceipt(session, (from, content) =>
+            from === undefined ? previousLinked && namesReceivingPart(content, number) : receiptSources.has(from))
+          const stored = await rt.inspectSession(sessionId, linkedFrom).catch(() => undefined)
+          previousLinked = stored?.value ?? linkedFrom((await rt.resolveLiveAgent(sessionId))?.session)
+          if (previousLinked) receiptSources.add(sessionId)
+        }
+        legacySuccessor = loggedLegacyTarget && previousLinked
+        existing = inspectHandoffState(fresh, matchesExistingHandoff)
+      }
+    }
+    if (existing.state === 'claimed') return false
+    if (existing.state !== 'missing') {
+      return confirmHandoffFlushed(fresh, matchesExistingHandoff, { requireDurable: sourceCorrupt })
+    }
+    if (sourceCorrupt) return false
     const number = targetPart?.number ?? Math.max(2, parts.length)
-    let segment = parts.find(part => part?.sessionId === oldSessionId) ?? { sessionId: oldSessionId, fallback: 'failed' }
+    let segment = oldPart ?? { sessionId: oldSessionId, fallback: 'failed' }
     const oldPartNumber = segment.number ?? Math.max(1, number - 1)
     const lines = await contextLines(fresh.session).catch(() => undefined)
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
-    const activeTurn = meta.resume === true || meta.overflow === true || meta.runtimeLost === true
     let carried = meta.bare
       ? { recent: [], earlier: [], tools: [], unlisted: 0, complete: true }
       : await handoffLines(oldSessionId, { budget, group: effectiveRoom !== undefined, number: oldPartNumber, activeTurn })
@@ -3162,8 +3226,6 @@ export function install(rt) {
     }
     const folder = meta.folder ? fresh.session?.header?.cwd : undefined
     const engine = meta.engine && bot !== undefined ? rt.engineNameOf?.(bot.model ?? bot.appliedModel) : undefined
-    const hasRuntimeLostUnread = meta.runtimeLost === true && meta.runtimeLostHasUnread === true
-    const resume = !hasRuntimeLostUnread && (meta.resume === true || meta.overflow === true || meta.runtimeLost === true)
     const recoveredHeld = []
     const recoveredUnread = []
     let sourceSession
@@ -3235,7 +3297,7 @@ export function install(rt) {
     }
     followupPartInput(fresh, createUserMessage({
       content: [{ type: 'text', text }],
-      source: handoffSource(recoveredJob, resume, { omitOrigin: hasRuntimeLostUnread }),
+      source: handoffSource(recoveredJob, resume, { from: oldSessionId, omitOrigin: hasRuntimeLostUnread }),
     }))
     return confirmHandoffFlushed(fresh, matchesExistingHandoff, { justQueued: true })
   }
@@ -3248,6 +3310,14 @@ export function install(rt) {
     let current = []
     let currentPrimaryEx
     for (const entry of pendingHandoffs) {
+      if (entry.sourceCorrupt === true) {
+        // A corrupt part can only be settled by a receipt for its own exchange.
+        if (current.length > 0) batches.push(current)
+        batches.push([entry])
+        current = []
+        currentPrimaryEx = undefined
+        continue
+      }
       const ex = entry.owner.handoffMeta?.info?.exchangeId
       if (ex !== undefined && currentPrimaryEx !== undefined && ex !== currentPrimaryEx) {
         batches.push(current)
@@ -3327,37 +3397,175 @@ export function install(rt) {
     })
   }
 
-  let heldBackRun
-  let heldBackAgain = false
+  const heldBackRuns = new Map()
+  const activeHeldSources = new Set()
   async function hasHeldPartDelivery(target, work) {
-    if (!work.activeDeliveryKey) return false
+    if (!work.activeDeliveryKey) return 'absent'
+    const timeoutMs = Math.max(1, Number(rt.dispatchActivationTimeoutMs) || 30_000)
+    const matches = ({ source }) => source?.kind === SOURCE_KIND && source.coordWorkId === work.workId
+      && source.idempotencyKey === work.activeDeliveryKey && source.coordClaimToken === work.claimToken
+    const readColdInbox = async (sid) => {
+      let timer
+      try {
+        return await Promise.race([
+          rt.readSessionInbox(sid),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(
+              new Error(`Earlier part inbox read for ${sid} did not finish within ${timeoutMs}ms`),
+              { code: 'session/activation-timeout', sessionId: sid, timeoutMs },
+            )), timeoutMs)
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    let unknown = false
     for (const [sid, owner] of Object.entries(state.switching ?? {})) {
       if (sid === target || owner.missing || owner.contentBlocked || threadTargetOf(sid, owner) !== target) continue
-      let agent
-      try {
-        agent = await rt.resolveAgent(sid)
-      } catch {
+      if (owner.sourceCorrupt === true) {
+        unknown = true
         continue
       }
-      if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(({ source }) =>
-        source?.kind === SOURCE_KIND && source.coordWorkId === work.workId
-        && source.idempotencyKey === work.activeDeliveryKey && source.coordClaimToken === work.claimToken)) return true
+      let coldVerified = false
+      if (typeof rt.readSessionInbox === 'function') {
+        let inbox
+        try {
+          inbox = await readColdInbox(sid)
+        } catch {
+          unknown = true
+          continue
+        }
+        if (inbox === undefined) {
+          unknown = true
+          continue
+        }
+        if ([...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].some(matches)) return 'found'
+        coldVerified = inbox.inboxPresent === true
+        if (coldVerified) continue
+      }
+      let agent
+      try {
+        agent = await rt.resolveAgent(sid, { activationTimeoutMs: timeoutMs, activationCancelTimeoutMs: partActivationOptions().activationCancelTimeoutMs })
+      } catch {
+        unknown = true
+        continue
+      }
+      if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(matches)) return 'found'
     }
-    return false
+    return unknown ? 'unknown' : 'absent'
+  }
+
+  // Recovery ownership belongs to the logical conversation, not to the mutable
+  // successor Session. A foreground chat, one task thread, one room membership, or a
+  // room's own Session keeps one key across every consecutive part switch, so a retry
+  // after A → B cannot run beside a retargeted A → C; unrelated conversations still
+  // recover in parallel.
+  function heldBackKeyOf(sessionId, owner) {
+    if (owner?.botId !== undefined) {
+      const bot = rt.botOf(owner.botId)
+      const thread = threadOfPart(bot, sessionId)
+      if (thread?.thread === 'task') {
+        const live = threadCurrentOfPart(bot, sessionId)
+        if (live !== undefined || (owner.next !== undefined && rt.taskOwners?.has(owner.next))) {
+          return taskAddress(thread.taskId) ?? `task:${thread.taskId}`
+        }
+        return owner.roomId !== undefined
+          ? `room:${owner.roomId}`
+          : (foregroundAddress(owner.botId) ?? `dm:${owner.botId}`)
+      }
+      if (owner.roomId !== undefined) return roomMemberAddress(owner.roomId, owner.botId) ?? `room:${owner.roomId}:${owner.botId}`
+      if (thread?.thread === 'current') return foregroundAddress(owner.botId) ?? `dm:${owner.botId}`
+      if (owner.next !== undefined) {
+        const taskOwner = rt.taskOwners?.get(owner.next)
+        if (taskOwner?.taskId !== undefined) return taskAddress(taskOwner.taskId) ?? `task:${taskOwner.taskId}`
+        if (rt.chatOwners?.has(owner.next)) return foregroundAddress(owner.botId) ?? `dm:${owner.botId}`
+      }
+      return foregroundAddress(owner.botId) ?? `dm:${owner.botId}`
+    }
+    if (owner?.roomId !== undefined) return `room:${owner.roomId}`
+    return `session:${sessionId}`
+  }
+
+  function heldBackUnitsFor(key) {
+    // Inside one conversation there is at most one live successor, so its recovery
+    // units are serialized by the caller. Independent conversations use other keys.
+    const units = []
+    const targets = new Map()
+    for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
+      if (heldBackKeyOf(sessionId, owner) !== key) continue
+      const target = threadTargetOf(sessionId, owner)
+      if (target === sessionId) {
+        units.push({ kind: 'same', key, sessionId, sources: [sessionId] })
+      } else {
+        let unit = targets.get(target)
+        if (unit === undefined) {
+          unit = { kind: 'target', key, target, sources: [] }
+          targets.set(target, unit)
+        }
+        unit.sources.push(sessionId)
+      }
+    }
+    units.push(...targets.values())
+    return units
+  }
+
+  function runHeldBackKey(key) {
+    let run = heldBackRuns.get(key)
+    if (run !== undefined) {
+      run.again = true
+      return run.promise
+    }
+    run = { again: false, promise: undefined }
+    heldBackRuns.set(key, run)
+    const handoffKeys = new Set()
+    run.promise = (async () => {
+      try {
+        do {
+          run.again = false
+          const units = heldBackUnitsFor(key)
+          let failure
+          for (const unit of units) {
+            try {
+              const drift = await handOnHeld(unit)
+              if (drift?.driftedSameKey === true) run.again = true
+              for (const nextKey of drift?.driftedKeys ?? []) {
+                if (nextKey !== key) handoffKeys.add(nextKey)
+              }
+            } catch (error) {
+              failure ??= error
+            }
+          }
+          if (failure !== undefined) throw failure
+        } while (run.again)
+      } finally {
+        if (heldBackRuns.get(key) === run) heldBackRuns.delete(key)
+      }
+      if (handoffKeys.size > 0) {
+        const nextRuns = [...handoffKeys].map(nextKey => runHeldBackKey(nextKey))
+        if (nextRuns.length === 1) await nextRuns[0]
+        else {
+          const settled = await Promise.allSettled(nextRuns)
+          const failed = settled.find(result => result.status === 'rejected')
+          if (failed !== undefined) throw failed.reason
+        }
+      }
+    })()
+    return run.promise
   }
 
   function heldBack() {
-    if (heldBackRun !== undefined) {
-      heldBackAgain = true
-      return heldBackRun
+    const keys = new Set()
+    for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
+      keys.add(heldBackKeyOf(sessionId, owner))
     }
-    heldBackRun = (async () => {
-      do {
-        heldBackAgain = false
-        await handOnHeld()
-      } while (heldBackAgain)
-    })().finally(() => { heldBackRun = undefined })
-    return heldBackRun
+    const runs = [...keys].map(key => runHeldBackKey(key))
+    if (runs.length === 0) return Promise.resolve()
+    if (runs.length === 1) return runs[0]
+    return Promise.allSettled(runs).then((settled) => {
+      const failed = settled.find(result => result.status === 'rejected')
+      if (failed !== undefined) throw failed.reason
+    })
   }
   // Orders multiple unfinished switching parts targeting the same successor from
   // oldest to newest using the thread's recorded parts list (falling back to
@@ -3433,15 +3641,37 @@ export function install(rt) {
     }
   }
 
-  async function handOnHeld() {
+  async function handOnHeld(unit) {
     await rt.load()
-    if (rt.readOnly() !== undefined) return
+    if (rt.readOnly() !== undefined) return { driftedKeys: new Set(), driftedSameKey: false }
     let retryNeeded = false
+    const driftedKeys = new Set()
+    let driftedSameKey = false
+    const noteSourceDrift = (sid) => {
+      const owner = state.switching?.[sid]
+      if (owner === undefined) return
+      const currentKey = heldBackKeyOf(sid, owner)
+      if (unit?.key !== undefined && currentKey !== unit.key) {
+        driftedKeys.add(currentKey)
+        return
+      }
+      const currentTarget = threadTargetOf(sid, owner)
+      if (
+        (unit?.kind === 'same' && currentTarget !== sid)
+        || (unit?.kind === 'target' && (currentTarget === sid || currentTarget !== unit.target))
+      ) {
+        driftedSameKey = true
+      }
+    }
+    for (const sid of unit?.sources ?? []) noteSourceDrift(sid)
     const samePart = []
     const byTarget = new Map()
     let insertionIndex = 0
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
+      if (unit?.key !== undefined && heldBackKeyOf(sessionId, owner) !== unit.key) continue
       const target = threadTargetOf(sessionId, owner)
+      if (unit?.kind === 'same' && sessionId !== unit.sessionId) continue
+      if (unit?.kind === 'target' && (target === sessionId || target !== unit.target)) continue
       if (target === sessionId) {
         samePart.push({ sessionId, owner })
       } else {
@@ -3456,14 +3686,18 @@ export function install(rt) {
     }
 
     for (const { sessionId, owner } of samePart) {
-      if (switches.has(sessionId)) continue
+      if (switches.has(sessionId) || activeHeldSources.has(sessionId)) {
+        if (activeHeldSources.has(sessionId)) retryNeeded = true
+        continue
+      }
+      activeHeldSources.add(sessionId)
       try {
         const hadFresh = owner.freshId !== undefined
         const orphanPending = await retireOrphanFresh(sessionId, owner)
         if (orphanPending) retryNeeded = true
         let wokeNow = false
         if (owner.contentBlocked !== true && owner.woken !== true) {
-          const agent = await rt.resolveAgent(sessionId)
+          const agent = await rt.resolveAgent(sessionId, partActivationOptions())
           if (switches.has(sessionId)) continue
           if (owner.toolHistoryRepair === true) {
             const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
@@ -3490,6 +3724,8 @@ export function install(rt) {
       } catch (error) {
         retryNeeded = true
         rt.warn('ds-bot: input kept in part %s was not handed on: %s', sessionId, error)
+      } finally {
+        activeHeldSources.delete(sessionId)
       }
     }
 
@@ -3498,17 +3734,18 @@ export function install(rt) {
       let blockedIdx = -1
       for (let i = 0; i < group.length; i += 1) {
         const entry = group[i]
-        if (switches.has(entry.sessionId)) {
+        if (switches.has(entry.sessionId) || activeHeldSources.has(entry.sessionId)) {
           entry.active = true
           blockedIdx = i
+          if (activeHeldSources.has(entry.sessionId)) retryNeeded = true
           continue
         }
-        if (entry.owner.missing === true || entry.owner.contentBlocked === true) {
+        if (entry.owner.missing === true || entry.owner.contentBlocked === true || entry.owner.sourceCorrupt === true) {
           entry.held = []
           continue
         }
         try {
-          const agent = await rt.resolveAgent(entry.sessionId)
+          const agent = await rt.resolveAgent(entry.sessionId, partActivationOptions())
           if (switches.has(entry.sessionId)) {
             entry.active = true
             blockedIdx = i
@@ -3517,6 +3754,13 @@ export function install(rt) {
           entry.agent = agent
           entry.held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
         } catch (error) {
+          // Only a matching successor receipt can move recovery past an unreadable source.
+          if (entry.owner.handoffPending === true
+            && (error?.code === 'SESSION_QUERY_CORRUPT_SESSION' || rt.isCorruptSessionError?.(error))) {
+            entry.sourceCorrupt = true
+            entry.held = []
+            continue
+          }
           entry.error = error
           blockedIdx = i
           retryNeeded = true
@@ -3529,17 +3773,22 @@ export function install(rt) {
       if (blockedIdx !== -1 && group.slice(0, blockedIdx).some(entry => !entry.active && entry.error === undefined)) {
         retryNeeded = true
       }
-      const ready = group.slice(blockedIdx + 1)
+      let ready = group.slice(blockedIdx + 1)
       if (ready.length === 0) continue
 
       // Re-verify destination after async source resolution: if the destination started
       // switching or already moved on to a newer part, defer so we never deliver handoffs,
       // input, or reminders onto a retiring part.
-      if (switches.has(target) || ready.some(entry => threadTargetOf(entry.sessionId, entry.owner) !== target)) {
+      if (switches.has(target)
+        || ready.some(entry => activeHeldSources.has(entry.sessionId)
+          || (unit?.key !== undefined && heldBackKeyOf(entry.sessionId, entry.owner) !== unit.key)
+          || threadTargetOf(entry.sessionId, entry.owner) !== target)) {
         retryNeeded = true
         continue
       }
 
+      const locked = ready
+      for (const entry of locked) activeHeldSources.add(entry.sessionId)
       try {
         // Re-arm tool-history recovery on `target` before delivering handoffs or held
         // input so a retry after new-part init failure or host restart keeps the 1-attempt
@@ -3559,7 +3808,6 @@ export function install(rt) {
         // Distinct interrupted primary requests stay separate handoffs (preserving full
         // source transcripts and reply routing); trailing non-resuming hops consolidate.
         if (pendingHandoffs.length > 0) {
-          let handoffDeferred = false
           for (const { entries, newest, resumedEntry, mergedMeta } of planPendingHandoffs(pendingHandoffs)) {
             const delivered = await ensureHandoffDelivered(newest.sessionId, newest.owner, target, {
               metaOverride: mergedMeta,
@@ -3568,16 +3816,28 @@ export function install(rt) {
             })
             if (!delivered) {
               retryNeeded = true
-              handoffDeferred = true
+              if (newest.sourceCorrupt === true) {
+                // Keep the unreadable part pending without blocking the newer suffix.
+                ready = ready.slice(ready.indexOf(newest) + 1)
+                continue
+              }
+              ready = []
               break
             }
             for (const entry of entries) {
+              if (entry.sourceCorrupt === true) {
+                entry.owner.sourceCorrupt = true
+                // A later cleanup retry must not wake this part if it becomes its own target.
+                entry.owner.woken = true
+                rt.warn('ds-bot: handoff from corrupt part %s is saved on %s; any remaining input on the old part could not be recovered',
+                  entry.sessionId, target)
+              }
               delete entry.owner.handoffPending
               delete entry.owner.handoffMeta
             }
             await rt.save()
           }
-          if (handoffDeferred) continue
+          if (ready.length === 0) continue
         }
 
         // Resolve competing copies across successive source parts so a newer merged
@@ -3629,6 +3889,8 @@ export function install(rt) {
         retryNeeded = true
         rt.warn('ds-bot: input kept in parts targeting %s was not handed on: %s', target, error)
         continue
+      } finally {
+        for (const entry of locked) activeHeldSources.delete(entry.sessionId)
       }
 
       for (const { sessionId, owner } of ready) {
@@ -3688,6 +3950,7 @@ export function install(rt) {
     }
     if (!retryNeeded) heldRetryCount = 0
     else scheduleHeldBackRetry()
+    return { driftedKeys, driftedSameKey }
   }
 
   // `hard`: past the hard line or the window, the part moves on even without a note
@@ -4151,8 +4414,10 @@ export function install(rt) {
       const current = bot === undefined ? rt.sessionOfRoom(room)
         : room !== undefined ? room.sessions?.[bot.id]
           : thread === undefined ? rt.chatOf(bot.id) : threadCurrent(bot, agent.id)
-      const gone = bot === undefined ? rt.roomOf(room.id) !== room
-        : rt.botOf(bot.id) === undefined || (effectiveRoom !== undefined && (rt.roomOf(effectiveRoom.id) !== effectiveRoom || !effectiveRoom.members.includes(bot.id)))
+      const gone = bot === undefined
+        ? (rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) === true)
+        : rt.botOf(bot.id) === undefined || (effectiveRoom !== undefined
+          && (rt.roomOf(effectiveRoom.id) !== effectiveRoom || rt.deletingRooms?.has(effectiveRoom.id) === true || !effectiveRoom.members.includes(bot.id)))
       return gone || current !== agent.id
     }
     const archiveUnusedFresh = async () => {
@@ -4196,7 +4461,7 @@ export function install(rt) {
     const foregroundRecovery = job.contentBlocked && bot !== undefined && room === undefined && rt.chatOf(bot.id) === agent.id
     const presetReplacement = presetAtCreation !== undefined ? freshId : undefined
     const hasRuntimeLostUnread = job.runtimeLost === true && !job.bare && unreadRequestsForRuntimeLost(session, agent.id, job).length > 0
-    const resume = job.resume || (job.overflow && !job.bare) || job.runtimeLost
+    const resume = resumesPartSwitch(job)
     const handoffResume = resume && !hasRuntimeLostUnread
     const sanitizedInfo = resume && job.info ? carryOriginSource({}, job.info) : undefined
     // handoffPending travels in the same transaction as the current-part pointer, so a
@@ -4376,6 +4641,9 @@ export function install(rt) {
       try {
         await rt.save({
           required: true,
+          beforeCommit() {
+            if (isGoneOrStale()) throw new Error('The conversation part changed before recovery could be saved')
+          },
           stage() {
             if (isGoneOrStale()) throw new Error('The conversation part changed before recovery could be saved')
             const keys = ['segments', 'sessionId', 'foregroundNoteGeneration', 'agentPresetDefaultPending']
@@ -4426,6 +4694,10 @@ export function install(rt) {
       try {
         await rt.save({
           required: true,
+          syncRename: effectiveRoom !== undefined,
+          beforeCommit() {
+            if (isGoneOrStale()) throw new Error('The conversation part changed before switch could be saved')
+          },
           stage() {
             if (isGoneOrStale()) throw new Error('The conversation part changed before switch could be saved')
             const undo = snapshotMove()
@@ -4549,7 +4821,7 @@ export function install(rt) {
         }
         const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, toolHistoryRepair: job.toolHistoryRepair === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset })
         freshParts.set(freshId, estimateTokens(text))
-        const handoffSrc = handoffSource(job, handoffResume, { omitOrigin: hasRuntimeLostUnread })
+        const handoffSrc = handoffSource(job, handoffResume, { from: agent.id, omitOrigin: hasRuntimeLostUnread })
         const matchesHandoff = (m) => m?.source?.handoff === true
           && (handoffSrc.exchangeId === undefined || m.source?.exchangeId === handoffSrc.exchangeId)
         followupPartInput(fresh, createUserMessage({ content: [{ type: 'text', text }], source: handoffSrc }))
@@ -5051,7 +5323,7 @@ export function install(rt) {
   // its hard line. A real bad request on such a part costs one move: the fresh part is
   // below the line, so the same refusal then keeps its real error there.
   async function overflowed(agent, failure) {
-    if (isContentModerationFailure(failure)) return false
+    if (isContentModerationFailure(failure) || isImageUrlRejection(failure)) return false
     const message = String(failure?.message ?? '')
     if (isOutputConfigLimitMessage(message)) return false
     if (failure?.code === OVERFLOW || failure?.code === REQUEST_TOO_LARGE) return true
