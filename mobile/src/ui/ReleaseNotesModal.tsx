@@ -15,7 +15,7 @@ const RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
 
 function activeLocale(): string {
   const pref = getLang()
-  if (pref === 'zh' || pref === 'en') return pref
+  if (pref === 'zh' || pref === 'ru' || pref === 'en') return pref
   try {
     return Intl.DateTimeFormat().resolvedOptions().locale || 'en'
   } catch {

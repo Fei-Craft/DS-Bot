@@ -2,7 +2,7 @@
 
 # DS Bot
 
-**官网：[dsbot.app](https://dsbot.app)** · [English](README.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
+**官网：[dsbot.app](https://dsbot.app)** · [English](README.md) | [Русский](README.ru.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
 
 ![版本](https://img.shields.io/badge/版本-v0.4.7-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
 
@@ -55,7 +55,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 web
 
 **设置**默认打开**概览**总控台，汇总待处理事项、团队卡片、近 7 天用量与各功能区入口；按 `⌘K` / `Ctrl+K`（或点顶部搜索栏）可直接搜到任意设置项、Bot、群聊或模型。各大类在一页内滚动并附顶部锚点：
 
-- **通用**与**外观**（实时预览、8 种界面语言、主题、布局与动效）
+- **通用**与**外观**（实时预览、9 种界面语言、主题、布局与动效）
 - **模型**：服务商 · 本地智能体 · Bot 模型 · DeepSeek 服务
 - **团队**：Bot · 群聊 · 定时任务
 - **连接**：连接器 · IM · 手机 · API
@@ -171,7 +171,7 @@ Bot 可直接创建、检查和编辑 Word（`.docx`）、PowerPoint（`.pptx`�
 
 ### 用量与外观
 
-在 **设置 → 用量** 按时间、Bot、模型查看 Token 消耗。在 **设置 → 外观** 选择内置主题、强调色、气泡或平铺布局与宽度滑块、界面动效档位及头像动画三档，支持实时预览和 8 种界面语言。
+在 **设置 → 用量** 按时间、Bot、模型查看 Token 消耗。在 **设置 → 外观** 选择内置主题、强调色、气泡或平铺布局与宽度滑块、界面动效档位及头像动画三档，支持实时预览和 9 种界面语言。
 
 ![用量页](docs/images/usage.zh.png)
 

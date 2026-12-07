@@ -142,6 +142,23 @@ export const SHELL_TEXT = {
     menuClose: 'Schließen',
     menuReload: 'Neu laden',
   },
+  ru: {
+    tooltip: 'DS Bot',
+    recentBots: 'Недавние боты',
+    working: 'Работает',
+    waiting: 'Ждёт вас',
+    unread: 'Есть непрочитанное',
+    open: 'Открыть DS Bot',
+    settings: 'Настройки…',
+    quit: 'Выйти из DS Bot',
+    notice: 'DS Bot продолжает работать в трее. Боты работают и когда окно закрыто.',
+    noticeConfirm: 'OK',
+    fallback: 'Трей недоступен, поэтому DS Bot не может остаться в фоне. Завершить его?',
+    cancel: 'Отмена',
+    stopAll: 'Остановить все',
+    menuClose: 'Закрыть',
+    menuReload: 'Обновить',
+  },
 }
 
 /**

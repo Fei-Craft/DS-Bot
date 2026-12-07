@@ -1,8 +1,11 @@
 import { ZH as DESKTOP_ZH } from '../../../ds-bot/src/client/locales/zh.js'
+import { RU as DESKTOP_RU } from '../../../ds-bot/src/client/locales/ru.js'
+import { MOBILE_RU } from './mobile-ru.ts'
 
 // Phone copy shares the desktop dictionary. Mobile-only strings have their own
-// Chinese entries here; the English source stays the key, as on the desktop.
+// Chinese and Russian entries here; the English source stays the key, as on the desktop.
 const ZH = DESKTOP_ZH as Record<string, string>
+const RU = DESKTOP_RU as Record<string, string>
 // Words the desktop uses in another sense (its "New" badge, "Light" motion, the
 // browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified");
 // the phone's own meaning wins for these.
@@ -332,10 +335,22 @@ const MOBILE_ZH: Record<string, string> = {
   'Your DS Bot session is no longer valid. Sign in again.': '你的 DS Bot 登录已失效，请重新登录。',
 }
 
-const systemZh = (): boolean => {
-  try { return Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase().startsWith('zh') } catch { return false }
+type LangChoice = 'system' | 'zh' | 'ru' | 'en'
+
+function systemLang(): 'zh' | 'ru' | 'en' {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase()
+    if (locale.startsWith('zh')) return 'zh'
+    if (locale.startsWith('ru')) return 'ru'
+  } catch { /* locale unavailable */ }
+  return 'en'
 }
-const isZh = (): boolean => langOverride === 'zh' || (langOverride === 'system' && systemZh())
+
+function activeLang(): 'zh' | 'ru' | 'en' {
+  return langOverride === 'system' ? systemLang() : langOverride
+}
+
+const isZh = (): boolean => activeLang() === 'zh'
 
 const fill = (text: string, params?: Record<string, string | number>) =>
   params === undefined ? text : text.replace(/\{(\w+)\}/g, (match, name: string) => (params[name] === undefined ? match : String(params[name])))
@@ -345,29 +360,37 @@ const fill = (text: string, params?: Record<string, string | number>) =>
 const autospaced = (text: string) =>
   text.replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, '$1 $2').replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, '$1 $2')
 
-let langOverride: 'system' | 'zh' | 'en' = 'system'
-export function setLang(lang: 'system' | 'zh' | 'en'): void { langOverride = lang }
-export function getLang(): 'system' | 'zh' | 'en' { return langOverride }
+let langOverride: LangChoice = 'system'
+export function setLang(lang: LangChoice): void { langOverride = lang }
+export function getLang(): LangChoice { return langOverride }
 
 export function t(key: string, params?: Record<string, string | number>): string {
   let text = key
-  const zh = isZh()
-  if (zh) {
+  const lang = activeLang()
+  if (lang === 'zh') {
     if (MOBILE_SENSE.has(key) && Object.hasOwn(MOBILE_ZH, key)) text = MOBILE_ZH[key]
     else if (Object.hasOwn(ZH, key)) text = ZH[key]
     else if (Object.hasOwn(MOBILE_ZH, key)) text = MOBILE_ZH[key]
+  } else if (lang === 'ru') {
+    if (MOBILE_SENSE.has(key) && Object.hasOwn(MOBILE_RU, key)) text = MOBILE_RU[key]
+    else if (Object.hasOwn(RU, key)) text = RU[key]
+    else if (Object.hasOwn(MOBILE_RU, key)) text = MOBILE_RU[key]
   }
   text = fill(text, params)
-  return zh ? autospaced(text) : text
+  return lang === 'zh' ? autospaced(text) : text
 }
 
 // Built by hand: Hermes formats dates in the system locale whatever locale is
 // asked for, so a phone set to English would show English dates in a Chinese UI.
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const MONTHS_RU = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
 const pad = (n: number) => String(n).padStart(2, '0')
 export const dayLabel = (time: number) => {
   const d = new Date(time)
-  return isZh() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${MONTHS[d.getMonth()]} ${d.getDate()}`
+  const lang = activeLang()
+  if (lang === 'zh') return `${d.getMonth() + 1}月${d.getDate()}日`
+  if (lang === 'ru') return `${d.getDate()} ${MONTHS_RU[d.getMonth()]}`
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`
 }
 export const timeLabel = (time: number) => `${dayLabel(time)} ${pad(new Date(time).getHours())}:${pad(new Date(time).getMinutes())}`
 
@@ -378,15 +401,30 @@ const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(
 const daysBefore = (time: number, now: number) => Math.round((midnight(new Date(now)) - midnight(new Date(time))) / 86400000)
 const WEEK_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const WEEK_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const WEEK_RU = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 const ISO_WEEK_ZH = ['', '一', '二', '三', '四', '五', '六', '日']
 const ISO_WEEK_EN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-export const weekdayShort = (day: number) => (isZh() ? ISO_WEEK_ZH[day] : ISO_WEEK_EN[day]) ?? String(day)
+const ISO_WEEK_RU = ['', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс']
+export const weekdayShort = (day: number) => {
+  const lang = activeLang()
+  const table = lang === 'zh' ? ISO_WEEK_ZH : lang === 'ru' ? ISO_WEEK_RU : ISO_WEEK_EN
+  return table[day] ?? String(day)
+}
 export function clockLabel(time: number, now = Date.now()): string {
   const days = daysBefore(time, now)
   if (days === 0) return t('Today {time}', { time: clock(time) })
   if (days === 1) return t('Yesterday {time}', { time: clock(time) })
   const d = new Date(time)
-  const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
-  return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
+  const lang = activeLang()
+  if (lang === 'zh') {
+    const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `${d.getFullYear()}年`
+    return `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}`
+  }
+  if (lang === 'ru') {
+    const year = d.getFullYear() === new Date(now).getFullYear() ? '' : ` ${d.getFullYear()}`
+    return `${WEEK_RU[d.getDay()]}, ${d.getDate()} ${MONTHS_RU[d.getMonth()].slice(0, 3)}${year} ${clock(time)}`
+  }
+  const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `, ${d.getFullYear()}`
+  return `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
 }
 export const messageClock = (time: number, now = Date.now()) => (daysBefore(time, now) === 0 ? clock(time) : clockLabel(time, now))

@@ -2,7 +2,7 @@
 
 # DS Bot
 
-**Website: [dsbot.app](https://dsbot.app)** · English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
+**Website: [dsbot.app](https://dsbot.app)** · English | [Русский](README.ru.md) | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
 ![version](https://img.shields.io/badge/version-v0.4.7-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
@@ -55,7 +55,7 @@ The easiest way to set up other bots and group chats is to just talk to your Mai
 
 **Settings** opens on an **Overview** console showing items that need attention, your team, recent usage, and quick cards for every area. Press `⌘K` / `Ctrl+K` (or use the top search bar) to jump straight to any setting, bot, group chat, or model. Domains scroll as one page with top anchors:
 
-- **General** & **Appearance** (live preview, 8 UI languages, themes, layout and motion)
+- **General** & **Appearance** (live preview, 9 UI languages, themes, layout and motion)
 - **Models**: Providers · Local agents · Bot models · DeepSeek services
 - **Team**: Bots · Group chats · Scheduled tasks
 - **Connect**: Connectors · IM · Phone · API
@@ -171,7 +171,7 @@ WeChat supports private chat with the QR-paired account only; WeChat and QQ enfo
 
 ### Usage & appearance
 
-In **Settings → Usage**, track token usage by time range, bot and model. In **Settings → Appearance**, pick themes, accent colors, bubble or flat message layout with width sliders, interface motion tiers, and avatar animation levels—all with live preview across 8 supported languages.
+In **Settings → Usage**, track token usage by time range, bot and model. In **Settings → Appearance**, pick themes, accent colors, bubble or flat message layout with width sliders, interface motion tiers, and avatar animation levels—all with live preview across 9 supported languages.
 
 ![Usage page](docs/images/usage.png)
 

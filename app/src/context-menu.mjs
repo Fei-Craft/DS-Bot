@@ -111,6 +111,16 @@ const LABELS = {
     speech: 'Sprachausgabe',
     inspect: 'Element untersuchen',
   },
+  ru: {
+    lookUp: text => `Найти «${text}»`,
+    addToDictionary: 'Добавить в словарь',
+    openLink: 'Открыть ссылку в браузере',
+    copyLink: 'Копировать адрес ссылки',
+    copyImage: 'Копировать изображение',
+    saveImage: 'Сохранить изображение как…',
+    speech: 'Речь',
+    inspect: 'Изучить элемент',
+  },
 }
 
 function compactLookupLabel(text) {

@@ -88,6 +88,7 @@ function patchManifest(manifest) {
 
   const app = root.application?.[0]
   if (!app) throw new Error('android-native: AndroidManifest.xml has no <application>')
+  app.$ = { ...(app.$ ?? {}), 'android:localeConfig': '@xml/locales_config' }
 
   const providers = ensureList(app, 'provider')
   upsertByName(providers, {
@@ -171,6 +172,7 @@ function withAndroidNativeFiles(config) {
       copyFileSync(join(srcDir, file), join(kotlinDest, file))
     }
     copyFileSync(join(srcDir, 'dsbot_update_paths.xml'), join(xmlDest, 'dsbot_update_paths.xml'))
+    copyFileSync(join(srcDir, 'locales_config.xml'), join(xmlDest, 'locales_config.xml'))
     copyFileSync(join(srcDir, 'ic_dsbot_notification.xml'), join(drawableDest, 'ic_dsbot_notification.xml'))
     return mod
   }])

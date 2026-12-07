@@ -7,7 +7,7 @@ import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { deliverSystemNotice, isForegroundLinkOnline } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord, type NoticeEntry } from './notifications.ts'
-import { onStopKeepalive, updateBackgroundStatusText } from './notifications-native'
+import { onStopKeepalive, setNativeUiLanguage, updateBackgroundStatusText } from './notifications-native'
 
 const DEMO = process.env.EXPO_PUBLIC_DSB_DEMO === '1'
 
@@ -28,8 +28,9 @@ export interface BackgroundTaskParams {
 
 async function applyStoredLanguage(): Promise<void> {
   const prefs = await readPrefs().catch(() => ({} as Record<string, string>))
-  const lang = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
+  const lang = prefs.lang === 'zh' || prefs.lang === 'ru' || prefs.lang === 'en' ? prefs.lang : 'system'
   setLang(lang)
+  await setNativeUiLanguage(lang)
 }
 
 async function handlePushWakeup(rawPayload?: string): Promise<void> {

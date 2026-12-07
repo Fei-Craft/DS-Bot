@@ -39,6 +39,7 @@ object DsBotNotifyHelper {
   const val KEY_UP_ERROR = "up_error"
   const val KEY_UP_DISABLED = "up_disabled"
   private const val KEY_PUSH_SLOT = "push_slot"
+  const val KEY_UI_LANG = "ui_lang"
 
   @Volatile var uiMounted: Boolean = false
   @Volatile var uiForeground: Boolean = false
@@ -48,36 +49,90 @@ object DsBotNotifyHelper {
 
   fun smallIconRes(): Int = R.drawable.ic_dsbot_notification
 
+  /** In-app language: system, ru, zh, or en. Channels follow it, not only the phone locale. */
+  fun setUiLanguage(context: Context, lang: String) {
+    val clean = when (lang) {
+      "ru", "zh", "en", "system" -> lang
+      else -> "system"
+    }
+    prefs(context).edit().putString(KEY_UI_LANG, clean).apply()
+    ensureChannels(context)
+  }
+
+  fun uiLanguage(context: Context): String {
+    when (prefs(context).getString(KEY_UI_LANG, "system")) {
+      "ru" -> return "ru"
+      "zh" -> return "zh"
+      "en" -> return "en"
+    }
+    val lang = Locale.getDefault().language.lowercase(Locale.ROOT)
+    return when {
+      lang.startsWith("zh") -> "zh"
+      lang.startsWith("ru") -> "ru"
+      else -> "en"
+    }
+  }
+
   fun ensureChannels(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    val zh = Locale.getDefault().language.startsWith("zh")
+    val lang = uiLanguage(context)
+    val needsYouName = when (lang) {
+      "ru" -> "Ждёт вас"
+      "zh" -> "等你处理"
+      else -> "Needs you"
+    }
+    val needsYouDescription = when (lang) {
+      "ru" -> "Одобрения, вопросы, секреты и передача браузера"
+      "zh" -> "审批、提问、密钥与浏览器接管提醒"
+      else -> "Approvals, questions, secrets, and browser handoffs"
+    }
+    val repliesName = when (lang) {
+      "ru" -> "Ответы и обновления"
+      "zh" -> "回复与完成"
+      else -> "Replies & updates"
+    }
+    val repliesDescription = when (lang) {
+      "ru" -> "Ответы ботов, сообщения групп и завершённые задачи"
+      "zh" -> "Bot 私聊回复、群聊消息与任务完成提醒"
+      else -> "Bot replies, group messages, and finished tasks"
+    }
+    val backgroundName = when (lang) {
+      "ru" -> "Фоновое подключение"
+      "zh" -> "后台连接"
+      else -> "Background connection"
+    }
+    val backgroundDescription = when (lang) {
+      "ru" -> "Держит фоновые уведомления подключёнными"
+      "zh" -> "保持实时后台提醒连接"
+      else -> "Keeps real-time background notifications connected"
+    }
 
     val needsYou = NotificationChannel(
       CHANNEL_NEEDS_YOU,
-      if (zh) "等你处理" else "Needs you",
+      needsYouName,
       NotificationManager.IMPORTANCE_HIGH,
     ).apply {
-      description = if (zh) "审批、提问、密钥与浏览器接管提醒" else "Approvals, questions, secrets, and browser handoffs"
+      description = needsYouDescription
       enableVibration(true)
       setShowBadge(true)
     }
 
     val replies = NotificationChannel(
       CHANNEL_REPLIES,
-      if (zh) "回复与完成" else "Replies & updates",
+      repliesName,
       NotificationManager.IMPORTANCE_DEFAULT,
     ).apply {
-      description = if (zh) "Bot 私聊回复、群聊消息与任务完成提醒" else "Bot replies, group messages, and finished tasks"
+      description = repliesDescription
       setShowBadge(true)
     }
 
     val background = NotificationChannel(
       CHANNEL_BACKGROUND,
-      if (zh) "后台连接" else "Background connection",
+      backgroundName,
       NotificationManager.IMPORTANCE_MIN,
     ).apply {
-      description = if (zh) "保持实时后台提醒连接" else "Keeps real-time background notifications connected"
+      description = backgroundDescription
       setShowBadge(false)
       setSound(null, null)
       enableVibration(false)

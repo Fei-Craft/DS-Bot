@@ -1357,7 +1357,7 @@ test('WorkspacePaneBody reveals folders in FileTree (including when workspace-re
 test('every t() key in app/ui/src exists across all supported locales and previously hardcoded English translates', async () => {
   await loadAllLocales()
   const dir = new URL('../ui/src/', import.meta.url)
-  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
+  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']
   const missing = []
   for (const name of readdirSync(dir).filter(f => f.endsWith('.js'))) {
     const text = readFileSync(new URL(name, dir), 'utf8')

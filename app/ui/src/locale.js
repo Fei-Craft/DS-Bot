@@ -24,6 +24,7 @@ export const LANGUAGE_OPTIONS = [
   ['es', 'Español'],
   ['fr', 'Français'],
   ['de', 'Deutsch'],
+  ['ru', 'Русский'],
 ]
 
 const VALID_PREFERENCES = new Set(LANGUAGE_OPTIONS.map(([id]) => id))
