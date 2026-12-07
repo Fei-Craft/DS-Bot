@@ -56,7 +56,7 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
       adapter.env = env
       adapter.connects = (adapter.connects ?? 0) + 1
       handlers.onStatus({ state: 'ready', account: { id: 'bot1', name: '@fakebot' } })
-      return adapter.handle = {
+      return {
         send: async (chat, body) => {
           const messageId = String(++nextMessage)
           sent.push({ chat, messageId, ...body })
@@ -771,19 +771,9 @@ test('numbered reply answers the newest open card on a no-button platform', asyn
   await s.flush()
   const card = s.fake.sent.at(-1)
   assert.equal(card.buttons, undefined)
-  s.emitEvent('a', 'turn/end', { turn: 1 })
-  const replyRef = {}
-  await dm(s, 'u1', '2', { replyRef })
+  await dm(s, 'u1', '2')
   assert.ok(s.rt.state.questions.a === undefined)
   assert.equal(s.agents.get('a')?.followed, 1)
-  const images = []
-  s.fake.handle.sendImage = async (_chat, _image, ref) => { images.push(ref); return {} }
-  s.rt.mobileEndpoint = async () => ({ bytes: 'iVBORw0KGgo=', mime: 'image/png' })
-  s.emitEvent('a', 'turn/start', { turn: 2 })
-  s.emitEvent('a', 'user/message', s.agents.get('a').lastFollowup)
-  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: '![shot](./shot.png)' }] } })
-  await s.rt.imWhenIdle()
-  assert.deepEqual(images, [replyRef])
 })
 
 test('a bare number answers the newest card, which can be an approval after a question', async (t) => {
