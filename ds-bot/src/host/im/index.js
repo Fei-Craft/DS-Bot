@@ -1187,6 +1187,42 @@ export function install(rt) {
     if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
     return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
   }
+
+  // Real-time typing: the core streams text-delta through the feed as
+  // agent/assistant-stream events; a session that started from an IM chat (the
+  // origins table holds it) forwards the accumulated text to the platform
+  // adapter's onReplyStream, so the chat watches the reply grow instead of
+  // waiting in silence. Non-IM turns have no origin and are skipped; platforms
+  // without onReplyStream are skipped; every send/retry failure inside the
+  // adapter is the adapter's to degrade from — this tap only forwards. Purely
+  // additive: nothing here touches the reply path when the platform has no
+  // onReplyStream.
+  const streamTyping = new Map() // sessionId → { attemptId, text }
+  const STREAM_TYPING_MAX = 200
+  const offReplyStream = rt.subscribeFeed?.((event, data) => {
+    if (event !== 'stream' || data === undefined) return
+    const { sessionId, attemptId, phase } = data
+    if (sessionId === undefined) return
+    if (phase !== undefined) {
+      // attempt ends do not close the typing stream: tool calls produce
+      // several start/end pairs for one reply, and only send() finishes it.
+      if (phase === 'start') {
+        streamTyping.set(sessionId, { attemptId, text: '' })
+        while (streamTyping.size >= STREAM_TYPING_MAX) streamTyping.delete(streamTyping.keys().next().value)
+      }
+      return
+    }
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    if (attemptId !== undefined && held.attemptId !== attemptId) {
+      held.attemptId = attemptId
+      held.text = ''
+    }
+    held.text += String(data.text ?? '')
+    const origin = originOf(sessionId)
+    if (origin === undefined) return
+    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
+  })
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
@@ -4452,6 +4488,8 @@ export function install(rt) {
       taintedCoordWorks.clear()
       withheldQuestions.clear()
       sentQuestions.clear()
+      streamTyping.clear()
+      offReplyStream?.()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         await drainOutboundBounded()
         runtimeWritesClosed = true

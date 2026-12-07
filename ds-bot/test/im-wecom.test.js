@@ -1781,3 +1781,169 @@ test('a long approval sends the full text as detail before the card and shows th
   assert.ok(card.body.template_card.main_title.desc.startsWith('prod/config.yaml ｜ 写入文件'), 'the desc opens with the short path')
   assert.ok(card.body.template_card.main_title.desc.endsWith('…'), 'the desc stays inside the card budget')
 })
+
+// ---- Real-time typing (the core streams text-delta through the feed) ----
+
+const cardShapeOf = (packet) => {
+  const { task_id, ...card } = packet.body.template_card
+  return JSON.stringify({ msgtype: packet.body.msgtype, card })
+}
+
+// The hard acceptance rule: typing must not change what the existing card and
+// approval paths put on the wire. The same reply is sent twice over two fresh
+// connections — once straight (typing off), once after feeding typing frames —
+// and the card frames must be byte-identical apart from the random task_id.
+test('a card answer produces the identical card frame with typing on and off', async (t) => {
+  const message = { text: ' Chief asks: Which model?', buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }] }
+  const run = async () => {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => { handle.stop(); fake.close() })
+    await until(() => fake.sockets[0])
+    await until(() => statuses.some(status => status.state === 'ready'))
+    await handle.send({ key: 'u1', kind: 'direct' }, message)
+    await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+    return fake.packets.filter(packet => packet.body?.template_card !== undefined)
+  }
+  const plainCards = await run()
+  assert.equal(plainCards.length, 1)
+  const typedCards = await (async () => {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => { handle.stop(); fake.close() })
+    const ws = await until(() => fake.sockets[0])
+    await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+    handle.onReplyStream('u1', ' Chief asks: Which', 'chunk')
+    const opened = await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'stream'))
+    assert.ok(opened, 'the typing stream actually opened')
+    await handle.send({ key: 'u1', kind: 'direct' }, message)
+    await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+    await new Promise(done => setTimeout(done, 150))
+    return fake.packets.filter(packet => packet.body?.template_card !== undefined)
+  })()
+  assert.equal(typedCards.length, 1)
+  assert.equal(cardShapeOf(typedCards[0]), cardShapeOf(plainCards[0]), 'the card frame is byte-identical with typing on and off')
+})
+
+// Same comparison for an approval card: the escalated-tool card must survive
+// typing with its facts (short path, tool, reason) untouched.
+test('an approval card produces the identical card frame with typing on and off', async (t) => {
+  const message = {
+    text: '审批请求：写入文件 — 修改生产配置\n内容',
+    buttons: Object.assign([{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }], { approvalPath: 'prod/config.yaml' }),
+  }
+  const run = async (typing) => {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => { handle.stop(); fake.close() })
+    const ws = await until(() => fake.sockets[0])
+    await until(() => statuses.some(status => status.state === 'ready'))
+    if (typing) {
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+      await new Promise(done => setTimeout(done, 120))
+      handle.onReplyStream('u1', '审批请求：写入文件 — 修改', 'chunk')
+      const opened = await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+      assert.ok(opened, 'the typing stream actually opened')
+    }
+    await handle.send({ key: 'u1', kind: 'direct' }, message)
+    await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+    await new Promise(done => setTimeout(done, 150))
+    return fake.packets.filter(packet => packet.body?.template_card !== undefined)
+  }
+  const plainCards = await run(false)
+  const typedCards = await run(true)
+  assert.equal(cardShapeOf(typedCards[0]), cardShapeOf(plainCards[0]), 'the approval card frame is byte-identical with typing on and off')
+  const desc = JSON.parse(cardShapeOf(typedCards[0])).card.main_title.desc
+  assert.ok(desc.startsWith('prod/config.yaml'), 'the short path still opens the desc under typing')
+})
+
+// Typing frames are throttled: a burst of deltas inside one window puts at
+// most one frame on the wire, and each frame carries the accumulated text.
+test('typing frames are throttled per chat and carry the accumulated text', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 400 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+  handle.onReplyStream('u1', 'A', 'chunk')
+  handle.onReplyStream('u1', 'A very much longer beginning', 'chunk')
+  handle.onReplyStream('u1', 'A very much longer beginning of the answer that keeps growing', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  await new Promise(done => setTimeout(done, 120))
+  const frames = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
+  assert.equal(frames.length, 1, 'one burst lands as a single throttled frame')
+  assert.ok(frames[0].body.stream.content.startsWith('A very much longer'), 'the frame carries the accumulated text')
+  // After the throttle window a new delta goes out as its own frame.
+  await new Promise(done => setTimeout(done, 450))
+  handle.onReplyStream('u1', `${'A very much longer beginning of the answer that keeps growing'} — and here the tail arrives in force`, 'chunk')
+  const later = await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length === 2)
+  assert.ok(later, 'the next window emits its own frame')
+})
+
+// The finish frame closes the stream with the real answer: no markdown chunk
+// duplicates it, and the ordinary loop still runs when typing never started.
+test('a reply during typing finishes the stream with the full text', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer' })
+  await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+  const finish = fake.packets.find(packet => packet.body?.stream?.finish === true)
+  assert.equal(finish.body.stream.content, 'The complete final answer', 'the finish carries the real answer')
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'markdown'), false, 'no markdown chunk duplicates the streamed text')
+  assert.equal(fake.packets.find(packet => packet.body?.msgtype === 'stream').body.stream.finish, false, 'the stream opened unfinished')
+})
+
+// Degradation: without a passive req_id (no callback yet) typing stays silent,
+// and a gateway rate limit stops the typing for that chat at once while the
+// reply keeps its ordinary path.
+test('typing degrades silently without a passive channel or under rate limiting', async (t) => {
+  const fake = await fakeWecom({ respondReply: undefined })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // A chat that never sent an inbound message has no callback req_id: typing
+  // must stay completely silent (an active send cannot open a stream).
+  handle.onReplyStream('u-ghost', 'nobody asked for this', 'chunk')
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' || packet.cmd === 'aibot_send_msg'), false, 'no wire traffic for a chat without a callback')
+  // Rate-limited typing stops for the chat; the stream id stays consistent.
+  // Only the typing frames (stream, finish:false) are rate-limited; the
+  // reply's own frames must go through, proving the fallback keeps working.
+  const limited = await fakeWecom({ respondReply: packet => (packet.body?.msgtype === 'stream' && packet.body?.stream?.finish === false ? { errcode: 45011, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok' }) })
+  const statuses2 = []
+  const handle2 = wecom.connect(FIELDS, { ...env(limited), config: { ...env(limited).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses2.push(s) })
+  t.after(() => { handle2.stop(); limited.close() })
+  const ws2 = await until(() => limited.sockets[0])
+  await until(() => statuses2.some(status => status.state === 'ready'))
+  limited.push(ws2, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-rl' }, body: { msgid: 'm-rl', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle2.onReplyStream('u1', 'first burst', 'chunk')
+  await until(() => limited.packets.some(packet => packet.cmd === 'aibot_respond_msg'))
+  await new Promise(done => setTimeout(done, 400)) // let the 45011 receipt land and stop typing
+  const attempts = limited.packets.filter(packet => packet.cmd === 'aibot_respond_msg').length
+  handle2.onReplyStream('u1', `${'first burst'} plus a large tail that would normally be sent`, 'chunk')
+  await new Promise(done => setTimeout(done, 250))
+  assert.equal(limited.packets.filter(packet => packet.cmd === 'aibot_respond_msg').length, attempts, 'rate-limited typing stops for the chat')
+  // The reply itself still goes out through the ordinary loop.
+  await handle2.send({ key: 'u1', kind: 'direct' }, { text: 'The reliable answer' })
+  await until(() => limited.packets.some(packet => packet.body?.msgtype === 'markdown'))
+  assert.ok('the reply survived the rate limit')
+})

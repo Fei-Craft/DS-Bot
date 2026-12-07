@@ -35,6 +35,13 @@ const CARD_OPTION_BYTES = 120
 // Bound the grey-out registry: entries expire after 30 minutes anyway, but a
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
+// Real-time typing: a stream frame no sooner than this many ms per chat, and
+// only after this many new characters — a trade-off between liveliness and the
+// gateway's rate budgets. The final content always goes out whole in the
+// finish frame, so throttled-away middles lose nothing.
+const STREAM_THROTTLE_MS = 2000
+const STREAM_MIN_DELTA = 30
+const STREAM_CONTENT_MAX = 20480
 // The empty-submit hint rides the event's passive channel; it is copy, not a
 // data payload, so it lives with the other wire-facing strings here.
 const EMPTY_PICK_HINT = '未选择任何选项，请先勾选后再提交'
@@ -656,6 +663,198 @@ export default {
     handlers.onStatus({ state: 'connecting' })
     void open()
 
+    // ---- Real-time typing (the core streams text-delta through the feed) ----
+    // chatKey → { id, text, lastAt, lastLen, timer, closed }. The frames ride
+    // the callback's passive req_id (an active aibot_send_msg cannot open a
+    // stream), serialize on the same per-req_id queue as every other passive
+    // send, and carry the accumulated text — the client renders a stream frame
+    // by replacing the message content. A failure (rate limit, retired req_id,
+    // socket loss) drops the session at once and the reply falls back to the
+    // ordinary chunk loop; typing never makes a reply less reliable.
+    const typing = new Map()
+    // Chats whose typing hit the gateway's rate budget: frames stop for the
+    // rest of the turn, and the next send() re-opens the window for a fresh
+    // try — a rate limit must not wedge typing off forever, just quiet.
+    const typingThrottled = new Set()
+    const typingConfig = {
+      enabled: env.config?.streamTypingEnabled !== false,
+      throttleMs: Number(env.config?.streamThrottleMs) > 0 ? Number(env.config.streamThrottleMs) : STREAM_THROTTLE_MS,
+    }
+    const finishTyping = async (chatKey, held, content) => {
+      const reqId = passiveReqId(chatKey)
+      if (reqId === undefined || Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) return false
+      const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content } }
+      if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+      await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+      return true
+    }
+    const stopTyping = (chatKey) => {
+      const held = typing.get(chatKey)
+      if (held?.timer !== undefined) clearTimeout(held.timer)
+      typing.delete(chatKey)
+    }
+    const onReplyStream = (chatKey, text, phase) => {
+      if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
+      if (typingThrottled.has(chatKey) || passiveReqId(chatKey) === undefined) return
+      let held = typing.get(chatKey)
+      if (held?.closed === true) return
+      if (held === undefined) {
+        if (phase === 'end') return
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+        typing.set(chatKey, held)
+      }
+      held.text = String(text ?? '')
+      const flush = async () => {
+        held.timer = undefined
+        if (held.closed || stopped || stopping.signal.aborted) return
+        if (held.text === '' && held.lastLen === 0) return
+        const reqId = passiveReqId(chatKey)
+        if (reqId === undefined) {
+          stopTyping(chatKey)
+          return
+        }
+        const body = { msgtype: 'stream', stream: { id: held.id, finish: false, content: held.text } }
+        if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+        try {
+          // The typing frame joins the same per-req_id serialization as the
+          // reply chunks, so a finish frame can never overtake a queued
+          // typing frame on the wire.
+          await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId))
+          held.lastAt = Date.now()
+          held.lastLen = held.text.length
+        } catch {
+          // Rate limit, retired req_id, lost socket: stop typing for this chat
+          // at once — the reply itself still goes out through the ordinary
+          // loop, which is exactly the pre-typing behavior.
+          typingThrottled.add(chatKey)
+          stopTyping(chatKey)
+        }
+      }
+      const due = held.lastAt + typingConfig.throttleMs - Date.now()
+      const grown = held.text.length - held.lastLen >= STREAM_MIN_DELTA
+      if (due > 0 || !grown) {
+        if (held.timer === undefined) {
+          held.timer = setTimeout(() => { void flush() }, Math.max(due, 250))
+          held.timer.unref?.()
+        }
+        return
+      }
+      void flush()
+    }
+
+    // Builds the vote_interaction card frame for a reply's last chunk, shared
+    // by the ordinary chunk loop and the typing-stream finish path (which
+    // passes withDetail=false: the stream already carried the full text, so
+    // the plain-message detail would only repeat it). The wire keeps
+    // msgtype:'template_card' — losing it silently degrades the card to plain
+    // text with errcode 0 (the 2026-12-06 production regression).
+    const buildCardFrame = async (chatKey, chunk, buttons, withDetail) => {
+      const body = { msgtype: 'markdown', markdown: { content: chunk } }
+      body.msgtype = 'template_card'
+      // vote_interaction + checkbox + submit_button is the shape verified
+      // end-to-end against WeCom smart robots: text_notice renders NO
+      // interactive fields (button_selection is silently dropped there),
+      // and button_interaction + button_selection alone answers 40016
+      // "invalid button size". Approvals are told from questions by the
+      // button data prefix ("a:" vs "q:").
+      const plain = chunk.replace(/[#*>|`]/g, '').replace(/\s+/g, ' ').trim()
+      // Split the markdown chunk at a natural break (。/，/—/space) so the
+      // main title stays within WeCom's ~26-char ellipsis budget.
+      let cardTitle = plain.slice(0, 26)
+      const cutAt = Math.max(
+        plain.lastIndexOf('。', 26),
+        plain.lastIndexOf('，', 26),
+        plain.lastIndexOf('—', 26),
+        plain.lastIndexOf(' ', 26),
+      )
+      if (cutAt > 10) cardTitle = plain.slice(0, cutAt + 1).trim()
+      const isApproval = buttons.some(b => String(b.data ?? '').startsWith('a:'))
+      let cardDesc = ''
+      let descTruncated = false
+      const headAt = plain.search(/[:：]/)
+      if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
+      if (isApproval) {
+        // WeCom narrow screens ellipse main_title.title at ~13 display
+        // chars, and vote_interaction officially supports NO
+        // sub_title_text (it is silently dropped). Keep the greeting
+        // header in a short title and pack the decision facts
+        // (tool ｜ primary argument ｜ reason) into main_title.desc,
+        // which vote_interaction renders. The "escalate sandbox to …"
+        // phrasing is harness mechanism copy, not a human reason. A bot
+        // name long enough to push the first colon past the title budget
+        // leaves no header to strip: keep the full text instead of
+        // slicing at a fixed offset that would cut mid-word.
+        const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
+          .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
+        // No dedup regex here: `(.{4,}) \1` also collapsed legitimate
+        // repeated arguments like `cp data1 data1`, and the escalation
+        // strip above already removes the phrase it was guarding.
+        const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
+        cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
+        if (cardDesc.length > CARD_DESC_MAX) {
+          cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+          descTruncated = true
+        }
+      } else {
+        // Question cards: header in the title, the question line in desc.
+        const qLine = (chunk.split('\n').find(l => l.trim() !== '') ?? '').replace(/[#*>|`]/g, '').trim()
+        const qAt = qLine.search(/[:：]/)
+        if (qAt > 0) {
+          cardDesc = qLine.slice(qAt + 1).trim()
+          if (cardDesc.length > CARD_DESC_MAX) {
+            cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+            descTruncated = true
+          }
+        }
+      }
+      // WeCom renders each checkbox option on a single line (~14 chars)
+      // with its own ellipsis and never wraps, so long question/option
+      // text cannot live on the card alone. When the content outgrows
+      // the card — a long option label, a long question line, option
+      // descriptions riding the text, more options than the schema
+      // carries, or a truncated desc — precede it with a plain markdown
+      // message holding the full text (markdown wraps freely); the card
+      // stays interactive. Approvals get the same treatment when their
+      // facts were truncated: a destructive command must be readable
+      // before it is approved. Best effort: a retried card chunk can
+      // duplicate the detail message.
+      const needDetail = withDetail && (!isApproval
+        ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
+          || cardDesc.length > CARD_DETAIL_DESC_CHARS
+          || buttons.length > 20
+          || descTruncated
+          || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+        : (descTruncated || plain.length > 120))
+      if (needDetail) {
+        try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
+      }
+      const optionList = buttons.slice(0, 20).map(b => ({ id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES), text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES) }))
+      body.template_card = {
+        card_type: 'vote_interaction',
+        task_id: `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        main_title: { title: cardTitle, ...(cardDesc ? { desc: cardDesc } : {}) },
+        card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+        checkbox: {
+          question_key: 'choice',
+          mode: buttons.multiSelect === true ? 1 : 0,
+          option_list: optionList,
+        },
+        submit_button: { text: '提交', key: 'submit' },
+      }
+      // Registered so the submit event can grey this card out with the
+      // pick highlighted; the entry dies with the question's own budget.
+      while (cardRegistry.size >= CARD_REGISTRY_MAX) cardRegistry.delete(cardRegistry.keys().next().value)
+      cardRegistry.set(body.template_card.task_id, {
+        title: cardTitle,
+        desc: cardDesc,
+        mode: buttons.multiSelect === true ? 1 : 0,
+        optionList,
+      })
+      const regTimer = setTimeout(() => cardRegistry.delete(body.template_card.task_id), 30 * 60_000)
+      regTimer.unref?.()
+      return body
+    }
+
     const sendChunk = async (chatKey, body, previousMessageId) => {
       for (;;) {
         if (stopped || stopping.signal.aborted) {
@@ -689,122 +888,56 @@ export default {
     }
 
     return {
+      onReplyStream,
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
-        const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
+        const fullText = String(text ?? '')
+        // A new reply re-opens the typing window for this chat.
+        typingThrottled.delete(chat.key)
+        const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
-        const done = delivered.get(message)?.text === String(text ?? '') ? delivered.get(message) : undefined
+        const done = delivered.get(message)?.text === fullText ? delivered.get(message) : undefined
         let count = done?.count ?? 0
         let messageId = done?.messageId
+
+        // A live typing stream turns this reply into one finish frame carrying
+        // the full text — the stream the chat has been watching is closed with
+        // the real answer, and the chunk loop is skipped (its markdown would
+        // duplicate the stream). Any failure here falls back to the ordinary
+        // loop below, which is exactly the pre-typing behavior; the card still
+        // rides its own template_card frame either way.
+        const typingHeld = typing.get(chat.key)
+        if (typingHeld !== undefined && typingHeld.closed === false) {
+          typingHeld.closed = true
+          if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)
+          let finished = false
+          try {
+            finished = await finishTyping(chat.key, typingHeld, fullText)
+          } catch {
+            finished = false
+          }
+          typing.delete(chat.key)
+          if (finished) {
+            // The stream carried the full text, so the detail markdown that
+            // guards long cards would only repeat it: the card is built with
+            // detail suppressed, exactly like the chunk loop's own last chunk.
+            if (buttons?.length > 0) {
+              const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
+              messageId = await sendChunk(chat.key, body, messageId)
+            }
+            delivered.delete(message)
+            return { messageId }
+          }
+        }
+
         for (const [index, chunk] of chunks.entries()) {
           if (index < count) continue
-          const body = { msgtype: 'markdown', markdown: { content: chunk } }
+          let body = { msgtype: 'markdown', markdown: { content: chunk } }
           // Buttons ride a template card on the last chunk.
           if (index === chunks.length - 1 && buttons?.length > 0) {
-            body.msgtype = 'template_card'
-            // vote_interaction + checkbox + submit_button is the shape verified
-            // end-to-end against WeCom smart robots: text_notice renders NO
-            // interactive fields (button_selection is silently dropped there),
-            // and button_interaction + button_selection alone answers 40016
-            // "invalid button size". Approvals are told from questions by the
-            // button data prefix ("a:" vs "q:").
-            const plain = chunk.replace(/[#*>|`]/g, '').replace(/\s+/g, ' ').trim()
-            // Split the markdown chunk at a natural break (。/，/—/space) so the
-            // main title stays within WeCom's ~26-char ellipsis budget.
-            let cardTitle = plain.slice(0, 26)
-            const cutAt = Math.max(
-              plain.lastIndexOf('。', 26),
-              plain.lastIndexOf('，', 26),
-              plain.lastIndexOf('—', 26),
-              plain.lastIndexOf(' ', 26),
-            )
-            if (cutAt > 10) cardTitle = plain.slice(0, cutAt + 1).trim()
-            const isApproval = buttons.some(b => String(b.data ?? '').startsWith('a:'))
-            let cardDesc = ''
-            let descTruncated = false
-            const headAt = plain.search(/[:：]/)
-            if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
-            if (isApproval) {
-              // WeCom narrow screens ellipse main_title.title at ~13 display
-              // chars, and vote_interaction officially supports NO
-              // sub_title_text (it is silently dropped). Keep the greeting
-              // header in a short title and pack the decision facts
-              // (tool ｜ primary argument ｜ reason) into main_title.desc,
-              // which vote_interaction renders. The "escalate sandbox to …"
-              // phrasing is harness mechanism copy, not a human reason. A bot
-              // name long enough to push the first colon past the title budget
-              // leaves no header to strip: keep the full text instead of
-              // slicing at a fixed offset that would cut mid-word.
-              const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
-                .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
-              // No dedup regex here: `(.{4,}) \1` also collapsed legitimate
-              // repeated arguments like `cp data1 data1`, and the escalation
-              // strip above already removes the phrase it was guarding.
-              const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
-              cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
-              if (cardDesc.length > CARD_DESC_MAX) {
-                cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
-                descTruncated = true
-              }
-            } else {
-              // Question cards: header in the title, the question line in desc.
-              const qLine = (chunk.split('\n').find(l => l.trim() !== '') ?? '').replace(/[#*>|`]/g, '').trim()
-              const qAt = qLine.search(/[:：]/)
-              if (qAt > 0) {
-                cardDesc = qLine.slice(qAt + 1).trim()
-                if (cardDesc.length > CARD_DESC_MAX) {
-                  cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
-                  descTruncated = true
-                }
-              }
-            }
-            // WeCom renders each checkbox option on a single line (~14 chars)
-            // with its own ellipsis and never wraps, so long question/option
-            // text cannot live on the card alone. When the content outgrows
-            // the card — a long option label, a long question line, option
-            // descriptions riding the text, more options than the schema
-            // carries, or a truncated desc — precede it with a plain markdown
-            // message holding the full text (markdown wraps freely); the card
-            // stays interactive. Approvals get the same treatment when their
-            // facts were truncated: a destructive command must be readable
-            // before it is approved. Best effort: a retried card chunk can
-            // duplicate the detail message.
-            const needDetail = !isApproval
-              ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
-                || cardDesc.length > CARD_DETAIL_DESC_CHARS
-                || buttons.length > 20
-                || descTruncated
-                || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
-              : (descTruncated || plain.length > 120)
-            if (needDetail) {
-              try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chat.key }) } catch { /* best effort */ }
-            }
-            const optionList = buttons.slice(0, 20).map(b => ({ id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES), text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES) }))
-            body.template_card = {
-              card_type: 'vote_interaction',
-              task_id: `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-              main_title: { title: cardTitle, ...(cardDesc ? { desc: cardDesc } : {}) },
-              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
-              checkbox: {
-                question_key: 'choice',
-                mode: buttons.multiSelect === true ? 1 : 0,
-                option_list: optionList,
-              },
-              submit_button: { text: '提交', key: 'submit' },
-            }
-            // Registered so the submit event can grey this card out with the
-            // pick highlighted; the entry dies with the question's own budget.
-            while (cardRegistry.size >= CARD_REGISTRY_MAX) cardRegistry.delete(cardRegistry.keys().next().value)
-            cardRegistry.set(body.template_card.task_id, {
-              title: cardTitle,
-              desc: cardDesc,
-              mode: buttons.multiSelect === true ? 1 : 0,
-              optionList,
-            })
-            const regTimer = setTimeout(() => cardRegistry.delete(body.template_card.task_id), 30 * 60_000)
-            regTimer.unref?.()
+            body = await buildCardFrame(chat.key, chunk, buttons, true)
           }
           // One callback req_id answers the whole turn: the protocol streams a
           // reply across several frames on the same req_id, so the id is reused
@@ -812,7 +945,7 @@ export default {
           // inside the socket session that issued it, and never after a timeout.
           messageId = await sendChunk(chat.key, body, messageId)
           count += 1
-          delivered.set(message, { text: String(text ?? ''), count, messageId })
+          delivered.set(message, { text: fullText, count, messageId })
         }
         delivered.delete(message)
         return { messageId }
@@ -830,6 +963,9 @@ export default {
         // Pending grey-outs die with the connection: their update frames could
         // not land after the socket went away anyway.
         cardRegistry.clear()
+        typingThrottled.clear()
+        // Deleting the current entry while a Map iterates is safe.
+        for (const chatKey of typing.keys()) stopTyping(chatKey)
         seenEventIds.clear()
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
