@@ -68,6 +68,9 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         },
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
+        onReplyStream: (chatKey, text, phase) => {
+          adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase }]
+        },
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
@@ -6451,4 +6454,32 @@ test('#3337: Telegram bound group reply survives workspace instruction load/refr
   s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
   await s.flush()
   assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
+})
+
+
+// The live-typing bridge: feed stream events for a turn that started from an
+// IM chat must reach that chat's adapter through the origin lookup, with the
+// accumulated text; sessions without an IM origin never get there.
+test('feed stream events reach the IM adapter through the origin lookup', async t => {
+  const s = await start()
+  t.after(() => s.stop())
+  await add(s) // connect the fake adapter (its handlers attach on connect)
+  const conn = Object.values(s.rt.state.im.connections)[0]
+  conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await s.flush()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId) // turn start + the origin claim rides the echoed prompt
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the adapter saw the typing frame' })
+  assert.equal(s.fake.streams.at(-1).chatKey, 'dm-u1')
+  assert.equal(s.fake.streams.at(-1).text, 'streamed reply')
+  // A session with no IM origin (desktop/API turn) never reaches the adapter.
+  s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', text: 'desktop text' })
+  await new Promise(done => setTimeout(done, 60))
+  assert.ok(s.fake.streams.every(stream => stream.chatKey !== undefined && stream.text !== 'desktop text'), 'non-IM sessions are skipped')
 })
