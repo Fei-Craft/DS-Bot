@@ -38,6 +38,15 @@ function settings(bot, { main = false, rooms = [] } = {}) {
 }
 const bot = { id: 'b', name: 'Writer', role: 'Writer', instructions: '', capabilities: [] }
 
+test('native DSH skill settings are available to DSH Bots independently of shared capabilities', () => {
+  const has = (nodes, component) => nodes.some(node => node.type?.name === component)
+  const dsh = settings(bot)
+  const local = settings({ ...bot, engine: 'codex' })
+  assert.ok(has(dsh, 'BotSkillSettings'))
+  assert.equal(has(local, 'BotSkillSettings'), false)
+  assert.ok(has(dsh, 'BotCapabilitiesCard'))
+})
+
 test('the primary Main Bot keeps its name and avatar editing controls', () => {
   const writes = []
   const chief = { ...bot, id: 'chief', name: 'Chief' }

@@ -1,3 +1,4 @@
+import { cleanDshSkills } from './bot-skills.js'
 // Roster: creating, changing, and deleting Bots and group chats, the Main Bot role, and
 // the first Main Bot of a new team.
 import { foregroundAddress, isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
@@ -892,8 +893,12 @@ export function install(rt) {
     if (patch.agentPreset !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can choose the agent preset of ${bot.name}`)
     }
+    if (patch.dshSkills !== undefined && actorId !== undefined) {
+      throw new Error(`Only the user can select the DSH Skills of ${bot.name}`)
+    }
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
+    const dshSkills = cleanDshSkills(patch.dshSkills)
     const presetPick = cleanPreset(patch.agentPreset)
     const presetBefore = bot.agentPreset
     if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined && !rt.isMain(actorId)) {
@@ -1060,6 +1065,8 @@ export function install(rt) {
       if (nextSecId === null || nextSecId === undefined) delete bot.sectionId
       else bot.sectionId = nextSecId
     }
+    if (dshSkills === null) delete bot.dshSkills
+    else if (dshSkills !== undefined) bot.dshSkills = dshSkills
     const moved = moving && workDir !== bot.workDir
     if (moving) {
       if (workDir === undefined) delete bot.workDir
@@ -1072,6 +1079,7 @@ export function install(rt) {
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
+    if (dshSkills !== undefined) await rt.syncBotSkillSelection(bot)
     if (permissionRestarts !== undefined) await permissionRestarts
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with

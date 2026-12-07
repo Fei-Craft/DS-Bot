@@ -16,6 +16,7 @@ import { listClassicSubagents, readClassicTrace } from './classic-session.js'
 import { errorCode } from './errors.js'
 import { windowError } from './session-follow.js'
 import { createChannelRegistry } from './channel-registry.js'
+import { botSkillRoutes } from './bot-skills.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
 import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
@@ -730,6 +731,7 @@ export function install(rt) {
   registerChannelRoutes('side-app', sideAppRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
   registerChannelRoutes('phone', phoneRoutes(rt))
+  registerChannelRoutes('bot-skills', botSkillRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 

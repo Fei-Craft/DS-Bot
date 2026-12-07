@@ -166,6 +166,8 @@ export interface HostRuntime {
   botPresetOf: any
   /** @owner src/host/memory.js */
   botShot: any
+  /** @owner src/host/capabilities.js */
+  botSkillCatalog: any
   /** @owner src/host/chat-index.js */
   browseOwnChat: any
   /** @owner src/host/browser.js */
@@ -346,6 +348,8 @@ export interface HostRuntime {
   cloudAuthToken: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
+  /** @owner src/host/capabilities.js */
+  coldBotSlashSkills: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -1630,6 +1634,8 @@ export interface HostRuntime {
   suppressToolJobs: any
   /** @owner src/host/parts.js */
   switchJobs: any
+  /** @owner src/host/capabilities.js */
+  syncBotSkillSelection: any
   /** @owner src/host/deepseek-services.js */
   syncDeepseekTools: any
   /** @owner src/host/models.js */

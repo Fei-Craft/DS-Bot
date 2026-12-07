@@ -12,6 +12,7 @@ import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
 import { cleanSemver } from '../shared/semver.js'
+import { storedDshSkills } from '../shared/dsh-skills.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
 // outside (a request body, a tool argument, a name a model gives) go through this, so
@@ -618,6 +619,11 @@ export function install(rt) {
         continue
       }
       if (sessionIdOf(bot.id) === undefined) bot.id = id
+      const skills = storedDshSkills(bot.dshSkills)
+      if (skills !== bot.dshSkills) {
+        bot.dshSkills = skills
+        migrated = true
+      }
       const blocked = bot.blocked
       if (blocked !== undefined && (blocked === null || typeof blocked !== 'object' || Array.isArray(blocked) || typeof blocked.code !== 'string')) {
         delete bot.blocked

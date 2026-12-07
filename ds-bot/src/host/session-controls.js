@@ -1123,11 +1123,17 @@ export function install(rt) {
   async function listSkills(body, signal) {
     await rt.load()
     const sessionId = requireSessionId(body?.sessionId)
-    if (!isOwnedSession(sessionId)) return { skills: [] }
-    const catalog = serviceOf(ctx, 'sessionSkillCatalog')
-    if (typeof catalog?.list !== 'function') return { skills: [] }
+    const bot = rt.isBotSession?.(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined
+    if (!bot && !isOwnedClassic(sessionId)) return { skills: [] }
+    if (bot && rt.localAgentOf(bot)) return { skills: [] }
+    const readSignal = signal ?? AbortSignal.timeout(15_000)
     try {
-      const value = await catalog.list({ sessionId }, signal ?? AbortSignal.timeout(15_000))
+      if (bot && !serviceOf(ctx, 'agents')?.get?.(sessionId)) {
+        return { skills: await rt.coldBotSlashSkills(bot, sessionId, readSignal) }
+      }
+      const catalog = serviceOf(ctx, 'sessionSkillCatalog')
+      if (typeof catalog?.list !== 'function') return { skills: [] }
+      const value = await catalog.list({ sessionId }, readSignal)
       return { skills: Array.isArray(value?.skills) ? value.skills : [] }
     } catch {
       return { skills: [] }

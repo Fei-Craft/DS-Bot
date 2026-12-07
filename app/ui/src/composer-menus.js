@@ -184,6 +184,27 @@ function matchesQuery(needle, ...fields) {
   return fields.some(field => typeof field === 'string' && field.toLowerCase().includes(needle))
 }
 
+function slashSkillItems(skills, needle) {
+  const items = []
+  for (const skill of skills) {
+    if (!skill?.name) continue
+    const code = `/${skill.name}`
+    const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skill.name, code)
+    if (!matchesQuery(needle, code, skill.name, desc)) continue
+    items.push({
+      key: `skill:${skill.name}`,
+      kind: 'insert',
+      name: code,
+      label: skill.name,
+      description: desc,
+      icon: BlocksIcon,
+      section: t('Skills'),
+      insertText: `${code} `,
+    })
+  }
+  return items
+}
+
 /**
  * Builds the available `/` slash command items for the current Bot, group, or Classic Agent chat.
  * For Classic Agent chats, merges DSH host commands, user-invocable skills, and workspace files
@@ -380,22 +401,7 @@ export function buildSlashCommands({
       }
     }
 
-    for (const skill of skills) {
-      if (!skill?.name) continue
-      const code = `/${skill.name}`
-      const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skill.name, code)
-      if (!matchesQuery(needle, code, skill.name, desc)) continue
-      items.push({
-        key: `skill:${skill.name}`,
-        kind: 'insert',
-        name: code,
-        label: skill.name,
-        description: desc,
-        icon: BlocksIcon,
-        section: t('Skills'),
-        insertText: `${code} `,
-      })
-    }
+    items.push(...slashSkillItems(skills, needle))
 
     const fileLimit = needle === '' ? SLASH_FILES_LIMIT_EMPTY : SLASH_FILES_LIMIT_QUERY
     let fileCount = 0
@@ -494,21 +500,7 @@ export function buildSlashCommands({
     })
   }
 
-  for (const skill of sessionSkills) {
-    if (!skill?.name) continue
-    const code = `/${skill.name}`
-    const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skill.name, code)
-    items.push({
-      key: `skill:${skill.name}`,
-      kind: 'insert',
-      name: code,
-      label: skill.name,
-      description: desc,
-      icon: BlocksIcon,
-      section: t('Skills'),
-      insertText: `${code} `,
-    })
-  }
+  items.push(...slashSkillItems(sessionSkills, needle))
 
   if (needle === '') return items
   return items.filter(item => item.name.toLowerCase().includes(needle)

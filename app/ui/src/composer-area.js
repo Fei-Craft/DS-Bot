@@ -729,7 +729,7 @@ export const Composer = memo(function Composer({
     else setLocalControls(value)
   }, [hasExternalControls, onExternalControlsChange])
   const [classicCommands, setClassicCommands] = useState(EMPTY_LIST)
-  const [classicSkills, setClassicSkills] = useState(EMPTY_LIST)
+  const [sessionSkills, setSessionSkills] = useState(EMPTY_LIST)
   const [classicFiles, setClassicFiles] = useState(EMPTY_LIST)
   const [stopping, setStopping] = useState(false)
   const [continuingFailure, setContinuingFailure] = useState(false)
@@ -786,7 +786,6 @@ export const Composer = memo(function Composer({
   const commandsLoadedForRef = useRef(null)
   const commandsPromiseRef = useRef(null)
   const skillsLoadedForRef = useRef(null)
-  const skillsPromiseRef = useRef(null)
   const hydratedChatRef = useRef(null)
   const draftViewRef = useRef({})
   const skipNextSaveRef = useRef(false)
@@ -957,44 +956,19 @@ export const Composer = memo(function Composer({
     return promise
   }, [isAgentChat, sessionId, actions])
 
-  const ensureClassicSkills = useCallback(async () => {
-    if (!sessionId || typeof actions?.sessionSkills !== 'function') return EMPTY_LIST
-    if (skillsLoadedForRef.current === sessionId) return EMPTY_LIST
-    if (skillsPromiseRef.current?.sessionId === sessionId) return skillsPromiseRef.current.promise
-    const targetSession = sessionId
-    const promise = Promise.resolve(actions.sessionSkills(targetSession))
-      .then((value) => {
-        const list = Array.isArray(value?.skills) ? value.skills : EMPTY_LIST
-        if (mountedRef.current && sessionIdRef.current === targetSession) {
-          skillsLoadedForRef.current = targetSession
-          setClassicSkills(list)
-        }
-        return list
-      })
-      .catch(() => EMPTY_LIST)
-      .finally(() => {
-        if (skillsPromiseRef.current?.promise === promise) skillsPromiseRef.current = null
-      })
-    skillsPromiseRef.current = { sessionId: targetSession, promise }
-    return promise
-  }, [sessionId, actions])
-
   const refreshClassicControlsRef = useRef(refreshClassicControls)
   refreshClassicControlsRef.current = refreshClassicControls
   const ensureClassicCommandsRef = useRef(ensureClassicCommands)
   ensureClassicCommandsRef.current = ensureClassicCommands
-  const ensureClassicSkillsRef = useRef(ensureClassicSkills)
-  ensureClassicSkillsRef.current = ensureClassicSkills
 
   useEffect(() => {
     classicCommandsRef.current = EMPTY_LIST
     commandsLoadedForRef.current = null
     commandsPromiseRef.current = null
     skillsLoadedForRef.current = null
-    skillsPromiseRef.current = null
     fileQuerySeq.current += 1
     setClassicCommands(EMPTY_LIST)
-    setClassicSkills(EMPTY_LIST)
+    setSessionSkills(EMPTY_LIST)
     setClassicFiles(EMPTY_LIST)
     if (!needsControls || !sessionId) {
       if (!hasExternalControls) setClassicControls(null)
@@ -1710,10 +1684,25 @@ export const Composer = memo(function Composer({
   const trigger = rawTrigger && dismissedKey !== triggerKey ? rawTrigger : null
 
   useEffect(() => {
-    if (trigger?.kind !== 'command') return
-    if (isAgentChat) void ensureClassicCommandsRef.current()
-    void ensureClassicSkillsRef.current()
+    if (!isAgentChat || trigger?.kind !== 'command') return
+    void ensureClassicCommandsRef.current()
   }, [isAgentChat, sessionId, trigger?.kind])
+
+  // Bot grants and pack contents can change in the same chat. Read the host's
+  // effective catalog each time the menu opens, and after a team revision.
+  const hasBotSkills = isBotDm && !roster.byId[sessionId].engine
+  const skillRevision = hasBotSkills ? roster.revision : undefined
+  useEffect(() => {
+    if (!sessionId || (!isAgentChat && !hasBotSkills) || trigger?.kind !== 'command' || typeof actions?.sessionSkills !== 'function') return
+    if (isAgentChat && skillsLoadedForRef.current === sessionId) return
+    let current = true
+    void Promise.resolve(actions.sessionSkills(sessionId)).then(value => {
+      if (!current) return
+      if (isAgentChat) skillsLoadedForRef.current = sessionId
+      setSessionSkills(Array.isArray(value?.skills) ? value.skills : EMPTY_LIST)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [isAgentChat, hasBotSkills, skillRevision, sessionId, trigger?.kind, actions])
 
   useEffect(() => {
     if (!trigger || (trigger.kind !== 'mention' && !(isAgentChat && trigger.kind === 'command'))) return undefined
@@ -1733,10 +1722,10 @@ export const Composer = memo(function Composer({
   const planActive = Boolean(classicControls?.plan && (classicControls.plan.pending ? !classicControls.plan.active : classicControls.plan.active))
   const classicCatalog = useMemo(() => ({
     commands: isAgentChat ? classicCommands : EMPTY_LIST,
-    skills: classicSkills,
+    skills: isAgentChat || hasBotSkills ? sessionSkills : EMPTY_LIST,
     files: classicFiles,
     planActive,
-  }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
+  }), [isAgentChat, hasBotSkills, classicCommands, sessionSkills, classicFiles, planActive])
 
   const menuItems = useMemo(() => (trigger
     ? buildComposerMenuItems({
