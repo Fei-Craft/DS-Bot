@@ -302,14 +302,50 @@ for (const [name, reply, expected] of [
   ['ambiguous', undefined, { unknown: true }],
   ['refused', { errcode: 40058, errmsg: 'invalid passive image' }, { permanent: true, message: 'invalid passive image' }],
 ]) {
-  test(`a ${name} passive screenshot does not fall back and cannot be replayed by the core`, async (t) => {
+  test(`a ${name} passive screenshot preserves failure semantics without active fallback`, async (t) => {
     const { handle, fake, frames, messages } = await connectImages(t, { respondReply: () => reply, sendTimeoutMs: 100 })
     pushImageOrigin(fake, 'callback-a')
     assert.ok(await until(() => messages.length === 1))
-    await assert.rejects(handle.sendImage(imageChat, screenshot(), messages[0].replyRef), { ...expected, noReplay: true })
+    await assert.rejects(handle.sendImage(imageChat, screenshot(), messages[0].replyRef), error => {
+      assert.equal(error.noReplay === true, name === 'ambiguous')
+      for (const [key, value] of Object.entries(expected)) assert.equal(error[key], value)
+      return true
+    })
     assert.deepEqual(frames().map(packet => packet.cmd), ['aibot_upload_media_init', 'aibot_upload_media_chunk', 'aibot_upload_media_finish', 'aibot_respond_msg'])
   })
 }
+
+for (const code of [-1, 45009, 45011]) {
+  test(`image publication retries explicit refusal ${code} without uploading twice`, async (t) => {
+    let attempts = 0
+    const connection = await connectImages(t, { respondReply: () => ++attempts === 1
+      ? { errcode: code, errmsg: 'busy' }
+      : { errcode: 0, body: { msgid: 'retried-image' } } })
+    const replyRef = await receiveImageOrigin(connection)
+    const image = screenshot()
+    await assert.rejects(connection.handle.sendImage(imageChat, image, replyRef), error => {
+      assert.equal(error.noReplay, undefined)
+      assert.equal(error.unknown, undefined)
+      return true
+    })
+    assert.deepEqual(await connection.handle.sendImage(imageChat, image, replyRef), { messageId: 'retried-image' })
+    assert.equal(connection.frames().filter(p => p.cmd === 'aibot_upload_media_init').length, 1)
+    assert.equal(connection.frames().filter(p => p.cmd === 'aibot_respond_msg').length, 2)
+    assert.equal(connection.frames().some(p => p.cmd === 'aibot_send_msg'), false)
+  })
+}
+
+test('a rejected image stops with an expired callback before retrying publication', async (t) => {
+  let clock = Date.now()
+  t.mock.method(Date, 'now', () => clock)
+  const connection = await connectImages(t, { respondReply: { errcode: 45009, errmsg: 'busy' } })
+  const replyRef = await receiveImageOrigin(connection)
+  const image = screenshot()
+  await assert.rejects(connection.handle.sendImage(imageChat, image, replyRef), /busy/)
+  clock += 5 * 60_000
+  await assert.rejects(connection.handle.sendImage(imageChat, image, replyRef), { noReplay: true, reason: 'expired callback' })
+  assert.equal(connection.frames().filter(p => p.cmd === 'aibot_respond_msg').length, 1)
+})
 
 test('a refused screenshot chunk never publishes and retry resumes the upload on the same socket', async (t) => {
   let refuseChunk = true

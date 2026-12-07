@@ -1364,6 +1364,7 @@ export function install(rt) {
           const settled = queue.stoppedSend
           queue.stoppedSend = undefined
           const how = failClass(error)
+          if (job.image !== undefined) rt.warn('ds-bot: image delivery failed on %s to %s (%s, %s, %s): %s', conn.platform, chatKey, job.image.name ?? 'image', error?.phase ?? 'send', error?.reason ?? how, failMessage(error))
           if (error?.noReplay === true) rt.warn('ds-bot: im send to %s will not be replayed: %s', chatKey, failMessage(error))
           if (runner.stopped || connections()[conn.id] === undefined) {
             queue.jobs.shift()
@@ -1792,7 +1793,7 @@ export function install(rt) {
     return 'answered'
   }
 
-  const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef) => {
+  const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef, replyRef) => {
     if (openCard(conn, chat.key, cardKey) === undefined) return false
     const found = viewById(cardKey.slice(2))
     if (found === undefined) {
@@ -1807,9 +1808,9 @@ export function install(rt) {
     }
     const choice = imViewChoices(found.view.view)[index]
     if (choice === undefined || found.view.issueDraft !== undefined) return false
-    return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef)
+    return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, replyRef)
   }
-  const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef) => {
+  const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, replyRef) => {
     if (openCard(conn, chat.key, cardKey) === undefined || found.view.issueDraft !== undefined) return false
     if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
@@ -1828,7 +1829,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, replyRef, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
@@ -1856,7 +1857,7 @@ export function install(rt) {
     }
     return 'answered'
   }
-  const answerViewCode = async (conn, chat, body, senderId, actionId, accountPin, proofRef) => {
+  const answerViewCode = async (conn, chat, body, senderId, actionId, accountPin, proofRef, replyRef) => {
     if (!/^[!/]card\b/i.test(body)) {
       const legacy = /^(V([1-9]\d*))(?=\s|$)/i.exec(body)
       if (legacy === null || !isLegacyImViewFormAnswer(body.slice(legacy[0].length))) return false
@@ -1907,7 +1908,7 @@ export function install(rt) {
       return true
     }
     try {
-      const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef)
+      const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef, replyRef)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
@@ -1921,7 +1922,7 @@ export function install(rt) {
   // 'answered': the answer continued the turn the chat claimed. 'stale': the card was
   // gone and only the stale text was sent, so this chat claims nothing. false: the pick
   // was not an answer to this card at all.
-  const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef) => {
+  const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef, replyRef) => {
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     const found = questionById(held.cardKey.slice(2))
@@ -1954,7 +1955,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, replyRef, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
@@ -2263,7 +2264,7 @@ export function install(rt) {
         if (await checkPriorImAdmission()) return
       }
       const viewCodeProof = {}
-      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id, typedActionId, accountPin, viewCodeProof)) {
+      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id, typedActionId, accountPin, viewCodeProof, msg.replyRef)) {
         assertDurableProof(viewCodeProof.proof)
         await persistInboundSeen()
         return
@@ -2334,7 +2335,7 @@ export function install(rt) {
               && picked.every(index => options[index - 1] !== undefined)
             if (inRange) {
               const qProof = {}
-              const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof)
+              const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof, msg.replyRef)
               if (answered !== false) { assertDurableProof(qProof.proof); await persistInboundSeen(); return }
             }
           }
@@ -2342,7 +2343,7 @@ export function install(rt) {
           const found = viewById(held.cardKey.slice(2))
           if (found !== undefined && imViewChoices(found.view.view)[picked[0] - 1] !== undefined) {
             const vProof = {}
-            const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof)
+            const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof, msg.replyRef)
             if (answered !== false) { assertDurableProof(vProof.proof); await persistInboundSeen(); return }
           }
         } else if (held !== undefined && held.cardKey.startsWith('a:')

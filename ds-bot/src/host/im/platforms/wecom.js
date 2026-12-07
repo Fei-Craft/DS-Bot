@@ -252,10 +252,15 @@ export default {
       const req_id = reqId ?? nextReqId()
       // The frame goes out before the wait is registered: a socket that cannot
       // send rejects at once instead of stalling on a 15s answer that never comes.
+      if (stopped || stopping.signal.aborted) throw stoppedError()
+      if (socket?.readyState !== 1 || !subscribed) throw new Error('WeCom socket is not connected')
       try {
         transmit({ cmd, headers: { req_id }, body })
       } catch (error) {
-        if (retireOnAmbiguous) retireReqId(req_id)
+        if (retireOnAmbiguous) {
+          retireReqId(req_id)
+          error.unknown = true
+        }
         throw error
       }
       return new Promise((resolve, reject) => {
@@ -550,9 +555,15 @@ export default {
     const requireImageReply = (chatKey, replyRef) => {
       const held = replyRefs.get(replyRef)
       const now = Date.now()
-      if (held === undefined || held.chatKey !== chatKey || held.generation !== generation
-        || passiveDisabled || retiredReqIds.has(held.reqId) || now < held.at || held.expiresAt <= now) {
-        throw Object.assign(new Error('WeCom image reply callback is unavailable'), { noReplay: true })
+      let reason
+      if (held === undefined) reason = 'missing or replaced connection'
+      else if (held.chatKey !== chatKey) reason = 'different chat'
+      else if (held.generation !== generation) reason = 'reconnected'
+      else if (passiveDisabled) reason = 'passive replies disabled'
+      else if (retiredReqIds.has(held.reqId)) reason = 'retired callback'
+      else if (now < held.at || held.expiresAt <= now) reason = 'expired callback'
+      if (reason !== undefined) {
+        throw Object.assign(new Error('WeCom image reply callback is unavailable'), { noReplay: true, reason, phase: 'callback' })
       }
       return held.reqId
     }
@@ -562,7 +573,11 @@ export default {
     const uploads = new WeakMap()
     const sendImage = async (chat, image, replyRef) => {
       if (stopped || stopping.signal.aborted) throw stoppedError()
-      const reqId = requireImageReply(chat.key, replyRef)
+      let reqId
+      try { reqId = requireImageReply(chat.key, replyRef) } catch (error) {
+        uploads.delete(image)
+        throw error
+      }
       const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
       if (bytes.length === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
       if (bytes.length > UPLOAD_MAX_BYTES) throw Object.assign(new Error('Image too large for WeCom'), { permanent: true })
@@ -602,7 +617,8 @@ export default {
           }
           const finished = await uploadRequest('aibot_upload_media_finish', { upload_id: upload.id })
           if (typeof finished?.media_id !== 'string' || finished.media_id.trim() === '') {
-            uploads.delete(image)
+            upload.id = undefined
+            upload.nextChunk = 0
             throw new Error('WeCom image upload did not return a media_id')
           }
           upload.mediaId = finished.media_id
@@ -610,28 +626,26 @@ export default {
       } catch (error) {
         // An uncertain upload may be restarted: none of its frames publishes to
         // the chat, and we cannot assume an unacknowledged chunk is reusable.
+        if (error?.unknown === true || error?.permanent === true || socket !== target) uploads.delete(image)
         if (error?.unknown === true) {
-          uploads.delete(image)
-          throw new Error('WeCom did not answer the image upload')
+          throw Object.assign(new Error('WeCom did not answer the image upload'), { phase: 'upload' })
         }
-        if (error?.permanent === true || socket !== target) uploads.delete(image)
+        error.phase = 'upload'
         throw error
       }
       try {
         const result = await serializePassive(reqId, async () => {
           requireImageReply(chat.key, replyRef)
           ensureCurrent()
-          try {
-            return await request('aibot_respond_msg', { msgtype: 'image', image: { media_id: upload.mediaId } }, reqId, { retireOnAmbiguous: true })
-          } catch (error) {
-            throw Object.assign(new Error(error.message, { cause: error }), {
-              noReplay: true, permanent: error.permanent, unknown: error.unknown,
-            })
-          }
+          return request('aibot_respond_msg', { msgtype: 'image', image: { media_id: upload.mediaId } }, reqId, { retireOnAmbiguous: true })
         })
-        return { messageId: String(result?.msgid ?? '') }
-      } finally {
         uploads.delete(image)
+        return { messageId: String(result?.msgid ?? '') }
+      } catch (error) {
+        if (error?.unknown === true || error?.permanent === true || error?.noReplay === true || socket !== target) uploads.delete(image)
+        if (error?.unknown === true) error.noReplay = true
+        error.phase ??= 'publication'
+        throw error
       }
     }
 
