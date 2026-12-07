@@ -463,6 +463,11 @@ export function install(rt) {
   rt.hasRoomActivityJobs = (id, turn) => roomActivityJobIds(id, turn).length > 0
   rt.canStopRoomActivity = (id, turn) => {
     const liveTurn = live.get(id)?.turn
+    const part = rt.inTurnPartSwitch?.(id)
+    if (part !== undefined && part.turn === turn) {
+      if (part.cancelled || part.committing || part.moved) return false
+      if (liveTurn === undefined || liveTurn === turn) return true
+    }
     return liveTurn === turn || (liveTurn === undefined
       && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
   }
@@ -725,8 +730,10 @@ export function install(rt) {
     const closedSecrets = roomId && botId
       ? rt.cancelStoppedGroupSecretRequests?.(roomId, botId, { includeDirect: true, sessionId, turn }) === true
       : false
+    const stoppedSwitch = rt.inTurnPartSwitch?.(sessionId)?.turn === turn
+      && rt.cancelPartWork?.(sessionId) === 'switch'
     if (parentRunning) {
-      rt.cancelPartWork?.(sessionId)
+      if (!stoppedSwitch) rt.cancelPartWork?.(sessionId)
       // A pinned turn's Stop leaves unrelated queued work alone.
       agent.cancel({ kind: 'user' }, { keepInbox: true })
     }
@@ -735,7 +742,7 @@ export function install(rt) {
       children.length > 0 && stopSubagents(sessionId, { childIds: children }),
     ])
     if (closedSecrets) await rt.save?.()
-    const stopped = Boolean(parentRunning || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets)
+    const stopped = Boolean(parentRunning || stoppedSwitch || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets)
     if (!stopped) throw Object.assign(new Error('This group activity is no longer active'), { code: 'bot/stale' })
     return true
   }
@@ -1153,6 +1160,60 @@ export function install(rt) {
   }
 
   const tellSender = (id, source, text, long, options) => answerSender(rt, id, source, text, long, options)
+
+  // The source turn ended at pre-step and skipped its normal settlement so the
+  // successor could take over. A cancelled switch has no successor to do it.
+  rt.settleCancelledPartSwitch = async (id, job) => {
+    const { turn, joined, exchangeIds, roomId, botId, cancelCause } = job
+    const stopped = cancelCause?.kind === 'user' || (cancelCause?.kind === 'hook' && cancelCause.reason === 'ds-bot/stopped')
+    const opening = job.openingSources ?? []
+    const info = job.info ?? opening.find(source => source.coordClaimToken && source.coordDeliveryKey) ?? opening[0]
+    const reportError = error => rt.warn('ds-bot: settling the cancelled turn of %s failed: %s', id, error)
+    if (job.resume || info !== undefined) {
+      try {
+        rt.notifyTurnLifecycle?.({
+          type: 'turn/aborted', sessionId: id, turn, reasonKind: 'aborted', cancelCause: cancelCause?.kind,
+          info, text: '', isUserTurn: info === undefined, hadUserMessage: job.hadUserMessage === true,
+          ...(!stopped ? { preserveWork: true } : {}),
+        })
+      } catch (error) { reportError(error) }
+    }
+    if (!stopped) return
+
+    const replied = new Set()
+    for (const source of [job.info, ...opening, ...(joined ?? []).map(request => request.info)]) {
+      if (source === undefined || source.coordWorkId !== undefined || !expectsReply(source) || answersUser(source)) continue
+      try {
+        const work = rt.workOf?.(source)
+        const asker = (rt.ownsWork?.(rt.selfOf(id), work) ? rt.workAsker?.(work) : undefined) ?? source
+        if (replied.has(asker.exchangeId)) continue
+        replied.add(asker.exchangeId)
+        const name = rt.botOf(rt.selfOf(id))?.name ?? 'The other Bot'
+        tellSender(id, asker, `${name} was stopped before it could answer your message.`, undefined, { aborted: true })
+      } catch (error) { reportError(error) }
+    }
+
+    let stoppedMember = false
+    const waiters = []
+    try {
+      for (const exchangeId of exchangeIds) {
+        const waiter = roomWaiters.get(exchangeId)
+        if (waiter?.sessionId !== id) continue
+        roomWaiters.delete(exchangeId)
+        if (!stoppedRoomTurns.has(exchangeId)) stoppedMember = true
+        rememberStopped(stoppedRoomTurns, exchangeId)
+        waiters.push(waiter)
+        try { rt.finishLateRoomExchange?.(exchangeId) }
+        catch (error) { reportError(error) }
+      }
+      if (stoppedMember) {
+        const workIds = job.allRoomCalls ? undefined : new Set(waiters.map(waiter => waiter.slot?.workId))
+        await rt.finishStoppedRoomMember?.(roomId, botId, workIds)
+      }
+    } finally {
+      for (const waiter of waiters) waiter.resolve(null)
+    }
+  }
 
   // Runs before a deleted Bot leaves the team: stops its sessions/subagents, settles
   // open works owned by this Bot in SQLite + legacy maps, and aborts outgoing works.

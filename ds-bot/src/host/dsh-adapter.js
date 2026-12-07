@@ -3437,7 +3437,7 @@ export function install(rt) {
 
       const work = coordDb.getWork(active.workId)
       if (!work) return
-      if (event.type === 'turn/aborted' && event.cancelCause === 'disposed') {
+      if (event.type === 'turn/aborted' && (event.cancelCause === 'disposed' || event.preserveWork === true)) {
         return
       }
       // If a running work was paused/held while its DSH turn was in flight, releasing the

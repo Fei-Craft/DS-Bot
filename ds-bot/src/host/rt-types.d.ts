@@ -546,6 +546,8 @@ export interface HostRuntime {
   findRooms: any
   /** @owner src/host/groups.js */
   finishLateRoomExchange: any
+  /** @owner src/host/groups.js */
+  finishStoppedRoomMember: any
   /** @owner src/host/tools.js */
   flushPendingToolMasks: any
   /** @owner src/host/folders.js */
@@ -758,6 +760,8 @@ export interface HostRuntime {
   inspectSession: any
   /** @owner index.js */
   installed: any
+  /** @owner src/host/parts.js */
+  inTurnPartSwitch: any
   /** @owner src/host/feed.js */
   invalidateFeedReplay: any
   /** @owner src/host/store.js */
@@ -1536,6 +1540,8 @@ export interface HostRuntime {
   setRoomTodoDone: any
   /** @owner src/host/folders.js */
   setTeamWorkspace: any
+  /** @owner src/host/turns.js */
+  settleCancelledPartSwitch: any
   /** @owner src/host/issue-report.js */
   settleIssueReport: any
   /** @owner src/host/groups.js */

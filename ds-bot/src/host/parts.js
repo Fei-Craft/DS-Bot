@@ -4212,7 +4212,7 @@ export function install(rt) {
     }
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, parking, messages, info, joined, contextCheck, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, parking, messages, info, joined, preStep = false, hadUserMessage, openingSources, contextCheck, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (idle && !isAgentIdle(agent)) return false
@@ -4228,7 +4228,7 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), exchangeIds: new Set(), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, contextCheck, since: contextCheck?.since ?? Date.now(), controller: new AbortController(), cancelled: false, committing: false }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), exchangeIds: new Set(), info, joined, preStep, hadUserMessage, openingSources, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, contextCheck, since: contextCheck?.since ?? Date.now(), controller: new AbortController(), cancelled: false, committing: false }
     recordSwitchExchanges(job, rt.live?.get(agent.id), [...carry, ...(messages ?? [])])
     switches.set(agent.id, job)
     rt.notifyLive?.()
@@ -4250,23 +4250,50 @@ export function install(rt) {
       })
       .finally(async () => {
         if (job.cancelled && !job.moved) {
+          const owner = job.switching
+          const cleanupError = (action, error) => {
+            if (!unloaded(error)) rt.warn('ds-bot: %s for the cancelled switch of %s failed: %s', action, agent.id, error)
+          }
           try {
-            const owner = job.switching
+            let orphanPending = false
             if (owner !== undefined && state.switching[agent.id] === owner) {
               owner.cancelled = true
               // Keep the stopped disposition on disk if cleanup needs a later retry.
               await rt.save().catch(() => {})
             }
-            const orphanPending = await retireOrphanFresh(agent.id, owner)
-            if (job.persistedNote) await rt.deleteSegmentNotes?.([agent.id])
-            restore(agent, job.carry)
-            await ctx.sessions.flush(agent.session)
-            if (state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
+            try {
+              orphanPending = await retireOrphanFresh(agent.id, owner)
+            } catch (error) {
+              orphanPending = true
+              cleanupError('archiving the unused part', error)
+            }
+            if (job.persistedNote) {
+              try { await rt.deleteSegmentNotes?.([agent.id]) }
+              catch (error) { cleanupError('removing the handoff note', error) }
+            }
+            let flushed = false
+            try {
+              restore(agent, job.carry, error => cleanupError('putting back parked input', error))
+            } finally {
+              try {
+                await ctx.sessions.flush(agent.session)
+                flushed = true
+              } catch (error) { cleanupError('flushing parked input', error) }
+            }
+            if (flushed && state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
             if (orphanPending) scheduleHeldBackRetry()
-            rt.dropImOrigin?.(job.resumeOrigin)
-            await rt.save()
           } finally {
-            release()
+            // Even a failed cleanup must release this turn's waiters and claims.
+            try {
+              if (job.preStep && Number.isInteger(job.turn)) await rt.settleCancelledPartSwitch?.(agent.id, job)
+            } finally {
+              try {
+                rt.dropImOrigin?.(job.resumeOrigin)
+                await rt.save()
+              } finally {
+                release()
+              }
+            }
           }
           return
         }
@@ -4444,7 +4471,7 @@ export function install(rt) {
     return done.then(() => job.moved === true)
   }
 
-  function cancelPartWork(sessionId, { reason = 'The part switch was stopped', exchangeId } = {}) {
+  function cancelPartWork(sessionId, { reason = 'The part switch was stopped', exchangeId, allRoomCalls = false } = {}) {
     const job = switches.get(sessionId)
     const entry = rt.live?.get(sessionId)
     if (job?.committing || job?.moved) return undefined
@@ -4464,6 +4491,8 @@ export function install(rt) {
     const error = Object.assign(new Error(reason), { name: 'AbortError', retryStage: true })
     if (runningSwitch) {
       job.cancelled = true
+      job.cancelCause = { kind: 'user' }
+      if (allRoomCalls) job.allRoomCalls = true
       job.controller.abort(error)
     }
     if (runningCheck) check.abort(error)
@@ -4502,7 +4531,10 @@ export function install(rt) {
             try {
               await moveOn(agent, job, AbortSignal.any([held, signal]))
             } finally {
-              if (held.aborted && !job.moved && !job.committing) job.cancelled = true
+              if (held.aborted && !job.moved && !job.committing) {
+                job.cancelled = true
+                job.cancelCause ??= held.reason
+              }
             }
           })
           break
@@ -5656,9 +5688,18 @@ export function install(rt) {
     const carriedIds = new Set()
     const carry = []
     const parking = parkClaimedMessages(agent, payload.messages, carriedIds, carry)
-    // Register before the inbox flush yields so Stop can already see who owns
-    // the parked input. The switch still waits for the flush before proceeding.
-    startSwitch(agent, { resume: midTurn, carry, carriedIds, parking, messages: payload.messages, info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined, ...options })
+    // First-step relays and card continuations have not reached user/message yet.
+    // Keep their sources only for cancellation, independent of normal forwarding.
+    const openingSources = midTurn ? undefined : (payload.messages ?? []).map(message => message?.source)
+      .filter(source => isWakingSource(source) && (source.kind === SOURCE_KIND
+        || (source.kind === REPLY_KIND && source.coordDirectContinuation === true)))
+    // Register while parking is still in progress so Stop can already see the owner.
+    startSwitch(agent, {
+      resume: midTurn, carry, carriedIds, parking, messages: payload.messages, preStep: true,
+      hadUserMessage: entry.hadUserMessage, openingSources,
+      info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined,
+      ...options,
+    })
     await parking
     return takeOverStep(agent, payload)
   }
@@ -7376,10 +7417,14 @@ export function install(rt) {
 
   const contextCheckJobs = () => [...checking].flatMap(([id, check]) =>
     check.since !== undefined && !rt.taskOwners?.has(id) ? [check] : [])
+  const inTurnPartSwitch = (sessionId) => {
+    const job = switches.get(sessionId)
+    return job?.preStep === true && Number.isInteger(job.turn) ? job : undefined
+  }
   const partActivityOf = (sessionId, since) => {
     const job = switches.get(sessionId) ?? checking.get(sessionId)
     if (!Number.isFinite(since) || job?.since !== since || job.controller.signal.aborted || job.cancelled || job.committing || job.moved) return undefined
     return job.contextCheck ?? job
   }
-  Object.assign(rt, { cancelPartSwitch, cancelPartWork, contextCheckJobs, partActivityOf, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  Object.assign(rt, { cancelPartSwitch, cancelPartWork, contextCheckJobs, inTurnPartSwitch, partActivityOf, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
 }

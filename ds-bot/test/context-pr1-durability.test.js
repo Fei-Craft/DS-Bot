@@ -12,7 +12,7 @@ import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
-import { SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
+import { REPLY_KIND, SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 import { output } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -34,6 +34,7 @@ async function bootRealDshBot(t, {
   checkRatio = 0.4,
   withPruner = true,
   withPersistence = false,
+  groupMemberMoves = undefined,
   prunerConfig,
   onTurn,
   onSteward,
@@ -157,17 +158,19 @@ async function bootRealDshBot(t, {
     listAll: async () => [{ id: 'ws-1', path: home }],
   })
   root.provide('connection', { fetch: { register: () => () => {} } })
+  const page = async ({ address, beforeSeq, throughSeq, maxMessages = 200 }) => {
+    const events = agents.get(address.sessionId)?.session?.snapshotEvents?.() ?? []
+    const filtered = events.filter(ev =>
+      (throughSeq === undefined || ev.seq <= throughSeq)
+      && (beforeSeq === undefined || ev.seq < beforeSeq))
+    const slice = filtered.slice(-maxMessages)
+    return { records: slice.map(event => ({ event })), hasMore: filtered.length > slice.length }
+  }
   root.provide('sessionController', {
     resolveAgent: async id => ({ agent: agents.get(id) }),
     selectModel: async () => {},
-    page: async ({ address, beforeSeq, throughSeq, maxMessages = 200 }) => {
-      const events = agents.get(address.sessionId)?.session?.snapshotEvents?.() ?? []
-      const filtered = events.filter(ev =>
-        (throughSeq === undefined || ev.seq <= throughSeq)
-        && (beforeSeq === undefined || ev.seq < beforeSeq))
-      const slice = filtered.slice(-maxMessages)
-      return { records: slice.map(event => ({ event })), hasMore: filtered.length > slice.length }
-    },
+    page,
+    events: page,
     create: async ({ cwd }) => {
       const id = `part-${++partCounter}`
       const created = await agents.create({
@@ -183,10 +186,17 @@ async function bootRealDshBot(t, {
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1,
     workspaceId: 'ws-1',
-    mainBotIds: ['m1'],
+    mainBotIds: groupMemberMoves === undefined ? ['m1'] : ['m1', 'caller'],
     revision: 1,
-    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: 'mock/m' } },
-    rooms: {},
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: 'mock/m' },
+      ...(groupMemberMoves === undefined ? {} : {
+        caller: { id: 'caller', sessionId: 'caller', name: 'Caller', role: 'Coordinator', instructions: '', createdAt: 2, model: 'mock/m' },
+      }),
+    },
+    rooms: groupMemberMoves === undefined ? {} : {
+      ops: { id: 'ops', sessionId: 'ops', name: 'Ops', members: ['m1'], admin: 'm1', sessions: { m1: 'ops-m1' }, workDir: home, seq: 0, log: [] },
+    },
     exchanges: [],
     exchangeTurns: {},
     questions: {},
@@ -199,6 +209,15 @@ async function bootRealDshBot(t, {
     agentOptions: { provider: 'mock', model: 'm', maxTokens: defaultMaxTokens, reasoningEffort: 'high' },
     meta: { cwd: home },
   })
+  let roomAgent, roomMember
+  if (groupMemberMoves !== undefined) {
+    const memberDir = groupMemberMoves ? join(home, 'old-workspace') : home
+    if (groupMemberMoves) mkdirSync(memberDir)
+    const agentOptions = { provider: 'mock', model: 'm', maxTokens: defaultMaxTokens, reasoningEffort: 'high' }
+    await agents.create({ sessionId: 'caller', agentOptions, meta: { cwd: home } })
+    roomAgent = (await agents.create({ sessionId: 'ops', agentOptions, meta: { cwd: home } })).agent
+    roomMember = (await agents.create({ sessionId: 'ops-m1', agentOptions, meta: { cwd: memberDir } })).agent
+  }
   t.after(async () => {
     await root.fiber.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -214,7 +233,7 @@ async function bootRealDshBot(t, {
     await done
   }
 
-  return { root, rt, agent, agents, calls, archived, runTurn, home }
+  return { root, rt, agent, agents, calls, archived, runTurn, home, roomAgent, roomMember }
 }
 
 for (const cause of [{ kind: 'user' }, { kind: 'hook', reason: STEER_CUT }]) {
@@ -371,6 +390,404 @@ test('real DSH maintenance Stop preserves parked input without a latched wake', 
   } finally {
     release.resolve()
   }
+})
+
+// Hold session creation inside moveOn, after the real loop has closed the source turn.
+function holdPartCreation(rt, t) {
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const create = rt.createSession
+  rt.createSession = async (...args) => {
+    entered.resolve()
+    await release.promise
+    return create(...args)
+  }
+  t.after(release.resolve)
+  return { entered: entered.promise, release: release.resolve }
+}
+
+const requestPartSwitch = () => ({ text: JSON.stringify({ action: 'switch', reason: 'make room' }) })
+const firstPartStep = () => ({
+  toolCall: { id: 'tc-stop-switch', name: 'inspect_file', args: { path: 'build.log' } },
+  usage: { inputTokens: 44_500, outputTokens: 100 },
+})
+
+for (const mode of ['member', 'preparing', 'pinned', 'stop_bot', 'whole room', 'lifecycle error']) {
+  test(`real DSH R5 ${mode} Stop settles a switched group turn`, { timeout: 10_000 }, async (t) => {
+    const tool = Promise.withResolvers()
+    const finishTool = Promise.withResolvers()
+    const flushing = Promise.withResolvers()
+    const finishFlush = Promise.withResolvers()
+    const midTurn = mode === 'pinned' || mode === 'lifecycle error'
+    const { root, rt, roomAgent, roomMember, calls } = await bootRealDshBot(t, {
+      groupMemberMoves: !midTurn,
+      withPersistence: true,
+      onTurn: firstPartStep,
+      onSteward: requestPartSwitch,
+      toolExecute: async () => {
+        tool.resolve()
+        await finishTool.promise
+        return 'Build log read'
+      },
+    })
+    const move = holdPartCreation(rt, t)
+    let lifecycleAttempted = false
+    if (mode === 'lifecycle error') {
+      const notify = rt.notifyTurnLifecycle
+      rt.notifyTurnLifecycle = event => {
+        if (event.type === 'turn/aborted') {
+          lifecycleAttempted = true
+          throw new Error('injected lifecycle failure')
+        }
+        return notify(event)
+      }
+    }
+    const activity = { roomId: 'ops', botId: 'm1' }
+    const readActivity = selection => rt.sessionEndpoint('page', { groupActivity: { ...activity, ...selection } })
+    const stopped = []
+    rt.onRoomLine((_room, line) => { if (line.kind === 'stopped') stopped.push(line) })
+    roomAgent.followup(createUserMessage({ content: [{ type: 'text', text: '@Chief check the build' }], source: { kind: 'user' } }))
+    try {
+      let pinned
+      if (midTurn) {
+        await tool.promise
+        pinned = await readActivity({ since: rt.live.get(roomMember.id)?.since })
+        assert.equal(pinned.canStop, true)
+        finishTool.resolve()
+      }
+      await move.entered
+      const turn = rt.latestTurnOf(roomMember.id)
+      assert.equal(turn, 1)
+      assert.equal(rt.live.get(roomMember.id)?.turn, undefined, 'the real source turn has ended')
+      assert.ok(roomMember.session.snapshotEvents().some(event => event.type === 'turn/end' && event.data.turn === turn))
+      const [exchangeId, waiter] = [...rt.roomWaiters].find(([, waiter]) => waiter.sessionId === roomMember.id) ?? []
+      assert.ok(exchangeId, 'the real group round is waiting')
+      let resolved = 0
+      const resolve = waiter.resolve
+      waiter.resolve = value => { resolved += 1; resolve(value) }
+      const parked = roomMember.inbox.nextTurn.find(message => message.source?.exchangeId === exchangeId)
+      if (!midTurn) assert.ok(parked, 'step 1 parked the original group input')
+      if (mode === 'member') {
+        assert.equal(await rt.stopMemberWork('ops', 'm1'), true)
+      } else if (mode === 'stop_bot') {
+        const stop = rt.teamTools.find(tool => tool.name === 'stop_bot')
+        assert.match(await stop.execute({ bot: 'Chief', reason: 'Pause the build check' }, { agent: { id: 'caller' } }), /Stopped Chief/)
+      } else if (mode === 'whole room') {
+        assert.equal(await rt.stopRoomWork('ops'), true)
+        assert.equal(rt.roomWaiters.has(exchangeId), false)
+      } else {
+        const job = [...rt.switchJobs()][0]
+        const view = await readActivity(midTurn ? { handle: pinned.handle } : { since: job.since, switching: true })
+        assert.equal(view.canStop, true, 'the activity can stop the in-flight part switch')
+        if (midTurn) {
+          assert.equal(view.status, 'running', 'the open dialog keeps polling')
+          assert.equal(view.finishedAt, undefined)
+          assert.equal(rt.canStopRoomActivity(roomMember.id, turn + 1), false)
+        }
+        assert.equal(await rt.sessionEndpoint('group-activity-stop', { ...activity, handle: view.stopHandle ?? view.handle }), true)
+      }
+      if (mode === 'member') {
+        const flush = root.sessions.flush.bind(root.sessions)
+        root.sessions.flush = async session => {
+          if (session === roomMember.session) {
+            flushing.resolve()
+            await finishFlush.promise
+          }
+          return flush(session)
+        }
+      }
+      move.release()
+      if (mode === 'member') {
+        await flushing.promise
+        assert.equal(rt.roomWaiters.has(exchangeId), true, 'the waiter stays open through the write')
+        assert.equal(resolved, 0)
+        assert.equal(stopped.length, 0)
+        finishFlush.resolve()
+      }
+      assert.equal(await waitFor(() => !rt.isSwitchingPart(roomMember.id)), true)
+      assert.equal(rt.roomWaiters.has(exchangeId), false, 'Stop settles the current group waiter')
+      assert.equal(resolved, mode === 'whole room' ? 0 : 1, 'the whole round settles its own waiter')
+      if (mode === 'lifecycle error') assert.equal(lifecycleAttempted, true)
+      assert.equal(stopped.length, mode === 'whole room' ? 0 : 1, 'the part switch does not duplicate a whole-room Stop')
+      assert.equal(rt.canStopRoomActivity(roomMember.id, turn), false)
+      assert.equal(calls.filter(call => call.kind === 'turn').length, midTurn ? 1 : 0)
+      if (parked !== undefined) {
+        const disk = await root.sessionPersistence.open(roomMember.id, 'read')
+        try {
+          const { events } = await disk.read()
+          const count = events.filter(event => event.type === 'agent/inbox/spliced'
+            && event.data.inserted?.some(item => item.id === parked.id)).length
+          assert.equal(count, 2, 'the original and restored inbox insertions reached disk')
+          assert.ok(roomMember.inbox.nextTurn.some(message => message.id === parked.id))
+        } finally {
+          await disk.close()
+        }
+      }
+    } finally {
+      finishTool.resolve()
+      finishFlush.resolve()
+      rt.cancelPartSwitch(roomMember.id)
+      move.release()
+      rt.stopRoomRound('ops')
+      await waitFor(() => !rt.isSwitchingPart(roomMember.id) && !rt.roomActive('ops'))
+    }
+  })
+}
+
+test('real DSH R5 chat Stop settles a switched coordination claim', { timeout: 10_000 }, async (t) => {
+  const { rt, agent } = await bootRealDshBot(t, {
+    onTurn: firstPartStep,
+    onSteward: requestPartSwitch,
+  })
+  const move = holdPartCreation(rt, t)
+  const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', sessionId: agent.id })
+  rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'Inspect the build', payload: { role: 'request', text: 'Inspect the build' }, wake: true })
+  try {
+    await rt.kickScheduler({ workId: work.workId, throwOnError: true })
+    await move.entered
+    assert.equal(rt.live.get(agent.id)?.turn, undefined)
+    assert.equal([...rt.switchJobs()][0].resume, true)
+    assert.equal(rt.coordDb.getWork(work.workId)?.status, 'running')
+    assert.equal(rt.hasActiveWorkClaim(work.workId), true)
+    assert.equal(await rt.stopChat('m1'), true)
+    move.release()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+    assert.equal(rt.coordDb.getWork(work.workId)?.status, 'stopped', 'Stop completes the claimed work')
+    assert.equal(rt.hasActiveWorkClaim(work.workId), false)
+  } finally {
+    move.release()
+  }
+})
+
+test('real DSH R5 chat Stop returns an abort to a switched legacy caller', { timeout: 10_000 }, async (t) => {
+  const { rt, agent } = await bootRealDshBot(t, {
+    onTurn: firstPartStep,
+    onSteward: requestPartSwitch,
+  })
+  const move = holdPartCreation(rt, t)
+  const replies = []
+  const deliver = rt.deliver
+  rt.deliver = async input => {
+    if (input.replyTo === 'legacy-switch') { replies.push(input); return }
+    return deliver(input)
+  }
+  agent.followup(createUserMessage({
+    content: [{ type: 'text', text: 'Inspect the build' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'request', exchangeId: 'legacy-switch', senderSessionId: 'caller', senderName: 'Caller' },
+  }))
+  try {
+    await move.entered
+    assert.equal(rt.live.get(agent.id)?.turn, undefined)
+    assert.equal([...rt.switchJobs()][0].resume, true)
+    assert.equal(await rt.stopChat('m1'), true)
+    move.release()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+    assert.equal(replies.length, 1, 'Stop returns a single abort reply')
+    assert.match(replies[0].text, /stop|abort/i)
+  } finally {
+    move.release()
+  }
+})
+
+function moveChatOnFirstStep(rt, home) {
+  const folder = join(home, 'new-workspace')
+  mkdirSync(folder)
+  rt.botOf('m1').workDir = folder
+}
+
+for (const cause of [undefined, { kind: 'disposed' }, { kind: 'hook', reason: STEER_CUT }]) {
+  const label = cause === undefined ? 'first step' : cause.kind
+  test(`real DSH R5b coordination cancellation via ${label}`, { timeout: 10_000 }, async (t) => {
+    const { rt, agent, home, calls } = await bootRealDshBot(t, {
+      onTurn: firstPartStep,
+      onSteward: requestPartSwitch,
+    })
+    if (cause === undefined) moveChatOnFirstStep(rt, home)
+    const move = holdPartCreation(rt, t)
+    const events = []
+    const notify = rt.notifyTurnLifecycle
+    rt.notifyTurnLifecycle = event => { events.push(event); return notify(event) }
+    const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', sessionId: agent.id })
+    rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'Inspect the build', payload: { role: 'request', text: 'Inspect the build' }, wake: true })
+    try {
+      await rt.kickScheduler({ workId: work.workId, throwOnError: true })
+      await move.entered
+      assert.equal(rt.live.get(agent.id)?.turn, undefined)
+      assert.equal([...rt.switchJobs()][0].resume, cause !== undefined)
+      assert.equal(rt.hasActiveWorkClaim(work.workId), true)
+      if (cause === undefined) {
+        assert.ok(agent.inbox.nextTurn.some(message => message.source?.coordWorkId === work.workId))
+        assert.equal(await rt.stopChat('m1'), true)
+      } else {
+        agent.cancel(cause, { keepInbox: true })
+      }
+      move.release()
+      assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+      assert.equal(rt.coordDb.getWork(work.workId)?.status, cause === undefined ? 'stopped' : 'running',
+        'the work only becomes terminal on a real Stop')
+      assert.equal(rt.hasActiveWorkClaim(work.workId), false)
+      if (cause === undefined) assert.ok(agent.inbox.nextTurn.some(message => message.source?.coordWorkId === work.workId))
+      const aborted = events.filter(event => event.type === 'turn/aborted')
+      assert.deepEqual(aborted.map(event => event.cancelCause), [cause?.kind ?? 'user'])
+      assert.equal(calls.filter(call => call.kind === 'turn').length, cause === undefined ? 0 : 1)
+    } finally {
+      move.release()
+    }
+  })
+}
+
+test('real DSH R5b first-step Stop returns an abort to the parked legacy caller', { timeout: 10_000 }, async (t) => {
+  const { rt, agent, home, calls } = await bootRealDshBot(t, { onTurn: firstPartStep })
+  moveChatOnFirstStep(rt, home)
+  const move = holdPartCreation(rt, t)
+  const replies = []
+  const deliver = rt.deliver
+  rt.deliver = async input => {
+    if (input.replyTo === 'parked-legacy-switch') { replies.push(input); return }
+    return deliver(input)
+  }
+  const request = createUserMessage({
+    content: [{ type: 'text', text: 'Inspect the build' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'request', exchangeId: 'parked-legacy-switch', senderSessionId: 'caller', senderName: 'Caller' },
+  })
+  agent.followup(request)
+  try {
+    await move.entered
+    assert.equal([...rt.switchJobs()][0].resume, false)
+    assert.equal(rt.live.get(agent.id)?.turn, undefined)
+    assert.equal(await rt.stopChat('m1'), true)
+    move.release()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+    assert.equal(replies.length, 1, 'Stop returns one abort for the unadmitted Bot request')
+    assert.match(replies[0].text, /stop|abort/i)
+    assert.ok(agent.inbox.nextTurn.some(message => message.id === request.id))
+    assert.equal(calls.filter(call => call.kind === 'turn').length, 0)
+  } finally {
+    move.release()
+  }
+})
+
+test('real DSH R5b Stop still settles the room after its cancellation flush fails', { timeout: 10_000 }, async (t) => {
+  const { root, rt, roomAgent, roomMember } = await bootRealDshBot(t, {
+    groupMemberMoves: true,
+    withPersistence: true,
+    onTurn: firstPartStep,
+  })
+  const move = holdPartCreation(rt, t)
+  const flush = root.sessions.flush.bind(root.sessions)
+  const stopped = []
+  rt.onRoomLine((_room, line) => { if (line.kind === 'stopped') stopped.push(line) })
+  roomAgent.followup(createUserMessage({ content: [{ type: 'text', text: '@Chief check the build' }], source: { kind: 'user' } }))
+  try {
+    await move.entered
+    assert.equal(rt.live.get(roomMember.id)?.turn, undefined)
+    const [exchangeId, waiter] = [...rt.roomWaiters].find(([, waiter]) => waiter.sessionId === roomMember.id) ?? []
+    assert.ok(exchangeId)
+    const request = roomMember.inbox.nextTurn.find(message => message.source?.exchangeId === exchangeId)
+    assert.ok(request)
+    let attempts = 0
+    let resolved = 0
+    const resolve = waiter.resolve
+    waiter.resolve = value => { resolved += 1; resolve(value) }
+    assert.equal(await rt.stopMemberWork('ops', 'm1'), true)
+    root.sessions.flush = async session => {
+      if (session === roomMember.session && ++attempts === 1) throw new Error('injected cancellation flush failure')
+      return flush(session)
+    }
+    move.release()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(roomMember.id)), true)
+    assert.ok(attempts >= 1, 'the cancellation write hit the injected failure')
+    assert.equal(rt.roomWaiters.has(exchangeId), false, 'an I/O error cannot strand the room waiter')
+    assert.equal(resolved, 1)
+    assert.equal(await rt.stopMemberWork('ops', 'm1'), false, 'a second Stop has no remaining work to settle')
+    assert.equal(stopped.length, 1)
+    const disk = await root.sessionPersistence.open(roomMember.id, 'read')
+    try {
+      const { events } = await disk.read()
+      assert.ok(events.some(event => event.type === 'agent/inbox/spliced'
+        && event.data.inserted?.some(message => message.id === request.id)))
+    } finally {
+      await disk.close()
+    }
+    assert.ok(roomMember.inbox.nextTurn.some(message => message.id === request.id))
+  } finally {
+    root.sessions.flush = flush
+    rt.cancelPartSwitch(roomMember.id)
+    move.release()
+    rt.stopRoomRound('ops')
+    await waitFor(() => !rt.isSwitchingPart(roomMember.id) && !rt.roomActive('ops'))
+  }
+})
+
+for (const stopped of [true, false]) {
+  const action = stopped ? 'Stop' : 'a non-stopping hook'
+  test(`real DSH R5c first-step card continuation handles ${action}`, { timeout: 10_000 }, async (t) => {
+    const { rt, agent, home, calls } = await bootRealDshBot(t, { onTurn: firstPartStep })
+    moveChatOnFirstStep(rt, home)
+    const move = holdPartCreation(rt, t)
+    const events = []
+    const notify = rt.notifyTurnLifecycle
+    rt.notifyTurnLifecycle = event => { events.push(event); return notify(event) }
+    const { work } = rt.coordDb.createWork({
+      botId: 'm1', kind: 'task', status: 'waiting', sessionId: agent.id,
+    })
+    try {
+      const sending = rt.sendDirectContinuation({
+        workId: work.workId,
+        sessionId: agent.id,
+        coordWaitTarget: 'question:q-part-switch',
+        content: [{ type: 'text', text: 'Yes, continue' }],
+        source: { kind: REPLY_KIND },
+      })
+      await move.entered
+      assert.equal((await sending).sent, true)
+      assert.equal(rt.live.get(agent.id)?.turn, undefined)
+      assert.equal([...rt.switchJobs()][0].resume, false)
+      const parked = agent.inbox.nextTurn.find(message => message.source?.coordWorkId === work.workId)
+      assert.equal(parked?.source.kind, REPLY_KIND)
+      assert.equal(parked.source.coordDirectContinuation, true)
+      const deliveryKey = parked.source.coordDeliveryKey
+      assert.ok(deliveryKey)
+      assert.equal(rt.hasActiveWorkClaim(work.workId, parked.source.coordClaimToken), true)
+      if (stopped) {
+        assert.equal(await rt.stopChat('m1'), true)
+      } else {
+        agent.cancel({ kind: 'hook', reason: STEER_CUT }, { keepInbox: true })
+      }
+      move.release()
+      assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+      const after = rt.coordDb.getWork(work.workId)
+      if (stopped) {
+        assert.equal(after.status, 'stopped')
+        assert.equal(rt.hasActiveWorkClaim(work.workId), false)
+      } else {
+        assert.equal(after.status, 'running')
+        assert.equal(after.activeDeliveryKey, deliveryKey, 'the continuation remains recoverable')
+      }
+      assert.deepEqual(events.filter(event => event.type === 'turn/aborted').map(event => [event.turn, event.cancelCause]),
+        [[1, stopped ? 'user' : 'hook']])
+      assert.equal(calls.filter(call => call.kind === 'turn').length, 0)
+    } finally {
+      move.release()
+    }
+  })
+}
+
+test('a cancelled idle part switch does not report a turn abort', { timeout: 8000 }, async (t) => {
+  const { rt, agent } = await bootRealDshBot(t, { onTurn: async () => ({ text: 'done' }) })
+  const lifecycle = []
+  const notify = rt.notifyTurnLifecycle
+  rt.notifyTurnLifecycle = event => { lifecycle.push(event); return notify(event) }
+  const move = holdPartCreation(rt, t)
+  const switching = rt.recoverNewPart('m1', agent.id, { manual: true, clean: true })
+  try {
+    await Promise.race([move.entered, switching.then(() => assert.fail('idle switch did not reach moveOn'))])
+    assert.equal(await rt.stopChat('m1'), true)
+  } finally {
+    move.release()
+    await switching.catch(() => {})
+  }
+  assert.equal(lifecycle.filter(event => event.type === 'turn/aborted').length, 0)
 })
 
 test('a committed switch remains busy during archive but no longer offers Stop', { timeout: 8000 }, async (t) => {

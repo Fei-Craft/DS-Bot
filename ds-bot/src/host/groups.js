@@ -2555,8 +2555,9 @@ export function install(rt) {
     return { wokenCount: 1, usedFirstPost: custom !== undefined }
   }
 
-  async function exitMemberRoomCalls(room, botId, { round, signal, member = rt.botOf(botId), outcome = 'stopped', firstPost } = {}) {
-    const works = listActiveRoomWorks(room.id, { botId }).filter(isCallWork)
+  async function exitMemberRoomCalls(room, botId, { round, signal, member = rt.botOf(botId), outcome = 'stopped', firstPost, workIds } = {}) {
+    const works = listActiveRoomWorks(room.id, { botId })
+      .filter(work => isCallWork(work) && (workIds === undefined || workIds.has(work.workId)))
     let wokenCount = 0
     let usedFirstPost = false
     for (let i = 0; i < works.length; i += 1) {
@@ -5950,6 +5951,23 @@ export function install(rt) {
     held.delete(sessionId)
   }
 
+  async function finishStoppedRoomMember(roomId, botId, workIds) {
+    const room = rt.roomOf(roomId)
+    const member = rt.botOf(botId)
+    if (room === undefined || member === undefined) return
+    const { usedFirstPost } = await exitMemberRoomCalls(room, botId, {
+      member,
+      workIds,
+      outcome: 'stopped',
+      firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
+    })
+    if (!usedFirstPost) {
+      say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
+      await rt.save()
+    }
+  }
+  rt.finishStoppedRoomMember = finishStoppedRoomMember
+
   async function stopMemberWork(roomId, botId, { wake = true } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)
@@ -5970,7 +5988,10 @@ export function install(rt) {
       || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
     )
     if (room === undefined || member === undefined) return false
-    const stoppedPart = sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId)
+    const part = sessionId === undefined ? undefined : rt.inTurnPartSwitch?.(sessionId)
+    const switchHasWaiter = part !== undefined
+      && [...part.exchangeIds].some(exchangeId => rt.roomWaiters.get(exchangeId)?.sessionId === sessionId)
+    const stoppedPart = sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId, { allRoomCalls: wake })
     const closePrivateRequests = () => rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
     if (!turnRunning && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
       if (!closePrivateRequests()) return stoppedPart !== undefined
@@ -6017,15 +6038,7 @@ export function install(rt) {
     rt.blockTasks?.(roomId, botId, { cause: 'stopped' })
     if (wake) {
       closePrivateRequests()
-      const { usedFirstPost } = await exitMemberRoomCalls(room, botId, {
-        member,
-        outcome: 'stopped',
-        firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
-      })
-      if (!usedFirstPost) {
-        say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
-        await rt.save()
-      }
+      if (!switchHasWaiter || !part.cancelled) await finishStoppedRoomMember(roomId, botId)
     } else {
       const handle = writableDb()
       if (handle !== null) {

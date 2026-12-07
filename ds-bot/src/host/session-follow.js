@@ -540,18 +540,20 @@ export function install(rt) {
     const current = (live?.turn ?? rt.latestTurnOf?.(sessionId) ?? lastStart?.data?.turn) === turn
     const approvalIds = rt.live.get(sessionId)?.turn === turn ? rt.groupTurnApprovalIds?.(sessionId, turn) ?? [] : []
     const backgroundStoppedAt = rt.stoppedRoomBackgroundAt?.(sessionId, turn)
+    const canStop = rt.canStopRoomActivity?.(sessionId, turn) === true
+    const switchingTurn = canStop && rt.inTurnPartSwitch?.(sessionId)?.turn === turn
     const status = approvalIds.length > 0 ? 'approval'
       : workStatus === 'paused' || workStatus === 'needs_verification' ? 'blocked'
         : current && (rt.state.questions[sessionId] || rt.state.views[sessionId]) ? 'input'
-          : live?.turn === turn || backgroundRunning ? 'running'
+          : live?.turn === turn || backgroundRunning || switchingTurn ? 'running'
             : backgroundStoppedAt !== undefined ? 'stopped'
               : workStatus === 'waiting' ? 'waiting'
                 : trace.reason === 'completed' ? 'done' : trace.reason === 'aborted' ? 'stopped'
                   : trace.reason || workStatus === 'failed' ? 'failed' : 'ended'
     handle = rememberActivity({ roomId, botId, sessionId, turn }, handle)
     return {
-      ...trace, status, handle, approvalIds, canStop: rt.canStopRoomActivity?.(sessionId, turn) === true,
-      finishedAt: backgroundRunning ? undefined
+      ...trace, status, handle, approvalIds, canStop,
+      finishedAt: backgroundRunning || switchingTurn ? undefined
         : backgroundStoppedAt === undefined ? trace.finishedAt : Math.max(backgroundStoppedAt, trace.finishedAt ?? 0),
       startedAt: trace.startedAt ?? (live?.turn === turn ? live.since : undefined),
       trigger: preview(trigger), goal: preview(redact(goal)),
