@@ -2145,10 +2145,24 @@ export function install(rt) {
   const processInboundInner = async (conn, msg, inboundKey, legacyKey = '', accountPin) => {
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
-      if (!requested(conn, msg)) return
-      await rt.save()
-      await sendText(conn, msg.chat, text('requested'))
-      return
+      // Connection-level auto-approve: the enterprise already controls who can
+      // reach the bot through the WeCom admin visibility scope, so a human
+      // pairing approval per user is redundant friction there. When enabled,
+      // the first message from an unpaired user pairs them (same ledger shape
+      // as a manual approval) and the message continues down the paired path
+      // — it is answered, not parked in the requests list. Default off: with
+      // the flag absent or false, the requested flow behaves exactly as before.
+      if (conn.autoApprovePairs === true) {
+        conn.paired = [...(conn.paired ?? []), { id: msg.sender.id, name: msg.sender.name, at: Date.now() }]
+        conn.chats ??= {}
+        conn.chats[msg.chat.key] ??= { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
+        await rt.save()
+      } else {
+        if (!requested(conn, msg)) return
+        await rt.save()
+        await sendText(conn, msg.chat, text('requested'))
+        return
+      }
     }
     conn.chats ??= {}
     if (msg.chat.kind === 'group' && !msg.mentioned) return

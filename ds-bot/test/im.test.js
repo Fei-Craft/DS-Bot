@@ -6483,3 +6483,53 @@ test('feed stream events reach the IM adapter through the origin lookup', async 
   await new Promise(done => setTimeout(done, 60))
   assert.ok(s.fake.streams.every(stream => stream.chatKey !== undefined && stream.text !== 'desktop text'), 'non-IM sessions are skipped')
 })
+
+// ---- Connection-level autoApprovePairs (feature request #3432, layer 3) ----
+
+test('autoApprovePairs pairs an unpaired user on their first message and answers it', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.autoApprovePairs = true
+  one.paired = []
+  await s.rt.save()
+  dm(s, 'uNew', 'hello there')
+  await waitFor(() => (one.paired ?? []).some(p => p.id === 'uNew') && s.prompts.length > 0, { label: 'the user was auto-paired and the turn was created' })
+  s.imTurn('a') // the auto-paired user's turn runs exactly like a manually paired one
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'auto-paired reply' }] } })
+  await waitFor(() => (s.fake.sent ?? []).length > 0, { label: 'the reply went out' })
+  const entry = one.paired.find(p => p.id === 'uNew')
+  assert.ok(entry, 'the user was auto-paired')
+  assert.ok(entry.at > 0, 'the paired entry carries a timestamp, same shape as a manual approval')
+  assert.equal(entry.name, 'User uNew')
+  assert.equal((one.requests ?? []).some(r => r.id === 'uNew'), false, 'no pairing request was parked')
+})
+
+test('autoApprovePairs covers an unpaired group member @-ing the bot', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.autoApprovePairs = true
+  one.paired = []
+  await s.rt.save()
+  gm(s, 'uNew', '介绍一下你')
+  await waitFor(() => (one.paired ?? []).some(p => p.id === 'uNew'), { label: 'the group member was auto-paired' })
+  assert.equal(one.paired.find(p => p.id === 'uNew').id, 'uNew')
+  assert.equal((one.requests ?? []).some(r => r.id === 'uNew'), false, 'no pairing request was parked')
+})
+
+test('with autoApprovePairs off an unpaired user still goes through the requested flow', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired = []
+  await s.rt.save()
+  dm(s, 'uNew2', 'hello there')
+  await waitFor(() => (one.requests ?? []).some(r => r.id === 'uNew2'), { label: 'the pairing request was parked' })
+  assert.equal((one.paired ?? []).some(p => p.id === 'uNew2'), false, 'the user was not paired')
+  await s.flush()
+  assert.ok(s.fake.sent.length > 0, 'the requested notice went out')
+})
