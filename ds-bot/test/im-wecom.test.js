@@ -1949,3 +1949,26 @@ test('typing degrades silently without a passive channel or under rate limiting'
   await until(() => limited.packets.some(packet => packet.body?.msgtype === 'markdown'))
   assert.ok('the reply survived the rate limit')
 })
+
+// W17 regression: WeCom pushes ONLY the group messages that @-ed the bot and
+// puts no reliable mention flag on the wire (the official SDK types define
+// none). The adapter must therefore mark every pushed group message as
+// mentioned — the guessed `mention_robot` field never existed, and the core
+// silently dropped every group mention.
+test('a pushed group message is always treated as mentioned and answered by its chatid', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: async m => { messages.push(m) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g-msg' }, body: { msgid: 'm-g', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1', name: 'U1' }, text: { content: '介绍一下你' } } })
+  const msg = await until(() => messages.find(m => m.chat.key === 'g1'))
+  assert.ok(msg, 'the group message reached the core')
+  assert.equal(msg.mentioned, true, 'a pushed group message is always mentioned (no reliable wire flag exists)')
+  assert.equal(msg.chat.kind, 'group')
+  await handle.send({ key: 'g1', kind: 'group' }, { text: '群聊回复正常' })
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.chatid === 'g1'))
+  assert.ok('the group reply went out addressed by the group chatid')
+})

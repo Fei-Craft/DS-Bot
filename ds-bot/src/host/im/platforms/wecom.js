@@ -379,7 +379,13 @@ export default {
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
-        mentioned: body.chattype !== 'single' && body.mention_robot === true,
+        // Groups only count when the bot was @-ed — and WeCom pushes ONLY the
+        // group messages that @-ed the bot, with no reliable mention flag on
+        // the wire (the official SDK types define none; lobehub's protocol
+        // spec §3.4 and Tencent's WeKnora longconn.go both treat every pushed
+        // group message as mentioned). mention_robot was a guessed field that
+        // never exists, and it silently dropped every group mention in the core.
+        mentioned: body.chattype !== 'single',
         messageId: String(body.msgid ?? ''),
       })
     }
