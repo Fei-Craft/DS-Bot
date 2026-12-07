@@ -666,11 +666,13 @@ test('Classic Agent mode preserves Bot and Classic positions across switches, su
   assert.equal(team.actions.surfaceMode(), 'agent')
   assert.equal(team.actions.isAgentSession('cs-1'), true)
 
-  // Single-flight newAgentSession: two concurrent clicks create only one session.
+  // Both Classic creation paths share one request, including the global New chat action.
+  team.actions.setClassicListView({ archived: true })
   const [sA, sB] = await Promise.all([
-    team.actions.newAgentSession('a1'),
+    team.actions.createClassicSession(),
     team.actions.newAgentSession('a1'),
   ])
+  assert.equal(team.snapshots.ui().classicListView.archived, false)
   assert.equal(sA, 'cs-2')
   assert.equal(sB, 'cs-2')
   assert.equal(apiCalls.filter(([ep]) => ep === 'agent-session').length, 1)

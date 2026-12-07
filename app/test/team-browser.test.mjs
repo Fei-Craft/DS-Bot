@@ -1104,6 +1104,8 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
 
   let surfaceMode = 'bot'
   let shownId = 'chat-1'
+  let classicSnapshot
+  const openedClassic = []
   let settingsOpens = 0
   let inboxOpens = 0
   let chatCovered = false
@@ -1111,9 +1113,9 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     start: () => () => {},
     sessionHook: () => selector => selector({}),
     snapshots: {
-      ui: () => ({}),
-      roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
-      sessions: () => ({ byId: {}, ids: [] }),
+      ui: () => ({ classicListView: classicSnapshot }),
+      roster: () => ({ bots: [], rooms: [], agents: [{ sessions:['classic-a','classic-b'] }], byId: {}, roomsById: {} }),
+      sessions: () => classicSnapshot ? { byId: { 'classic-a': {cwd:'/closed'}, 'classic-b': {cwd:'/open'} } } : {},
       status: () => new Map(),
       shown: () => shownId,
       surface: () => ({ mode: surfaceMode }),
@@ -1143,7 +1145,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       selectPanel() {},
       openNewChat() {},
       openPalette() {},
-      openAgentSession() {},
+      openAgentSession(id) { openedClassic.push(id) },
       newAgentSession() {},
       addAgent() {},
       closeShortcuts() {},
@@ -1408,4 +1410,13 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   tree = render()
   assert.equal(panelNode(), undefined)
   assert.equal(chatCovered, false)
+  sandbox.__testMatchShortcut = () => 'switch-bot-1'
+  fireKey()
+  assert.deepEqual(openedClassic, ['classic-b'])
+  classicSnapshot = { group:'folder', sort:'updated', archived:false, manual:[], collapsed:['folder:/open'] }
+  fireKey()
+  assert.deepEqual(openedClassic, ['classic-b','classic-a'])
+  classicSnapshot.archived = true
+  fireKey()
+  assert.equal(openedClassic.length, 2)
 })

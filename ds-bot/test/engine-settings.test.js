@@ -308,8 +308,8 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
     async list() {
       return {
         items: [
-          { sessionId: 's-classic-1', updatedAt: 1700000100000, running: false, blank: false, projections: { values: { title: 'Debug build' } } },
-          { sessionId: 's-archived-1', updatedAt: 1700000000000, running: false, blank: false, cwd: '/work', projections: { values: { title: 'Old analysis' } } },
+          { sessionId: 's-classic-1', updatedAt: 1700000100000, running: false, blank: false, cwd: '/project', projections: { values: { title: 'Debug build', sessionListMetadata: { lastPromptAt: 1700000000001 } } } },
+          { sessionId: 's-archived-1', updatedAt: 1700000000000, running: false, blank: false, cwd: '/work', projections: { values: { title: 'Old analysis', sessionListMetadata: { lastPromptAt: 1699999999999 } } } },
         ],
       }
     },
@@ -372,6 +372,8 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.deepEqual(classic.value.sessions, [{
     id: 's-classic-1',
     title: 'Debug build',
+    lastPromptAt: 1700000000001,
+    cwd: '/project',
     updatedAt: 1700000100000,
     running: false,
     blank: false,
@@ -382,6 +384,7 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.equal(archList.ok, true)
   assert.equal(archList.value.sessions[0].id, 's-archived-1')
   assert.equal(archList.value.sessions[0].title, 'Old analysis')
+  assert.equal(archList.value.sessions[0].lastPromptAt, 1699999999999)
 
   const restored = await rt.channelCall('engine-archived-unarchive', { sessionId: 's-archived-1' })
   assert.equal(restored.ok, true)
