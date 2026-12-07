@@ -16,7 +16,7 @@ const execFileP = promisify(execFile)
 // exact case, so a lowercase handshake gets a 404. And like the real gateway it
 // refuses an aibot_send_msg without a non-empty string chatid: the conversation
 // id travels in `chatid` for group and direct chats alike, never in `userid`.
-async function fakeWecom({ rejectStatus, subscribeReply, respondReply } = {}) {
+async function fakeWecom({ rejectStatus, subscribeReply, respondReply, ackDelayMs } = {}) {
   const packets = []
   const upgrades = []
   const wss = await fakeWsServer({
@@ -40,7 +40,9 @@ async function fakeWecom({ rejectStatus, subscribeReply, respondReply } = {}) {
         if (packet.cmd === 'aibot_respond_msg') {
           const reply = typeof respondReply === 'function' ? respondReply(packet) : (respondReply ?? { errcode: 0, errmsg: 'ok' })
           if (reply !== undefined) {
-            ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
+            const frame = JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply })
+            if (ackDelayMs) setTimeout(() => ws.send(frame), ackDelayMs)
+            else ws.send(frame)
           }
         }
         if (packet.cmd === 'aibot_send_msg') {
@@ -1820,7 +1822,7 @@ test('a card answer produces the identical card frame with typing on and off', a
     handle.onReplyStream('u1', ' Chief asks: Which', 'chunk')
     const opened = await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'stream'))
     assert.ok(opened, 'the typing stream actually opened')
-    await handle.send({ key: 'u1', kind: 'direct' }, message)
+    await handle.send({ key: 'u1', kind: 'direct' }, { ...message, replyOfSession: 'sess-t' })
     await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
     await new Promise(done => setTimeout(done, 150))
     return fake.packets.filter(packet => packet.body?.template_card !== undefined)
@@ -1850,7 +1852,7 @@ test('an approval card produces the identical card frame with typing on and off'
       const opened = await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
       assert.ok(opened, 'the typing stream actually opened')
     }
-    await handle.send({ key: 'u1', kind: 'direct' }, message)
+    await handle.send({ key: 'u1', kind: 'direct' }, { ...message, replyOfSession: 'sess-t' })
     await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
     await new Promise(done => setTimeout(done, 150))
     return fake.packets.filter(packet => packet.body?.template_card !== undefined)
@@ -1903,7 +1905,7 @@ test('a reply during typing finishes the stream with the full text', async (t) =
   await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
   handle.onReplyStream('u1', 'Answer so far', 'chunk')
   await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
-  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer' })
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-a' })
   await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
   const finish = fake.packets.find(packet => packet.body?.stream?.finish === true)
   assert.equal(finish.body.stream.content, 'The complete final answer', 'the finish carries the real answer')
@@ -1971,4 +1973,107 @@ test('a pushed group message is always treated as mentioned and answered by its 
   await handle.send({ key: 'g1', kind: 'group' }, { text: '群聊回复正常' })
   await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.chatid === 'g1'))
   assert.ok('the group reply went out addressed by the group chatid')
+})
+
+// ---- Review round on 0dfbae1f (P1-1 / P1-2 / P2-3) ----
+
+// P1-1 regression, with asynchronous gateway acks: while a typing frame is in
+// flight (unacked for 150 ms) the reply's finish frame must queue behind it on
+// the same per-req_id queue — never overtake it — and no stale typing frame
+// may follow the finish on the wire.
+test('the finish frame queues behind an in-flight typing frame and nothing follows it', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 150 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'Answer so far'))
+  // A second delta while the first frame is still unacked: its flush sits
+  // QUEUED on the per-req_id lock. send() must let the queued frame go first.
+  handle.onReplyStream('u1', 'Answer so far, still typing', 'chunk')
+  // The typing frame is still unacked here (150 ms delay). send() must queue
+  // the finish behind it, not transmit it directly.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-a' })
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true))
+  await new Promise(done => setTimeout(done, 400)) // let any queued-but-stale typing frame surface
+  const streamPackets = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  const finishAt = streamPackets.findIndex(packet => packet.body.stream.finish === true)
+  assert.ok(finishAt !== -1, 'the finish frame went out')
+  assert.equal(streamPackets[finishAt].body.stream.content, 'The complete final answer', 'the finish carries the full answer')
+  assert.equal(streamPackets.slice(finishAt + 1).length, 0, 'no typing frame follows the finish on the wire')
+  assert.equal(streamPackets[0].body.stream.content, 'Answer so far', 'the typing frame preceded the finish')
+})
+
+// P1-2 regression: the finish frame and the whole streamed reply are recorded
+// in the delivered ledger, so a core retry of the same message object is a
+// no-op instead of duplicating the reply.
+test('a core retry of a streamed reply is a no-op', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  const message = { text: 'The complete final answer', replyOfSession: 'sess-a' }
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+  const afterFirst = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.length, afterFirst, 'the retry put nothing new on the wire')
+})
+
+// P1-2, ambiguous variant: when the finish frame left but no receipt came
+// back, the reply counts as delivered — a retry must not re-send the text on
+// top of the possibly delivered stream.
+test('an ambiguous finish counts as delivered and a retry does not duplicate', async (t) => {
+  const fake = await fakeWecom({ respondReply: packet => (packet.body?.stream?.finish === true ? undefined : { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }) })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, sendTimeoutMs: 150 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  const message = { text: 'The complete final answer', replyOfSession: 'sess-a' }
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await new Promise(done => setTimeout(done, 400)) // the finish times out ambiguously
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'markdown'), false, 'no markdown chunks duplicated the stream')
+  const afterFirst = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.length, afterFirst, 'the retry put nothing new on the wire')
+})
+
+// P2-3 regression: only the reply that owns the typing stream may close it.
+// A card riding the same handle mid-stream (sendCard sends without
+// replyOfSession) must leave the typing bubble open and keep the throttle
+// window state untouched.
+test('a card send mid-stream does not close the typing stream', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'draft explanation', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'draft explanation'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '先选一个', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true), false, 'the card did not close the typing stream')
+  handle.onReplyStream('u1', 'draft explanation continues', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'draft explanation continues'), 60)
+  assert.ok('typing still flows after the card')
 })

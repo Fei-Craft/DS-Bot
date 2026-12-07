@@ -1214,15 +1214,22 @@ export function install(rt) {
     }
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
+    // Accumulate only for sessions that actually started from an IM chat: a
+    // desktop/API turn with the same bot streams nothing, and capturing it
+    // would only fill the ledger.
+    const origin = originOf(sessionId)
+    if (origin === undefined) return
     if (attemptId !== undefined && held.attemptId !== attemptId) {
       held.attemptId = attemptId
       held.text = ''
     }
     held.text += String(data.text ?? '')
-    const origin = originOf(sessionId)
-    if (origin === undefined) return
     try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
   })
+  // A released session (turn cancelled, bot deleted, conversation reset) will
+  // never see its closing send(): drop the accumulator so the entry does not
+  // linger until the LRU evicts it.
+  rt.onSessionReleased?.((id) => { streamTyping.delete(id) })
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
@@ -1556,7 +1563,7 @@ export function install(rt) {
       if (liveConn === undefined) return
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
-      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
+      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })

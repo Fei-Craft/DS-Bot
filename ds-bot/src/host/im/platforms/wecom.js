@@ -473,7 +473,7 @@ export default {
             template_card: {
               card_type: 'vote_interaction',
               ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
-              main_title: { title: reg === undefined ? '已提交' : reg.title },
+              main_title: { title: '已提交' },
               card_action: { type: 1, url: 'https://work.weixin.qq.com' },
               checkbox: {
                 question_key: 'choice',
@@ -691,7 +691,21 @@ export default {
       if (reqId === undefined || Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) return false
       const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content } }
       if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-      await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+      // The finish frame joins the same per-req_id queue as the typing frames:
+      // sent directly it would overtake a queued typing frame (WeCom stream
+      // frames replace content wholesale, so the stale partial text would
+      // overwrite the finished answer) and two unacked frames on one req_id
+      // break the FIFO ack matching.
+      await serializePassive(reqId, () => {
+        // Re-check under the lock: the queue may have waited a while. Note
+        // held.closed is NOT checked here — send() closes the entry before
+        // calling finishTyping, and this frame IS the closing action; only a
+        // dead connection or a moved passive window may abort it.
+        if (stopped || stopping.signal.aborted || passiveReqId(chatKey) !== reqId) {
+          return Promise.reject(new Error('typing stream closed before finish'))
+        }
+        return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+      })
       return true
     }
     const stopTyping = (chatKey) => {
@@ -724,13 +738,25 @@ export default {
         // inside an open throttle window.
         const first = held.lastAt === 0
         if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) return
+        // Past the protocol content cap the gateway would refuse the frame:
+        // stop typing here, the reply's finish path decides how to close.
+        if (Buffer.byteLength(held.text, 'utf8') > STREAM_CONTENT_MAX) {
+          typingThrottled.add(chatKey)
+          stopTyping(chatKey)
+          return
+        }
         const body = { msgtype: 'stream', stream: { id: held.id, finish: false, content: held.text } }
         if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
         try {
           // The typing frame joins the same per-req_id serialization as the
           // reply chunks, so a finish frame can never overtake a queued
-          // typing frame on the wire.
-          await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId))
+          // typing frame on the wire. The callback re-checks closed under the
+          // lock: send() may have closed the stream while this frame sat
+          // queued behind an earlier frame's ack.
+          await serializePassive(reqId, () => {
+            if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
+            return request('aibot_respond_msg', body, reqId)
+          })
           held.lastAt = Date.now()
           held.lastLen = held.text.length
         } catch {
@@ -903,12 +929,18 @@ export default {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
         const fullText = String(text ?? '')
-        // A new reply re-opens the typing window for this chat.
-        typingThrottled.delete(chat.key)
+        // Only the reply that owns the typing stream may close it or re-open
+        // the throttle window: cards, approvals and notifications arriving
+        // mid-stream (sendCard / sendText) ride the same handle but must leave
+        // the answer's typing bubble alone. The reply pipeline marks its jobs
+        // with replyOfSession.
+        const isReply = message.replyOfSession !== undefined
+        if (isReply) typingThrottled.delete(chat.key)
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
         const done = delivered.get(message)?.text === fullText ? delivered.get(message) : undefined
+        if (done !== undefined && done.count >= chunks.length) return { messageId: done.messageId }
         let count = done?.count ?? 0
         let messageId = done?.messageId
 
@@ -918,18 +950,29 @@ export default {
         // duplicate the stream). Any failure here falls back to the ordinary
         // loop below, which is exactly the pre-typing behavior; the card still
         // rides its own template_card frame either way.
-        const typingHeld = typing.get(chat.key)
+        const typingHeld = isReply ? typing.get(chat.key) : undefined
         if (typingHeld !== undefined && typingHeld.closed === false) {
           typingHeld.closed = true
           if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)
           let finished = false
           try {
             finished = await finishTyping(chat.key, typingHeld, fullText)
-          } catch {
+          } catch (error) {
+            // An ambiguous finish (the frame left but no receipt came back in
+            // time) must count as sent: a core retry re-running send() would
+            // otherwise duplicate the whole reply on top of the possibly
+            // delivered stream. The ledger below makes that retry a no-op.
+            if (error?.unknown === true) {
+              delivered.set(message, { text: fullText, count: chunks.length, messageId })
+              return { messageId }
+            }
             finished = false
           }
           typing.delete(chat.key)
           if (finished) {
+            // The finish frame is part of the delivered ledger: a core retry
+            // of this message object must not re-send the reply.
+            delivered.set(message, { text: fullText, count: chunks.length, messageId })
             // The stream carried the full text, so the detail markdown that
             // guards long cards would only repeat it: the card is built with
             // detail suppressed, exactly like the chunk loop's own last chunk.
@@ -937,7 +980,9 @@ export default {
               const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
               messageId = await sendChunk(chat.key, body, messageId)
             }
-            delivered.delete(message)
+            // The ledger stays: a core retry of this message object must be a
+            // no-op (the finish frame and the card are already on the wire).
+            delivered.set(message, { text: fullText, count: chunks.length, messageId })
             return { messageId }
           }
         }
