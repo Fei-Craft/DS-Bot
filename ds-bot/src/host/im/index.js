@@ -1009,7 +1009,7 @@ export function install(rt) {
   const peekImOrigin = (sessionId, token) => {
     const entry = token === undefined ? undefined : resumedOrigins.get(token)
     if (entry === undefined) return
-    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding)
+    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding, entry.replyRef)
     if (!mixed.has(sessionId)) entry.activeOn = sessionId
   }
   const dropImOrigin = (token) => {
@@ -1018,7 +1018,7 @@ export function install(rt) {
   const detachHeldOrigin = (sessionId) => {
     for (const held of resumedOrigins.values()) if (held.activeOn === sessionId) held.activeOn = undefined
   }
-  const claimOrigin = (sessionId, connId, chatKey, senderId, binding) => {
+  const claimOrigin = (sessionId, connId, chatKey, senderId, binding, replyRef) => {
     if (sessionId === undefined || connId === undefined) return
     if (apiOrigins.has(sessionId)) {
       markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
@@ -1043,7 +1043,8 @@ export function install(rt) {
       const conn = Object.values(connections()).find(item => item.id === connId)
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
-    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    // A same-origin follow-up joins the turn; it cannot replace the first callback (even if absent).
+    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now(), replyRef: previous === undefined ? replyRef : previous.replyRef })
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
   }
@@ -1184,7 +1185,7 @@ export function install(rt) {
     // The chat may have been unbound or pointed at another Bot or group while the work
     // it started keeps running; that work's late lines must not follow the old origin.
     if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
-    return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
+    return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding, replyRef: entry.replyRef }
   }
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
@@ -1202,12 +1203,12 @@ export function install(rt) {
     const origin = cardOrigin(sessionId, card)
     return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
   }
-  const rememberRequest = (requestId, conn, chatKey, senderId, roomCardOrigin, sessionId) => {
+  const rememberRequest = (requestId, conn, chatKey, senderId, { roomCardOrigin, replyRef, sessionId }) => {
     // The binding is captured when the message arrives, not when it is admitted: a chat
     // rebound while the message waits in the queue still answers the target that asked.
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
-    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
+    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), replyRef, ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
   const restoreCardRoomOrigin = (sessionId, saved) => {
@@ -1278,6 +1279,7 @@ export function install(rt) {
   }
 
   const failClass = (error) => {
+    if (error?.noReplay === true) return 'drop'
     if (error?.permanent === true) return 'permanent'
     if (error?.unknown === true || error?.stopped === true) return 'drop'
     // An adapter's explicit permanent === false verdict overrides the generic 4xx
@@ -1342,7 +1344,7 @@ export function install(rt) {
             if (typeof runner.handle.sendImage !== 'function') {
               throw Object.assign(new Error('This IM platform cannot send images'), { permanent: true })
             }
-            sent = await runner.handle.sendImage(job.chat, job.image)
+            sent = await runner.handle.sendImage(job.chat, job.image, job.replyRef)
           } else if (job.file !== undefined) {
             if (typeof runner.handle.sendFile !== 'function') {
               throw Object.assign(new Error('This IM platform cannot send files'), { permanent: true })
@@ -1362,6 +1364,7 @@ export function install(rt) {
           const settled = queue.stoppedSend
           queue.stoppedSend = undefined
           const how = failClass(error)
+          if (error?.noReplay === true) rt.warn('ds-bot: im send to %s will not be replayed: %s', chatKey, failMessage(error))
           if (runner.stopped || connections()[conn.id] === undefined) {
             queue.jobs.shift()
             const waiter = settled?.waiter
@@ -1474,7 +1477,7 @@ export function install(rt) {
     return liveConn
   }
   const sendReply = (origin, body, { sessionId, botId, prefix = '' } = {}) => {
-    const { conn, chatKey, chat, senderId, binding } = origin
+    const { conn, chatKey, chat, senderId, binding, replyRef } = origin
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
@@ -1520,7 +1523,7 @@ export function install(rt) {
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
-      for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
+      for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image, replyRef })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
   }
@@ -1825,7 +1828,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.view.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
@@ -1951,7 +1954,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.question.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
@@ -2410,7 +2413,7 @@ export function install(rt) {
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
+        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { replyRef: msg.replyRef })
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
@@ -4046,7 +4049,7 @@ export function install(rt) {
       consumedRequests.add(rpcId)
       if (consumedRequests.size > CONSUMED_REQUESTS_KEEP) consumedRequests.delete(consumedRequests.values().next().value)
       restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
-      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding)
+      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding, asked.replyRef)
     }
   }
   // Classifies a user message pulled directly from a room Session's inbox (drainRoomInbox)
@@ -4156,7 +4159,7 @@ export function install(rt) {
           const resumed = resumedOrigins.get(imOrigin)
           resumedOrigins.delete(imOrigin)
           if (resumed === undefined) dropOrigin(session.id)
-          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
+          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding, resumed.replyRef)
         } else if (isTaskReport) {
           // Resolve the persisted `imOrigin` from `rt.coordDb` (`works`) or legacy `task.imOrigin`
           // so deferred redelivery and post-restart recovery never lose the IM chat claim.
