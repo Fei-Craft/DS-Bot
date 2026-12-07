@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
-import { carryPrefixReusableCompaction } from './cache-prefix.js'
+import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -2526,10 +2526,14 @@ export function install(rt) {
       }
     })
   }
+  const systemPromptPinner = createSystemPromptPinner({
+    getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
+  })
   ctx.effect(() => () => {
     disposed = true
     reapplyScheduled = false
     externalToolsChanged = false
+    systemPromptPinner.clear()
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) unscope(id)
     }, { notify: false })
@@ -3430,7 +3434,9 @@ export function install(rt) {
         }
       }
     }
-    return filterAssembled(agent, id, assembled)
+    const filtered = filterAssembled(agent, id, assembled)
+    if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
+    return systemPromptPinner.stabilize(agent, id, filtered)
   })
 
   const plainSchemas = new WeakMap()
@@ -3509,6 +3515,9 @@ export function install(rt) {
   })
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id ?? agent?.session?.id
+    const sessionId = agent?.session?.id
+    if (typeof sessionId === 'string') systemPromptPinner.forget(sessionId)
+    if (typeof id === 'string' && id !== sessionId) systemPromptPinner.forget(id)
     if (id === undefined) return
     liveRoomPartTurns.delete(id)
     if (scoped.get(id)?.agent === agent) unscope(id)
@@ -3516,6 +3525,7 @@ export function install(rt) {
     keptUp.delete(id)
   })
   rt.onSessionReleased?.((id) => {
+    if (typeof id === 'string') systemPromptPinner.forget(id)
     liveRoomPartTurns.delete(id)
     unscope(id)
     calledInPosts.delete(id)
