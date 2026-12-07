@@ -33,6 +33,7 @@ async function bootRealDshBot(t, {
   defaultMaxTokens = 4_000,
   checkRatio = 0.4,
   withPruner = true,
+  withPersistence = false,
   prunerConfig,
   onTurn,
   onSteward,
@@ -43,6 +44,11 @@ async function bootRealDshBot(t, {
 } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-pr1-ctx-')))
   const root = new Context()
+  if (withPersistence) {
+    const sessionsDir = join(home, 'sessions')
+    mkdirSync(sessionsDir, { recursive: true })
+    await root.plugin(JsonlPersistence, { root: sessionsDir, compression: 'none' })
+  }
   await mountAgentLoopTestDependencies(root)
   await root.plugin(TokenMeter)
   if (withPruner) await root.plugin(ToolResultPruner, prunerConfig ?? {})
@@ -71,7 +77,7 @@ async function bootRealDshBot(t, {
     }
     async *stream(req) {
       const sys = req.system ?? ''
-      if (req.purpose === 'compaction') {
+      if (['compaction', 'handoff', 'steward'].includes(req.purpose)) {
         const lastText = (req.messages?.at(-1)?.content ?? []).map(b => b.text ?? '').join('\n')
         const isSteward = sys.includes('context steward')
         const isNote = !isSteward && /handoff note/i.test(lastText)
@@ -198,13 +204,13 @@ async function bootRealDshBot(t, {
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
-  const runTurn = async (text, targetAgent = agent) => {
+  const runTurn = async (text, targetAgent = agent, source = { kind: 'user' }) => {
     const done = new Promise((resolve) => {
       const off = root.on('agent/status', ({ agent: a, status }) => {
         if (a.id === targetAgent.id && status === 'idle') { off(); resolve() }
       })
     })
-    targetAgent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    targetAgent.followup(createUserMessage({ content: [{ type: 'text', text }], source }))
     await done
   }
 
@@ -253,12 +259,12 @@ test('B2: mid-turn pruning prunes older oversized tool results first and leaves 
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
+    checkRatio: 0.8, // usable=46k, check=36.8k, hard=43.7k
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : freshOutput),
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-old', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
-      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 28_000, outputTokens: 100 } } // below check=32.2k
+      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 28_000, outputTokens: 100 } } // below check=36.8k
       if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
       return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
     },
@@ -850,14 +856,14 @@ test('startup resend logged on successor before handOnHeld does not duplicate th
 })
 
 test('retrying a failed forward flush deduplicates admitted transferId while keeping separate follow-up delegations intact', async (t) => {
-  let failForwardFlush = false
+  // s1's flush is down from before the switching marker exists until the retry: on a slow
+  // runner the startup pass (RESUME_DELAY_MS) and the retry timer call heldBack() alongside
+  // the test, and none of them may get a forward through early.
+  let s1FlushDown = false
   const host = makeSwitchFixture({
     fail: {
       onFlush: (session) => {
-        if (failForwardFlush && session.id === 's1') {
-          failForwardFlush = false
-          throw new Error('transient forward flush failure')
-        }
+        if (s1FlushDown && session.id === 's1') throw new Error('transient forward flush failure')
       },
     },
   })
@@ -877,6 +883,7 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
 
   // Simulate pointer flip b -> s1 and a forward that queues on s1 before its flush fails,
   // leaving the original in b.inbox and state.switching.b pending for retry.
+  s1FlushDown = true
   const bot = host.rt.state.bots.b
   bot.sessionId = 's1'
   bot.segments = [{ sessionId: 'b', endedAt: Date.now() - 1_000 }]
@@ -884,15 +891,13 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
   host.rt.state.switching = { b: { botId: 'b' } }
   await host.rt.save()
 
-  failForwardFlush = true
   await host.rt.heldBack()
   const s1Agent = host.agentOf('s1')
   assert.equal(s1Agent.inbox.nextTurn.length, 1, 's1 received forwarded copy before flush failed')
   assert.equal(bAgent.inbox.nextTurn.length, 1, 'old part retained original after flush failure')
   assert.ok(host.rt.state.switching.b !== undefined, 'switching marker kept for retry')
 
-  // Before retry runs, Chief delegates "check invoice B" separately onto Writer's foreground
-  // (foreground dispatch bypasses work A's workspace write lock) and s1 claims/logs invoice A.
+  // Before retry runs, Chief queues a separate assignment for Writer and s1 claims invoice A.
   await delegateTool.execute({ to: 'Writer', goal: 'check invoice B', deliver_to: 'user', when: 'queue' }, { agent: { id: 'a' } })
   const forwardedA = s1Agent.inbox.nextTurn.find(m => m.source?.transferId === origTransferId)
   assert.ok(forwardedA, 's1 has forwarded invoice A with matching transferId')
@@ -902,12 +907,19 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
   ]
   const followupsBefore = s1Agent.calls.filter(([kind]) => kind === 'followup').length
 
+  s1FlushDown = false
   await host.rt.heldBack()
 
   assert.equal(s1Agent.calls.filter(([kind]) => kind === 'followup').length, followupsBefore, 'heldBack retry must not re-queue already-admitted invoice A')
-  assert.equal(s1Agent.inbox.nextTurn.some(m => (m.content?.[0]?.text ?? '').includes('check invoice B')), true, 'separate invoice B assignment stays queued on s1')
   assert.equal(bAgent.inbox.nextTurn.length, 0, 'old part inbox cleared after retry')
   assert.equal(host.rt.state.switching.b, undefined, 'switching marker cleared after retry')
+  // A was already admitted before flush failed. B waits for its turn on s1.
+  const invoiceB = () => s1Agent.inbox.nextTurn.filter(m => m.content?.[0]?.text?.includes('check invoice B'))
+  assert.equal(invoiceB().length, 0)
+  host.rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 's1', turn: 1, source: forwardedA.source })
+  host.rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 's1', turn: 1, info: forwardedA.source, text: 'Invoice A checked' })
+  await host.rt.kickScheduler()
+  assert.equal(invoiceB().length, 1, 'the separate assignment reaches s1 once A finishes')
 })
 
 test('three-part recovery delivers the newest payload for a shared transferId once and never overwrites it with an older retained original', async (t) => {
@@ -1301,6 +1313,457 @@ test('recovery clears acknowledged originals after forward flush even when targe
   }
 })
 
+test('real DSH held recovery does not replay a logged legacy handoff across consecutive parts (#3349)', async (t) => {
+  const { root, rt, calls, runTurn, archived } = await bootRealDshBot(t, {
+    onTurn: async () => ({ text: 'received' }),
+    withPersistence: true,
+  })
+  const exchangeId = 'legacy-exchange'
+  const { agent: middle } = await root.sessionController.create({})
+  const { agent: fresh } = await root.sessionController.create({})
+  for (const [part, number] of [[middle, 2], [fresh, 3]]) {
+    await runTurn(`[Handoff · part ${number}]\nResume the same request`, part, {
+      kind: SOURCE_KIND, role: 'handoff', form: 'relay', handoff: true, resume: true, exchangeId,
+    })
+    assert.equal(await root.sessions.flush(part.session), true)
+  }
+  const receipts = () => fresh.session.snapshotEvents().filter(ev => ev.type === 'user/message'
+    && ev.data.source?.handoff === true && ev.data.source.exchangeId === exchangeId).length
+  const turns = () => calls.filter(call => call.kind === 'turn').length
+  assert.deepEqual([turns(), receipts()], [2, 1])
+
+  const bot = rt.state.bots.m1
+  bot.sessionId = fresh.id
+  bot.segments = [{ sessionId: 'm1', endedAt: 1 }, { sessionId: middle.id, endedAt: 2 }]
+  rt.chatOwners.set(middle.id, bot.id)
+  rt.chatOwners.set(fresh.id, bot.id)
+  rt.state.switching = {
+    m1: { botId: bot.id, handoffPending: true, handoffMeta: { resume: true, info: { exchangeId } } },
+  }
+  await rt.save()
+  await rt.heldBack()
+  await fresh.whenIdle()
+
+  assert.deepEqual([turns(), receipts()], [2, 1], 'do not restart the model turn or log another handoff')
+  assert.deepEqual(rt.state.switching, {})
+  assert.deepEqual(archived, ['m1'])
+})
+
+for (const corrupt of [true, false]) {
+  test(`held recovery confirms a saved handoff ${corrupt ? 'from a corrupt source part' : 'without an injected agents service'} (#3349)`, async (t) => {
+    const flushed = []
+    const host = makeSwitchFixture({ fail: { onFlush: session => { flushed.push(session.id) } } })
+    t.after(host.stop)
+    await host.rt.load()
+
+    const bot = host.rt.state.bots.b
+    bot.sessionId = 's1'
+    bot.segments = [{ sessionId: 'b', endedAt: 1 }]
+    host.rt.chatOwners.set('s1', 'b')
+    const exchangeId = 'ex-corrupt-source'
+    host.rt.state.switching = {
+      b: { botId: 'b', handoffPending: true, toolHistoryRepair: true, handoffMeta: { resume: true, info: { exchangeId } } },
+    }
+    let loggedExchange = corrupt ? 'another-exchange' : exchangeId
+    const fresh = host.agentOf('s1')
+    fresh.session.snapshotEvents = () => [{
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: '[Handoff · part 2]\nSaved context' }],
+        source: { kind: SOURCE_KIND, form: 'handoff', handoff: true, exchangeId: loggedExchange },
+      },
+    }]
+    let oldOpens = 0
+    const resolve = host.ctx.sessionController.resolveAgent
+    host.ctx.sessionController.resolveAgent = async (id) => {
+      if (id === 'b') {
+        oldOpens += 1
+        if (corrupt) throw Object.assign(new Error('source cannot be read'), { name: 'SessionFormatError' })
+      }
+      return resolve(id)
+    }
+    Object.defineProperty(host.ctx, 'agents', {
+      get() { throw new Error('cannot get property "agents" without inject') },
+    })
+    const warnings = []
+    host.rt.warn = (...args) => warnings.push(args)
+    await host.rt.save()
+
+    if (corrupt) {
+      await host.rt.heldBack()
+      assert.equal(host.state().switching.b?.handoffPending, true, 'an unrelated handoff cannot settle recovery')
+      assert.deepEqual(host.archived, [])
+      assert.deepEqual(fresh.calls, [])
+      loggedExchange = exchangeId
+      const flush = host.ctx.sessions.flush
+      let durable = false
+      host.ctx.sessions.flush = async (session) => {
+        await flush(session)
+        return durable
+      }
+      await host.rt.heldBack()
+      assert.equal(host.state().switching.b?.handoffPending, true, 'an unconfirmed flush cannot settle recovery')
+      assert.deepEqual(host.archived, [])
+      durable = true
+      const archiveSession = host.ctx.workspaceRegistry.archiveSession
+      let failArchive = true
+      host.ctx.workspaceRegistry.archiveSession = async (...args) => {
+        if (failArchive) {
+          failArchive = false
+          throw new Error('transient archive failure')
+        }
+        return archiveSession(...args)
+      }
+    }
+
+    await host.rt.heldBack()
+    await host.rt.heldBack()
+
+    assert.deepEqual(flushed, corrupt ? ['s1', 's1'] : ['s1'], `confirm the saved handoff on the successor: ${warnings.flat().join(' ')}`)
+    assert.equal(oldOpens, corrupt ? 3 : 1, 'do not reopen a corrupt source after verifying the handoff')
+    assert.deepEqual(fresh.calls, [], 'do not enqueue another handoff')
+    assert.deepEqual(host.archived, [['b', { stopActivity: true }]])
+    assert.deepEqual(host.state().switching, {}, 'remove the persisted retry marker')
+    assert.equal(warnings.some(([message]) => message.includes('remaining input') && message.includes('corrupt')), corrupt)
+  })
+}
+
+async function makeCorruptHandoffChain(t) {
+  const host = makeSwitchFixture()
+  t.after(host.stop)
+  await host.rt.load()
+  const bot = host.rt.state.bots.b
+  bot.sessionId = 's2'
+  bot.segments = [{ sessionId: 'b', endedAt: 1 }, { sessionId: 's1', endedAt: 2 }]
+  host.rt.chatOwners.set('s1', 'b')
+  host.rt.chatOwners.set('s2', 'b')
+  host.rt.state.switching = {
+    b: { botId: 'b', handoffPending: true, handoffMeta: { resume: true, info: { exchangeId: 'ex-corrupt' } } },
+    s1: { botId: 'b' },
+  }
+  const resolve = host.ctx.sessionController.resolveAgent
+  host.ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'b') throw Object.assign(new Error('source cannot be read'), { name: 'SessionFormatError' })
+    return resolve(id)
+  }
+  const flush = host.ctx.sessions.flush
+  host.ctx.sessions.flush = async (session) => {
+    await flush(session)
+    return true
+  }
+  return host
+}
+
+test('held recovery does not use an unrelated receipt for a corrupt part in a chain (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  Object.assign(host.rt.state.switching.s1, {
+    handoffPending: true,
+    handoffMeta: { resume: true, info: { kind: 'user' } },
+  })
+  host.agentOf('s2').session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: { source: { kind: SOURCE_KIND, form: 'handoff', handoff: true, exchangeId: 'ex-unrelated' } },
+  }]
+  await host.rt.save()
+  await host.rt.heldBack()
+
+  assert.equal(host.state().switching.b?.handoffPending, true, 'keep the corrupt part pending without its own receipt')
+  assert.equal(host.archived.some(([id]) => id === 'b'), false)
+})
+
+for (const immediate of [true, false]) {
+  test(`held recovery handles an untagged same-exchange receipt ${immediate ? 'on the immediate successor' : 'across an intervening part'} (#3349)`, async (t) => {
+    const host = await makeCorruptHandoffChain(t)
+    const bot = host.rt.state.bots.b
+    if (immediate) {
+      bot.sessionId = 's1'
+      bot.segments.pop()
+      delete host.rt.state.switching.s1
+    }
+    const fresh = host.agentOf(bot.sessionId)
+    fresh.session.snapshotEvents = () => [{
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: `[Handoff · part ${immediate ? 2 : 3}]\nSaved context` }],
+        source: { kind: SOURCE_KIND, handoff: true, resume: true, exchangeId: 'ex-corrupt' },
+      },
+    }]
+    await host.rt.save()
+    await host.rt.heldBack()
+
+    assert.equal(host.state().switching.b?.handoffPending, immediate ? undefined : true)
+    assert.equal(host.archived.some(([id]) => id === 'b'), immediate)
+    assert.deepEqual(fresh.calls, [])
+  })
+}
+
+test('held recovery rejects a corrupt part receipt tagged for another part of the same exchange (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  host.agentOf('s2').session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: { source: { kind: SOURCE_KIND, handoff: true, exchangeId: 'ex-corrupt', handoffFrom: 's1' } },
+  }]
+  await host.rt.save()
+  await host.rt.heldBack()
+
+  assert.equal(host.state().switching.b?.handoffPending, true, 'a shared exchange does not identify the source part')
+  assert.equal(host.archived.some(([id]) => id === 'b'), false)
+})
+
+for (const corrupt of [true, false]) {
+  test(`held recovery recognizes a same-exchange continuation via a logged predecessor receipt (${corrupt ? 'corrupt' : 'readable'} source, #3349)`, async (t) => {
+    const host = await makeCorruptHandoffChain(t)
+    if (!corrupt) host.ctx.sessionController.resolveAgent = async id => ({ agent: host.agentOf(id) })
+    delete host.rt.state.switching.s1
+    for (const [id, from] of [['s1', 'b'], ['s2', 's1']]) {
+      host.agentOf(id).session.snapshotEvents = () => [{
+        type: 'user/message',
+        data: { source: { kind: SOURCE_KIND, handoff: true, resume: true, exchangeId: 'ex-corrupt', handoffFrom: from } },
+      }]
+    }
+    await host.rt.save()
+    await host.rt.heldBack()
+
+    assert.deepEqual(host.agentOf('s2').calls, [], 'do not replay the original handoff on the final part')
+    assert.equal(host.state().switching.b, undefined)
+    assert.ok(host.archived.some(([id]) => id === 'b'))
+  })
+}
+
+for (const immediate of [true, false]) {
+  test(`held recovery rejects a forwarded legacy package ${immediate ? 'on the immediate successor' : 'as a predecessor link'} (#3349)`, async (t) => {
+    const host = await makeCorruptHandoffChain(t)
+    const { rt } = host
+    const bot = rt.state.bots.b
+    bot.sessionId = 's1'
+    bot.segments = [{ sessionId: 'prior', endedAt: 1 }, { sessionId: 'b', endedAt: 2 }]
+    rt.chatOwners.delete('b')
+    rt.pastOwners.set('b', { botId: 'b' })
+    delete rt.state.switching.s1
+
+    const legacyPackage = (number) => createUserMessage({
+      content: [{ type: 'text', text: `[Handoff · part ${number}]\nResume the same request` }],
+      source: { kind: SOURCE_KIND, role: 'handoff', form: 'relay', handoff: true, resume: true, exchangeId: 'ex-corrupt' },
+    })
+    const received = host.agentOf('s1')
+    await host.preStep('b', [legacyPackage(2)])
+    assert.equal(received.calls.length, 1, 'the retiring-part pre-step hook forwards the package')
+    const forwarded = received.calls[0][1]
+    assert.equal(forwarded.source.handoffFrom, undefined)
+    assert.match(forwarded.content[0].text, /^\[Handoff · part 2\]/)
+    received.inbox.remove(forwarded.id)
+    received.session.snapshotEvents = () => [{ type: 'user/message', data: { message: forwarded } }]
+
+    if (!immediate) {
+      bot.sessionId = 's2'
+      bot.segments.push({ sessionId: 's1', endedAt: 3 })
+      host.agentOf('s2').session.snapshotEvents = () => [{ type: 'user/message', data: { message: legacyPackage(4) } }]
+    }
+    await rt.save()
+    await rt.heldBack()
+
+    assert.equal(host.state().switching.b?.handoffPending, true, 'part 2 still has no receipt for its own handoff')
+    assert.equal(host.archived.some(([id]) => id === 'b'), false)
+  })
+}
+
+for (const middleReceipt of ['logged', 'inherited', 'wrong exchange']) {
+  test(`held recovery checks the ${middleReceipt} legacy link before settling a corrupt source (#3349)`, async (t) => {
+    const host = await makeCorruptHandoffChain(t)
+    const middle = host.agentOf('s1').session
+    const fresh = host.agentOf('s2')
+    const receipt = (number, exchangeId) => ({
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: `[Handoff · part ${number}]\nSaved context` }],
+        source: { kind: SOURCE_KIND, handoff: true, resume: true, exchangeId },
+      },
+    })
+    middle.inheritedEventCount = middleReceipt === 'inherited' ? 1 : 0
+    middle.snapshotEvents = (from = 0) => [receipt(2, middleReceipt === 'wrong exchange' ? 'other' : 'ex-corrupt')].slice(from)
+    fresh.session.snapshotEvents = () => [receipt(3, 'ex-corrupt')]
+    await host.rt.save()
+    await host.rt.heldBack()
+
+    const linked = middleReceipt === 'logged'
+    assert.equal(host.state().switching.b?.handoffPending, linked ? undefined : true)
+    assert.equal(host.archived.some(([id]) => id === 'b'), linked)
+    assert.deepEqual(fresh.calls, [])
+  })
+}
+
+test('held recovery settles a corrupt idle part using its tagged receipt without a pending exchange ID (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  host.rt.state.switching.b.handoffMeta = { resume: false }
+  const fresh = host.agentOf('s2')
+  fresh.session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: { source: { kind: SOURCE_KIND, handoff: true, exchangeId: 'generated-for-idle', handoffFrom: 'b' } },
+  }]
+  await host.rt.save()
+  await host.rt.heldBack()
+
+  assert.equal(host.state().switching.b, undefined, 'the exact source receipt settles the idle handoff')
+  assert.deepEqual(fresh.calls, [], 'do not enqueue another handoff')
+  assert.ok(host.archived.some(([id]) => id === 'b'))
+})
+
+test('held recovery forwards newer saved input past an unconfirmed corrupt handoff (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  host.agentOf('s1').inbox.append('next-turn', createUserMessage({
+    content: [{ type: 'text', text: 'newer saved request' }],
+    source: { kind: 'user', transferId: 'newer-request' },
+  }))
+  await host.rt.save()
+  await host.rt.heldBack()
+  await host.rt.heldBack()
+
+  assert.deepEqual(host.agentOf('s2').inbox.nextTurn.map(message => message.content[0].text), ['newer saved request'])
+  assert.deepEqual(host.agentOf('s1').inbox.nextTurn, [])
+  assert.equal(host.state().switching.b?.handoffPending, true)
+  assert.deepEqual(host.archived.map(([id]) => id), ['s1'])
+})
+
+test('held recovery carries readable idle context despite an unrelated handoff receipt (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  Object.assign(host.rt.state.switching.s1, { handoffPending: true, handoffMeta: { resume: false } })
+  const fresh = host.agentOf('s2')
+  fresh.session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: '[Handoff · part 2]\nContext from an earlier part' }],
+      source: { kind: SOURCE_KIND, form: 'handoff', handoff: true, exchangeId: 'ex-unrelated' },
+    },
+  }]
+  host.ctx.sessionController.page = async ({ address }) => ({
+    records: address.sessionId === 's1' ? [{
+      kind: 'event',
+      event: { seq: 42, time: 1_700_000_000_000, type: 'user/message', data: {
+        content: [{ type: 'text', text: 'Context from the readable idle part' }],
+        source: { kind: 'user' },
+      } },
+    }] : [],
+    hasMore: false,
+  })
+  const flush = host.ctx.sessions.flush
+  let failOnce = true
+  host.ctx.sessions.flush = async (session) => {
+    if (session.id === 's2' && failOnce) {
+      failOnce = false
+      throw new Error('transient handoff flush failure')
+    }
+    return flush(session)
+  }
+  await host.rt.save()
+  await host.rt.heldBack()
+
+  const handoffs = () => fresh.calls.filter(([kind, message]) => kind === 'followup' && message.source?.handoff)
+  assert.equal(handoffs().length, 1, 'write the idle handoff rather than accepting the unrelated receipt')
+  assert.match(handoffs()[0][1].content[0].text, /Context from the readable idle part/)
+  assert.equal(host.state().switching.s1?.handoffPending, true, 'wait for the idle handoff to flush before archiving')
+  assert.deepEqual(host.archived, [])
+
+  await host.rt.heldBack()
+  assert.equal(handoffs().length, 1, 'retry flushes the same handoff without duplicating it')
+  assert.equal(host.state().switching.b?.handoffPending, true)
+  assert.deepEqual(host.archived.map(([id]) => id), ['s1'])
+})
+
+test('held recovery recognizes a legacy saved idle handoff without replaying it (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  Object.assign(host.rt.state.switching.s1, { handoffPending: true, handoffMeta: { resume: false } })
+  const fresh = host.agentOf('s2')
+  fresh.session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: '[Handoff · part 3]\nPreviously saved idle context' }],
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'handoff', handoff: true },
+    },
+  }]
+  await host.rt.save()
+  await host.rt.heldBack()
+
+  assert.deepEqual(fresh.calls, [], 'do not replay the legacy idle handoff')
+  assert.equal(host.state().switching.b?.handoffPending, true, 'the legacy handoff is not a receipt for the corrupt part')
+  assert.deepEqual(host.archived.map(([id]) => id), ['s1'])
+})
+
+test('held recovery does not replay a saved non-resuming bare overflow handoff (#3349)', async (t) => {
+  const host = await makeCorruptHandoffChain(t)
+  Object.assign(host.rt.state.switching.s1, {
+    handoffPending: true,
+    handoffMeta: { resume: false, overflow: true, bare: true },
+  })
+  const fresh = host.agentOf('s2')
+  fresh.session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: '[Handoff · part 3]\nPreviously saved bare overflow context' }],
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'handoff', handoff: true, exchangeId: 'legacy-generated-exchange' },
+    },
+  }]
+  await host.rt.save()
+  await host.rt.heldBack()
+
+  assert.deepEqual(fresh.calls, [], 'do not replay the saved non-resuming handoff as active input')
+  assert.equal(host.state().switching.b?.handoffPending, true)
+  assert.deepEqual(host.archived.map(([id]) => id), ['s1'])
+})
+
+for (const { label, meta, source, state, replay = false, intervening = false, corruptWithoutExchange = false } of [
+  { label: 'legacy receipt already in the live inbox without metadata', state: 'live' },
+  { label: 'legacy resuming overflow queued in the journal', meta: { resume: true, overflow: true }, source: { resume: true }, state: 'queued' },
+  { label: 'legacy runtime-lost receipt claimed before logging', meta: { resume: true, runtimeLost: true, runtimeLostHasUnread: true }, state: 'claimed' },
+  { label: 'legacy receipt in derived messages', state: 'derived' },
+  { label: 'canceled legacy receipt', state: 'canceled', replay: true },
+  { label: 'same heading tagged for a different source part', source: { handoffFrom: 'b' }, state: 'logged', replay: true },
+  { label: 'same heading without a handoff marker', source: { handoff: false }, state: 'logged', replay: true },
+  { label: 'same heading across an intervening part', state: 'logged', intervening: true, replay: true },
+  { label: 'legacy receipt beside a corrupt part without an exchange ID', state: 'logged', corruptWithoutExchange: true },
+]) {
+  test(`held recovery handles ${label} (#3349)`, async (t) => {
+    const host = await makeCorruptHandoffChain(t)
+    Object.assign(host.rt.state.switching.s1, { handoffPending: true, handoffMeta: meta })
+    if (intervening) host.rt.state.bots.b.segments.push({ sessionId: 'intervening', endedAt: 3 })
+    if (corruptWithoutExchange) delete host.rt.state.switching.b.handoffMeta.info
+    const fresh = host.agentOf('s2')
+    const receipt = createUserMessage({
+      content: [{ type: 'text', text: `[Handoff · part ${intervening ? 4 : 3}]\nPreviously saved context` }],
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'handoff', handoff: true, ...source },
+    })
+    const events = []
+    const logged = { type: 'user/message', data: { message: receipt } }
+    if (state === 'live') fresh.inbox.append('next-turn', receipt)
+    else if (state === 'derived') fresh.session.deriveMessages = () => [receipt]
+    else {
+      fresh.session.snapshotEvents = () => events
+      if (state === 'logged') events.push(logged)
+      else {
+        events.push({ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [receipt] } })
+        if (state !== 'queued') {
+          events.push({ type: 'agent/inbox/spliced', data: {
+            target: 'next-turn', start: 0, removedCount: 1, inserted: [],
+            ...(state === 'canceled' ? { outcome: 'canceled' } : {}),
+          } })
+        }
+      }
+    }
+    await host.rt.save()
+    await host.rt.heldBack()
+    if (state === 'claimed') {
+      assert.deepEqual(fresh.calls, [])
+      assert.equal(host.state().switching.s1?.handoffPending, true)
+      assert.deepEqual(host.archived, [])
+      events.push(logged)
+      await host.rt.heldBack()
+    }
+    const handoffs = fresh.calls.filter(([kind, message]) => kind === 'followup' && message.source?.handoff)
+    assert.equal(handoffs.length, replay ? 1 : 0)
+    assert.equal(host.state().switching.b?.handoffPending, true)
+    assert.deepEqual(host.archived.map(([id]) => id), ['s1'])
+  })
+}
+
 test('ensureHandoffDelivered still flushes fresh.session when handoff already exists in memory (inbox or deriveMessages) with no held input', async (t) => {
   // 1) Handoff sits in fresh.inbox after an initial flush failure, with ZERO held user input.
   {
@@ -1345,7 +1808,7 @@ test('ensureHandoffDelivered still flushes fresh.session when handoff already ex
     const s1 = host.agentOf('s1')
     s1.followup(createUserMessage({
       content: [{ type: 'text', text: '[Handoff · part 2]\nCarried context' }],
-      source: { kind: SOURCE_KIND, form: 'handoff', handoff: true },
+      source: { kind: SOURCE_KIND, form: 'handoff', handoff: true, handoffFrom: 'b' },
     }))
     const followupsBefore = s1.calls.filter(([kind]) => kind === 'followup').length
 
@@ -1517,7 +1980,7 @@ test('real DSH JSONL persistence flushes buffered handoff out of drainPaused on 
       }
     }
     async *stream(req) {
-      const text = req.purpose === 'compaction'
+      const text = ['compaction', 'handoff', 'steward'].includes(req.purpose)
         ? (req.system?.includes('context steward')
           ? JSON.stringify({ action: 'switch', reason: 'move on' })
           : validNote('jsonl-handoff-marker'))
@@ -1701,7 +2164,7 @@ test('real DSH agent-loop paused after inbox.claim() keeps handoffPending set un
       }
     }
     async *stream(req) {
-      const text = req.purpose === 'compaction'
+      const text = ['compaction', 'handoff', 'steward'].includes(req.purpose)
         ? (req.system?.includes('context steward')
           ? JSON.stringify({ action: 'switch', reason: 'move on' })
           : validNote('claim-window-marker'))

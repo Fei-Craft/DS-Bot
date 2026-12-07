@@ -25,6 +25,7 @@ const { outputFiles } = await build({
   platform: 'browser',
   write: false,
   logLevel: 'silent',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   external: ['react', 'react-dom'],
   plugins: [{
     name: 'builtin-tool-views-stubs',
@@ -47,6 +48,7 @@ const { outputFiles } = await build({
       bundler.onResolve({ filter: /(dsh-primitives|primitives)\.js$/ }, () => ({ path: 'primitives.js', namespace: 'btv-stub' }))
       bundler.onLoad({ filter: /.*/, namespace: 'btv-stub' }, () => ({
         contents: `
+          export const MarkdownText = ({ text }) => text
           export const writeClipboard = async (text) => { globalThis.__copied.push(text); return true }
           export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
           export const fileSizeText = bytes => (Number.isFinite(bytes) ? bytes + ' B' : '')
@@ -76,6 +78,9 @@ const react = {
     return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
   },
   useRef: initial => slot(() => ({ current: initial })),
+  createContext: value => ({ _current: value, Provider: ({ children }) => children }),
+  useContext: ctx => ctx._current,
+  useId: () => 'btv-id',
   useEffect: () => {},
   useLayoutEffect: () => {},
   useMemo: make => make(),
@@ -854,5 +859,23 @@ test('W6 PR B review guard: large diffs stay lazy and cancellable, and tool card
     assert.ok(computeLineDiff(bigOld, bigNew).added === 1)
   } finally {
     dispose()
+  }
+})
+
+test('diff rows put removed lines before added lines inside each changed run (sync and async)', async () => {
+  const oldText = 'a\nb\nc\nold1\nold2\nold3\nz\n'
+  const newText = 'a\nb\nc\nnew1\nnew2\nnew3\nnew4\nz\n'
+  const shape = rows => JSON.parse(JSON.stringify(rows.map(row => `${row.kind}:${row.text}`)))
+  const expected = ['ctx:a', 'ctx:b', 'ctx:c', 'del:old1', 'del:old2', 'del:old3', 'add:new1', 'add:new2', 'add:new3', 'add:new4', 'ctx:z']
+  const sync = computeLineDiff(oldText, newText)
+  assert.deepEqual(shape(sync.rows), expected)
+  assert.equal(sync.added, 4)
+  assert.equal(sync.removed, 3)
+  const async = await computeLineDiffAsync(oldText, newText)
+  assert.deepEqual(shape(async.rows), expected)
+  // Every changed run in a larger mixed diff keeps the same order.
+  const many = computeLineDiff(Array.from({ length: 60 }, (_, i) => (i % 5 ? `k${i}` : `o${i}`)).join('\n'), Array.from({ length: 60 }, (_, i) => (i % 5 ? `k${i}` : `n${i}`)).join('\n'))
+  for (let i = 1; i < many.rows.length; i += 1) {
+    assert.ok(!(many.rows[i - 1].kind === 'add' && many.rows[i].kind === 'del'), `no add directly above a del at row ${i}`)
   }
 })
