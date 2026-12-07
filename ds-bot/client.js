@@ -49,6 +49,18 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "No grouping": "不分组",
+      "Month updated": "更新月份",
+      "Last updated": "最近更新",
+      "Last prompt": "最近提问",
+      "Manual order": "手动排序",
+      "No working folder": "未设置工作目录",
+      "List options": "列表选项",
+      "Group by": "分组方式",
+      "Sort by": "排序方式",
+      "Archived only": "仅归档",
+      "Move up": "上移",
+      "Move down": "下移",
       "Starting": "正在启动",
       "Ended": "已结束",
       "View {name}’s group activity": "查看 {name} 的群活动",
@@ -3906,6 +3918,20 @@ var init_zh_tw = __esm({
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
+      "No grouping": "不分組",
+      "Month updated": "更新月份",
+      "Last updated": "最近更新",
+      "Last prompt": "最近提問",
+      "Manual order": "手動排序",
+      "No working folder": "未設定工作目錄",
+      "List options": "列表選項",
+      "Group by": "分組方式",
+      "Sort by": "排序方式",
+      "Archived only": "僅封存",
+      "Move up": "上移",
+      "Move down": "下移",
+      "Status": "狀態",
+      "Unknown": "未知",
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
       "Preview after": "預覽門檻",
@@ -3941,6 +3967,18 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "No grouping": "グループ化なし",
+      "Month updated": "更新月",
+      "Last updated": "最終更新",
+      "Last prompt": "最後のプロンプト",
+      "Manual order": "手動順",
+      "No working folder": "作業フォルダー未設定",
+      "List options": "一覧のオプション",
+      "Group by": "グループ化",
+      "Sort by": "並べ替え",
+      "Archived only": "アーカイブ済みのみ",
+      "Move up": "上へ移動",
+      "Move down": "下へ移動",
       "Starting": "開始中",
       "Ended": "終了",
       "View {name}’s group activity": "{name} のグループ活動を表示",
@@ -8285,6 +8323,18 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "No grouping": "그룹 없음",
+      "Month updated": "업데이트 월",
+      "Last updated": "최근 업데이트",
+      "Last prompt": "최근 프롬프트",
+      "Manual order": "수동 순서",
+      "No working folder": "작업 폴더 없음",
+      "List options": "목록 옵션",
+      "Group by": "그룹 기준",
+      "Sort by": "정렬 기준",
+      "Archived only": "보관한 항목만",
+      "Move up": "위로 이동",
+      "Move down": "아래로 이동",
       "Starting": "시작 중",
       "Ended": "종료됨",
       "View {name}’s group activity": "{name}의 그룹 활동 보기",
@@ -12674,6 +12724,18 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "No grouping": "Sin agrupar",
+      "Month updated": "Mes de actualización",
+      "Last updated": "Última actualización",
+      "Last prompt": "Último mensaje del usuario",
+      "Manual order": "Orden manual",
+      "No working folder": "Sin carpeta de trabajo",
+      "List options": "Opciones de lista",
+      "Group by": "Agrupar por",
+      "Sort by": "Ordenar por",
+      "Archived only": "Solo archivadas",
+      "Move up": "Subir",
+      "Move down": "Bajar",
       "Starting": "Iniciando",
       "Ended": "Terminado",
       "View {name}’s group activity": "Ver la actividad de grupo de {name}",
@@ -17063,6 +17125,18 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "No grouping": "Sans regroupement",
+      "Month updated": "Mois de mise à jour",
+      "Last updated": "Dernière mise à jour",
+      "Last prompt": "Dernier message utilisateur",
+      "Manual order": "Ordre manuel",
+      "No working folder": "Sans dossier de travail",
+      "List options": "Options de la liste",
+      "Group by": "Grouper par",
+      "Sort by": "Trier par",
+      "Archived only": "Archivées uniquement",
+      "Move up": "Monter",
+      "Move down": "Descendre",
       "Starting": "Démarrage",
       "Ended": "Terminé",
       "View {name}’s group activity": "Voir l’activité de groupe de {name}",
@@ -21407,6 +21481,18 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "No grouping": "Keine Gruppierung",
+      "Month updated": "Aktualisierungsmonat",
+      "Last updated": "Zuletzt aktualisiert",
+      "Last prompt": "Letzte Eingabe",
+      "Manual order": "Manuelle Reihenfolge",
+      "No working folder": "Kein Arbeitsordner",
+      "List options": "Listenoptionen",
+      "Group by": "Gruppieren nach",
+      "Sort by": "Sortieren nach",
+      "Archived only": "Nur archivierte",
+      "Move up": "Nach oben",
+      "Move down": "Nach unten",
       "Starting": "Wird gestartet",
       "Ended": "Beendet",
       "View {name}’s group activity": "Gruppenaktivität von {name} ansehen",

@@ -9,7 +9,8 @@ import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PeopleIcon, PlusIcon, SidebarIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
-import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
+import { classicListRow, readListView } from './classic-list-model.js'
+import { ClassicList, ClassicListOptions } from './classic-list.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
 
 const CLASSIC_BROWSER_OWNER = 'classic'
@@ -135,36 +136,18 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   const readOnly = Boolean(roster.readOnly)
   const renaming = useUi(value => value.renameAgent)
 
+  const view = useUi(value => value.classicListView) ?? readListView()
   const sessionIds = agent?.sessions ?? []
-  const infoKey = useSessions(list => JSON.stringify(sessionIds.map((id, order) => {
-    const row = list.byId[id]
-    const blank = row?.blank === true
-    return {
-      id,
-      order,
-      blank,
-      title: blank ? '' : (row?.displayTitle || row?.title || ''),
-      at: activityTime(row?.updatedAt),
-      running: row?.running === true,
-      active: (row?.retainedBy?.mainView ?? 0) > 0,
-    }
-  }).sort((a, b) => (b.at - a.at) || (b.order - a.order))))
-
-  const statusKey = useSessionStatus(map => JSON.stringify(sessionIds.map(id => ({
-    id,
-    running: map.get(id)?.running === true,
-  }))))
-
+  const infoKey = useSessions(list => JSON.stringify(sessionIds.map((id, index) => classicListRow(id, list.byId[id], index))))
+  const statusKey = useSessionStatus(map => JSON.stringify(sessionIds.map(id => map.get(id)?.running ?? null)))
   const sessions = useMemo(() => {
-    const statuses = Object.fromEntries(JSON.parse(statusKey).map(entry => [entry.id, entry]))
-    return JSON.parse(infoKey).map(entry => ({
-      ...entry,
-      running: statuses[entry.id]?.running ?? entry.running,
-    }))
+    const statuses = JSON.parse(statusKey)
+    return JSON.parse(infoKey).map((row, index) => ({ ...row, running: statuses[index] ?? row.running }))
   }, [infoKey, statusKey])
 
   const createSession = () => {
     if (readOnly) return
+    if (view.archived) actions.setClassicListView({ archived: false })
     const promise = agent
       ? actions.newAgentSession(agent.id)
       : actions.addAgent()
@@ -204,20 +187,16 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     },
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
+    h(ClassicListOptions, { view, change: actions.setClassicListView }),
     h('div', { className: 'dsb-classic-list', role: 'list', 'aria-label': t('Classic Agent mode') },
       pluginRows,
-      sessions.length === 0
-        ? h('div', { className: 'dsb-classic-empty' },
+      h(ClassicList, {
+        sessions, rosterKey: JSON.stringify(sessionIds), view, change: actions.setClassicListView, actions, readOnly,
+        renderSession: session => h(ClassicSessionRow, { session, agent, actions, renaming: renaming === session.id, readOnly }),
+        empty: h('div', { className: 'dsb-classic-empty' },
           h('span', { className: 'dsb-classic-empty-mark', 'aria-hidden': true }, h(FishLogo, { size: 28 })),
-          h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet')))
-        : sessions.map(session => h(ClassicSessionRow, {
-          key: session.id,
-          session,
-          agent,
-          actions,
-          renaming: renaming === session.id,
-          readOnly,
-        }))))
+          h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet'))),
+      })))
 }
 
 const NO_STATUS_MAP = new Map()

@@ -1,3 +1,4 @@
+import { readListView, saveListView } from './classic-list-model.js'
 // The team as the window keeps it: the Bot views' own sources and actions, fed by the
 // engine's `state` endpoint and live feed. The views also read a few Session facts that
 // DSH keeps for them in the plugin; here the window keeps those as well.
@@ -67,7 +68,7 @@ function useSelect(source, selector) {
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
 export function createTeam() {
-  const store = createTeamStore({ extraUi: { rightPanel: null }, initialViewport: 1280 })
+  const store = createTeamStore({ extraUi: { rightPanel: null, classicListView: readListView() }, initialViewport: 1280 })
   const {
     roster,
     ui,
@@ -226,8 +227,10 @@ export function createTeam() {
             title: item.title || prev.title || '',
             displayTitle: item.title || prev.displayTitle || '',
             updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
+            lastPromptAt: mergeActivityTime(prev.lastPromptAt, item.lastPromptAt),
             running: item.running === true,
             blank: item.blank === true,
+            ...(item.cwd ? { cwd: item.cwd } : {}),
             ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
           }
         }
@@ -647,6 +650,11 @@ export function createTeam() {
   }
 
   const actions = {
+    setClassicListView: patch => {
+      const view = { ...ui.getSnapshot().classicListView, ...patch }
+      ui.set(state => ({ ...state, classicListView: view }))
+      saveListView(view)
+    },
     ...baseActions,
     ...createStoreActions({ store, clearPanelYieldOnToggle: true }),
     ...nav.actions,

@@ -1,6 +1,18 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'No grouping': '그룹 없음',
+  'Month updated': '업데이트 월',
+  'Last updated': '최근 업데이트',
+  'Last prompt': '최근 프롬프트',
+  'Manual order': '수동 순서',
+  'No working folder': '작업 폴더 없음',
+  'List options': '목록 옵션',
+  'Group by': '그룹 기준',
+  'Sort by': '정렬 기준',
+  'Archived only': '보관한 항목만',
+  'Move up': '위로 이동',
+  'Move down': '아래로 이동',
   'Starting': '시작 중',
   'Ended': '종료됨',
   'View {name}’s group activity': '{name}의 그룹 활동 보기',

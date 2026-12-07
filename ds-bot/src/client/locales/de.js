@@ -1,6 +1,18 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'No grouping': 'Keine Gruppierung',
+  'Month updated': 'Aktualisierungsmonat',
+  'Last updated': 'Zuletzt aktualisiert',
+  'Last prompt': 'Letzte Eingabe',
+  'Manual order': 'Manuelle Reihenfolge',
+  'No working folder': 'Kein Arbeitsordner',
+  'List options': 'Listenoptionen',
+  'Group by': 'Gruppieren nach',
+  'Sort by': 'Sortieren nach',
+  'Archived only': 'Nur archivierte',
+  'Move up': 'Nach oben',
+  'Move down': 'Nach unten',
   'Starting': 'Wird gestartet',
   'Ended': 'Beendet',
   'View {name}’s group activity': 'Gruppenaktivität von {name} ansehen',

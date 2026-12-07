@@ -1,6 +1,18 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'No grouping': 'Sans regroupement',
+  'Month updated': 'Mois de mise à jour',
+  'Last updated': 'Dernière mise à jour',
+  'Last prompt': 'Dernier message utilisateur',
+  'Manual order': 'Ordre manuel',
+  'No working folder': 'Sans dossier de travail',
+  'List options': 'Options de la liste',
+  'Group by': 'Grouper par',
+  'Sort by': 'Trier par',
+  'Archived only': 'Archivées uniquement',
+  'Move up': 'Monter',
+  'Move down': 'Descendre',
   'Starting': 'Démarrage',
   'Ended': 'Terminé',
   'View {name}’s group activity': 'Voir l’activité de groupe de {name}',

@@ -923,6 +923,12 @@ body[data-ds-dark-theme] .dsb-pv-md{color:color-mix(in srgb,var(--bt-ink) 86%,tr
 .dsb-classic-new-ico{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--bt-ink-2)}
 .dsb-classic-new-ico svg{width:15px;height:15px}
 .dsb-classic-new-label{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsb-list-children{padding-inline-start:14px}
+.dsb-list-manual{display:flex;align-items:center}
+.dsb-list-manual>.dsb-classic-row{min-width:0;flex:1}
+.dsb-classic-btn[aria-expanded]{width:100%;color:var(--bt-ink-2)}
+.dsb-classic-btn[aria-expanded]:hover{background:var(--bt-hover)}
+.dsb-classic-list [aria-expanded]>svg{flex:none}
 .dsb-classic-list{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin-right:-12px;padding:0 0 6px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto}
 .dsb-classic-list::-webkit-scrollbar{width:12px}
 .dsb-classic-list::-webkit-scrollbar-track{background:transparent}

@@ -1,6 +1,18 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  'No grouping': '不分组',
+  'Month updated': '更新月份',
+  'Last updated': '最近更新',
+  'Last prompt': '最近提问',
+  'Manual order': '手动排序',
+  'No working folder': '未设置工作目录',
+  'List options': '列表选项',
+  'Group by': '分组方式',
+  'Sort by': '排序方式',
+  'Archived only': '仅归档',
+  'Move up': '上移',
+  'Move down': '下移',
   'Starting': '正在启动',
   'Ended': '已结束',
   'View {name}’s group activity': '查看 {name} 的群活动',

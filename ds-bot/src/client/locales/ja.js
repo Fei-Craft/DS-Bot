@@ -1,6 +1,18 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'No grouping': 'グループ化なし',
+  'Month updated': '更新月',
+  'Last updated': '最終更新',
+  'Last prompt': '最後のプロンプト',
+  'Manual order': '手動順',
+  'No working folder': '作業フォルダー未設定',
+  'List options': '一覧のオプション',
+  'Group by': 'グループ化',
+  'Sort by': '並べ替え',
+  'Archived only': 'アーカイブ済みのみ',
+  'Move up': '上へ移動',
+  'Move down': '下へ移動',
   'Starting': '開始中',
   'Ended': '終了',
   'View {name}’s group activity': '{name} のグループ活動を表示',
