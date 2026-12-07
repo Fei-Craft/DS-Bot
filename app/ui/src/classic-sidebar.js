@@ -37,7 +37,7 @@ function canSwimOnHover(event) {
   return false
 }
 
-function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
+function ClassicSessionRow({ session, agent, actions, renaming, readOnly, role }) {
   const inputRef = useRef(null)
   const settledRef = useRef(false)
   useLayoutEffect(() => {
@@ -67,7 +67,7 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
         }
       })()
     }
-    return h('div', { className: 'dsb-classic-row dsb-classic-editing', role: 'listitem' },
+    return h('div', { className: 'dsb-classic-row dsb-classic-editing', role },
       h('input', {
         ref: inputRef,
         className: 'bt-input dsb-classic-input',
@@ -88,7 +88,7 @@ function ClassicSessionRow({ session, agent, actions, renaming, readOnly }) {
 
   return h('div', {
     className: 'dsb-classic-row',
-    role: 'listitem',
+    role,
     'data-active': session.active ? '' : undefined,
     'data-has-actions': !readOnly ? '' : undefined,
     'data-session-id': session.id,
@@ -147,10 +147,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
 
   const createSession = () => {
     if (readOnly) return
-    if (view.archived) actions.setClassicListView({ archived: false })
-    const promise = agent
-      ? actions.newAgentSession(agent.id)
-      : actions.addAgent()
+    const promise = actions.createClassicSession()
     void Promise.resolve(promise).catch(error => actions.reportError?.(error, 'agent-session'))
   }
 
@@ -188,11 +185,11 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
     h(ClassicListOptions, { view, change: actions.setClassicListView }),
-    h('div', { className: 'dsb-classic-list', role: 'list', 'aria-label': t('Classic Agent mode') },
+    h('div', { className: 'dsb-classic-list' },
       pluginRows,
       h(ClassicList, {
-        sessions, rosterKey: JSON.stringify(sessionIds), view, change: actions.setClassicListView, actions, readOnly,
-        renderSession: session => h(ClassicSessionRow, { session, agent, actions, renaming: renaming === session.id, readOnly }),
+        sessions, ready: roster.ready && sessions.every(row => row.at > 0), rosterKey: JSON.stringify(sessionIds), view, change: actions.setClassicListView, actions, readOnly,
+        renderSession: (session, role) => h(ClassicSessionRow, { session, role, agent, actions, renaming: renaming === session.id, readOnly }),
         empty: h('div', { className: 'dsb-classic-empty' },
           h('span', { className: 'dsb-classic-empty-mark', 'aria-hidden': true }, h(FishLogo, { size: 28 })),
           h('span', { className: 'dsb-classic-empty-text' }, t('No messages yet'))),

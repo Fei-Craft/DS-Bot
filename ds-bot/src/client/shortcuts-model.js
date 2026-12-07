@@ -2,7 +2,6 @@ import { isImeComposing } from './enter-key.js'
 import { orderedTeamEntries } from './sidebar-order.js'
 import { sectionCollapsed } from './sources.js'
 import { currentPart } from './text.js'
-import { activityTime } from '../shared/conversation-order.js'
 
 const STORAGE_KEY = 'ds-bot.shortcuts.v1'
 
@@ -779,21 +778,4 @@ export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null
     }
   }
   return targets
-}
-
-/**
- * Computes visible Classic Agent sessions in exact `ClassicSidebar` display order:
- * primary agent only, sorted by updatedAt descending then array order descending.
- */
-export function visibleClassicSessions(roster, sessionsById = {}) {
-  const agent = (roster?.agents ?? [])[0]
-  if (!agent) return []
-  return (agent.sessions ?? [])
-    .map((sid, order) => ({
-      id: sid,
-      agentId: agent.id,
-      order,
-      updatedAt: activityTime(sessionsById?.[sid]?.updatedAt),
-    }))
-    .sort((a, b) => (b.updatedAt - a.updatedAt) || (b.order - a.order))
 }

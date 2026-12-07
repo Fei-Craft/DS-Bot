@@ -26,7 +26,7 @@ import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { paintMode } from './mode.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
-import { classicListGroups, classicListRow } from './classic-list-model.js'
+import { classicShortcutRows } from './classic-list-model.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
 import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -510,8 +510,7 @@ export function App({ initialTeam } = {}) {
       else actions.toggleLeftHidden()
     },
     openAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentSession(...args) },
-    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.newAgentSession(...args) },
-    addAgent: (...args) => { closeDrawer(); return actions.addAgent(...args) },
+    createClassicSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.createClassicSession(...args) },
   }), [actions, isNarrow, closeDrawer, closeSidebarPanel])
   const useTeamUi = useMemo(
     () => makeTeamUiHook(hooks.useUi, isNarrow, drawerOpen),
@@ -765,11 +764,7 @@ export function App({ initialTeam } = {}) {
       const delta = hit === 'prev-chat' ? -1 : hit === 'next-chat' ? 1 : 0
       const slot = hit.startsWith('switch-bot-') ? Number(hit.slice('switch-bot-'.length)) - 1 : -1
       if (mode === 'agent') {
-        const view = uiSnap.classicListView
-        if (view.archived) return
-        const rows = (rosterSnap.agents?.[0]?.sessions ?? []).map((id, index) =>
-          classicListRow(id, sessionsSnap.byId[id], index, statusMap?.get(id)?.running))
-        const list = classicListGroups(rows, view).filter(group => !view.collapsed.includes(group.key)).flatMap(group => group.rows)
+        const list = classicShortcutRows(rosterSnap, sessionsSnap.byId, statusMap, uiSnap.classicListView)
         if (list.length === 0) return
         let target = null
         if (slot >= 0) target = list[slot] ?? null

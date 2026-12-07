@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
-import { visibleClassicSessions } from '../../ds-bot/src/client/shortcuts-model.js'
+import { classicShortcutRows } from '../ui/src/classic-list-model.js'
 
 const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
@@ -41,6 +41,7 @@ const entryCode = `
   } from './ui/src/slots.js'
   export { extractSchemaFields } from './ui/src/engine-settings.js'
   export { createRetryableLazy, registerEngineSettingsPlugin, useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
+  export { ClassicList } from './ui/src/classic-list.js'
   export { ClassicSidebar, ClassicHeader, AgentEmptyHero } from './ui/src/classic-sidebar.js'
   export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
   export { foregroundApprovalsOf } from './ui/src/approval-dock.js'
@@ -185,8 +186,8 @@ function loadMod(callHandler = async () => ({}), extraGlobals = {}) {
   return { mod: sandbox.module.exports, storage }
 }
 
-function renderTree(Component, props = {}) {
-  const fibers = new Map()
+function renderTree(Component, props = {}, mounted = null) {
+  const fibers = mounted ?? new Map()
   const expand = (node, path = '0') => {
     if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
     if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}.${i}`))
@@ -210,7 +211,10 @@ function renderTree(Component, props = {}) {
       const prev = current
       current = { fiber, effects: [] }
       let rendered
-      try { rendered = node.type(node.props) } finally { current = prev }
+      try {
+        rendered = node.type(node.props)
+        if (mounted) for (const effect of current.effects) effect()
+      } finally { current = prev }
       return expand(rendered, `${path}:fn`)
     }
     const children = (node.props?.children ?? []).map((child, i) => expand(child, `${path}.${i}`))
@@ -782,7 +786,7 @@ test('ClassicSidebar and its shortcuts agree on the order of untimed sessions', 
   })
   const rows = findAll(sidebar, n => n.props?.role === 'listitem').map(n => n.props['data-session-id'])
   assert.deepEqual(rows, ['tie', 'newer', 'older', 'negative', 'empty', 'invalid'])
-  assert.deepEqual(visibleClassicSessions(roster, byId).map(entry => entry.id), rows)
+  assert.deepEqual(classicShortcutRows(roster, byId).map(entry => entry.id), rows)
 })
 
 test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; ClassicHeader stays quiet on blank sessions and offers menu on named ones', () => {
@@ -793,7 +797,7 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const created = []
   const actions = {
     openAgentSession: () => {},
-    newAgentSession: id => { created.push(id); return Promise.resolve('s-new') },
+    createClassicSession: () => { created.push('new'); return Promise.resolve('s-new') },
     beginAgentRename: id => renamed.push(id),
     archiveAgentSession: (aid, sid) => { archived.push([aid, sid]); return Promise.resolve() },
     openMenu: menu => openedMenus.push(menu),
@@ -819,7 +823,7 @@ test('ClassicSidebar exposes full-width + New session + hover Rename/Archive; Cl
   const newBtn = findAll(sidebar, n => n.type === 'button' && n.props?.className === 'dsb-classic-new')
   assert.equal(newBtn.length, 1, 'wide ClassicSidebar renders full-width + New session button')
   newBtn[0].props.onClick()
-  assert.deepEqual(created, ['a1'])
+  assert.deepEqual(created, ['new'])
 
   const rows = findAll(sidebar, n => n.props?.role === 'listitem')
   assert.equal(rows.length, 4)
@@ -1761,4 +1765,45 @@ test('ClassicSidebar read-only banner, ClassicHeader panel/browser toggles, Agen
   assert.ok(forkBtn, 'ContextMenu for agent-session must include Fork session')
   forkBtn.props.onClick()
   assert.deepEqual(forkedIds, ['cs-1'])
+})
+
+test('Classic archive restore removes the row without a loading flash or duplicate list read', async () => {
+  let reads = 0
+  let restores = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const { mod } = loadMod(async (method, body) => {
+    if (method === 'engine-archived-unarchive') {
+      assert.equal(body.sessionId, 'first')
+      restores++
+      await gate
+      return {}
+    }
+    assert.equal(method, 'engine-archived-list')
+    reads++
+    const ids = restores ? ['second'] : ['first', 'second']
+    return { sessions: ids.map(id => ({ id, title: id })) }
+  })
+  const props = {
+    sessions: [], rosterKey: 'initial', ready: true, readOnly: true,
+    view: { group: 'none', sort: 'updated', archived: true, manual: [], collapsed: [] },
+    actions: { refreshClassicSessions() { props.rosterKey = 'restored' } },
+  }
+  const mounted = new Map()
+  const draw = () => renderTree(mod.ClassicList, props, mounted)
+  const buttons = tree => findAll(tree, node => node.type === 'button')
+  draw()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(buttons(draw())[0].props.disabled)
+  props.readOnly = false
+  const click = buttons(draw())[0].props.onClick
+  const first = click()
+  await click()
+  release()
+  await first
+  assert.equal(buttons(draw()).length, 1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(buttons(draw()).length, 1)
+  assert.equal(reads, 2)
+  assert.equal(restores, 1)
 })

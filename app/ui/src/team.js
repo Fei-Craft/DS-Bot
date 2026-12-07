@@ -1013,6 +1013,7 @@ export function createTeam() {
     createClassicSession: (options = {}) => {
       const snap = roster.getSnapshot()
       if (snap.readOnly) return undefined
+      if (ui.getSnapshot().classicListView?.archived) actions.setClassicListView({ archived: false })
       const agent = (snap.agents ?? [])[0]
       return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
     },

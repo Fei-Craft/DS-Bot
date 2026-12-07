@@ -24,7 +24,7 @@ export function saveListView(view) {
 export function classicListRow(id, row, index, running) {
   return {
     id, index, cwd: row?.cwd || '', blank: row?.blank === true,
-    title: row?.displayTitle || row?.title || '',
+    title: row?.blank === true ? '' : (row?.displayTitle?.trim() || row?.title?.trim() || ''),
     at: activityTime(row?.updatedAt),
     prompt: Math.max(activityTime(row?.projectionValues?.sessionListMetadata?.lastPromptAt), activityTime(row?.lastPromptAt)),
     running: running ?? row?.running === true,
@@ -55,16 +55,19 @@ function groupFor(row, view) {
   return { key: '' }
 }
 
-export function classicListGroups(rows, view) {
+export function orderClassicRows(rows, view) {
   const rank = new Map(view.manual.map((id, index) => [id, index]))
-  const sorted = [...rows].sort((a, b) => {
+  return [...rows].sort((a, b) => {
     if (view.sort === 'manual') {
-      const diff = (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size)
+      const diff = (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1)
       if (diff) return diff
     }
     if (view.sort === 'prompt' && a.prompt !== b.prompt) return b.prompt - a.prompt
     return b.at - a.at || b.index - a.index
   })
+}
+
+export function classicListGroups(sorted, view) {
   const groups = new Map()
   const names = new Set()
   const duplicates = new Set()
@@ -85,11 +88,35 @@ export function classicListGroups(rows, view) {
 
 // Swap the two visible neighbours while preserving ranks belonging to other groups or views.
 export function moveClassicRow(saved, rows, id, neighbour) {
-  const ids = [...new Set([...saved, ...rows.map(row => row.id)])]
+  const known = new Set(saved)
+  const ids = [...rows.map(row => row.id).filter(key => !known.has(key)), ...saved]
   const from = ids.indexOf(id)
   const to = ids.indexOf(neighbour)
   if (from < 0 || to < 0) return saved
   ids[from] = neighbour
   ids[to] = id
   return ids
+}
+
+export function classicShortcutRows(roster, byId, status, view = readListView()) {
+  if (view.archived) return []
+  const rows = (roster?.agents?.[0]?.sessions ?? []).map((id, index) =>
+    classicListRow(id, byId?.[id], index, status?.get(id)?.running))
+  return classicListGroups(orderClassicRows(rows, view), view)
+    .filter(group => !view.collapsed.includes(group.key)).flatMap(group => group.rows)
+}
+
+// Both lists must be known before discarding preferences shared by active and archived sessions.
+export function pruneListPreferences(view, active, archived) {
+  const ids = new Set()
+  const keys = new Set()
+  for (const [rows, isArchived] of [[active, false], [archived, true]]) {
+    for (const row of rows) {
+      ids.add(row.id)
+      for (const group of ['folder', 'month', 'status']) keys.add(groupFor(row, { group, archived: isArchived }).key)
+    }
+  }
+  const manual = view.manual.filter(id => ids.has(id))
+  const collapsed = view.collapsed.filter(key => keys.has(key))
+  return manual.length !== view.manual.length || collapsed.length !== view.collapsed.length ? { manual, collapsed } : null
 }

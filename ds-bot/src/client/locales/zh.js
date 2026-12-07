@@ -6,7 +6,7 @@ export const ZH = {
   'Last updated': '最近更新',
   'Last prompt': '最近提问',
   'Manual order': '手动排序',
-  'No working folder': '未设置工作目录',
+  'No working folder': '未设置工作文件夹',
   'List options': '列表选项',
   'Group by': '分组方式',
   'Sort by': '排序方式',

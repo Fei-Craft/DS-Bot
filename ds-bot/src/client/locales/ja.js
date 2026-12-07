@@ -6,7 +6,7 @@ export const JA = {
   'Last updated': '最終更新',
   'Last prompt': '最後のプロンプト',
   'Manual order': '手動順',
-  'No working folder': '作業フォルダー未設定',
+  'No working folder': '作業フォルダ未設定',
   'List options': '一覧のオプション',
   'Group by': 'グループ化',
   'Sort by': '並べ替え',

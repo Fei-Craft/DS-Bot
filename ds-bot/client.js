@@ -54,7 +54,7 @@ var init_zh = __esm({
       "Last updated": "最近更新",
       "Last prompt": "最近提问",
       "Manual order": "手动排序",
-      "No working folder": "未设置工作目录",
+      "No working folder": "未设置工作文件夹",
       "List options": "列表选项",
       "Group by": "分组方式",
       "Sort by": "排序方式",
@@ -3972,7 +3972,7 @@ var init_ja = __esm({
       "Last updated": "最終更新",
       "Last prompt": "最後のプロンプト",
       "Manual order": "手動順",
-      "No working folder": "作業フォルダー未設定",
+      "No working folder": "作業フォルダ未設定",
       "List options": "一覧のオプション",
       "Group by": "グループ化",
       "Sort by": "並べ替え",
@@ -64712,16 +64712,6 @@ function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, secti
     }
   }
   return targets;
-}
-function visibleClassicSessions(roster, sessionsById = {}) {
-  const agent = (roster?.agents ?? [])[0];
-  if (!agent) return [];
-  return (agent.sessions ?? []).map((sid, order) => ({
-    id: sid,
-    agentId: agent.id,
-    order,
-    updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
-  })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
 }
 
 // src/client/about.js

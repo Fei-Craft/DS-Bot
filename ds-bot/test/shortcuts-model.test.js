@@ -18,7 +18,6 @@ import {
   setShortcutRecording,
   shortcutsForHost,
   validateBinding,
-  visibleClassicSessions,
   visibleSidebarTargets,
 } from '../src/client/shortcuts-model.js'
 
@@ -239,7 +238,7 @@ test('createShortcutStore persists per platform, checks conflicts on set and res
   unsub()
 })
 
-test('visibleSidebarTargets mirrors sidebar.js order (Main -> ungrouped -> expanded sections) and visibleClassicSessions matches ClassicSidebar', () => {
+test('visibleSidebarTargets mirrors sidebar.js order (Main -> ungrouped -> expanded sections)', () => {
   const roster = {
     mainBotId: 'bot-main',
     mainBotIds: ['bot-main'],
@@ -283,19 +282,7 @@ test('visibleSidebarTargets mirrors sidebar.js order (Main -> ungrouped -> expan
     'bot-sec-a', // unpinned inside expanded section
   ])
 
-  // ClassicSidebar shows primary agent only and breaks equal updatedAt ties by reverse array order.
-  const classic = visibleClassicSessions({
-    agents: [
-      { id: 'a1', sessions: ['s1', 's2', 's3'] },
-      { id: 'a2', sessions: ['s-other'] },
-    ],
-  }, {
-    s1: { updatedAt: 10 },
-    s2: { updatedAt: 30 },
-    s3: { updatedAt: 30 },
-    's-other': { updatedAt: 999 },
-  })
-  assert.deepEqual(classic.map(item => item.id), ['s3', 's2', 's1'])
+
 })
 
 test('unified shortcut table filters by host and avoids DSH Desktop browser-panel Mod+Shift+B conflict in plugin mode (#2876)', () => {

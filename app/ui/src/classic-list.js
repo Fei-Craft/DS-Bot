@@ -1,9 +1,9 @@
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SlidersIcon } from '../../../ds-bot/src/client/icons.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
-import { classicListGroups, classicListRow, groupModes, moveClassicRow, sortModes } from './classic-list-model.js'
+import { classicListGroups, classicListRow, groupModes, moveClassicRow, orderClassicRows, pruneListPreferences, sortModes } from './classic-list-model.js'
 
 export function ClassicListOptions({ view, change }) {
   const menu = useAnchoredMenu(216, 'left')
@@ -32,54 +32,74 @@ export function ClassicListOptions({ view, change }) {
       h('span', { className: 'bt-menu-label' }, t('Archived only')), view.archived && h(CheckIcon))))
 }
 
-export function ClassicList({ sessions, rosterKey, view, change, actions, readOnly, renderSession, empty }) {
-  const [archive, setArchive] = useState(null)
+export function ClassicList({ sessions, ready, rosterKey, view, change, actions, readOnly, renderSession, empty }) {
+  const [snapshot, setArchive] = useState(null)
+  const archive = snapshot?.rows
   const [failure, setFailure] = useState('')
   const [revision, setRevision] = useState(0)
   const [restoring, setRestoring] = useState(null)
+  const focusAfterMove = useRef(null)
+  const restoreInFlight = useRef(false)
+  useLayoutEffect(() => {
+    const row = focusAfterMove.current
+    if (row && (!row.contains(document.activeElement) || document.activeElement.disabled)) row.querySelector('[data-move]:not(:disabled)')?.focus()
+    focusAfterMove.current = null
+  }, [view.manual])
+  const needsArchive = view.archived || (ready && (view.manual.length > 0 || view.collapsed.length > 0))
   useEffect(() => {
-    if (!view.archived) return
+    if (!needsArchive) return
     let current = true
-    setArchive(null)
     setFailure('')
     call('engine-archived-list').then(result => {
-      if (current) setArchive((result.sessions ?? []).map((row, index) => classicListRow(row.id, row, -index)))
+      if (current) setArchive({ rosterKey, rows: (result.sessions ?? []).map((row, index) => classicListRow(row.id, row, -index)) })
     }).catch(error => { if (current) setFailure(hostText(error?.message ?? String(error))) })
     return () => { current = false }
-  }, [view.archived, rosterKey, revision])
+  }, [needsArchive, rosterKey, revision])
+
+  useEffect(() => {
+    if (!ready || !archive || snapshot.rosterKey !== rosterKey || failure) return
+    const patch = pruneListPreferences(view, sessions, archive)
+    if (patch) change(patch)
+  }, [view, sessions, archive, failure, ready, change, rosterKey, snapshot])
 
   const restore = async id => {
-    if (readOnly || restoring) return
+    if (readOnly || restoreInFlight.current) return
+    restoreInFlight.current = true
     setRestoring(id)
     try {
       await call('engine-archived-unarchive', { sessionId: id })
+      setArchive(current => current && { rosterKey: null, rows: current.rows.filter(row => row.id !== id) })
       await actions.refreshClassicSessions()
-      setRevision(value => value + 1)
     } catch (error) { actions.reportError?.(error, 'agent-restore') }
-    finally { setRestoring(null) }
+    finally { restoreInFlight.current = false; setRestoring(null) }
   }
   if (view.archived && failure) return h('div', { role: 'alert', className: 'bt-hint' }, failure,
     h('button', { type: 'button', className: 'bt-soft', onClick: () => setRevision(value => value + 1) }, t('Retry')))
   if (view.archived && !archive) return h('span', { className: 'bt-hint', role: 'status' }, t('Loading…'))
-  const groups = classicListGroups(view.archived ? archive : sessions, view)
+  const ordered = orderClassicRows(view.archived ? archive : sessions, view)
+  const groups = classicListGroups(ordered, view)
   if (!groups.length) return view.archived ? h('span', { className: 'dsb-classic-empty-text' }, t('No archived sessions.')) : empty
-  const ordered = groups.flatMap(group => group.rows)
   const renderRow = (row, index, rows) => {
+    const role = view.sort === 'manual' ? undefined : 'listitem'
     const content = view.archived
-      ? h('div', { className: 'dsb-classic-row', role: 'listitem' },
+      ? h('div', { className: 'dsb-classic-row', role },
         h('span', { className: 'dsb-classic-title', title: row.title }, row.title || t('New session')),
         h('button', { type: 'button', className: 'bt-soft', disabled: readOnly || Boolean(restoring), onClick: () => restore(row.id) }, t('Restore')))
-      : renderSession(row)
+      : renderSession(row, role)
     if (view.sort !== 'manual') return h(Fragment, { key: row.id }, content)
     const move = (delta, label, Icon) => h('button', {
       type: 'button', className: 'bt-icon-btn dsb-classic-act', title: t(label),
       'aria-label': t(label) + ' · ' + (row.title || t('New session')), disabled: !rows[index + delta],
-      onClick: () => change({ manual: moveClassicRow(view.manual, ordered, row.id, rows[index + delta].id) }),
+      'data-move': '',
+      onClick: event => {
+        focusAfterMove.current = event.currentTarget.parentElement
+        change({ manual: moveClassicRow(view.manual, ordered, row.id, rows[index + delta].id) })
+      },
     }, h(Icon))
-    return h('div', { key: row.id, className: 'dsb-list-manual' }, content,
+    return h('div', { key: row.id, className: 'dsb-list-manual', role: 'listitem' }, content,
       move(-1, 'Move up', ChevronUpIcon), move(1, 'Move down', ChevronDownIcon))
   }
-  return groups.map(({ key, name, label, path, rows }) => {
+  return h('div', { role: 'list', 'aria-label': t('Classic Agent mode') }, groups.map(({ key, name, label, path, rows }) => {
     if (!key) return rows.map(renderRow)
     const expanded = !view.collapsed.includes(key)
     const title = name || t(label)
@@ -88,5 +108,5 @@ export function ClassicList({ sessions, rosterKey, view, change, actions, readOn
         onClick: () => change({ collapsed: expanded ? [...view.collapsed, key] : view.collapsed.filter(id => id !== key) }) },
       h(expanded ? ChevronDownIcon : ChevronRightIcon), h('span', { className: 'dsb-classic-title' }, title)),
       expanded && h('div', { role: 'list', 'aria-label': title, className: 'dsb-list-children' }, rows.map(renderRow)))
-  })
+  }))
 }
