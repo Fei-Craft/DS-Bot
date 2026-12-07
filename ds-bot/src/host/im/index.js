@@ -1503,7 +1503,9 @@ export function install(rt) {
         return
       }
       const prepared = await prepareOutboundReply(body, {
+        minBytes: adapters[conn.platform]?.imageMinBytes,
         maxBytes: adapters[conn.platform]?.imageMaxBytes,
+        imageMimes: adapters[conn.platform]?.imageMimes,
         resolveImage: canImages ? (path) => rt.mobileEndpoint('markdown-image', {
           sessionId,
           path,

@@ -411,6 +411,24 @@ test('prepareOutboundReply deduplicates repeated paths and surfaces unavailable/
   assert.ok(!out.text.includes('./a.png'))
 })
 
+test('WeCom image constraints preserve visible notices for unsupported, small and oversized images', async () => {
+  const wecom = adapters.wecom
+  const fixtures = {
+    'gif.gif': { mime: 'image/gif', bytes: PNG.toString('base64') },
+    'tiny.png': { mime: 'image/png', bytes: PNG.subarray(0, 5).toString('base64') },
+    'large.png': { mime: 'image/png', bytes: Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64') },
+    'shot.png': { mime: 'image/png', bytes: PNG.toString('base64') },
+  }
+  const reply = await prepareOutboundReply('![GIF](gif.gif)\n![Tiny](tiny.png)\n![Large](large.png)\n![Shot](shot.png)', {
+    resolveImage: path => fixtures[path],
+    minBytes: wecom.imageMinBytes,
+    maxBytes: wecom.imageMaxBytes,
+    imageMimes: wecom.imageMimes,
+  })
+  assert.equal(reply.text, '[Image unavailable: GIF]\n[Image unavailable: Tiny]\n[Image unavailable: Large]')
+  assert.deepEqual(reply.images.map(image => image.name), ['shot.png'])
+})
+
 test('IM outbound delivers private and group workspace images, blocks traversal/mixed-source, and retries partial failures without duplicates (#1761)', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dsb-im-outimg-'))
   const home = join(root, 'data')

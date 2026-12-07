@@ -16,7 +16,7 @@ const execFileP = promisify(execFile)
 // exact case, so a lowercase handshake gets a 404. And like the real gateway it
 // refuses an aibot_send_msg without a non-empty string chatid: the conversation
 // id travels in `chatid` for group and direct chats alike, never in `userid`.
-async function fakeWecom({ rejectStatus, subscribeReply, respondReply, imageReply } = {}) {
+async function fakeWecom({ rejectStatus, subscribeReply, respondReply, imageReply, publishImage } = {}) {
   const packets = []
   const upgrades = []
   const wss = await fakeWsServer({
@@ -38,6 +38,10 @@ async function fakeWecom({ rejectStatus, subscribeReply, respondReply, imageRepl
         packets.push(packet)
         if (packet.cmd === 'aibot_subscribe') {
           ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...(subscribeReply ?? { errcode: 0, errmsg: 'ok' }) }))
+        }
+        if (publishImage && packet.body?.msgtype === 'image' && (packet.cmd === 'aibot_respond_msg' || packet.cmd === 'aibot_send_msg')) {
+          publishImage(ws)
+          return
         }
         if (packet.cmd === 'aibot_respond_msg') {
           const reply = typeof respondReply === 'function' ? respondReply(packet) : (respondReply ?? { errcode: 0, errmsg: 'ok' })
@@ -195,21 +199,25 @@ test('a send replies through the callback req_id, and after that window aibot_se
   assert.equal(respond.body.msgtype, 'markdown')
 })
 
-async function connectImages(t, { imageReply, respondReply = { errcode: 0, body: { msgid: 'image-1' } }, sendTimeoutMs, fetch } = {}) {
-  const fake = await fakeWecom({ imageReply, respondReply })
+async function connectImages(t, { imageReply, respondReply = { errcode: 0, body: { msgid: 'image-1' } }, publishImage, sendTimeoutMs, fetch } = {}) {
+  const fake = await fakeWecom({ imageReply, respondReply, publishImage })
   const ready = Promise.withResolvers()
   const messages = []
+  const statuses = []
   const config = { ...env(fake), ...(fetch === undefined ? {} : { fetch }), config: { gateway: fake.url, sendTimeoutMs } }
   const handle = wecom.connect(FIELDS, config, {
     onMessage: msg => messages.push(msg),
     onAction: () => {},
-    onStatus: status => { if (status.state === 'ready') ready.resolve() },
+    onStatus: (status) => {
+      statuses.push(status.state)
+      if (status.state === 'ready') ready.resolve()
+    },
   })
   t.after(() => { handle.stop(); return fake.close() })
   assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe')))
   await ready.promise
   const frames = () => fake.packets.filter(packet => packet.cmd.startsWith('aibot_upload_media_') || packet.cmd === 'aibot_send_msg' || packet.cmd === 'aibot_respond_msg')
-  return { handle, fake, frames, messages }
+  return { handle, fake, frames, messages, statuses }
 }
 
 const imageChat = { key: 'u1', kind: 'direct' }
@@ -234,7 +242,7 @@ test('multiple reply images upload their bytes and return through the original W
   assert.deepEqual(await handle.sendImage(imageChat, screenshot(data), replyRef), { messageId: 'image-1' })
 
   const firstFrames = frames().length
-  const second = screenshot(Buffer.from([1, 2, 3]))
+  const second = screenshot()
   await handle.sendImage(imageChat, second, replyRef)
   const all = frames()
   assert.deepEqual(all.filter(packet => packet.body?.msgtype === 'image').map(packet => packet.body.image.media_id), ['media-1', 'media-2'])
@@ -242,7 +250,10 @@ test('multiple reply images upload their bytes and return through the original W
   assert.deepEqual(Buffer.from(all[firstFrames + 1].body.base64_data, 'base64'), second.data)
   const packets = all.slice(0, firstFrames)
   assert.deepEqual(packets.map(packet => packet.cmd), ['aibot_upload_media_init', 'aibot_upload_media_chunk', 'aibot_upload_media_chunk', 'aibot_upload_media_finish', 'aibot_respond_msg'])
-  assert.deepEqual(packets[0].body, { type: 'image', filename: 'screenshot.png', total_size: data.length, total_chunks: 2 })
+  assert.deepEqual(packets[0].body, {
+    type: 'image', filename: 'screenshot.png', total_size: data.length, total_chunks: 2,
+    md5: createHash('md5').update(data).digest('hex'),
+  })
   for (let index = 0; index < 2; index += 1) {
     const { base64_data, ...chunk } = packets[index + 1].body
     assert.deepEqual(chunk, { upload_id: 'up-1', chunk_index: index })
@@ -274,28 +285,76 @@ test('a screenshot uses the exact WeCom callback after serialized inbound downlo
   assert.equal(frames().some(packet => packet.cmd === 'aibot_send_msg'), false)
 })
 
-test('a screenshot never sends actively when the original callback is unavailable', async (t) => {
+test('an image without a callback is sent actively to the group', async (t) => {
+  const { handle, frames } = await connectImages(t)
+  assert.deepEqual(await handle.sendImage({ key: 'room-1', kind: 'group' }, screenshot()), { messageId: 'w1' })
+  const [send] = frames().filter(packet => packet.body?.msgtype === 'image')
+  assert.equal(send.cmd, 'aibot_send_msg')
+  assert.deepEqual(send.body, { chatid: 'room-1', msgtype: 'image', image: { media_id: 'media-1' } })
+})
+
+test('without an exact callback, an image can use the latest callback of its own chat', async (t) => {
+  const connection = await connectImages(t)
+  const { handle, frames } = connection
+  const replyRef = await receiveImageOrigin(connection)
+  await handle.sendImage(imageChat, screenshot())
+  await handle.sendImage({ key: 'u2', kind: 'direct' }, screenshot(), replyRef)
+  const [passive, active] = frames().filter(packet => packet.body?.msgtype === 'image')
+  assert.equal(passive.cmd, 'aibot_respond_msg')
+  assert.equal(passive.headers.req_id, 'image-origin')
+  assert.equal(active.cmd, 'aibot_send_msg')
+  assert.equal(active.body.chatid, 'u2')
+})
+
+test('an image uses active delivery when its callback expires during upload', async (t) => {
   const now = Date.now()
   let clock = now
   t.mock.method(Date, 'now', () => clock)
-  const { handle, fake, frames, messages } = await connectImages(t, {
+  const connection = await connectImages(t, {
     imageReply: (packet, ack) => {
       if (packet.cmd === 'aibot_upload_media_finish') clock = now + 5 * 60_000
       return ack
     },
   })
-  pushImageOrigin(fake, 'callback-a')
-  assert.ok(await until(() => messages.length === 1))
-  const ref = messages[0].replyRef
-  const unavailable = { noReplay: true, message: 'WeCom image reply callback is unavailable' }
-  await assert.rejects(() => handle.sendImage(imageChat, screenshot()), unavailable)
-  await assert.rejects(() => handle.sendImage(imageChat, screenshot(), {}), unavailable)
-  await assert.rejects(() => handle.sendImage({ key: 'u2', kind: 'direct' }, screenshot(), ref), unavailable)
+  const { handle, frames } = connection
+  const ref = await receiveImageOrigin(connection)
+  assert.deepEqual(await handle.sendImage(imageChat, screenshot(), ref), { messageId: 'w1' })
+  assert.deepEqual(frames().map(packet => packet.cmd), ['aibot_upload_media_init', 'aibot_upload_media_chunk', 'aibot_upload_media_finish', 'aibot_send_msg'])
+  assert.deepEqual(frames().at(-1).body, { chatid: 'u1', msgtype: 'image', image: { media_id: 'media-1' } })
+})
+
+test('invalid WeCom image media does not start an upload', async (t) => {
+  const { handle, frames } = await connectImages(t)
+  const gif = { ...screenshot(), name: 'picture.gif', mediaType: 'image/gif' }
+  for (const image of [gif, screenshot(Buffer.alloc(5)), screenshot(Buffer.alloc(10 * 1024 * 1024 + 1))]) {
+    await assert.rejects(handle.sendImage(imageChat, image), { permanent: true })
+  }
   assert.deepEqual(frames(), [])
-  await assert.rejects(() => handle.sendImage(imageChat, screenshot(), ref), unavailable)
-  assert.deepEqual(frames().map(packet => packet.cmd), ['aibot_upload_media_init', 'aibot_upload_media_chunk', 'aibot_upload_media_finish'])
-  await assert.rejects(() => handle.sendImage(imageChat, screenshot(), ref), unavailable)
-  assert.equal(frames().length, 3)
+})
+
+for (const mode of ['passive', 'active']) {
+  test(`socket close after ${mode} image publication leaves delivery unknown`, async (t) => {
+    const connection = await connectImages(t, { publishImage: ws => ws.close() })
+    const replyRef = mode === 'passive' ? await receiveImageOrigin(connection) : undefined
+    const { handle, frames } = connection
+    await assert.rejects(handle.sendImage(imageChat, screenshot(), replyRef), { unknown: true, noReplay: true })
+    assert.deepEqual(frames().filter(packet => packet.body?.msgtype === 'image').map(packet => packet.cmd), [
+      mode === 'passive' ? 'aibot_respond_msg' : 'aibot_send_msg',
+    ])
+  })
+}
+
+test('an image after reconnect is delivered actively instead of reusing the old callback', async (t) => {
+  const connection = await connectImages(t)
+  const ref = await receiveImageOrigin(connection)
+  const { handle, fake, frames, statuses } = connection
+  statuses.length = 0
+  fake.sockets[0].close()
+  assert.ok(await until(() => statuses.includes('ready')))
+  assert.deepEqual(await handle.sendImage(imageChat, screenshot(), ref), { messageId: 'w1' })
+  const [send] = frames().filter(packet => packet.body?.msgtype === 'image')
+  assert.equal(send.cmd, 'aibot_send_msg')
+  assert.equal(send.body.chatid, 'u1')
 })
 
 for (const [name, reply, expected] of [
@@ -303,7 +362,7 @@ for (const [name, reply, expected] of [
   ['refused', { errcode: 40058, errmsg: 'invalid passive image' }, { permanent: true, message: 'invalid passive image' }],
 ]) {
   test(`a ${name} passive screenshot preserves failure semantics without active fallback`, async (t) => {
-    const { handle, fake, frames, messages } = await connectImages(t, { respondReply: () => reply, sendTimeoutMs: 100 })
+    const { handle, fake, frames, messages } = await connectImages(t, { respondReply: () => reply, sendTimeoutMs: 500 })
     pushImageOrigin(fake, 'callback-a')
     assert.ok(await until(() => messages.length === 1))
     await assert.rejects(handle.sendImage(imageChat, screenshot(), messages[0].replyRef), error => {
@@ -335,7 +394,7 @@ for (const code of [-1, 45009, 45011]) {
   })
 }
 
-test('a rejected image stops with an expired callback before retrying publication', async (t) => {
+test('a transiently refused image retries actively with the same upload after expiry', async (t) => {
   let clock = Date.now()
   t.mock.method(Date, 'now', () => clock)
   const connection = await connectImages(t, { respondReply: { errcode: 45009, errmsg: 'busy' } })
@@ -343,8 +402,12 @@ test('a rejected image stops with an expired callback before retrying publicatio
   const image = screenshot()
   await assert.rejects(connection.handle.sendImage(imageChat, image, replyRef), /busy/)
   clock += 5 * 60_000
-  await assert.rejects(connection.handle.sendImage(imageChat, image, replyRef), { noReplay: true, reason: 'expired callback' })
-  assert.equal(connection.frames().filter(p => p.cmd === 'aibot_respond_msg').length, 1)
+  assert.deepEqual(await connection.handle.sendImage(imageChat, image, replyRef), { messageId: 'w1' })
+  const frames = connection.frames()
+  assert.equal(frames.filter(p => p.cmd === 'aibot_upload_media_init').length, 1)
+  const [first, retry] = frames.filter(p => p.body?.msgtype === 'image')
+  assert.deepEqual([first.cmd, retry.cmd], ['aibot_respond_msg', 'aibot_send_msg'])
+  assert.equal(retry.body.image.media_id, first.body.image.media_id)
 })
 
 test('a refused screenshot chunk never publishes and retry resumes the upload on the same socket', async (t) => {
@@ -367,7 +430,7 @@ test('a refused screenshot chunk never publishes and retry resumes the upload on
 
 test('a screenshot upload timeout is retryable but a final send timeout is ambiguous', async (t) => {
   let dropInit = true
-  const connection = await connectImages(t, { sendTimeoutMs: 100, respondReply: () => undefined, imageReply: (packet, ack) => {
+  const connection = await connectImages(t, { sendTimeoutMs: 500, respondReply: () => undefined, imageReply: (packet, ack) => {
     if (packet.cmd === 'aibot_upload_media_init' && dropInit) {
       dropInit = false
       return undefined
