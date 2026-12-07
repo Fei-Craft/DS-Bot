@@ -837,13 +837,35 @@ export function install(rt) {
       void disposeMount(mount)
     }
   }
-  const syncAgentSkills = async (agent, editedBot) => {
+  const awaitWithSignal = (promise, signal) => {
+    if (!signal) return promise
+    if (signal.aborted) {
+      Promise.resolve(promise).catch(() => {})
+      signal.throwIfAborted?.()
+      return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    }
+    if (typeof signal.addEventListener !== 'function') return promise
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        try { signal.throwIfAborted?.() } catch (error) { reject(error); return }
+        reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      Promise.resolve(promise).then(
+        value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+        error => { signal.removeEventListener('abort', onAbort); reject(error) },
+      )
+    })
+  }
+  const syncAgentSkills = async (agent, editedBot, signal) => {
+    signal?.throwIfAborted?.()
     let session = agent.session
     let owner = rt.selfOf(session.id)
     const seen = new Set([session.id])
     // A DSH subagent may use a different preset scope. Follow its Session lineage
     // for the selection only. Explicit team attachments belong to the direct Session.
     while (owner === undefined && session?.header?.origin === 'subagent') {
+      signal?.throwIfAborted?.()
       const parentId = session.header.parentSession
       if (typeof parentId !== 'string' || seen.has(parentId)) break
       seen.add(parentId)
@@ -851,9 +873,14 @@ export function install(rt) {
       if (owner !== undefined) break
       session = serviceOf(ctx, 'agents')?.get?.(parentId)?.session
         ?? serviceOf(ctx, 'sessions')?.get?.(parentId)
-        ?? await serviceOf(ctx, 'sessionPersistence')?.stat?.(parentId)
+      if (session === undefined) {
+        const stat = serviceOf(ctx, 'sessionPersistence')?.stat?.(parentId)
+        if (stat !== undefined) session = await awaitWithSignal(stat, signal)
+        signal?.throwIfAborted?.()
+      }
     }
-    if (stopped || agents.get(agent.session.id)?.deref() !== agent) return
+    signal?.throwIfAborted?.()
+    if (stopped || signal?.aborted || agents.get(agent.session.id)?.deref() !== agent) return
     if (editedBot === undefined || owner === editedBot.id) skillSelection.sync(agent, rt.botOf(owner))
   }
   const syncLiveSkills = (active, editedBot) => Promise.all([...active].map(agent => {
@@ -1195,7 +1222,8 @@ export function install(rt) {
       await rt.load()
       signal?.throwIfAborted?.()
       const bot = botOfSession(agent.session.id)
-      await syncAgentSkills(agent)
+      await syncAgentSkills(agent, undefined, signal)
+      signal?.throwIfAborted?.()
       const sessionId = agent.session.id
       if ((bot?.capabilities ?? []).length > 0 || (loaded.get(sessionId)?.size ?? 0) > 0) await prepare(agent, sessionId)
     } catch (error) {
