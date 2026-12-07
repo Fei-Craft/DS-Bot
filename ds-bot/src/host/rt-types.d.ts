@@ -615,6 +615,8 @@ export interface HostRuntime {
   /** @owner src/host/goals.js */
   goalDrive: any
   /** @owner src/host/goals.js */
+  goalJobSettled: any
+  /** @owner src/host/goals.js */
   goalLedger: any
   /** @owner src/host/goals.js */
   goalMemberRemoved: any

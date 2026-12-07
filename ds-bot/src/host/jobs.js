@@ -88,7 +88,7 @@ export function install(rt) {
 
   const pendingNotices = new Map()
 
-  const scheduleNotice = (sessionId, jobId) => {
+  const scheduleNotice = (sessionId, jobId, settled) => {
     const key = sessionId ?? '*'
     let entry = pendingNotices.get(key)
     if (!entry) {
@@ -96,6 +96,7 @@ export function install(rt) {
       pendingNotices.set(key, entry)
     }
     if (jobId) entry.jobIds.add(String(jobId))
+    if (settled) entry.settled = true
     if (entry.timer !== null) return
     entry.timer = setTimeout(() => {
       pendingNotices.delete(key)
@@ -104,6 +105,11 @@ export function install(rt) {
         ...(sessionId ? { sessionId } : {}),
         ...(singleJobId ? { jobId: singleJobId } : {}),
       })
+      // Let the normal completion wake start first. A job without a wake can
+      // still release a goal that was waiting for it.
+      if (entry.settled) {
+        void rt.goalJobSettled?.(sessionId).catch(error => rt.warn('ds-bot: goal settle after a background job failed: %s', error))
+      }
     }, FEED_COALESCE_MS)
     entry.timer.unref?.()
   }
@@ -117,7 +123,7 @@ export function install(rt) {
       unsubscribe = jobs.events.subscribe({ owners: 'all' }, (event) => {
         const owner = event?.type === 'output' ? event.owner : event?.job?.owner
         const jobId = event?.type === 'output' ? event.id : event?.job?.id
-        scheduleNotice(owner, jobId)
+        scheduleNotice(owner, jobId, event?.type === 'settled')
       })
     } catch {
       unsubscribe = undefined

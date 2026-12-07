@@ -689,6 +689,26 @@ export function install(rt) {
     return { error: 'Nothing to do', code: 'bot/invalid' }
   }
 
+  // Remember job owners while a goal check waits: an ended helper's job may
+  // finish without waking another turn or retaining its parent registration.
+  const deferredGoalChecks = new WeakMap()
+
+  const runningJobOwners = (room) => {
+    const owners = new Set()
+    for (const botId of room.members) {
+      // A group switch publishes the new part before archiving the old one.
+      const segments = rt.own(room.segments, botId) ?? []
+      const sessions = [rt.own(room.sessions, botId), ...segments.map(part => part.sessionId)]
+      for (const sessionId of sessions) {
+        if (sessionId === undefined) continue
+        for (const id of [sessionId, ...(rt.descendantSubagentIds?.(sessionId) ?? [])]) {
+          if ((rt.runningJobs?.(id)?.length ?? 0) > 0) owners.add(id)
+        }
+      }
+    }
+    return owners
+  }
+
   // The idle driver: once a round ends with the goal active and nothing running,
   // wake the admin for a goal check. Progress — a user message or a member's work
   // (the admin's own tools do not count) — only resets the check count; the round
@@ -698,19 +718,27 @@ export function install(rt) {
     const goal = room.goal
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
-    // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
-    if (round.stoppedOnly === true || round.slots.length === 0) return
+    if (round.stoppedOnly === true || (round.slots.length === 0 && !deferredGoalChecks.has(goal))) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
-    if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
+    const passedCheck = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
+    const jobOwners = runningJobOwners(room)
+    if ((rt.workingInRoom?.(room) ?? []).length > 0
+      || rt.roomBatchPending?.(room.id) === true
+      || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
+      || jobOwners.size > 0) {
+      // A check that ended while the room was busy did not use an idle attempt.
+      if (passedCheck) goal.nudges = Math.max(0, (goal.nudges ?? 0) - 1)
+      if (passedCheck || jobOwners.size > 0 || deferredGoalChecks.has(goal)) deferredGoalChecks.set(goal, jobOwners)
+      return
+    }
+    deferredGoalChecks.delete(goal)
+    if (passedCheck) {
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
       await rt.save()
       return
     }
-    if ((rt.workingInRoom?.(room) ?? []).length > 0) return
-    if (rt.roomBatchPending?.(room.id) === true) return
-    if ((rt.roomInbox.get(room.id)?.length ?? 0) > 0) return
     if (goal.nudges >= GOAL_IDLE_NUDGES) {
       goal.idle = true
       goal.revision += 1
@@ -750,11 +778,18 @@ export function install(rt) {
     await goalDrive(room, SETTLE_ROUND)
   }
 
+  async function goalJobSettled(sessionId) {
+    for (const room of Object.values(rt.state.rooms ?? {})) {
+      if (deferredGoalChecks.get(room.goal)?.has(sessionId)) await goalSettled(room)
+    }
+  }
+
   // The user pressed stop in the group: the goal waits for them instead of
   // waking the admin through the stop-notice round.
   const goalUserStopped = (roomId) => {
     const goal = rt.roomOf(roomId)?.goal
     if (goal?.status !== 'active') return
+    deferredGoalChecks.delete(goal)
     goal.idle = true
     goal.revision += 1
     goal.updatedAt = Date.now()
@@ -977,7 +1012,7 @@ export function install(rt) {
   }))
 
   Object.assign(rt, {
-    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalUserMessage, goalUserStopped,
+    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalJobSettled, goalUserMessage, goalUserStopped,
     goalAdminCleared, goalMemberRemoved,
     goalTaskWorking: (roomId, botId) => mark(roomId, botId, 'pending', 'working'),
     goalTaskReported: (roomId, botId) => mark(roomId, botId, 'working', 'reported'),
