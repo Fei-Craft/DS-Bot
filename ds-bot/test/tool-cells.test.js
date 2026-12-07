@@ -916,6 +916,9 @@ test('a PTC group relay shows its replies from the sub-call, live and after relo
   const switching = GroupReplies({ ...relay.props, useWork: select => select({ rooms: { room: [{ botId: chief.id, since: 43, switching: true }] } }) })
   find(switching, node => node.type === 'button' && node.props.className?.includes('bt-activity-open')).props.onClick()
   assert.deepEqual(opened.at(-1), ['room', 'chief', 43, true])
+  const checking = GroupReplies({ ...relay.props, useWork: select => select({ rooms: { room: [{ botId: chief.id, since: 44, checking: true }] } }) })
+  find(checking, node => node.type === 'button' && node.props.className?.includes('bt-activity-open')).props.onClick()
+  assert.deepEqual(opened.at(-1), ['room', 'chief', 44, true])
 
   const uninstall = installLocale({
     register() {},

@@ -632,6 +632,29 @@ function blockedCall() {
   } }
 }
 
+test('an idle steward cannot compact or switch after a newer turn fails', { timeout: 3000 }, async () => {
+  const first = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+  const failed = { type: 'turn/end', data: { turn: 2, reason: { kind: 'error' } } }
+  const parts = makePartsHarness({ lastEnd: first })
+  const started = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  let compactions = 0
+  parts.rt.localAgentAsk = (_id, { signal }) => { started.resolve(signal); return answer.promise }
+  parts.rt.localAgentCompact = async () => { compactions += 1; return 'unsupported' }
+  parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+  const signal = await started.promise
+  Object.assign(parts.agent.session, { seq: 3, eventAt: seq => seq === 2 ? failed : first })
+  parts.ctx.emit('agent/status', { agent: parts.agent, status: 'idle' })
+  answer.resolve('{"action":"compact","reason":"test"}')
+  await setImmediate()
+  assert.equal(signal.aborted, true)
+  assert.equal(compactions, 0)
+  assert.equal(parts.rt.isCheckingContext('s1'), false)
+  assert.equal(parts.rt.isSwitchingPart('s1'), false)
+  assert.equal(parts.bot.sessionId, 's1')
+  assert.deepEqual(parts.notes, [])
+})
+
 for (const phase of ['steward', 'compact', 'model compact', 'note', 'native note', 'model note']) {
   test(`Stop aborts idle ${phase} without falling through to a move`, { timeout: 2000 }, async () => {
     const call = blockedCall()
@@ -726,6 +749,35 @@ test('recovering a cancelled switch archives its orphan without waking the old i
   parts.ctx.workspaceRegistry.archiveSession = async id => archived.push(id)
   await parts.rt.heldBack()
   assert.deepEqual(archived, ['s2'])
+  assert.deepEqual(parts.rt.state.switching, {})
+  assert.deepEqual(parts.agent.inbox.nextTurn, [pending])
+  assert.deepEqual(parts.followed, [])
+})
+
+test('another cancelled switch keeps a prior orphan available for cleanup without waking the inbox', { timeout: 3000 }, async () => {
+  const parts = makePartsHarness()
+  const pending = user('queued', 'Wait for the user')
+  parts.agent.inbox.nextTurn.push(pending)
+  const archived = []
+  parts.ctx.workspaceRegistry.archiveSession = async id => {
+    archived.push(id)
+    if (archived.length === 1) throw new Error('archive temporarily unavailable')
+  }
+  for (const id of ['s2', 's3']) {
+    const fresh = Promise.withResolvers()
+    const creating = Promise.withResolvers()
+    parts.rt.createSession = () => { creating.resolve(); return fresh.promise }
+    const move = assert.rejects(parts.rt.recoverNewPart('b1', 's1', { manual: true, clean: true }), /Could not start a new part/)
+    await creating.promise
+    assert.equal(parts.rt.cancelPartSwitch('s1'), true)
+    fresh.resolve(id)
+    await move
+    if (id === 's2') assert.equal(parts.rt.state.switching.s1.freshId, 's2')
+  }
+  assert.deepEqual(parts.rt.state.partSwitchOrphans, { s2: 's1' })
+  await parts.rt.heldBack()
+  assert.deepEqual(archived, ['s2', 's3', 's2'])
+  assert.equal(parts.rt.state.partSwitchOrphans, undefined)
   assert.deepEqual(parts.rt.state.switching, {})
   assert.deepEqual(parts.agent.inbox.nextTurn, [pending])
   assert.deepEqual(parts.followed, [])

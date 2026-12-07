@@ -579,6 +579,20 @@ export function install(rt) {
     if (!Array.isArray(state.exchanges)) state.exchanges = []
     state.prefs ??= {}
     if (state.contextParts === null || typeof state.contextParts !== 'object' || Array.isArray(state.contextParts)) state.contextParts = {}
+    const rawOrphans = state.partSwitchOrphans
+    if (rawOrphans !== undefined) {
+      const entries = rawOrphans !== null && typeof rawOrphans === 'object' && Object.getPrototypeOf(rawOrphans) === Object.prototype
+        ? Object.entries(rawOrphans) : []
+      const valid = entries.filter(([freshId, sourceId]) => freshId.trim() !== ''
+        && typeof sourceId === 'string' && sourceId.trim() !== '' && freshId !== sourceId)
+      if (valid.length === 0) {
+        delete state.partSwitchOrphans
+        migrated = true
+      } else if (valid.length !== entries.length) {
+        state.partSwitchOrphans = Object.fromEntries(valid)
+        migrated = true
+      }
+    }
     // Teams saved before the DSH Agent existed carry no `agents`; corrupt values reset.
     if (state.agents === null || typeof state.agents !== 'object' || Array.isArray(state.agents)) state.agents = {}
     // `computer` is the computer-use switch; absent or corrupt means off.

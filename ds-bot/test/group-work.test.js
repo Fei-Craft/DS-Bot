@@ -2515,6 +2515,73 @@ test('stopping a finished turn’s background jobs scopes secret cleanup to that
   assert.deepEqual(secrets, [['r1', 'b', { includeDirect: true, sessionId: 'gb', turn: 1 }]])
 })
 
+for (const phase of ['checking', 'switching']) test(`group activity during checking can stop its ${phase} without binding or stopping another turn`, { timeout: 4000 }, async (t) => {
+  const host = await start(t)
+  const scope = { roomId: 'r1', botId: 'b' }
+  const agent = host.agentOf('gb')
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = async () => {}
+  agent.runMaintenance = work => work(new AbortController().signal)
+  agent.session.requestHeader = () => ({ config: { provider: 'local-devin-cli', model: 'default' } })
+  agent.session.deriveMessages = () => []
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const records = [
+    { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+    { event: { type: 'turn/end', seq: 2, time: 110, data: { turn: 1, reason: { kind: 'completed' } } } },
+  ]
+  host.ctx.sessionController.events = async () => ({ records })
+  const asked = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  const noting = Promise.withResolvers()
+  const note = Promise.withResolvers()
+  rt.localAgentContext = () => ({ used: 220_000, size: 262_000, compactions: 0 })
+  rt.localAgentAsk = (_id, { signal }) => { asked.resolve(signal); return answer.promise }
+  rt.localAgentNote = (_id, _prompt, signal) => {
+    noting.resolve(signal)
+    signal.addEventListener('abort', () => note.reject(signal.reason), { once: true })
+    return note.promise
+  }
+  host.ctx.emit('agent/status', { agent, status: 'idle' })
+  try {
+    const signal = await asked.promise
+    const check = rt.roomWorkView().r1.find(item => item.botId === 'b')
+    assert.equal(check.checking, true)
+    const read = fields => host.call('session-page', { groupActivity: { ...scope, since: check.since, ...fields } })
+    const { value: opening } = await read()
+    assert.equal(opening.status, 'starting')
+    assert.equal(opening.handle, undefined)
+    assert.equal(opening.canStop, true)
+    const handle = opening.stopHandle
+    assert.equal(typeof handle, 'string')
+
+    let stoppedSignal = signal
+    if (phase === 'switching') {
+      answer.resolve('{"action":"switch","reason":"test"}')
+      stoppedSignal = await noting.promise
+      assert.equal(rt.roomWorkView().r1.find(item => item.botId === 'b').since, check.since)
+      const { value: pending } = await read()
+      assert.equal(pending.status, 'starting')
+      assert.equal(pending.canStop, true)
+    }
+    host.emit('gb', 'turn/start', { turn: 2 })
+    records.push({ event: { type: 'turn/start', seq: 3, time: check.since + 1, data: { turn: 2 } } })
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle })).value, true)
+    assert.equal(stoppedSignal.aborted, true)
+    assert.deepEqual(agent.cancelled, [])
+    answer.resolve('{"action":"switch","reason":"test"}')
+    await settle(() => !rt.isCheckingContext('gb') && !rt.isSwitchingPart('gb'))
+    const { value: next } = await read()
+    assert.equal(next.status, 'running')
+    assert.notEqual(next.handle, handle)
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle })).error.code, 'bot/stale')
+    assert.deepEqual(agent.cancelled, [])
+  } finally {
+    answer.resolve('{"action":"switch","reason":"test"}')
+    note.resolve('')
+  }
+})
+
 test('group activity clicked while the member is switching parts waits for and pins the resumed turn', async (t) => {
   const host = await start(t)
   const scope = { roomId: 'r1', botId: 'b' }

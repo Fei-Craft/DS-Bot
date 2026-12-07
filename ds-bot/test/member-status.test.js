@@ -152,6 +152,15 @@ test('a Bot\'s own chat shows the groups it is at work in, unless its own chat r
   assert.equal(dock('b', away), null)
 })
 
+test('the capsule opens a group context check as pending activity', () => {
+  const calls = []
+  const work = { bots: {}, rooms: { r1: [{ botId: 'a', since: 12, checking: true }] }, approvals: [] }
+  const capsule = capsuleOf(MemberDock({ sessionId: 'r1', useRoster: pick => pick(team), useWork: pick => pick(work),
+    actions: { openGroupActivity: (...args) => calls.push(args) } }))
+  capsule.props.onClick()
+  assert.deepEqual(calls, [['r1', 'a', 12, true]])
+})
+
 test('the capsule says what a member does in its call\'s own words, and that it moves to a fresh conversation', () => {
   const label = doing => dock('r1', { bots: {}, rooms: { r1: [{ botId: 'a', since: 1, ...doing }] }, approvals: [] }).label
   assert.equal(label({ tool: 'pwsh', note: 'Download Ghidra 12.1.4 and check its hash.' }), 'Anvil · Download Ghidra 12.1.4 and check its hash…')

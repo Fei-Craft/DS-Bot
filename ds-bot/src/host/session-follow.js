@@ -412,9 +412,8 @@ export function install(rt) {
       || room.sessions?.[botId] !== selection.sessionId) throw missing('The group activity is no longer available')
     return selection
   }
-  const requireLiveActivity = body => {
-    const selection = resolveActivity(body)
-    if (!rt.canStopRoomActivity(selection.sessionId, selection.turn)) throw stale('This group activity is no longer active')
+  const requireLiveActivity = (body, selection = resolveActivity(body)) => {
+    if (!Number.isSafeInteger(selection.turn) || !rt.canStopRoomActivity(selection.sessionId, selection.turn)) throw stale('This group activity is no longer active')
     return selection
   }
   const startEventTurn = event => Number.isSafeInteger(event?.data?.turn) ? event.data.turn : undefined
@@ -426,14 +425,15 @@ export function install(rt) {
       .flatMap(event => event.data?.message?.content ?? []).filter(block => block?.type === 'text').map(block => block.text)
     return texts.length > 0 && texts.every(text => text === HANDOFF_ACK)
   }
-  // Clicks made during a part switch carry the switch time; the turn the Bot resumes with starts after it.
+  // An idle check and the switch it starts share a time; the next real turn starts after it.
   const switchClicks = new Set()
   const clickedActivityTurn = ({ pinnedTurn, since, switching, live, records, sessionId }) => {
     if (Number.isSafeInteger(pinnedTurn)) return pinnedTurn
     const lastStart = records.findLast(event => event.type === 'turn/start')
     const owner = rt.groupOwners.get(sessionId)
     const switchKey = `${owner?.roomId}\0${owner?.botId}\0${since}`
-    if (Number.isFinite(since) && [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === owner?.roomId && job.botId === owner?.botId && job.since === since)) {
+    const preparing = job => job.roomId === owner?.roomId && job.botId === owner?.botId && job.since === since
+    if (Number.isFinite(since) && ([...(rt.switchJobs?.() ?? [])].some(preparing) || rt.contextCheckJobs?.().some(preparing))) {
       switchClicks.delete(switchKey)
       switchClicks.add(switchKey)
       if (switchClicks.size > ACTIVITY_HANDLES) switchClicks.delete(switchClicks.values().next().value)
@@ -471,10 +471,17 @@ export function install(rt) {
     for (const [id, selection] of activityHandles) {
       if (activityHandles.size <= ACTIVITY_HANDLES) return
       if (id === keep) continue
-      if (rt.live.get(selection.sessionId)?.turn === selection.turn) continue
-      if (backgroundOnTurn(selection.sessionId, selection.turn)) continue
+      if (Number.isSafeInteger(selection.turn) && (rt.live.get(selection.sessionId)?.turn === selection.turn
+        || backgroundOnTurn(selection.sessionId, selection.turn))) continue
       activityHandles.delete(id)
     }
+  }
+  const rememberActivity = (selection, handle = randomUUID()) => {
+    activityHandles.delete(handle)
+    activityHandles.set(handle, selection)
+    if (activityHandles.size > ACTIVITY_HANDLES) dropIdleActivityHandles(handle)
+    if (activityHandles.size > ACTIVITY_HANDLES) activityHandles.delete(activityHandles.keys().next().value)
+    return handle
   }
 
   async function groupActivity({ roomId, botId, handle, since, switching }, signal) {
@@ -504,7 +511,14 @@ export function install(rt) {
     const live = rt.live.get(sessionId)
     const lastStart = records.findLast(event => event.type === 'turn/start')
     const turn = clickedActivityTurn({ pinnedTurn, since, switching, live, records, sessionId })
-    if (!Number.isSafeInteger(turn)) return { status: 'starting', rows: [] }
+    if (!Number.isSafeInteger(turn)) {
+      const preparation = rt.partActivityOf?.(sessionId, since)
+      if (preparation === undefined || rt.readOnly?.() !== undefined) return { status: 'starting', rows: [] }
+      // Keep polling by time until a real turn can be pinned. The Stop handle
+      // only addresses this preparation and cannot stop the turn that follows.
+      const stopHandle = rememberActivity({ roomId, botId, sessionId, since, preparation })
+      return { status: 'starting', rows: [], canStop: true, stopHandle }
+    }
     let older = page
     for (let i = 0; i < 2 && older.hasMore && !records.some(event => event.type === 'turn/start' && event.data?.turn === turn); i += 1) {
       const beforeSeq = records[0]?.seq
@@ -534,11 +548,7 @@ export function install(rt) {
               : workStatus === 'waiting' ? 'waiting'
                 : trace.reason === 'completed' ? 'done' : trace.reason === 'aborted' ? 'stopped'
                   : trace.reason || workStatus === 'failed' ? 'failed' : 'ended'
-    handle ??= randomUUID()
-    activityHandles.delete(handle)
-    activityHandles.set(handle, { roomId, botId, sessionId, turn })
-    if (activityHandles.size > ACTIVITY_HANDLES) dropIdleActivityHandles(handle)
-    if (activityHandles.size > ACTIVITY_HANDLES) activityHandles.delete(activityHandles.keys().next().value)
+    handle = rememberActivity({ roomId, botId, sessionId, turn }, handle)
     return {
       ...trace, status, handle, approvalIds, canStop: rt.canStopRoomActivity?.(sessionId, turn) === true,
       finishedAt: backgroundRunning ? undefined
@@ -552,7 +562,13 @@ export function install(rt) {
   rt.sessionEndpoint = async (name, body, signal) => {
     if (name === 'group-activity-stop' || name === 'group-activity-answer') {
       await rt.load()
-      const selection = requireLiveActivity(body)
+      const selection = resolveActivity(body)
+      if (name === 'group-activity-stop' && selection.preparation !== undefined) {
+        if (rt.readOnly?.() !== undefined || rt.partActivityOf?.(selection.sessionId, selection.since) !== selection.preparation
+          || !rt.cancelPartSwitch?.(selection.sessionId)) throw stale('This group activity is no longer active')
+        return true
+      }
+      requireLiveActivity(body, selection)
       if (name === 'group-activity-stop') return rt.stopRoomActivity(selection, () => requireLiveActivity(body))
       if (!rt.groupTurnApprovalIds(selection.sessionId, selection.turn).includes(body.id)) throw stale('This group approval is no longer open')
       if (body.choice !== 'allow' && body.choice !== 'reject') throw invalid('Choose allow or reject')

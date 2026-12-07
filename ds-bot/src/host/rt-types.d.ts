@@ -1094,6 +1094,8 @@ export interface HostRuntime {
   ownsWork: any
   /** @owner src/host/threads.js */
   parseLogicalAddress: any
+  /** @owner src/host/parts.js */
+  partActivityOf: any
   /** @owner src/host/chat-index.js */
   partIndex: any
   /** @owner src/host/parts.js */

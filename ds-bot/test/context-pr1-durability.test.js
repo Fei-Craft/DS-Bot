@@ -549,6 +549,49 @@ function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
   return { ctx, rt, home, root, archived, agentOf, preStep, state, fail, stop }
 }
 
+test('a second cancelled move persists the earlier orphan so a restarted host can archive it', { timeout: 6000 }, async (t) => {
+  const host = makeSwitchFixture()
+  let closed = false
+  t.after(() => closed ? undefined : host.stop())
+  await host.rt.load()
+  const queued = createUserMessage({ id: 'parked', content: [{ type: 'text', text: 'Keep this input' }], source: { kind: 'user' } })
+  host.agentOf('b').inbox.prepend('next-turn', queued)
+  const archive = host.ctx.workspaceRegistry.archiveSession
+  host.ctx.workspaceRegistry.archiveSession = (id, options) => {
+    if (id === 's1') throw new Error('archive temporarily unavailable')
+    return archive(id, options)
+  }
+  for (const attempt of [1, 2]) {
+    const creating = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    host.fail.onCreate = () => { creating.resolve(); return release.promise }
+    const move = host.rt.recoverNewPart('b', 'b', { manual: true, clean: true }).catch(error => error)
+    try {
+      await Promise.race([creating.promise, move.then(() => assert.fail('the move did not reach create'))])
+      if (attempt === 2) assert.deepEqual(host.state().partSwitchOrphans, { s1: 'b' })
+      assert.equal(host.rt.cancelPartSwitch('b'), true)
+    } finally {
+      release.resolve()
+      await move
+    }
+    assert.match((await move).message, /Could not start a new part/)
+  }
+  assert.deepEqual(host.state().switching, {})
+  assert.deepEqual(host.state().partSwitchOrphans, { s1: 'b' })
+  assert.deepEqual(host.agentOf('b').calls, [])
+  await host.stop({ keep: true })
+  closed = true
+
+  const restarted = makeSwitchFixture({ home: host.home })
+  t.after(restarted.stop)
+  await restarted.rt.load()
+  await restarted.rt.heldBack()
+  assert.equal(restarted.state().partSwitchOrphans, undefined)
+  assert.deepEqual(restarted.archived, [['s1', { stopActivity: true }]])
+  assert.deepEqual(restarted.agentOf('b').inbox.nextTurn, [queued])
+  assert.deepEqual(restarted.agentOf('b').calls, [])
+})
+
 test('B18: crash between pointer flip and handoff flush #1 recovers missing handoff package with original reply routing on restart', async (t) => {
   // Flush #1 checkpoints parked input on old part b; Flush #2 fails on s1 handoff after pointer flip.
   const fail = { flush: 2 }

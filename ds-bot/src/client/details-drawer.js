@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { isMainOf } from './sources.js'
-import { currentPart, runStatsOf, usageOf } from './text.js'
+import { currentPart, isPreparingPart, runStatsOf, usageOf } from './text.js'
 import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotMark, BotAvatar } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-pane.js'
@@ -174,7 +174,7 @@ function MemberRow({ member, entry, room, roster, actions }) {
   return h('div', { role: 'listitem', className: 'bt-member' },
     h('div', { className: 'bt-member-row' },
       h('button', { type: 'button', className: 'bt-member-open', title: label, onClick: () => {
-        if (activity) activity(room.id, member.id, entry.doing?.since, entry.doing?.switching === true)
+        if (activity) activity(room.id, member.id, entry.doing?.since, isPreparingPart(entry.doing))
         else actions.openSession(member.id)
       } },
         h(BotMark, { bot: member, size: 32, state: markOf(entry) }),

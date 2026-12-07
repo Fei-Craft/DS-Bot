@@ -3048,7 +3048,7 @@ export function install(rt) {
   let heldRetryCount = 0
   function scheduleHeldBackRetry() {
     if (heldRetryTimer !== undefined || readOnly() || ctx.fiber?.uid === null) return
-    if (Object.keys(state.switching ?? {}).length === 0) {
+    if (Object.keys(state.switching ?? {}).length === 0 && Object.keys(state.partSwitchOrphans ?? {}).length === 0) {
       heldRetryCount = 0
       return
     }
@@ -3508,6 +3508,7 @@ export function install(rt) {
       keys.add(heldBackKeyOf(sessionId, owner))
     }
     const runs = [...keys].map(key => runHeldBackKey(key))
+    if (Object.keys(state.partSwitchOrphans ?? {}).length > 0) runs.push(retirePartSwitchOrphans())
     if (runs.length === 0) return Promise.resolve()
     if (runs.length === 1) return runs[0]
     return Promise.allSettled(runs).then((settled) => {
@@ -3567,26 +3568,50 @@ export function install(rt) {
     return false
   }
 
+  // Old journal recovery and orphan cleanup may see the same session during transfer.
+  const orphanArchives = new Map()
+  function archiveOrphanFresh(sessionId, freshId) {
+    if (sessionHeldByTeam(freshId)) return Promise.resolve(false)
+    let archive = orphanArchives.get(freshId)
+    if (archive === undefined) {
+      archive = (async () => {
+        try {
+          await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
+          return false
+        } catch (error) {
+          if (isSessionArchiveTerminal(freshId, error)) return false
+          rt.warn('ds-bot: orphan fresh part %s of %s was not archived: %s', freshId, sessionId, error)
+          return true
+        }
+      })().finally(() => orphanArchives.delete(freshId))
+      orphanArchives.set(freshId, archive)
+    }
+    return archive
+  }
+
   // Returns true when an unowned journaled freshId still needs a future archive retry.
   async function retireOrphanFresh(sessionId, owner) {
     const freshId = owner?.freshId
     if (typeof freshId !== 'string' || freshId === '' || freshId === sessionId) return false
-    if (sessionHeldByTeam(freshId)) {
-      delete owner.freshId
-      return false
+    if (await archiveOrphanFresh(sessionId, freshId)) return true
+    delete owner.freshId
+    return false
+  }
+
+  async function retirePartSwitchOrphans(sourceId) {
+    await rt.load()
+    let changed = false
+    for (const [freshId, sessionId] of Object.entries(state.partSwitchOrphans ?? {})) {
+      if (readOnly()) return
+      if (sourceId !== undefined && sourceId !== sessionId) continue
+      if (await archiveOrphanFresh(sessionId, freshId)) continue
+      if (state.partSwitchOrphans?.[freshId] !== sessionId) continue
+      delete state.partSwitchOrphans[freshId]
+      changed = true
     }
-    try {
-      await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
-      delete owner.freshId
-      return false
-    } catch (error) {
-      if (isSessionArchiveTerminal(freshId, error)) {
-        delete owner.freshId
-        return false
-      }
-      rt.warn('ds-bot: orphan fresh part %s of %s was not archived: %s', freshId, sessionId, error)
-      return true
-    }
+    if (Object.keys(state.partSwitchOrphans ?? {}).length > 0) scheduleHeldBackRetry()
+    else if (changed) delete state.partSwitchOrphans
+    if (changed) await rt.save()
   }
 
   async function handOnHeld(unit) {
@@ -3643,10 +3668,11 @@ export function install(rt) {
         const hadFresh = owner.freshId !== undefined
         const orphanPending = await retireOrphanFresh(sessionId, owner)
         if (orphanPending) retryNeeded = true
+        if (state.switching[sessionId] !== owner) continue
         let wokeNow = false
         if (owner.contentBlocked !== true && owner.cancelled !== true && owner.woken !== true) {
           const agent = await rt.resolveAgent(sessionId, partActivationOptions())
-          if (switches.has(sessionId)) continue
+          if (switches.has(sessionId) || state.switching[sessionId] !== owner) continue
           if (owner.toolHistoryRepair === true) {
             const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
             const currentTurn = Math.max(lastTurnEnd(agent)?.data?.turn ?? 0, rt.live?.get(sessionId)?.turn ?? 0)
@@ -3911,7 +3937,7 @@ export function install(rt) {
     }
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, parking, messages, info, joined, overflow = false, contentBlocked = false, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, parking, messages, info, joined, contextCheck, overflow = false, contentBlocked = false, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (idle && !isAgentIdle(agent)) return false
@@ -3923,7 +3949,7 @@ export function install(rt) {
       }
     }
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), exchangeIds: new Set(), info, joined, resume, resumeOrigin, overflow, contentBlocked, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now(), controller: new AbortController(), cancelled: false, committing: false }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), exchangeIds: new Set(), info, joined, resume, resumeOrigin, overflow, contentBlocked, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, contextCheck, since: contextCheck?.since ?? Date.now(), controller: new AbortController(), cancelled: false, committing: false }
     recordSwitchExchanges(job, rt.live?.get(agent.id), [...carry, ...(messages ?? [])])
     switches.set(agent.id, job)
     rt.notifyLive?.()
@@ -4167,6 +4193,11 @@ export function install(rt) {
   const cancelPartSwitch = (sessionId, options) => cancelPartWork(sessionId, options) !== undefined
 
   async function runSwitch(agent, job, parking) {
+    const previousFresh = state.switching[agent.id]?.freshId
+    // Save the orphan and the replacement journal together before creating another part.
+    if (typeof previousFresh === 'string' && previousFresh !== '' && previousFresh !== agent.id && !sessionHeldByTeam(previousFresh)) {
+      (state.partSwitchOrphans ??= {})[previousFresh] = agent.id
+    }
     // Marks the part while the switch runs; it stays marked whenever input was put
     // back, so a restart knows where to look without resolving every earlier part.
     const signal = job.controller.signal
@@ -4178,6 +4209,7 @@ export function install(rt) {
     }
     if (parking !== undefined) await parking
     await rt.save()
+    if (state.partSwitchOrphans?.[previousFresh] === agent.id) scheduleHeldBackRetry()
     const stopped = Promise.withResolvers()
     signal.addEventListener('abort', stopped.resolve, { once: true })
     try {
@@ -5491,8 +5523,8 @@ export function install(rt) {
   // condensedUnmeasured: enforces the below-hard activeWorkSignals guard both
   // before and after `await canMakeRoom(agent)` so approvals or required waits
   // opened before or during room estimation are never interrupted below hard.
-  async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true, signal }) {
-    if (signal?.aborted || switches.has(agent.id) || !isAgentIdle(agent)) return false
+  async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true, signal, contextCheck }) {
+    if (signal?.aborted || idleCheckBlocked(agent) || switches.has(agent.id) || !isAgentIdle(agent)) return false
     const evaluateGuard = () => {
       const currentTokens = local ? sizeOf(agent.session) : tokensOf(agent.session)
       const effectiveHard = (currentTokens ?? tokens ?? 0) >= lines.hard || overflow
@@ -5510,7 +5542,7 @@ export function install(rt) {
       return false
     }
     const fits = await canMakeRoom(agent, [], { signal })
-    if (signal?.aborted) return false
+    if (signal?.aborted || idleCheckBlocked(agent)) return false
     if (!fits) {
       if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: evaluateGuard().effectiveHard })
       return false
@@ -5523,7 +5555,7 @@ export function install(rt) {
     }
     roomRetry.delete(agent.id)
     deferredSwitch.delete(agent.id)
-    return startSwitch(agent, { hard: afterRoom.effectiveHard, ...(overflow ? { overflow: true } : {}), idle: true }) !== false
+    return startSwitch(agent, { hard: afterRoom.effectiveHard, ...(overflow ? { overflow: true } : {}), idle: true, contextCheck }) !== false
   }
 
   // At the end of a turn past the check line, the steward decides once. Either way
@@ -5564,8 +5596,8 @@ export function install(rt) {
     if ((cutOffs.get(agent.id) ?? 0) >= 2) {
       showContextCheck(check)
       const fits = await canMakeRoom(agent, [], { signal })
-      if (signal.aborted) return
-      if (fits && startSwitch(agent, { cutoff: true, idle: true }) !== false) {
+      if (signal.aborted || idleCheckBlocked(agent)) return
+      if (fits && startSwitch(agent, { cutoff: true, idle: true, contextCheck: check }) !== false) {
         cutOffs.delete(agent.id)
         return
       }
@@ -5623,7 +5655,7 @@ export function install(rt) {
     }
     const outcome = { overflow: false }
     const decision = await decide(agent, { midTurn: false, signal })
-    if (signal.aborted) return
+    if (signal.aborted || idleCheckBlocked(agent)) return
     if (decision === 'compact') {
       const condensed = await condense(agent, lines, { inTurn: false, signal, outcome })
       if (signal.aborted) return
@@ -5632,7 +5664,7 @@ export function install(rt) {
         return
       }
     }
-    await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow, signal })
+    await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow, signal, contextCheck: check })
   }
 
   // A part on a local agent CLI, at the end of a turn. The CLI also condenses on its
@@ -5655,7 +5687,7 @@ export function install(rt) {
     if (condensedUnmeasured.has(agent.id) && tokens !== undefined) {
       if (tokens >= lines.check) {
         showContextCheck(check)
-        if (await tryIdleContextSwitch(agent, { tokens, lines, local: true, recordRoomFailure: false, signal })) {
+        if (await tryIdleContextSwitch(agent, { tokens, lines, local: true, recordRoomFailure: false, signal, contextCheck: check })) {
           condensedUnmeasured.delete(agent.id)
         }
         return
@@ -5670,7 +5702,7 @@ export function install(rt) {
     showContextCheck(check)
     deferredSwitch.delete(agent.id)
     const decision = await decide(agent, { midTurn: false, signal })
-    if (signal.aborted) return
+    if (signal.aborted || idleCheckBlocked(agent)) return
     if (decision === 'compact') {
       // The CLI has just condensed: there is nothing more to do until it grows.
       if (!past) {
@@ -5684,7 +5716,7 @@ export function install(rt) {
         return
       }
     }
-    await tryIdleContextSwitch(agent, { tokens, lines, local: true, signal })
+    await tryIdleContextSwitch(agent, { tokens, lines, local: true, signal, contextCheck: check })
   }
 
   // The newest turn/end among the Session's last events in memory.
@@ -5767,6 +5799,7 @@ export function install(rt) {
       const end = lastTurnEnd(agent)
       releaseToolHistoryRecovery(agent, end)
       if (end?.data?.reason?.kind === 'error') {
+        checking.get(agent.id)?.controller.abort()
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
           .catch(error => rt.warn('ds-bot: waking queued input in %s after a failed turn failed: %s', agent.id, error))
@@ -6720,6 +6753,9 @@ export function install(rt) {
     clearTimeout(engineWakes.get(sessionId))
     engineWakes.delete(sessionId)
     autoSwitchChains.delete(sessionId)
+    if (Object.values(state.partSwitchOrphans ?? {}).includes(sessionId)) {
+      void retirePartSwitchOrphans(sessionId).catch(error => rt.warn('ds-bot: orphan cleanup for part %s failed: %s', sessionId, error))
+    }
     return cliClose
   }
   const forgetSessionParts = forgetSessionPartsPermanently
@@ -6915,5 +6951,10 @@ export function install(rt) {
 
   const contextCheckJobs = () => [...checking].flatMap(([id, check]) =>
     check.since !== undefined && !rt.taskOwners?.has(id) ? [check] : [])
-  Object.assign(rt, { cancelPartSwitch, cancelPartWork, contextCheckJobs, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  const partActivityOf = (sessionId, since) => {
+    const job = switches.get(sessionId) ?? checking.get(sessionId)
+    if (!Number.isFinite(since) || job?.since !== since || job.controller.signal.aborted || job.cancelled || job.committing || job.moved) return undefined
+    return job.contextCheck ?? job
+  }
+  Object.assign(rt, { cancelPartSwitch, cancelPartWork, contextCheckJobs, partActivityOf, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
 }

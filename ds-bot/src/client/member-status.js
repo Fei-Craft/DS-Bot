@@ -3,6 +3,7 @@ import { BotMark, colorOf, toolState } from './mark.js'
 import { inkText } from './inks.js'
 import { ChevronDownIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
+import { isPreparingPart } from './text.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useLinger } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
 import { t } from './i18n.js'
@@ -59,7 +60,7 @@ export function busyMembers(room, work, roster, computer = NO_COMPUTER) {
 // The capsule leaves out the round's current speaker, which its round shows.
 const dockMembers = busy => busy.filter(entry => !(entry.state === 'work' && entry.here && entry.doing.speaking === true))
 
-export const workState = doing => (doing?.switching ? 'thinking' : toolState(doing?.tool ?? ''))
+export const workState = doing => (isPreparingPart(doing) ? 'thinking' : toolState(doing?.tool ?? ''))
 
 // The groups a Bot is at work in.
 export function botGroupWork(botId, work, roster) {
@@ -94,7 +95,7 @@ function dockModel(sessionId, roster, work, computer) {
     return {
       open: hasRoomApproval ? { approval: room.id, details: room.id } : { details: room.id },
       activity: !hasRoomApproval && busy.length === 1 && busy[0].here
-        ? { roomId: room.id, botId: busy[0].bot.id, since: busy[0].doing?.since, switching: busy[0].doing?.switching === true } : undefined,
+        ? { roomId: room.id, botId: busy[0].bot.id, since: busy[0].doing?.since, switching: isPreparingPart(busy[0].doing) } : undefined,
       faces: busy.slice(0, FACES_MAX).map(entry => ({ id: entry.id, ask: entry.state === 'ask', state: workState(entry.doing) })),
       waiting, doing,
     }

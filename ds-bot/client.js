@@ -27563,6 +27563,7 @@ function elapsedLabel(ms) {
 var contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
 var HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
 var currentPart = (bot) => bot.sessionId ?? bot.id;
+var isPreparingPart = (doing) => doing?.checking === true || doing?.switching === true;
 function reminderPrompts(text) {
   const one = /^reminder_prompt_json: (.*)$/m.exec(text);
   const batch = /^reminders_json: (.*)$/m.exec(text);
@@ -60306,7 +60307,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live.speaking;
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
-    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : "", entry.since, entry.switching === true] : [];
+    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : "", entry.since, isPreparingPart(entry)] : [];
   }))) ?? "[]");
   if (replies.length === 0 && pending.length === 0) {
     return broken ? (0, import_react54.createElement)("div", { className: "bt-group-replies" }, (0, import_react54.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react54.createElement)(CellEmpty);
@@ -84526,7 +84527,7 @@ function busyMembers(room2, work, roster, computer = NO_COMPUTER) {
   return [...busy.filter((entry) => entry.state === "ask"), ...busy.filter((entry) => entry.state === "work")].map((entry) => ({ ...entry, bot: roster.byId[entry.id] }));
 }
 var dockMembers = (busy) => busy.filter((entry) => !(entry.state === "work" && entry.here && entry.doing.speaking === true));
-var workState = (doing) => doing?.switching ? "thinking" : toolState(doing?.tool ?? "");
+var workState = (doing) => isPreparingPart(doing) ? "thinking" : toolState(doing?.tool ?? "");
 function botGroupWork(botId, work, roster) {
   return Object.entries(work.rooms ?? {}).flatMap(([roomId, entries2]) => {
     const entry = entries2.find((item) => item.botId === botId);
@@ -84552,7 +84553,7 @@ function dockModel(sessionId, roster, work, computer) {
     const hasRoomApproval = roomApprovals(room2, work, computer, roster).length > 0;
     return {
       open: hasRoomApproval ? { approval: room2.id, details: room2.id } : { details: room2.id },
-      activity: !hasRoomApproval && busy.length === 1 && busy[0].here ? { roomId: room2.id, botId: busy[0].bot.id, since: busy[0].doing?.since, switching: busy[0].doing?.switching === true } : void 0,
+      activity: !hasRoomApproval && busy.length === 1 && busy[0].here ? { roomId: room2.id, botId: busy[0].bot.id, since: busy[0].doing?.since, switching: isPreparingPart(busy[0].doing) } : void 0,
       faces: busy.slice(0, FACES_MAX2).map((entry) => ({ id: entry.id, ask: entry.state === "ask", state: workState(entry.doing) })),
       waiting,
       doing
@@ -87765,7 +87766,7 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
   const pinned = { roomId, botId, handle: snapshot?.handle };
   const scopedActions = {
     ...actions,
-    stopMemberWork: () => call("session-group-activity-stop", pinned),
+    stopMemberWork: () => call("session-group-activity-stop", { ...pinned, handle: snapshot?.stopHandle ?? pinned.handle }),
     answerApproval: (id, choice) => call("session-group-activity-answer", { ...pinned, id, choice })
   };
   const approvals = canAct && snapshot?.status === "approval" && entry?.state === "ask" ? entry.approvals.filter((item) => snapshot.approvalIds.includes(item.id)).map((item) => ({ ...item, alwaysAllow: void 0 })) : [];
@@ -90348,7 +90349,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
       (0, import_react117.createElement)(
         "button",
         { type: "button", className: "bt-member-open", title: label, onClick: () => {
-          if (activity) activity(room2.id, member.id, entry.doing?.since, entry.doing?.switching === true);
+          if (activity) activity(room2.id, member.id, entry.doing?.since, isPreparingPart(entry.doing));
           else actions.openSession(member.id);
         } },
         (0, import_react117.createElement)(BotMark, { bot: member, size: 32, state: markOf(entry) }),

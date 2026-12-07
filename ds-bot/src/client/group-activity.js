@@ -52,7 +52,7 @@ export function GroupActivityDialog({ selection, room, bot, actions, useWork, us
   const pinned = { roomId, botId, handle: snapshot?.handle }
   const scopedActions = {
     ...actions,
-    stopMemberWork: () => call('session-group-activity-stop', pinned),
+    stopMemberWork: () => call('session-group-activity-stop', { ...pinned, handle: snapshot?.stopHandle ?? pinned.handle }),
     answerApproval: (id, choice) => call('session-group-activity-answer', { ...pinned, id, choice }),
   }
   const approvals = canAct && snapshot?.status === 'approval' && entry?.state === 'ask'
