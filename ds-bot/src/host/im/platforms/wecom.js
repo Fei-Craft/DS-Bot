@@ -713,6 +713,11 @@ export default {
           stopTyping(chatKey)
           return
         }
+        // The first frame goes out whatever its size (the chat should see the
+        // stream start right away); later frames wait for a worthwhile delta
+        // inside an open throttle window.
+        const first = held.lastAt === 0
+        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) return
         const body = { msgtype: 'stream', stream: { id: held.id, finish: false, content: held.text } }
         if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
         try {
@@ -730,11 +735,10 @@ export default {
           stopTyping(chatKey)
         }
       }
-      const due = held.lastAt + typingConfig.throttleMs - Date.now()
-      const grown = held.text.length - held.lastLen >= STREAM_MIN_DELTA
-      if (due > 0 || !grown) {
+      // First frame immediately, later frames inside the throttle window.
+      if (held.lastAt !== 0 && Date.now() - held.lastAt < typingConfig.throttleMs) {
         if (held.timer === undefined) {
-          held.timer = setTimeout(() => { void flush() }, Math.max(due, 250))
+          held.timer = setTimeout(() => { void flush() }, typingConfig.throttleMs - (Date.now() - held.lastAt))
           held.timer.unref?.()
         }
         return
