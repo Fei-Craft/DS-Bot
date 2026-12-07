@@ -8,6 +8,7 @@ import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
+import { parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -1191,8 +1192,43 @@ export function install(rt) {
     }
     for (const sec of byId.values()) next.push(sec)
     state.sections = next
+    // Sections also have a slot in the mixed column, so their new order is written
+    // into that table in the same pass: one sequence, no second opinion to drift from.
+    const slots = state.sidebarSlots ?? []
+    if (slots.length > 0) {
+      const queue = next.map(sec => slotKey('section', sec.id))
+      const kept = []
+      for (const key of slots) {
+        if (parseSlotKey(key)?.kind !== 'section') kept.push(key)
+        else if (queue.length > 0) kept.push(queue.shift())
+      }
+      state.sidebarSlots = [...kept, ...queue]
+    }
     await rt.save()
     return state.sections
+  }
+
+  // The sidebar's single sequence of top-level slots: section headers and the
+  // ungrouped Bots, group chats and Agents between them. Only keys that still name
+  // something are kept, so a deleted Bot leaves no slot behind.
+  async function reorderSlots(keys) {
+    if (!Array.isArray(keys)) throw new Error('Sidebar order must be an array of slot keys')
+    const next = []
+    const seen = new Set()
+    for (const key of keys) {
+      const slot = parseSlotKey(key)
+      if (slot === undefined || seen.has(key)) continue
+      if (slot.kind === 'section') {
+        if (!(state.sections ?? []).some(sec => sec.id === slot.id)) continue
+      } else if (rt.botOf(slot.id) === undefined && liveRoom(slot.id) === undefined && rt.own(state.agents, slot.id) === undefined) {
+        continue
+      }
+      seen.add(key)
+      next.push(key)
+    }
+    state.sidebarSlots = next
+    await rt.save()
+    return state.sidebarSlots
   }
 
   async function deleteSection(id) {
@@ -1995,7 +2031,7 @@ export function install(rt) {
     onBotDelete: hook => { botDeleteHooks.unshift(hook) },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
-    saveSection, reorderSections, deleteSection,
+    saveSection, reorderSections, reorderSlots, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,

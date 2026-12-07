@@ -571,6 +571,9 @@ export function install(rt) {
     agents: Object.values(state.agents),
     // Sidebar sections that group Bots, group chats and the DSH Agent by workflow.
     sections: state.sections ?? [],
+    // The sidebar's one sequence: section headers and ungrouped rows interleaved.
+    // An empty table is the order the sidebar had before it existed.
+    sidebarSlots: state.sidebarSlots ?? [],
     // Key names and who may use them; values never leave the host.
     secrets: rt.secretsView(),
     // How the secrets file is stored and whether this process can read it now.
@@ -731,6 +734,17 @@ export function install(rt) {
   registerChannelRoutes('side-app', sideAppRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
   registerChannelRoutes('phone', phoneRoutes(rt))
+  // The sidebar's mixed order is not a roster tool, and new endpoints are registered
+  // here rather than added as another inline switch case.
+  registerChannelRoutes('sidebar', {
+    'sidebar-order': {
+      handler: async ({ body }) => {
+        await rt.load()
+        await rt.reorderSlots(body?.keys)
+        return view()
+      },
+    },
+  })
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 

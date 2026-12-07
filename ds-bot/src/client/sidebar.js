@@ -7,6 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
+import { mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -28,6 +29,10 @@ import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './b
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
 export const MAX_COLLAPSE_RETRIES = 3
+
+// The drop target of the empty space below the last row: appending to the end of the
+// column, which is also how a row leaves a section when it is dropped there.
+const LIST_END = '__end__'
 
 // -------------------------------------------------------------------------
 // Sidebar
@@ -176,7 +181,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines].join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
     draggable: wide && !tile && onDragStart ? true : undefined,
-    onDragStart: wide && !tile && onDragStart ? event => onDragStart(event, id) : undefined,
+    onDragStart: wide && !tile && onDragStart ? event => onDragStart(event, slotKey('bot', id)) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
@@ -229,7 +234,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
     'data-room-id': id, title: wide ? undefined : room.name,
     draggable: wide && onDragStart ? true : undefined,
-    onDragStart: wide && onDragStart ? event => onDragStart(event, id) : undefined,
+    onDragStart: wide && onDragStart ? event => onDragStart(event, slotKey('room', id)) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id),
     onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY }) },
   },
@@ -332,7 +337,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
       type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
       'data-agent-id': agent.id, title: wide ? undefined : 'DSH Agent',
       draggable: wide && onDragStart ? true : undefined,
-      onDragStart: wide && onDragStart ? event => onDragStart(event, agent.id) : undefined,
+      onDragStart: wide && onDragStart ? event => onDragStart(event, slotKey('agent', agent.id)) : undefined,
       onClick: () => actions.openAgent(agent.id),
       onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
     },
@@ -499,6 +504,8 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     : h('div', { className: 'bt-sec-head-wrap' },
         h('button', {
           type: 'button', className: 'bt-sec-head', 'aria-expanded': !section.collapsed,
+          draggable: onDragStart ? true : undefined,
+          onDragStart: onDragStart ? event => onDragStart(event, slotKey('section', section.id)) : undefined,
           onClick: toggle,
           onDoubleClick: (event) => { event.stopPropagation(); actions.beginSectionRename(section.id) },
           onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY) },
@@ -684,37 +691,137 @@ export function TeamSidebar(props) {
     () => order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
     [order, sectionSet],
   )
+  // The column in wide mode is one sequence of slots: the saved table when the team
+  // has one, otherwise today's order of ungrouped rows and then sections.
+  const slots = useMemo(() => roster.sidebarSlots ?? [], [roster.sidebarSlots])
+  const mixed = useMemo(() => mixSidebar(order, sections, slots), [order, sections, slots])
   const main = roster.byId[roster.mainBotId]
   const glideKey = useMemo(
-    () => `${sections.map(s => `${s.id}:${s.collapsed ? 1 : 0}`).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
-    [sections, order],
+    () => `${sections.map(s => `${s.id}:${s.collapsed ? 1 : 0}`).join(',')}|${mixed.map(node => `${node.type === 'section' ? 'sec' : node.kind}:${node.id}`).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
+    [sections, mixed, order],
   )
   useListGlide(listRef, wideContent, glideKey)
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const [dragId, setDragId] = useState(null)
   const [dropTarget, setDropTarget] = useState(null)
-  const onDragStart = useCallback((event, id) => {
-    setDragId(id)
-    event.dataTransfer?.setData?.('text/plain', id)
+  const onDragStart = useCallback((event, key) => {
+    setDragId(key)
+    event.dataTransfer?.setData?.('text/plain', key)
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
   }, [])
+  // The column is one sequence now, so a drop is a place in that sequence rather than
+  // a section: `topKeys` is the table as a drop would leave it.
+  const topKeys = useMemo(
+    () => mixed.map(node => slotKey(node.type === 'section' ? 'section' : node.kind, node.id)),
+    [mixed],
+  )
+  const saveSlots = useCallback((keys) => {
+    void Promise.resolve(actions.reorderSlots(keys)).catch(error => actions.reportError(error, 'sidebar'))
+  }, [actions])
+  // The table with `key` moved in front of `before`, or to the end when it is null.
+  const movedKeys = (key, before) => {
+    const keys = topKeys.filter(other => other !== key)
+    const at = before === null ? -1
+      : before === slotKey('bot', roster.mainBotId) ? 0
+        : keys.indexOf(before)
+    if (at === -1) keys.push(key)
+    else keys.splice(at, 0, key)
+    return keys
+  }
+  // The slot a pointer position names: the row or section box under it, else nothing
+  // (the gap below the last row, which appends).
+  const slotUnder = (target) => {
+    if (!(target instanceof Element)) return undefined
+    const node = target.closest('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')
+    if (node === null) return undefined
+    const section = node.getAttribute('data-sec-id')
+    if (section !== null) return slotKey('section', section)
+    const bot = node.getAttribute('data-bot-id')
+    if (bot !== null) return slotKey('bot', bot)
+    const room = node.getAttribute('data-room-id')
+    if (room !== null) return slotKey('room', room)
+    return slotKey('agent', node.getAttribute('data-agent-id'))
+  }
+  const onListDragOver = (event) => {
+    if (dragId === null) return
+    // A section keeps its own target: an entry dropped there joins that section.
+    if (event.target instanceof Element && event.target.closest('.bt-sec') !== null) return
+    event.preventDefault()
+    const next = slotUnder(event.target) ?? LIST_END
+    if (dropTarget !== next) setDropTarget(next)
+  }
+  const onListDrop = (event) => {
+    if (dragId === null) return
+    if (event.target instanceof Element && event.target.closest('.bt-sec') !== null) return
+    event.preventDefault()
+    const key = dragId
+    const slot = parseSlotKey(key)
+    const before = slotUnder(event.target) ?? null
+    setDragId(null)
+    setDropTarget(null)
+    if (slot === undefined || before === key) return
+    if (slot.kind === 'section') {
+      saveSlots(movedKeys(key, before))
+      return
+    }
+    // A row dropped between rows leaves its section: the column is where it now sits.
+    void Promise.resolve(actions.reorderSlots(movedKeys(key, before)))
+      .then(() => {
+        const entry = order.find(item => item.item.id === slot.id)
+        return entry?.item.sectionId === undefined ? undefined : actions.setFlags(slot.id, { sectionId: null })
+      })
+      .catch(error => actions.reportError(error, 'sidebar'))
+  }
   const onDragOverSec = (event, secId) => {
-    if (!dragId) return
+    if (dragId === null) return
     event.preventDefault()
     if (dropTarget !== secId) setDropTarget(secId)
   }
   const onDropSec = (event, secId) => {
     event.preventDefault()
-    const id = dragId
+    event.stopPropagation()
+    const key = dragId
     setDragId(null)
     setDropTarget(null)
-    if (!id) return
-    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch(error => actions.reportError(error, 'section'))
+    const slot = parseSlotKey(key)
+    if (slot === undefined) return
+    // A section dropped on a section takes that place; an entry joins the section,
+    // which is what a drop on a section has always done.
+    if (slot.kind === 'section') {
+      if (secId && secId !== slot.id) saveSlots(movedKeys(key, slotKey('section', secId)))
+      return
+    }
+    void Promise.resolve(actions.setFlags(slot.id, { sectionId: secId })).catch(error => actions.reportError(error, 'section'))
     if (secId && sections.find(s => s.id === secId)?.collapsed) {
       void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
     }
   }
+  // The rows are memoized and do not take the drag state as a prop, so the line that
+  // shows where the drop lands is set on the row the slot names.
+  useEffect(() => {
+    const list = listRef.current
+    const slot = parseSlotKey(dropTarget)
+    if (list === null || slot === undefined || slot.kind === 'section') return undefined
+    const attribute = { bot: 'data-bot-id', room: 'data-room-id', agent: 'data-agent-id' }[slot.kind]
+    const id = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(slot.id) : slot.id
+    const row = list.querySelector(`[${attribute}="${id}"]`)
+    if (row === null) return undefined
+    row.dataset.dropBefore = 'true'
+    return () => { delete row.dataset.dropBefore }
+  }, [dropTarget, mixed])
+  const sectionBlock = section => h(SectionBlock, {
+    key: section.id,
+    section,
+    entries: order.filter(entry => entry.item.sectionId === section.id),
+    rowProps,
+    markedUnread,
+    renaming: renameSection === section.id,
+    dropTarget,
+    onDragStart,
+    onDragOverSec,
+    onDropSec,
+  })
 
   // Our column pushes the conversation over by what it takes beyond the shell's
   // collapsed track; a drawer floats over the rail's place, so it pushes as much
@@ -1190,30 +1297,26 @@ export function TeamSidebar(props) {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
       onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
+      onDragOver: onListDragOver,
+      onDrop: onListDrop,
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
-      sections.length > 0 && wideContent
-        ? h('div', {
-            className: 'bt-sec-ungrouped',
-            'data-dragging': dragId ? 'true' : undefined,
-            'data-drop': dropTarget === '__none__' ? 'true' : undefined,
-            onDragOver: event => onDragOverSec(event, '__none__'),
-            onDrop: event => onDropSec(event, null),
-          }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
+      wideContent
+        ? mixed.map(node => (node.type === 'section'
+          ? sectionBlock(node.section)
+          : renderSidebarEntry(node.entry, rowProps, markedUnread, onDragStart)))
         : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
-      sections.map(section => h(SectionBlock, {
-        key: section.id,
-        section,
-        entries: order.filter(entry => entry.item.sectionId === section.id),
-        rowProps,
-        markedUnread,
-        renaming: renameSection === section.id,
-        dropTarget,
-        onDragStart,
-        onDragOverSec,
-        onDropSec,
-      }))),
+      wideContent ? null : sections.map(sectionBlock),
+      // While something is dragged, the end of the column is a place to drop it: out
+      // of every section, last in the list.
+      dragId !== null && wideContent
+        ? h('div', {
+            className: 'bt-sec-ungrouped bt-slot-end',
+            'data-dragging': 'true',
+            'data-drop': dropTarget === LIST_END ? 'true' : undefined,
+          })
+        : null),
     foot)
   const hideTitleToggle = props.hideTitleToggle === true
   return h(Fragment, null,
@@ -1787,6 +1890,8 @@ export const SIDEBAR_CSS = `
 .bt-sec-ungrouped{display:flex;flex-direction:column;gap:3px;border-radius:10px;transition:min-height .14s ease,background-color .14s ease,box-shadow .14s ease}
 .bt-sec-ungrouped[data-dragging=true]:empty{min-height:28px;margin-bottom:2px;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
+/* Where a dragged row will land: a line above the row it goes in front of. */
+.bt-list [data-drop-before=true]{box-shadow:inset 0 2px 0 0 var(--bt-accent)}
 .bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}

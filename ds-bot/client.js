@@ -35521,6 +35521,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call2("set-flags", { id, ...flags })),
     saveSection,
     reorderSections: (ids) => after(call2("section-order", { ids })),
+    reorderSlots: (keys) => after(call2("sidebar-order", { keys })),
     deleteSection: (id) => after(call2("section-delete", { id })),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
@@ -43330,6 +43331,58 @@ function orderedTeamEntries(roster, updatedAtOf) {
     const ids = Array.isArray(item.sessions) ? item.sessions : [];
     return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
   });
+}
+
+// src/shared/sidebar-slots.js
+var SLOT_KINDS = Object.freeze(["bot", "room", "agent", "section"]);
+function slotKey(kind, id) {
+  return `${kind}:${id}`;
+}
+function parseSlotKey(key) {
+  if (typeof key !== "string") return void 0;
+  const at2 = key.indexOf(":");
+  if (at2 <= 0) return void 0;
+  const kind = key.slice(0, at2);
+  const id = key.slice(at2 + 1);
+  if (!SLOT_KINDS.includes(kind) || id === "") return void 0;
+  return { kind, id };
+}
+function cleanSlotOrder(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const keys = [];
+  for (const key of value) {
+    if (parseSlotKey(key) === void 0 || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+function mixSidebar(entries2, sections, slots) {
+  const sectionIds = new Set(sections.map((section) => section.id));
+  const topEntries = entries2.filter((entry) => entry.item.sectionId === void 0 || !sectionIds.has(entry.item.sectionId));
+  const nodeOfEntry = (entry) => ({ type: "entry", kind: entry.kind, id: entry.item.id, entry });
+  const nodeOfSection = (section) => ({ type: "section", kind: "section", id: section.id, section });
+  const legacy = [...topEntries.map(nodeOfEntry), ...sections.map(nodeOfSection)];
+  if (slots.length === 0) return legacy;
+  const byKey = /* @__PURE__ */ new Map();
+  for (const entry of topEntries) byKey.set(slotKey(entry.kind, entry.item.id), nodeOfEntry(entry));
+  for (const section of sections) byKey.set(slotKey("section", section.id), nodeOfSection(section));
+  const shown = /* @__PURE__ */ new Set();
+  const mixed = [];
+  for (const key of slots) {
+    const node = byKey.get(key);
+    if (node === void 0 || shown.has(key)) continue;
+    shown.add(key);
+    mixed.push(node);
+  }
+  for (const node of legacy) {
+    const key = node.type === "section" ? slotKey("section", node.id) : slotKey(node.kind, node.id);
+    if (shown.has(key)) continue;
+    shown.add(key);
+    mixed.push(node);
+  }
+  return mixed;
 }
 
 // src/shared/agent-logos.js
@@ -61126,6 +61179,7 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
 var import_react58 = require("react");
 var import_react_dom12 = require("react-dom");
 var MAX_COLLAPSE_RETRIES = 3;
+var LIST_END = "__end__";
 function useMarkedUnread(id, active, marked2, actions) {
   (0, import_react58.useEffect)(() => {
     if (active && marked2) actions.clearUnread(id);
@@ -61238,7 +61292,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       title: wide ? void 0 : [bot.name, ...statusLines].join("\n"),
       "data-status": wide && statusLines.length > 0 ? statusLines.join("\n") : void 0,
       draggable: wide && !tile && onDragStart ? true : void 0,
-      onDragStart: wide && !tile && onDragStart ? (event) => onDragStart(event, id) : void 0,
+      onDragStart: wide && !tile && onDragStart ? (event) => onDragStart(event, slotKey("bot", id)) : void 0,
       onMouseEnter: wide ? nameIfCut : void 0,
       onClick: () => actions.openSession(id),
       onContextMenu
@@ -61282,7 +61336,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       "data-room-id": id,
       title: wide ? void 0 : room2.name,
       draggable: wide && onDragStart ? true : void 0,
-      onDragStart: wide && onDragStart ? (event) => onDragStart(event, id) : void 0,
+      onDragStart: wide && onDragStart ? (event) => onDragStart(event, slotKey("room", id)) : void 0,
       onMouseEnter: wide ? nameIfCut : void 0,
       onClick: () => actions.openSession(id),
       onContextMenu: (event) => {
@@ -61405,7 +61459,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         "data-agent-id": agent.id,
         title: wide ? void 0 : "DSH Agent",
         draggable: wide && onDragStart ? true : void 0,
-        onDragStart: wide && onDragStart ? (event) => onDragStart(event, agent.id) : void 0,
+        onDragStart: wide && onDragStart ? (event) => onDragStart(event, slotKey("agent", agent.id)) : void 0,
         onClick: () => actions.openAgent(agent.id),
         onContextMenu: (event) => {
           event.preventDefault();
@@ -61610,6 +61664,8 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
           type: "button",
           className: "bt-sec-head",
           "aria-expanded": !section.collapsed,
+          draggable: onDragStart ? true : void 0,
+          onDragStart: onDragStart ? (event) => onDragStart(event, slotKey("section", section.id)) : void 0,
           onClick: toggle,
           onDoubleClick: (event) => {
             event.stopPropagation();
@@ -61805,38 +61861,123 @@ function TeamSidebar(props) {
     () => order.filter((entry) => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
     [order, sectionSet]
   );
+  const slots = (0, import_react58.useMemo)(() => roster.sidebarSlots ?? [], [roster.sidebarSlots]);
+  const mixed = (0, import_react58.useMemo)(() => mixSidebar(order, sections, slots), [order, sections, slots]);
   const main = roster.byId[roster.mainBotId];
   const glideKey = (0, import_react58.useMemo)(
-    () => `${sections.map((s) => `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
-    [sections, order]
+    () => `${sections.map((s) => `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${mixed.map((node) => `${node.type === "section" ? "sec" : node.kind}:${node.id}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
+    [sections, mixed, order]
   );
   useListGlide(listRef, wideContent, glideKey);
   useLandOnMainBot(roster, useSessions, actions);
   useReportReady(roster.ready, roster);
   const [dragId, setDragId] = (0, import_react58.useState)(null);
   const [dropTarget, setDropTarget] = (0, import_react58.useState)(null);
-  const onDragStart = (0, import_react58.useCallback)((event, id) => {
-    setDragId(id);
-    event.dataTransfer?.setData?.("text/plain", id);
+  const onDragStart = (0, import_react58.useCallback)((event, key) => {
+    setDragId(key);
+    event.dataTransfer?.setData?.("text/plain", key);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }, []);
+  const topKeys = (0, import_react58.useMemo)(
+    () => mixed.map((node) => slotKey(node.type === "section" ? "section" : node.kind, node.id)),
+    [mixed]
+  );
+  const saveSlots = (0, import_react58.useCallback)((keys) => {
+    void Promise.resolve(actions.reorderSlots(keys)).catch((error) => actions.reportError(error, "sidebar"));
+  }, [actions]);
+  const movedKeys = (key, before) => {
+    const keys = topKeys.filter((other) => other !== key);
+    const at2 = before === null ? -1 : before === slotKey("bot", roster.mainBotId) ? 0 : keys.indexOf(before);
+    if (at2 === -1) keys.push(key);
+    else keys.splice(at2, 0, key);
+    return keys;
+  };
+  const slotUnder = (target) => {
+    if (!(target instanceof Element)) return void 0;
+    const node = target.closest("[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]");
+    if (node === null) return void 0;
+    const section = node.getAttribute("data-sec-id");
+    if (section !== null) return slotKey("section", section);
+    const bot = node.getAttribute("data-bot-id");
+    if (bot !== null) return slotKey("bot", bot);
+    const room2 = node.getAttribute("data-room-id");
+    if (room2 !== null) return slotKey("room", room2);
+    return slotKey("agent", node.getAttribute("data-agent-id"));
+  };
+  const onListDragOver = (event) => {
+    if (dragId === null) return;
+    if (event.target instanceof Element && event.target.closest(".bt-sec") !== null) return;
+    event.preventDefault();
+    const next = slotUnder(event.target) ?? LIST_END;
+    if (dropTarget !== next) setDropTarget(next);
+  };
+  const onListDrop = (event) => {
+    if (dragId === null) return;
+    if (event.target instanceof Element && event.target.closest(".bt-sec") !== null) return;
+    event.preventDefault();
+    const key = dragId;
+    const slot = parseSlotKey(key);
+    const before = slotUnder(event.target) ?? null;
+    setDragId(null);
+    setDropTarget(null);
+    if (slot === void 0 || before === key) return;
+    if (slot.kind === "section") {
+      saveSlots(movedKeys(key, before));
+      return;
+    }
+    void Promise.resolve(actions.reorderSlots(movedKeys(key, before))).then(() => {
+      const entry = order.find((item) => item.item.id === slot.id);
+      return entry?.item.sectionId === void 0 ? void 0 : actions.setFlags(slot.id, { sectionId: null });
+    }).catch((error) => actions.reportError(error, "sidebar"));
+  };
   const onDragOverSec = (event, secId) => {
-    if (!dragId) return;
+    if (dragId === null) return;
     event.preventDefault();
     if (dropTarget !== secId) setDropTarget(secId);
   };
   const onDropSec = (event, secId) => {
     event.preventDefault();
-    const id = dragId;
+    event.stopPropagation();
+    const key = dragId;
     setDragId(null);
     setDropTarget(null);
-    if (!id) return;
-    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch((error) => actions.reportError(error, "section"));
+    const slot = parseSlotKey(key);
+    if (slot === void 0) return;
+    if (slot.kind === "section") {
+      if (secId && secId !== slot.id) saveSlots(movedKeys(key, slotKey("section", secId)));
+      return;
+    }
+    void Promise.resolve(actions.setFlags(slot.id, { sectionId: secId })).catch((error) => actions.reportError(error, "section"));
     if (secId && sections.find((s) => s.id === secId)?.collapsed) {
       void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {
       });
     }
   };
+  (0, import_react58.useEffect)(() => {
+    const list = listRef.current;
+    const slot = parseSlotKey(dropTarget);
+    if (list === null || slot === void 0 || slot.kind === "section") return void 0;
+    const attribute = { bot: "data-bot-id", room: "data-room-id", agent: "data-agent-id" }[slot.kind];
+    const id = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(slot.id) : slot.id;
+    const row = list.querySelector(`[${attribute}="${id}"]`);
+    if (row === null) return void 0;
+    row.dataset.dropBefore = "true";
+    return () => {
+      delete row.dataset.dropBefore;
+    };
+  }, [dropTarget, mixed]);
+  const sectionBlock = (section) => (0, import_react58.createElement)(SectionBlock, {
+    key: section.id,
+    section,
+    entries: order.filter((entry) => entry.item.sectionId === section.id),
+    rowProps,
+    markedUnread,
+    renaming: renameSection === section.id,
+    dropTarget,
+    onDragStart,
+    onDragOverSec,
+    onDropSec
+  });
   const openWidth = drag?.width ?? frameSnap.sidebarWidth;
   const ourWidth = shown === "rail" ? RAIL_WIDTH : openWidth;
   const pushed = mode === "open" ? openWidth : mode === "hidden" ? 0 : RAIL_WIDTH;
@@ -62288,29 +62429,21 @@ function TeamSidebar(props) {
         },
         onDragLeave: (event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
-        }
+        },
+        onDragOver: onListDragOver,
+        onDrop: onListDrop
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react58.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react58.createElement)(BootFailed, { actions }) : (0, import_react58.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
-      sections.length > 0 && wideContent ? (0, import_react58.createElement)("div", {
-        className: "bt-sec-ungrouped",
-        "data-dragging": dragId ? "true" : void 0,
-        "data-drop": dropTarget === "__none__" ? "true" : void 0,
-        onDragOver: (event) => onDragOverSec(event, "__none__"),
-        onDrop: (event) => onDropSec(event, null)
-      }, ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart))) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
-      sections.map((section) => (0, import_react58.createElement)(SectionBlock, {
-        key: section.id,
-        section,
-        entries: order.filter((entry) => entry.item.sectionId === section.id),
-        rowProps,
-        markedUnread,
-        renaming: renameSection === section.id,
-        dropTarget,
-        onDragStart,
-        onDragOverSec,
-        onDropSec
-      }))
+      wideContent ? mixed.map((node) => node.type === "section" ? sectionBlock(node.section) : renderSidebarEntry(node.entry, rowProps, markedUnread, onDragStart)) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+      wideContent ? null : sections.map(sectionBlock),
+      // While something is dragged, the end of the column is a place to drop it: out
+      // of every section, last in the list.
+      dragId !== null && wideContent ? (0, import_react58.createElement)("div", {
+        className: "bt-sec-ungrouped bt-slot-end",
+        "data-dragging": "true",
+        "data-drop": dropTarget === LIST_END ? "true" : void 0
+      }) : null
     ),
     foot
   );
@@ -62884,6 +63017,8 @@ var SIDEBAR_CSS = `
 .bt-sec-ungrouped{display:flex;flex-direction:column;gap:3px;border-radius:10px;transition:min-height .14s ease,background-color .14s ease,box-shadow .14s ease}
 .bt-sec-ungrouped[data-dragging=true]:empty{min-height:28px;margin-bottom:2px;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
+/* Where a dragged row will land: a line above the row it goes in front of. */
+.bt-list [data-drop-before=true]{box-shadow:inset 0 2px 0 0 var(--bt-accent)}
 .bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}
