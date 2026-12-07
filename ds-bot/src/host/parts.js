@@ -3015,15 +3015,21 @@ export function install(rt) {
   // order: input followup would deliver waits for the next turn, the rest waits for
   // the next step. agent.inbox writes do not touch this plugin's context, so they
   // still work while it is being unloaded.
-  const restore = (agent, messages) => {
+  const restore = (agent, messages, onPrependError) => {
     for (const message of [...messages].reverse()) {
       const key = transferKeyOf(message)
       const exchangeId = message.source?.exchangeId
       const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
-      if (pending.some(queued => (key !== undefined && transferKeyOf(queued) === key)
+      if (pending.some(queued => (message.id !== undefined && queued.id === message.id)
+        || (key !== undefined && transferKeyOf(queued) === key)
         || (message.source?.transferId === undefined && queued.source?.transferId === undefined
           && exchangeId !== undefined && queued.source?.exchangeId === exchangeId))) continue
-      agent.inbox.prepend(inboxTargetOf(message), message)
+      try {
+        agent.inbox.prepend(inboxTargetOf(message), message)
+      } catch (error) {
+        if (onPrependError === undefined) throw error
+        onPrependError(error, message)
+      }
     }
   }
 
@@ -5262,13 +5268,16 @@ export function install(rt) {
   // DSH claims this batch before pre-step and throws on abort without putting it back.
   async function restoreAbortedStep({ agent, messages }) {
     if (Array.isArray(messages) && messages.length > 0) {
-      restore(agent, messages)
+      restore(agent, messages, (error, message) => {
+        if (!unloaded(error)) rt.warn('ds-bot: restoring aborted step input %s on part %s failed: %s', message.id, agent.id, error)
+      })
       try {
         await ctx.sessions.flush(agent.session)
       } catch (error) {
         if (!unloaded(error)) rt.warn('ds-bot: flushing aborted step input on part %s failed: %s', agent.id, error)
       }
     }
+    // Middleware still receives a valid decision while the driver handles the abort.
     return { kind: 'reject' }
   }
 
@@ -5297,6 +5306,13 @@ export function install(rt) {
     await rt.load()
     const { agent, signal } = payload
     if (signal?.aborted) return restoreAbortedStep(payload)
+    const passThrough = async () => {
+      try {
+        return await next()
+      } finally {
+        if (signal?.aborted) await restoreAbortedStep(payload)
+      }
+    }
     const ignoreAbort = error => {
       if (!signal?.aborted) throw error
     }
@@ -5365,7 +5381,7 @@ export function install(rt) {
       return takeOverStep(agent, payload)
     }
     const place = placeOf(agent.id)
-    if (place === undefined) return next()
+    if (place === undefined) return passThrough()
     adoptCompaction(agent)
     const job = switches.get(agent.id)
     if (job !== undefined) return joinSwitch(agent, job, payload)
@@ -5384,13 +5400,13 @@ export function install(rt) {
     }
     // The group's own Session moves only for its folder, never for its size: its turns
     // are synthesized relay calls, so the steward's lines do not apply to it.
-    if (place.botId === undefined) return next()
+    if (place.botId === undefined) return passThrough()
     if (!readOnly() && engineMoved(agent, place, payload.modelSelection)) return switchBeforeStep(agent, payload, { engine: true })
     if (offEngine(agent, place, payload.modelSelection)) return holdStep(agent, payload)
     rememberInFlightRoute(agent.id, payload.modelSelection?.provider && payload.modelSelection?.model ? payload.modelSelection : agent.session?.requestHeader?.()?.config)
     // A local agent CLI condenses on its own inside a running turn, and DS Bot cannot
     // step in between its model calls: a part on one is checked when its turn ends.
-    if (localPart(agent.session)) return next()
+    if (localPart(agent.session)) return passThrough()
     // Fresh human-in-the-loop input re-arms one clean tool-history recovery attempt
     // before Layer 1 inspects the session history.
     if (toolHistoryRecovered.has(agent.id) && Array.isArray(payload.messages)) {
@@ -5451,7 +5467,7 @@ export function install(rt) {
       && config.checkTokens < Math.min(Math.floor(lines.usable * effectiveRatio), lines.hard)
     const midTurnSoft = capIsBinding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
-    if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
+    if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return passThrough()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
@@ -5461,7 +5477,7 @@ export function install(rt) {
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
         else lowerPartBase(agent.id, afterPrune)
-        return next()
+        return passThrough()
       }
       const condensed = engineOf(agent) !== undefined
         && await condense(agent, lines, { inTurn: true, signal, outcome: { overflow: false } }).catch(ignoreAbort)
@@ -5472,7 +5488,7 @@ export function install(rt) {
         // checkContext pass when the turn ends (idle check can switch parts).
         midTurnCondensed.add(agent.id)
       }
-      return next()
+      return passThrough()
     }
     const pruned = await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
     if (signal?.aborted) return restoreAbortedStep(payload)
@@ -5481,7 +5497,7 @@ export function install(rt) {
       if (afterPrune !== undefined && afterPrune < lines.hard) {
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
         else lowerPartBase(agent.id, afterPrune)
-        return next()
+        return passThrough()
       }
     }
     const hardBackoff = hardPreStepBackoff.get(agent.id)
@@ -5490,7 +5506,7 @@ export function install(rt) {
       const sameTurn = hardBackoff.turn !== undefined && currentTurn !== undefined
         ? hardBackoff.turn === currentTurn
         : Date.now() < hardBackoff.until
-      if (sameTurn && Date.now() < hardBackoff.until) return next()
+      if (sameTurn && Date.now() < hardBackoff.until) return passThrough()
       hardPreStepBackoff.delete(agent.id)
     }
     const outcome = { overflow: false }
@@ -5499,7 +5515,7 @@ export function install(rt) {
     if (decision === 'compact') {
       const condensed = await condense(agent, lines, { inTurn: true, signal, outcome }).catch(ignoreAbort)
       if (signal?.aborted) return restoreAbortedStep(payload)
-      if (condensed) return next()
+      if (condensed) return passThrough()
     }
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
     if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
@@ -5511,7 +5527,7 @@ export function install(rt) {
     if (signal?.aborted) return restoreAbortedStep(payload)
     if (!fits) {
       hardPreStepBackoff.set(agent.id, { turn: rt.liveOf(agent.id)?.turn, until: Date.now() + 60_000 })
-      return next()
+      return passThrough()
     }
     hardPreStepBackoff.delete(agent.id)
     return switchBeforeStep(agent, payload, { hard: true, ...(outcome.overflow ? { overflow: true } : {}) })

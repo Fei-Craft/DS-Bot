@@ -259,6 +259,87 @@ for (const cause of [{ kind: 'user' }, { kind: 'hook', reason: STEER_CUT }]) {
   })
 }
 
+for (const outcome of ['returns', 'throws']) {
+  test(`real DSH keeps claimed input when Stop interrupts a downstream pre-step listener that ${outcome}`, { timeout: 8000 }, async (t) => {
+    const { root, agent, calls } = await bootRealDshBot(t, { withPersistence: true, onTurn: async () => ({ text: 'done' }) })
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    root.on('agent/pre-step', async (payload, next) => {
+      const decision = await next()
+      if (payload.agent === agent && payload.step === 1) {
+        entered.resolve()
+        await release.promise
+        if (outcome === 'throws') throw new Error('downstream listener interrupted')
+      }
+      return decision
+    })
+    const message = createUserMessage({ content: [{ type: 'text', text: 'claimed before downstream wait' }], source: { kind: 'user' } })
+    agent.followup(message)
+    try {
+      await entered.promise
+      assert.deepEqual(agent.inbox.nextTurn, [], 'the real loop already claimed the message')
+      agent.cancel({ kind: 'user' })
+    } finally {
+      release.resolve()
+      await agent.whenIdle()
+    }
+    assert.deepEqual(agent.inbox.nextTurn.map(item => item.id), [message.id], 'Stop must keep the claimed input')
+    assert.equal(calls.some(call => call.kind === 'turn'), false)
+    const disk = await root.sessionPersistence.open(agent.id, 'read')
+    try {
+      const { events } = await disk.read()
+      assert.equal(events.filter(event => event.type === 'agent/inbox/spliced'
+        && event.data.inserted?.some(item => item.id === message.id)).length, 2, 'restored input must reach JSONL')
+    } finally {
+      await disk.close()
+    }
+  })
+}
+
+test('real DSH abort recovery skips an already queued message ID and flushes the rest after a prepend failure', { timeout: 8000 }, async (t) => {
+  const { root, rt, agent } = await bootRealDshBot(t, { withPersistence: true, onTurn: async () => ({ text: 'done' }) })
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const lines = rt.contextRuntime.linesForSession
+  rt.contextRuntime.linesForSession = async (...args) => {
+    entered.resolve()
+    await release.promise
+    return lines(...args)
+  }
+  const userInput = (text, source = { kind: 'user' }) => createUserMessage({ content: [{ type: 'text', text }], source })
+  const kept = userInput('another claimed input')
+  const refused = userInput('prepend will reject this input')
+  const duplicate = userInput('already restored', { kind: 'user', rpcId: 'initial-delivery' })
+  const prepend = agent.inbox.prepend.bind(agent.inbox)
+  const attempts = []
+  t.mock.method(agent.inbox, 'prepend', (target, message) => {
+    attempts.push(message.id)
+    if (message.id === refused.id) throw new Error('test inbox rejected this prepend')
+    return prepend(target, message)
+  })
+  agent.inject(kept)
+  agent.inject(refused)
+  agent.followup(duplicate)
+  try {
+    await entered.promise
+    agent.cancel({ kind: 'user' })
+    agent.inbox.append('next-turn', { ...duplicate, source: { kind: 'user' } })
+  } finally {
+    release.resolve()
+    await agent.whenIdle()
+  }
+  assert.deepEqual(agent.inbox.nextTurn.map(message => message.id), [kept.id, duplicate.id])
+  assert.deepEqual(attempts, [refused.id, kept.id], 'the existing ID is skipped and the other prepend is still attempted')
+  const disk = await root.sessionPersistence.open(agent.id, 'read')
+  try {
+    const { events } = await disk.read()
+    assert.equal(events.some(event => event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn'
+      && event.data.inserted.some(message => message.id === kept.id)), true, 'the surviving input must reach JSONL')
+  } finally {
+    await disk.close()
+  }
+})
+
 test('real DSH maintenance Stop preserves parked input without a latched wake', { timeout: 8000 }, async (t) => {
   const { rt, agent, calls, home } = await bootRealDshBot(t, { onTurn: async () => ({ text: 'done' }) })
   const folder = join(home, 'next-folder')

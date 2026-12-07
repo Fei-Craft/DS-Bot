@@ -2037,8 +2037,10 @@ test('real DSH SessionPool distinguishes archived sessions (archived: true), ret
   assert.equal(archivedCold?.nextTurn?.length, 1, 'persisted inbox remains on disk after cold archive')
 
   await reopened.rt.heldBack()
-  assert.equal(reopened.rt.state.switching[oldPartId], undefined, 'archived source switching record must settle after cold forward')
-  const newAgent = await reopened.rt.resolveAgent(newPartId)
+  // The successor may start switching before cold-forward cleanup completes.
+  await settle(() => reopened.rt.state.switching[oldPartId] === undefined, 8_000,
+    'archived source switching record must settle after cold forward')
+  const newAgent = await reopened.rt.resolveAgent(reopened.rt.chatOf(bot.id))
   await settle(
     () => [...(newAgent.session.snapshotEvents() ?? [])].some(
       ev => ev.type === 'user/message' && ev.data?.source?.transferId === 'tr-real-arch-1',
