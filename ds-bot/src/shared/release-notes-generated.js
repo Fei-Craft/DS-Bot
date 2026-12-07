@@ -1,6 +1,34 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.8",
+    "date": "2026-12-07",
+    "notes": {
+      "zh": {
+        "items": [
+          "手机远控支持 Tailscale、SSH 隧道与自建中转，外出连接更灵活",
+          "右侧新增应用工作台，支持画布与阅读器并排查看工作区文件",
+          "设置新增稳定版与 Alpha 更新通道，并支持登录 DS Bot 账号",
+          "群内 Bot 支持发群定时消息，点状态可查看正在忙的群任务",
+          "待办与目标统一收进灵动岛，自定义模型默认开启思考并支持滑动多选",
+          "界面与连接更稳，修复关右侧栏白屏、重连卡死、重复发消息与跨盘更新问题"
+        ],
+        "intro": "远控支持直连，新增侧边应用工作台与更新通道，整体更稳更快。"
+      },
+      "en": {
+        "items": [
+          "Mobile remote access now supports Tailscale, SSH tunnels, and custom relays",
+          "Added the Side App workbench with Canvas and Reader apps right next to chat",
+          "Added Stable and Alpha update channels in Settings plus DS Bot account sign-in",
+          "Group Bots can now schedule group messages, and clicking status shows group activity",
+          "Moved todos and goals into the Dynamic Island, with default reasoning and swipe-select for custom models",
+          "Faster and steadier overall, with fixes for blank panels, reconnect stalls, duplicate mobile messages, and Windows updates"
+        ],
+        "intro": "Flexible remote transports, Side App workbench, Alpha channel, and broad reliability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.7",
     "date": "2026-12-04",
     "notes": {
