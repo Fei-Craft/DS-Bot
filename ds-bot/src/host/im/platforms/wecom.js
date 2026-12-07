@@ -35,6 +35,9 @@ const CARD_OPTION_BYTES = 120
 // Bound the grey-out registry: entries expire after 30 minutes anyway, but a
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
+// The empty-submit hint rides the event's passive channel; it is copy, not a
+// data payload, so it lives with the other wire-facing strings here.
+const EMPTY_PICK_HINT = '未选择任何选项，请先勾选后再提交'
 // Truncate to a UTF-8 byte budget without splitting a code point (UTF-8
 // encodes whole code points, so walking code points is surrogate-pair-safe).
 const byteTruncate = (text, maxBytes) => {
@@ -48,6 +51,7 @@ const byteTruncate = (text, maxBytes) => {
   return out
 }
 const LAST_REQ_ID_MAX = 1000
+const LAST_EVENT_ID_MAX = 1000
 // A callback req_id dies with the socket session that issued it, and the passive
 // reply window itself is short-lived. Past it, aibot_respond_msg goes nowhere —
 // the chat falls back to an active aibot_send_msg instead. A send near the edge
@@ -373,6 +377,11 @@ export default {
       })
     }
 
+    // The gateway replays card events after timeouts (the 12-06 upgrade hit a
+    // replay regression on the send side): a replayed event must not run the
+    // action twice, so each event msgid is answered once. Bounded like the
+    // other ledgers.
+    const seenEventIds = new Map()
     const onEvent = async (headers, body) => {
       if (stopped) return
       // The wire puts the card event fields FLAT on body.event and names the
@@ -385,6 +394,12 @@ export default {
         || evt.template_card_event !== undefined
       if (!isCardEvent) return
       const card = evt.template_card_event ?? evt
+      const eventMsgId = String(body.msgid ?? '')
+      if (eventMsgId !== '') {
+        if (seenEventIds.has(eventMsgId)) return
+        seenEventIds.set(eventMsgId, Date.now())
+        while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
+      }
       const key = chatKeyOf(body, card)
       // Checkbox votes answer with selected_items, whose option ids are this
       // adapter's button data payloads; button taps answer with event_key.
@@ -399,7 +414,21 @@ export default {
         const prefix = ids[0].slice(0, ids[0].lastIndexOf(':'))
         actionData = ids.length === 1 ? String(ids[0]) : `${prefix}:${ids.map(id => id.slice(id.lastIndexOf(':') + 1)).join(',')}`
       }
-      if (actionData === '') actionData = String(card.event_key ?? card.key ?? '')
+      // A submit with nothing selected has no answer for the core to accept:
+      // tell the user right away on the event's own passive channel instead of
+      // forwarding a bare 'submit' the core would silently drop.
+      const eventKey = String(card.event_key ?? card.key ?? '')
+      if (ids.length === 0 && eventKey === 'submit') {
+        if (headers?.req_id !== undefined) {
+          sendFrame({
+            cmd: 'aibot_respond_msg',
+            headers: { req_id: headers.req_id },
+            body: { msgtype: 'markdown', markdown: { content: EMPTY_PICK_HINT } },
+          })
+        }
+        return
+      }
+      if (actionData === '') actionData = eventKey
       // The core owns authorization and state: let it accept or reject the
       // action BEFORE the card is touched. Greying out unconditionally let an
       // unpaired group member disable the card for everyone (the update frame
@@ -410,16 +439,47 @@ export default {
         chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
         data: actionData,
-        messageId: String(body.msgid ?? ''),
+        messageId: eventMsgId,
       }) === true
+      if (!accepted || headers?.req_id === undefined || ids.length === 0) return
       const greyTaskId = card.task_id ?? evt.task_id
       const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
-      if (!accepted || reg === undefined || headers?.req_id === undefined || ids.length === 0) return
+      if (reg === undefined) {
+        // The registry entry is gone (restart, the 30-minute budget, an unknown
+        // task_id): the core accepted the action, so grey the card out with
+        // what the event itself carries — the picks stay visible, everything
+        // else unticked — instead of leaving an answered card clickable. The
+        // option texts are best-effort reconstructions from the payload ids.
+        env.log?.warn?.('ds-bot im: wecom card %s has no registry entry, greying out from the event', String(greyTaskId ?? '<none>'))
+        sendFrame({
+          cmd: 'aibot_respond_update_msg',
+          headers: { req_id: headers.req_id },
+          body: {
+            response_type: 'update_template_card',
+            ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
+            template_card: {
+              card_type: 'vote_interaction',
+              ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
+              main_title: { title: reg === undefined ? '已提交' : reg.title },
+              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+              checkbox: {
+                question_key: 'choice',
+                disable: true,
+                mode: 0,
+                option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
+              },
+              submit_button: { text: '已提交', key: 'submit' },
+            },
+          },
+        })
+        if (greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
+        return
+      }
       // Accepted: grey the card out — update_template_card rides the event
       // frame's req_id and must land inside WeCom's 5-second window, with the
       // pick kept visible on the answered card.
       const selSet = new Set(ids)
-      sendFrame({
+      const greyed = sendFrame({
         cmd: 'aibot_respond_update_msg',
         headers: { req_id: headers.req_id },
         body: {
@@ -440,7 +500,11 @@ export default {
           },
         },
       })
-      cardRegistry.delete(greyTaskId)
+      // Dropping the entry before the frame left would waste the replay: if
+      // the grey-out never reached the wire, a later replay of this event can
+      // still grey the card out through the surviving registry entry.
+      if (greyed) cardRegistry.delete(greyTaskId)
+      else env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
     }
 
     const open = async () => {
@@ -675,8 +739,11 @@ export default {
               // slicing at a fixed offset that would cut mid-word.
               const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
                 .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
-                .replace(/(.{4,}) \1/g, '$1')
-              cardDesc = packed.split(/\s+—\s+/).filter(Boolean).join(' ｜ ')
+              // No dedup regex here: `(.{4,}) \1` also collapsed legitimate
+              // repeated arguments like `cp data1 data1`, and the escalation
+              // strip above already removes the phrase it was guarding.
+              const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
+              cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
               if (cardDesc.length > CARD_DESC_MAX) {
                 cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
                 descTruncated = true
@@ -763,6 +830,7 @@ export default {
         // Pending grey-outs die with the connection: their update frames could
         // not land after the socket went away anyway.
         cardRegistry.clear()
+        seenEventIds.clear()
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a

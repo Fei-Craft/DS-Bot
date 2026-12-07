@@ -16,6 +16,7 @@ import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundR
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
+import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 
@@ -2547,25 +2548,11 @@ export function install(rt) {
   }
 
   // ------------------------------------------------------------------ cards
-  // Surface the tool's primary argument (rt.callDetail hands detail.code over
-  // verbatim: file_path for write-like tools, the command line for shells, a
-  // URL for fetchers; a JSON body is the legacy fallback) so IM cards can show
-  // what is being approved. Path-like values shorten to their last two
-  // segments for card budgets. Returns '' when absent.
-  const approvalDetailPath = (entry) => {
-    try {
-      const code = entry?.detail?.code
-      if (typeof code !== 'string' || code.length === 0) return ''
-      const value = code.trim().startsWith('{')
-        ? ((code.match(/"file_path"\s*:\s*"([^"]+)"/) ?? [])[1] ?? '')
-        : code.trim()
-      if (value === '') return ''
-      const short = /^(\/|~|[A-Za-z]:\\)/.test(value)
-        ? value.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
-        : value
-      return ` — ${short}`
-    } catch { return '' }
-  }
+  // Card text stays complete here: detail.text and detail.code ride the card
+  // body whole, because every platform panel can render them and shortening
+  // them here would leak beyond the WeCom card scope (its compact summary —
+  // short path in the card desc, full text as a readable plain detail — is the
+  // WeCom adapter's job, driven by the `approvalPath` field on the buttons).
   const cardText = {
     question: (bot, question) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
@@ -2574,10 +2561,7 @@ export function install(rt) {
     },
     approval: (bot, entry) => (isPrivacyApprovalEntry(entry)
       ? text('privacyApproval', { bot })
-      // IM cards have a tight subtitle budget: keep tool + primary argument +
-      // reason + a trimmed text, and drop the full code body (it never fits
-      // and the desktop panel shows it).
-      : `${text('approval', { bot })}${entry.tool}${approvalDetailPath(entry)}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${String(entry.detail.text).slice(0, 150)}` : ''}`),
+      : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
   const cardButtons = {
     question: (question) => {
@@ -2588,7 +2572,14 @@ export function install(rt) {
       if (question.multiSelect === true) buttons.multiSelect = true
       return buttons
     },
-    approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    approval: (id, detailPath) => {
+      const buttons = [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }]
+      // A shortened primary argument for card budgets (pure paths only — see
+      // approval-path.js); the WeCom adapter reads it off the array, every
+      // other platform ignores it.
+      if (typeof detailPath === 'string' && detailPath !== '') buttons.approvalPath = detailPath
+      return buttons
+    },
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
@@ -2685,7 +2676,7 @@ export function install(rt) {
           continue
         }
         const cardKey = `a:${entry.id}`
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
+        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry)) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
@@ -4399,7 +4390,7 @@ export function install(rt) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data)) : undefined
         await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
