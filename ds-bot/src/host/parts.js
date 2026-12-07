@@ -4283,6 +4283,8 @@ export function install(rt) {
             if (flushed && state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
             if (orphanPending) scheduleHeldBackRetry()
           } finally {
+            // Stop can widen the cancellation until settlement takes its routing state.
+            job.settlingCancellation = true
             // Even a failed cleanup must release this turn's waiters and claims.
             try {
               if (job.preStep && Number.isInteger(job.turn)) await rt.settleCancelledPartSwitch?.(agent.id, job)
@@ -4487,16 +4489,22 @@ export function install(rt) {
       const retained = entry.stoppedSwitchExchanges ??= new Set()
       for (const id of job.exchangeIds) retained.add(id)
     }
-    if (!runningCheck && !runningSwitch) return undefined
-    const error = Object.assign(new Error(reason), { name: 'AbortError', retryStage: true })
-    if (runningSwitch) {
+    const cancellingSwitch = job?.cancelled === true && !job.settlingCancellation
+    if (!runningCheck && !runningSwitch && !cancellingSwitch) return undefined
+    if (runningSwitch || cancellingSwitch) {
       job.cancelled = true
-      job.cancelCause = { kind: 'user' }
+      const cause = job.cancelCause
+      if (cause?.kind !== 'user' && !(cause?.kind === 'hook' && cause.reason === 'ds-bot/stopped')) {
+        job.cancelCause = { kind: 'user' }
+      }
       if (allRoomCalls) job.allRoomCalls = true
-      job.controller.abort(error)
     }
-    if (runningCheck) check.abort(error)
-    return runningSwitch ? 'switch' : 'checking'
+    if (runningSwitch || runningCheck) {
+      const error = Object.assign(new Error(reason), { name: 'AbortError', retryStage: true })
+      if (runningSwitch) job.controller.abort(error)
+      if (runningCheck) check.abort(error)
+    }
+    return runningSwitch || cancellingSwitch ? 'switch' : 'checking'
   }
   const cancelPartSwitch = (sessionId, options) => cancelPartWork(sessionId, options) !== undefined
 
@@ -5332,20 +5340,41 @@ export function install(rt) {
     return { kind: 'reject' }
   }
 
+  // The driver has claimed these relays before admitting user/message. Keep their
+  // sources for cancellation, independent of how the switch forwards the input.
+  const openingSourcesOf = (messages) => (messages ?? []).map(message => message?.source)
+    .filter(source => isWakingSource(source) && (source.kind === SOURCE_KIND
+      || (source.kind === REPLY_KIND && source.coordDirectContinuation === true)))
+
   // Hands a step's claimed messages to an already-running switch job. If a turn was
   // already past step 1 (or carried through a steer cut), promote the switch to resume
   // with the turn's routing state so in-flight work is never dropped behind HANDOFF_ACK.
   const joinSwitch = async (agent, job, payload) => {
     const entry = rt.live?.get(agent.id)
     recordSwitchExchanges(job, entry, payload.messages)
-    if (job.moved) job.carry.push(...payload.messages)
-    else await parkClaimedMessages(agent, payload.messages, job.carriedIds, job.carry)
-    if (payload.step > 1 || entry?.carried === true) {
+    const midTurn = payload.step > 1 || entry?.carried === true
+    if (!job.moved) {
+      job.preStep = true
+      if (entry?.hadUserMessage === true) job.hadUserMessage = true
+      if (!midTurn) (job.openingSources ??= []).push(...openingSourcesOf(payload.messages))
+    }
+    if (midTurn) {
       job.resume = true
       if (job.info === undefined && entry?.info !== undefined) job.info = entry.info
-      if ((job.joined === undefined || job.joined.length === 0) && entry?.joined?.length) job.joined = [...entry.joined]
+      if (entry?.joined?.length) {
+        if (!job.joined?.length) job.joined = [...entry.joined]
+        else if (!job.moved) {
+          for (const request of entry.joined) {
+            const exchangeId = request.info?.exchangeId
+            if (job.joined.some(prior => prior === request || (exchangeId !== undefined && prior.info?.exchangeId === exchangeId))) continue
+            job.joined.push(request)
+          }
+        }
+      }
       if (job.resumeOrigin === undefined) job.resumeOrigin = rt.holdImOrigin?.(agent.id)
     }
+    if (job.moved) job.carry.push(...payload.messages)
+    else await parkClaimedMessages(agent, payload.messages, job.carriedIds, job.carry)
     return takeOverStep(agent, payload)
   }
 
@@ -5688,15 +5717,10 @@ export function install(rt) {
     const carriedIds = new Set()
     const carry = []
     const parking = parkClaimedMessages(agent, payload.messages, carriedIds, carry)
-    // First-step relays and card continuations have not reached user/message yet.
-    // Keep their sources only for cancellation, independent of normal forwarding.
-    const openingSources = midTurn ? undefined : (payload.messages ?? []).map(message => message?.source)
-      .filter(source => isWakingSource(source) && (source.kind === SOURCE_KIND
-        || (source.kind === REPLY_KIND && source.coordDirectContinuation === true)))
     // Register while parking is still in progress so Stop can already see the owner.
     startSwitch(agent, {
       resume: midTurn, carry, carriedIds, parking, messages: payload.messages, preStep: true,
-      hadUserMessage: entry.hadUserMessage, openingSources,
+      hadUserMessage: entry.hadUserMessage, openingSources: midTurn ? undefined : openingSourcesOf(payload.messages),
       info: midTurn ? entry.info : undefined, joined: midTurn ? [...(entry.joined ?? [])] : undefined,
       ...options,
     })
