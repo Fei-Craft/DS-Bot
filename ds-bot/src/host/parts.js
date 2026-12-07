@@ -4302,7 +4302,7 @@ export function install(rt) {
     const check = exchangeId === undefined ? checking.get(sessionId)?.controller : undefined
     const runningCheck = check !== undefined && !check.signal.aborted
     const runningSwitch = job !== undefined && !job.controller.signal.aborted && !job.cancelled
-    if ((runningSwitch || job?.cancelled) && entry !== undefined) {
+    if ((runningSwitch || job?.cancelled) && entry !== undefined && (job.carriedIds.size > 0 || job.carry.length > 0)) {
       // Round cleanup and explicit Stop can reach this turn independently, even
       // after the cancelled switch's job has released its parked input.
       const retained = entry.stoppedSwitchExchanges ??= new Set()
@@ -4926,6 +4926,7 @@ export function install(rt) {
         }
       }
     }
+    rt.notifyLive?.()
     // A model the user picked until now went to the earlier part, which was still the
     // Bot's; from here on a change goes to the fresh one. A refresh failure must not
     // abort a committed move or drop handoff delivery.
@@ -5121,6 +5122,19 @@ export function install(rt) {
     fallbackCarry.push(...messages)
   }
 
+  // DSH claims this batch before pre-step and throws on abort without putting it back.
+  async function restoreAbortedStep({ agent, messages }) {
+    if (Array.isArray(messages) && messages.length > 0) {
+      restore(agent, messages)
+      try {
+        await ctx.sessions.flush(agent.session)
+      } catch (error) {
+        if (!unloaded(error)) rt.warn('ds-bot: flushing aborted step input on part %s failed: %s', agent.id, error)
+      }
+    }
+    return { kind: 'reject' }
+  }
+
   // Hands a step's claimed messages to an already-running switch job. If a turn was
   // already past step 1 (or carried through a steer cut), promote the switch to resume
   // with the turn's routing state so in-flight work is never dropped behind HANDOFF_ACK.
@@ -5145,7 +5159,10 @@ export function install(rt) {
   ctx.on('agent/pre-step', async (payload, next) => {
     await rt.load()
     const { agent, signal } = payload
-    if (signal?.aborted) return next()
+    if (signal?.aborted) return restoreAbortedStep(payload)
+    const ignoreAbort = error => {
+      if (!signal?.aborted) throw error
+    }
     // A raw user-authored prompt must never be consumed by a background task: the
     // bot-tasks consumption guard (#2231) captures or parks it first and strips it
     // from the step's messages, so nothing below can forward, park, or carry it as
@@ -5155,6 +5172,7 @@ export function install(rt) {
       && Array.isArray(payload.messages) && payload.messages.length > 0) {
       const guard = await rt.guardTaskInputPreStep(payload)
       if (guard === 'reject') return { kind: 'reject' }
+      if (signal?.aborted) return restoreAbortedStep(payload)
     }
     if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
       return { kind: 'reject' }
@@ -5222,7 +5240,11 @@ export function install(rt) {
     // Check runaway tool loops before any folder/engine/context switch so a stuck loop
     // pauses immediately instead of spending extra handoff or switch work.
     if (place.botId !== undefined) rt.checkRunawayBeforeStep?.(agent, payload)
-    if (!readOnly() && await folderMove(agent, { midTurn: payload.step > 1 }) !== undefined) return switchBeforeStep(agent, payload, { folder: true })
+    if (!readOnly()) {
+      const folder = await folderMove(agent, { midTurn: payload.step > 1 }).catch(ignoreAbort)
+      if (signal?.aborted) return restoreAbortedStep(payload)
+      if (folder !== undefined) return switchBeforeStep(agent, payload, { folder: true })
+    }
     // The group's own Session moves only for its folder, never for its size: its turns
     // are synthesized relay calls, so the steward's lines do not apply to it.
     if (place.botId === undefined) return next()
@@ -5263,10 +5285,7 @@ export function install(rt) {
       }
     }
     const lines = await contextLines(agent.session, { route: payload.modelSelection }).catch(() => undefined)
-    if (signal?.aborted) return next()
-    const ignoreAbort = error => {
-      if (!signal?.aborted) throw error
-    }
+    if (signal?.aborted) return restoreAbortedStep(payload)
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
     if (deferredPrune.has(agent.id)) {
@@ -5275,7 +5294,7 @@ export function install(rt) {
       } else if (!readOnly() && lines !== undefined && tokens !== undefined && tokens >= lines.check) {
         deferredPrune.delete(agent.id)
         const deferred = await pruneToolResults(agent, { inTurn: true, target: lines.check, signal: payload.signal })
-        if (signal?.aborted) return next()
+        if (signal?.aborted) return restoreAbortedStep(payload)
         if (deferred.pruned > 0) {
           const afterDeferred = tokensOf(agent.session)
           if (afterDeferred !== undefined) {
@@ -5300,7 +5319,7 @@ export function install(rt) {
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
       const pruned = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
-      if (signal?.aborted) return next()
+      if (signal?.aborted) return restoreAbortedStep(payload)
       const afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
@@ -5309,7 +5328,7 @@ export function install(rt) {
       }
       const condensed = engineOf(agent) !== undefined
         && await condense(agent, lines, { inTurn: true, signal, outcome: { overflow: false } }).catch(ignoreAbort)
-      if (signal?.aborted) return next()
+      if (signal?.aborted) return restoreAbortedStep(payload)
       if (!condensed) {
         partBase.set(agent.id, afterPrune ?? tokens)
         // Throttle further mid-turn retries below hard without suppressing the idle
@@ -5319,7 +5338,7 @@ export function install(rt) {
       return next()
     }
     const pruned = await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
-    if (signal?.aborted) return next()
+    if (signal?.aborted) return restoreAbortedStep(payload)
     if (pruned.pruned > 0) {
       const afterPrune = tokensOf(agent.session)
       if (afterPrune !== undefined && afterPrune < lines.hard) {
@@ -5339,9 +5358,12 @@ export function install(rt) {
     }
     const outcome = { overflow: false }
     const decision = await decide(agent, { midTurn: payload.step > 1, signal }).catch(ignoreAbort)
-    if (signal?.aborted) return next()
-    if (decision === 'compact' && await condense(agent, lines, { inTurn: true, signal, outcome }).catch(ignoreAbort)) return next()
-    if (signal?.aborted) return next()
+    if (signal?.aborted) return restoreAbortedStep(payload)
+    if (decision === 'compact') {
+      const condensed = await condense(agent, lines, { inTurn: true, signal, outcome }).catch(ignoreAbort)
+      if (signal?.aborted) return restoreAbortedStep(payload)
+      if (condensed) return next()
+    }
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
     if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
       autoSwitchChains.delete(agent.id)
@@ -5349,7 +5371,7 @@ export function install(rt) {
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
     }
     const fits = await canMakeRoom(agent, payload.messages, { activeTurn: midTurn, signal }).catch(ignoreAbort)
-    if (signal?.aborted) return next()
+    if (signal?.aborted) return restoreAbortedStep(payload)
     if (!fits) {
       hardPreStepBackoff.set(agent.id, { turn: rt.liveOf(agent.id)?.turn, until: Date.now() + 60_000 })
       return next()

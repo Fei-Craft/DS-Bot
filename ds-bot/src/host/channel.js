@@ -1833,7 +1833,8 @@ export function install(rt) {
             const agent = await rt.resolveAgent(sessionId)
             const entry = rt.live.get(sessionId)
             if (entry?.turn === turn) {
-              const keepInbox = rt.cancelPartWork?.(sessionId) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+              rt.cancelPartWork?.(sessionId)
+              const keepInbox = entry.stoppedSwitchExchanges !== undefined
               agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
             }
           }

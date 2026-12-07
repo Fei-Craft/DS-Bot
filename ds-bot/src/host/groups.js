@@ -5990,7 +5990,8 @@ export function install(rt) {
             if (!wake && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
               writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
             }
-            const keepInbox = rt.cancelPartWork?.(sessionId) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+            rt.cancelPartWork?.(sessionId)
+            const keepInbox = entry.stoppedSwitchExchanges !== undefined
             agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
             if (wake && info?.role === 'ask_back') await abortRoomClarification(sessionId, info)
           }

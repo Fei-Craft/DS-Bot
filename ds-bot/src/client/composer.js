@@ -32,9 +32,10 @@ export function ComposerPartStop({ sessionId, useRoster, useWork, actions }) {
   const room = roster.roomsById[sessionId]
   const stoppingAvailable = useWork((work) => {
     if (work.turns?.[sessionId] !== undefined) return false
-    if (room !== undefined) return work.rooms?.[room.id]?.some(entry => entry.switching || entry.checking) === true
+    const canStop = entry => entry?.checking === true || (entry?.switching === true && entry.cancellable !== false)
+    if (room !== undefined) return work.rooms?.[room.id]?.some(canStop) === true
     const entry = work.bots?.[bot?.id]
-    return entry?.roomId === undefined && (entry?.switching === true || entry?.checking === true)
+    return entry?.roomId === undefined && canStop(entry)
   })
   const owner = room ?? bot
   if (roster.readOnly || owner === undefined || currentPart(owner) !== sessionId || !stoppingAvailable) return null

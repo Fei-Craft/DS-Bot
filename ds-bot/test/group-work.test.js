@@ -2454,6 +2454,85 @@ test('stopping pinned activity preserves both inbox queues', async (t) => {
   assert.deepEqual(agent.inbox.nextTurn, [message])
 })
 
+test('stopping pinned activity cancels the live turn’s pre-commit switch', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const agent = host.agentOf('gb')
+  const idle = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = () => idle.promise
+  agent.inbox.prepend = (target, message) => agent.inbox[target === 'next-turn' ? 'nextTurn' : 'nextStep'].unshift(message)
+  rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const move = rt.recoverNewPart('b', 'gb').catch(error => error)
+  try {
+    await settle(() => rt.isSwitchingPart('gb'))
+    agent.status = 'running'
+    host.emit('gb', 'turn/start', { turn: 1 })
+    const scope = { roomId: 'r1', botId: 'b' }
+    host.ctx.sessionController.events = async () => ({
+      records: [{ event: { type: 'turn/start', seq: 1, data: { turn: 1 } } }],
+    })
+    const { value } = await host.call('session-page', { groupActivity: scope })
+    const parked = { id: 'parked', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Wait here' }] }
+    const payload = { agent, step: 1, messages: [parked], signal: AbortSignal.timeout(3000) }
+    const step = host.ctx.listeners.get('agent/pre-step').reduceRight(
+      (next, hook) => () => hook(payload, next),
+      () => ({ kind: 'enter', messages: payload.messages }),
+    )
+    await step()
+    const job = [...rt.switchJobs()][0]
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle: value.handle })).value, true)
+    assert.equal(job.cancelled, true)
+    assert.match((await move).message, /Could not start a new part/)
+    assert.equal(rt.roomOf('r1').sessions.b, 'gb')
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+  } finally {
+    rt.cancelPartWork('gb')
+    idle.resolve()
+    await move
+  }
+})
+
+test('stopping pinned activity cancels an empty switch and preserves unrelated queued input', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  const agent = host.agentOf('gb')
+  const idle = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = () => idle.promise
+  rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const move = rt.recoverNewPart('b', 'gb').catch(error => error)
+  try {
+    await settle(() => rt.isSwitchingPart('gb'))
+    const job = [...rt.switchJobs()][0]
+    agent.status = 'running'
+    host.emit('gb', 'turn/start', { turn: 1 })
+    host.ctx.sessionController.events = async () => ({
+      records: [{ event: { type: 'turn/start', seq: 1, data: { turn: 1 } } }],
+    })
+    const scope = { roomId: 'r1', botId: 'b' }
+    const { value } = await host.call('session-page', { groupActivity: scope })
+    const unrelated = { id: 'queued-user', source: { kind: 'user' } }
+    agent.inbox.nextTurn.push(unrelated)
+    const cancels = []
+    agent.cancel = (reason, options) => {
+      cancels.push({ reason, options, switchCancelled: job.cancelled })
+      if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+    }
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle: value.handle })).value, true)
+    assert.match((await move).message, /Could not start a new part/)
+    assert.equal(rt.live.get('gb').stoppedSwitchExchanges, undefined)
+    assert.deepEqual(cancels, [{ reason: { kind: 'user' }, options: { keepInbox: true }, switchCancelled: true }])
+    assert.deepEqual(agent.inbox.nextTurn, [unrelated])
+  } finally {
+    rt.cancelPartWork('gb')
+    idle.resolve()
+    await move
+  }
+})
+
 test('stopping pinned activity kills only the parent jobs launched by that turn', async (t) => {
   const running = new Set()
   const killed = []

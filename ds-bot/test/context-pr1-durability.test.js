@@ -12,7 +12,7 @@ import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
-import { SOURCE_KIND } from '../src/host/constants.js'
+import { SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 import { output } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -216,6 +216,102 @@ async function bootRealDshBot(t, {
 
   return { root, rt, agent, agents, calls, archived, runTurn, home }
 }
+
+for (const cause of [{ kind: 'user' }, { kind: 'hook', reason: STEER_CUT }]) {
+  test(`real DSH restores claimed input when ${cause.kind} aborts pre-step`, { timeout: 8000 }, async (t) => {
+    const { root, rt, agent, calls, runTurn } = await bootRealDshBot(t, {
+      withPersistence: true,
+      onTurn: async () => ({ text: 'done' }),
+    })
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const lines = rt.contextRuntime.linesForSession
+    rt.contextRuntime.linesForSession = async (...args) => {
+      entered.resolve()
+      await release.promise
+      return lines(...args)
+    }
+    const message = createUserMessage({ content: [{ type: 'text', text: 'claimed during pre-step' }], source: { kind: 'user' } })
+    agent.followup(message)
+    try {
+      await entered.promise
+      assert.deepEqual(agent.inbox.nextTurn, [], 'the real loop already claimed the message')
+      agent.cancel(cause, cause.kind === 'hook' ? { keepInbox: true } : undefined)
+    } finally {
+      release.resolve()
+      await agent.whenIdle()
+      rt.contextRuntime.linesForSession = lines
+    }
+    assert.deepEqual(agent.inbox.nextTurn.map(item => item.id), [message.id])
+    assert.equal(calls.filter(call => call.kind === 'turn').length, 0)
+    const disk = await root.sessionPersistence.open(agent.id, 'read')
+    try {
+      const { events } = await disk.read()
+      assert.equal(events.filter(event => event.type === 'agent/inbox/spliced'
+        && event.data.inserted?.some(item => item.id === message.id)).length, 2, 'the original and restored insertions were flushed')
+    } finally {
+      await disk.close()
+    }
+    await runTurn('wake explicitly')
+    await agent.whenIdle()
+    const events = agent.session.snapshotEvents()
+    assert.equal(events.filter(event => event.type === 'user/message' && event.data.id === message.id).length, 1)
+  })
+}
+
+test('real DSH maintenance Stop preserves parked input without a latched wake', { timeout: 8000 }, async (t) => {
+  const { rt, agent, calls, home } = await bootRealDshBot(t, { onTurn: async () => ({ text: 'done' }) })
+  const folder = join(home, 'next-folder')
+  mkdirSync(folder)
+  rt.botOf('m1').workDir = folder
+  const creating = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const create = rt.createSession
+  rt.createSession = async (...args) => {
+    creating.resolve()
+    await release.promise
+    return create(...args)
+  }
+  const message = createUserMessage({ content: [{ type: 'text', text: 'parked during switch' }], source: { kind: 'user' } })
+  agent.followup(message)
+  try {
+    await creating.promise
+    const job = [...rt.switchJobs()][0]
+    assert.ok(job.carriedIds.has(message.id))
+    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    release.resolve()
+    await agent.whenIdle()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+    assert.equal(job.cancelled, true, 'the real runMaintenance signal cancelled the switch')
+    assert.equal(rt.chatOf('m1'), agent.id)
+    assert.deepEqual(agent.inbox.nextTurn.map(item => item.id), [message.id])
+    assert.equal(calls.filter(call => call.kind === 'turn').length, 0)
+    assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'turn/start').length, 1)
+  } finally {
+    release.resolve()
+  }
+})
+
+test('a committed switch remains busy during archive but no longer offers Stop', { timeout: 8000 }, async (t) => {
+  const { root, rt, agent } = await bootRealDshBot(t, { onTurn: async () => ({ text: 'done' }) })
+  const archiving = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  root.workspaceRegistry.archiveSession = async () => {
+    archiving.resolve()
+    await release.promise
+  }
+  const move = rt.recoverNewPart('m1', agent.id, { manual: true, clean: true })
+  try {
+    await Promise.race([archiving.promise, move.then(() => assert.fail('switch did not reach archive'))])
+    assert.notEqual(rt.chatOf('m1'), agent.id)
+    assert.equal(rt.isSwitchingPart(agent.id), true)
+    assert.equal(rt.workView().m1?.switching, true)
+    assert.equal(rt.workView().m1?.cancellable, false)
+  } finally {
+    release.resolve()
+    await move
+  }
+})
 
 // -----------------------------------------------------------------------------
 // B1: Cache-safe pruning order — skip pruning before steward when it cannot drop

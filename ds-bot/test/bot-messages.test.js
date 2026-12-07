@@ -462,6 +462,33 @@ test('chat Stop clears queued input during a real turn with only an idle context
   }
 })
 
+test('chat Stop clears queued input when the cancelled switch parked nothing', { timeout: 4000 }, async (t) => {
+  const { rt, stop, emit, agentOf } = await start(team())
+  t.after(stop)
+  const agent = agentOf('b')
+  const entered = Promise.withResolvers()
+  const idle = Promise.withResolvers()
+  agent.whenIdle = () => { entered.resolve(); return idle.promise }
+  const stops = []
+  agent.cancel = (_cause, options) => {
+    stops.push(options)
+    if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+  }
+  const move = rt.recoverNewPart('b', 'b', { manual: true, clean: true }).catch(error => error)
+  try {
+    await Promise.race([entered.promise, move.then(() => assert.fail('switch did not reach the idle wait'))])
+    emit('b', 'turn/start', { turn: 1 })
+    agent.inbox.nextTurn.push({ id: 'queued' })
+    assert.equal(await rt.stopChat('b'), true)
+    assert.match((await move).message, /Could not start a new part/)
+    assert.deepEqual(stops, [undefined])
+    assert.deepEqual(agent.inbox.nextTurn, [])
+  } finally {
+    idle.resolve()
+    await move
+  }
+})
+
 test('chat Stop keeps parked input during a real turn with a pre-commit switch', { timeout: 4000 }, async (t) => {
   const { rt, stop, ctx, emit, agentOf } = await start(team())
   t.after(stop)

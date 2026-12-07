@@ -725,7 +725,11 @@ export function install(rt) {
     const closedSecrets = roomId && botId
       ? rt.cancelStoppedGroupSecretRequests?.(roomId, botId, { includeDirect: true, sessionId, turn }) === true
       : false
-    if (parentRunning) agent.cancel({ kind: 'user' }, { keepInbox: true })
+    if (parentRunning) {
+      rt.cancelPartWork?.(sessionId)
+      // A pinned turn's Stop leaves unrelated queued work alone.
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+    }
     const [stoppedJobs, stoppedChildren] = await Promise.all([
       jobIds.size > 0 && stopSessionJobs(sessionId, 'stopped in group', { jobIds, agent }),
       children.length > 0 && stopSubagents(sessionId, { childIds: children }),
@@ -855,6 +859,7 @@ export function install(rt) {
     rememberStopped(stoppedRoomTurns, exchangeId)
     const turn = live.get(sessionId)?.turn
     const stoppedSwitch = exchangeId !== undefined && rt.cancelPartWork?.(sessionId, { exchangeId }) === 'switch'
+    const retainedExchange = live.get(sessionId)?.stoppedSwitchExchanges?.has(exchangeId) === true
     await stopSubagents(sessionId)
     const groupOwner = rt.groupOwners.get(sessionId)
     if (groupOwner !== undefined) {
@@ -863,10 +868,11 @@ export function install(rt) {
     const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
     if (agent === undefined) return
     const entry = live.get(sessionId)
-    const protectedExchange = stoppedSwitch || entry?.stoppedSwitchExchanges?.has(exchangeId) === true
+    const matchedSwitch = stoppedSwitch
       || (exchangeId !== undefined && entry?.turn === turn && rt.cancelPartWork?.(sessionId, { exchangeId }) === 'switch')
-    if (turn !== undefined && entry?.turn === turn && (entry.info?.exchangeId === exchangeId || protectedExchange)) {
-      const keepInbox = protectedExchange || entry.stoppedSwitchExchanges !== undefined
+    const protectedExchange = retainedExchange || entry?.stoppedSwitchExchanges?.has(exchangeId) === true
+    if (turn !== undefined && entry?.turn === turn && (entry.info?.exchangeId === exchangeId || matchedSwitch || protectedExchange)) {
+      const keepInbox = entry.stoppedSwitchExchanges !== undefined
       agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, keepInbox ? { keepInbox: true } : undefined)
       return
     }
@@ -953,7 +959,8 @@ export function install(rt) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id).catch(() => undefined)
       const entry = live.get(id)
       if (entry?.turn !== turn) continue
-      const keepInbox = rt.cancelPartWork?.(id) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+      rt.cancelPartWork?.(id)
+      const keepInbox = entry.stoppedSwitchExchanges !== undefined
       agent?.cancel?.({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
     }
     return running.length > 0 || stoppedParts.length > 0
@@ -973,7 +980,8 @@ export function install(rt) {
       const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
       const entry = live.get(sessionId)
       if (entry?.turn === turn) {
-        const keepInbox = rt.cancelPartWork?.(sessionId) === 'switch' || entry.stoppedSwitchExchanges !== undefined
+        rt.cancelPartWork?.(sessionId)
+        const keepInbox = entry.stoppedSwitchExchanges !== undefined
         agent?.cancel?.({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
       }
     }
@@ -1279,6 +1287,13 @@ export function install(rt) {
     return { tool: call.name, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
   }
 
+  const switchWork = job => ({
+    since: job.since,
+    switching: true,
+    ...(job.folder === true ? { folder: true } : {}),
+    ...(job.committing || job.moved ? { cancellable: false } : {}),
+  })
+
   const workView = () => {
     const bots = {}
     for (const [id, entry] of live) {
@@ -1298,7 +1313,7 @@ export function install(rt) {
     }
     for (const job of rt.switchJobs()) {
       if (job.botId === undefined) continue
-      const work = { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.roomId ? { roomId: job.roomId } : {}) }
+      const work = { ...switchWork(job), ...(job.roomId ? { roomId: job.roomId } : {}) }
       if (job.roomId === undefined) bots[job.botId] = work
       else bots[job.botId] ??= work
     }
@@ -1339,7 +1354,7 @@ export function install(rt) {
       add(item.roomId, item.botId, { since: item.task.startedAt, tool: 'task', ...(item.task.title ? { note: item.task.title.slice(0, 120) } : {}) })
     }
     for (const job of rt.switchJobs()) {
-      if (job.roomId !== undefined) add(job.roomId, job.botId, { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.botId === undefined ? { self: true } : {}) })
+      if (job.roomId !== undefined) add(job.roomId, job.botId, { ...switchWork(job), ...(job.botId === undefined ? { self: true } : {}) })
     }
     for (const check of rt.contextCheckJobs?.() ?? []) {
       if (check.roomId !== undefined) add(check.roomId, check.botId, { since: check.since, checking: true, ...(check.botId === undefined ? { self: true } : {}) })

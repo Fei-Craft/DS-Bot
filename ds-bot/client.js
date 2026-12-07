@@ -85622,9 +85622,10 @@ function ComposerPartStop({ sessionId, useRoster, useWork, actions }) {
   const room2 = roster.roomsById[sessionId];
   const stoppingAvailable = useWork((work) => {
     if (work.turns?.[sessionId] !== void 0) return false;
-    if (room2 !== void 0) return work.rooms?.[room2.id]?.some((entry2) => entry2.switching || entry2.checking) === true;
+    const canStop = (entry2) => entry2?.checking === true || entry2?.switching === true && entry2.cancellable !== false;
+    if (room2 !== void 0) return work.rooms?.[room2.id]?.some(canStop) === true;
     const entry = work.bots?.[bot?.id];
-    return entry?.roomId === void 0 && (entry?.switching === true || entry?.checking === true);
+    return entry?.roomId === void 0 && canStop(entry);
   });
   const owner = room2 ?? bot;
   if (roster.readOnly || owner === void 0 || currentPart(owner) !== sessionId || !stoppingAvailable) return null;

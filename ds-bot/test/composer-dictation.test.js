@@ -114,6 +114,21 @@ test('composer Stop leaves active Bot and group turns to the native Stop control
   assert.equal(render('group')?.type, 'button')
 })
 
+test('composer Stop hides finalizing switches but still stops cancellable group work', () => {
+  const bot = { id: 'bot', sessionId: 'chat' }
+  const room = { id: 'room', sessionId: 'group' }
+  const roster = { byId: { chat: bot }, roomsById: { group: room } }
+  const finalizing = { switching: true, cancellable: false }
+  const work = { bots: { bot: finalizing }, rooms: { room: [finalizing] } }
+  const render = sessionId => ComposerPartStop({
+    sessionId, actions: {}, useRoster: select => select(roster), useWork: select => select(work),
+  })
+  assert.equal(render('chat'), null)
+  assert.equal(render('group'), null)
+  work.rooms.room.push({ checking: true })
+  assert.equal(render('group')?.type, 'button')
+})
+
 function mount(props) {
   const inst = {
     slots: [],
