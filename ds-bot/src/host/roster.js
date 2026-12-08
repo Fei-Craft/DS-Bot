@@ -873,11 +873,15 @@ export function install(rt) {
   }
 
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
-    const bot = liveBot(id)
-    if (bot === undefined) throw new Error('Unknown Bot')
+    const currentBot = () => {
+      const current = liveBot(id)
+      if (current === undefined) throw new Error('Unknown Bot')
+      return current
+    }
+    let bot = currentBot()
     const checkAccess = () => {
       if (actorId === API_ACTOR) assertApiAccess()
-      else rt.checkBotSettingsAccess?.(bot, actorId)
+      else rt.checkBotSettingsAccess?.(currentBot(), actorId)
     }
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
     if (patch.autoApprove !== undefined) throw new Error('Choose the review permission mode instead of autoApprove')
@@ -895,7 +899,6 @@ export function install(rt) {
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
-    const presetBefore = bot.agentPreset
     if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined && !rt.isMain(actorId)) {
       throw new Error(`Only the user or a Main Bot can move ${bot.name} between sidebar sections`)
     }
@@ -909,7 +912,7 @@ export function install(rt) {
     const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '') : undefined
     const extraDirs = patch.extraDirs === undefined ? undefined : await rt.cleanExtraDirs(patch.extraDirs ?? [])
     const flag = patch.private === undefined ? undefined : patch.private === true
-    const checkPrivacy = defer => rt.checkPrivacyChange(bot, { flag, moving, workDir, extraDirs, defer })
+    const checkPrivacy = defer => rt.checkPrivacyChange(currentBot(), { flag, moving, workDir, extraDirs, defer })
     await checkPrivacy()
     async function prepareLookupAccess() {
       const verifyPrivacy = moving ? await checkPrivacy(true) : undefined
@@ -927,38 +930,42 @@ export function install(rt) {
         throw error
       }
     }
-    const folderScope = { cwd: moving ? workDir ?? rt.teamFolder?.() : bot.workDir }
-    const modelScope = moving ? folderScope
-      : await rt.sessionModelScope?.(rt.chatOf(id), folderScope, patch.model || bot.model || bot.appliedModel) ?? folderScope
-    const lookupScope = { ...modelScope, prepareListingCheck: prepareLookupAccess }
-    const modelRef = patch.model === undefined ? undefined
-      : patch.model === null || patch.model === '' ? null
-      : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
-    // What a Bot runs on changes only from its settings, after the user confirmed: every
-    // conversation of the Bot starts a new part for it. A Bot without a model runs on the
-    // one it last ran on, and one that never ran runs on DS Bot's models.
-    const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOfBot(bot) ?? 'model'
-    if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
-    const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
-    if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
-    if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
-    const avatar = cleanAvatar(patch.avatar, {
-      previousImage: bot.avatar?.image,
-      engine: engineChanged ? rt.localAgentBadge?.(modelRef) : undefined,
-    })
-    // A new level resolves against the model the Bot will run on: the new one, the
-    // model it keeps, or — the model cleared — the one it last ran on.
-    const effortRef = modelRef === undefined ? bot.model ?? bot.appliedModel : modelRef ?? bot.appliedModel
-    const presetId = presetPick === undefined || presetPick === null || rt.isLocalAgentRef?.(effortRef) === true
-      ? presetPick : await checkedPreset(presetPick)
-    let effortId
-    if (patch.effort !== undefined) {
-      if (patch.effort === null || patch.effort === '') effortId = null
-      else {
-        if (effortRef === undefined) throw new Error('Pick a model before choosing a thinking level')
-        effortId = await checkLookup(() => rt.resolveEffort(effortRef, patch.effort, lookupScope))
+    async function prepareModelEdit() {
+      const folderScope = { cwd: moving ? workDir ?? rt.teamFolder?.() : bot.workDir }
+      const modelScope = moving ? folderScope
+        : await rt.sessionModelScope?.(rt.chatOf(id), folderScope, patch.model || bot.model || bot.appliedModel) ?? folderScope
+      const lookupScope = { ...modelScope, prepareListingCheck: prepareLookupAccess }
+      const modelRef = patch.model === undefined ? undefined
+        : patch.model === null || patch.model === '' ? null
+        : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
+      // What a Bot runs on changes only from its settings, after the user confirmed: every
+      // conversation of the Bot starts a new part for it. A Bot without a model runs on the
+      // one it last ran on, and one that never ran runs on DS Bot's models.
+      const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOfBot(bot) ?? 'model'
+      if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
+      const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
+      if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
+      if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
+      const avatar = cleanAvatar(patch.avatar, {
+        previousImage: bot.avatar?.image,
+        engine: engineChanged ? rt.localAgentBadge?.(modelRef) : undefined,
+      })
+      // A new level resolves against the model the Bot will run on: the new one, the
+      // model it keeps, or — the model cleared — the one it last ran on.
+      const effortRef = modelRef === undefined ? bot.model ?? bot.appliedModel : modelRef ?? bot.appliedModel
+      const presetId = presetPick === undefined || presetPick === null || rt.isLocalAgentRef?.(effortRef) === true
+        ? presetPick : await checkedPreset(presetPick)
+      let effortId
+      if (patch.effort !== undefined) {
+        if (patch.effort === null || patch.effort === '') effortId = null
+        else {
+          if (effortRef === undefined) throw new Error('Pick a model before choosing a thinking level')
+          effortId = await checkLookup(() => rt.resolveEffort(effortRef, patch.effort, lookupScope))
+        }
       }
+      return { modelScope, modelRef, engineChanged, avatar, presetId, effortId }
     }
+    let modelEdit = await prepareModelEdit()
     const nextName = patch.name === undefined ? undefined : String(patch.name).trim().slice(0, 40)
     function checkName() {
       if (nextName === undefined) return
@@ -973,6 +980,7 @@ export function install(rt) {
     let renamedSession
     let permission
     let permissionRestarts
+    let writeLease
     try {
       if (nextName !== undefined) {
         const agent = await rt.resolveAgent(rt.chatOf(id))
@@ -980,30 +988,44 @@ export function install(rt) {
         renamedSession = agent.session
       }
       permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(bot, patch.permission)
-      do {
+      for (;;) {
         if (permission !== undefined) await permission.refresh()
+        await rt.refresh?.()
+        const current = currentBot()
+        if (current !== bot) {
+          bot = current
+          checkAccess()
+          modelEdit = await prepareModelEdit()
+          continue
+        }
         const verifyPrivacy = moving || extraDirs !== undefined || flag !== undefined ? await checkPrivacy(true) : undefined
-        if (liveBot(id) !== bot) throw new Error('Unknown Bot')
+        if (currentBot() !== bot) continue
         checkAccess()
         checkName()
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
         verifyPrivacy?.()
+        writeLease = rt.teamWriteLease?.()
+        rt.assertTeamWriteLease?.(writeLease, 'Bot settings')
         permissionRestarts = permission?.apply()
-      } while (permission !== undefined && permissionRestarts === undefined)
+        if (permission === undefined || permissionRestarts !== undefined) break
+      }
     } catch (error) {
-      if (renamedSession !== undefined && liveBot(id)) {
+      const current = liveBot(id)
+      if (renamedSession !== undefined && current !== undefined) {
         try {
-          await ctx.sessionTitle.rename(renamedSession, bot.name)
+          await ctx.sessionTitle.rename(renamedSession, current.name)
         } catch (restoreError) {
-          rt.warn('ds-bot: title for %s not restored: %s', bot.name, restoreError)
+          rt.warn('ds-bot: title for %s not restored: %s', current.name, restoreError)
         }
       }
       throw error
     } finally {
       permission?.dispose()
     }
+    const { modelScope, modelRef, engineChanged, avatar, presetId, effortId } = modelEdit
+    const presetBefore = bot.agentPreset
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
@@ -1071,7 +1093,7 @@ export function install(rt) {
       else bot.extraDirs = extraDirs
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
-    await rt.save()
+    await rt.save({ required: true, lease: writeLease })
     if (permissionRestarts !== undefined) await permissionRestarts
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with

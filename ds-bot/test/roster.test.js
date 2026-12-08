@@ -2997,3 +2997,130 @@ test('missing-Session recovery commits replacement ownership before rebinding si
   assert.equal(migratedNotes.length, 1)
   assert.match(migratedNotes[0].bodyPreview, /Survive any crash boundary\./)
 })
+
+async function permissionEditHost(t) {
+  const host = start({
+    version: 1,
+    mainBotIds: ['a'],
+    bots: {
+      a: { id: 'a', name: 'Chief', sessionId: 'a' },
+      b: { id: 'b', name: 'Writer', sessionId: 'b', permission: 'workspace-write' },
+    },
+    rooms: {},
+  })
+  t.after(host.stop)
+  const modes = new Map([['b', 'workspace-write']])
+  const getService = host.ctx.get
+  host.ctx.get = name => name === 'permissionPresets' ? {
+    resolve() {},
+    catalog: () => ({ defaultPreset: 'workspace-write' }),
+    set: (session, mode) => { modes.set(session.id, mode) },
+  } : getService(name)
+  await host.rt.load()
+  await host.rt.save()
+  const statePath = join(host.home, 'state.json')
+  const savedBot = () => JSON.parse(readFileSync(statePath, 'utf8')).bots.b
+  const reload = async () => {
+    const disk = JSON.parse(readFileSync(statePath, 'utf8'))
+    disk.bots.b.instructions = `External edit ${disk.revision}`
+    // Release the isolated lock and change its saved state, then go through
+    // the actual same-host reclaim and adoption path.
+    rmSync(join(host.home, 'state.lock'))
+    writeFileSync(statePath, JSON.stringify(disk))
+    const old = host.rt.botOf('b')
+    await host.rt.refresh()
+    assert.notEqual(host.rt.botOf('b'), old, 'the store actually adopts a new Bot object')
+    return disk.bots.b.instructions
+  }
+  return { ...host, modes, savedBot, reload }
+}
+
+test('issue #3496 an ordinary permission edit does not reload the Bot', async t => {
+  const { rt: host, call, modes, savedBot } = await permissionEditHost(t)
+  const before = host.botOf('b')
+  const response = await call('update-bot', { id: 'b', permission: 'read-only' })
+  assert.equal(response.ok, true, JSON.stringify(response.error))
+  assert.equal(host.botOf('b'), before)
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+})
+
+for (const freshPart of [false, true]) {
+  test(`issue #3496 permission edit survives a store adoption${freshPart ? ' with a new staged part' : ''}`, async t => {
+    const { rt: host, ctx, call, modes, savedBot, reload } = await permissionEditHost(t)
+    const resolve = ctx.sessionController.resolveAgent
+    let adoptedInstructions
+    let reloadOnResolve = true
+    let preparingSession = 'b'
+    let renamed = false
+    ctx.sessionTitle.rename = async () => { renamed = true }
+    ctx.sessionController.resolveAgent = async id => {
+      if (renamed && id === preparingSession && reloadOnResolve) {
+        reloadOnResolve = false
+        adoptedInstructions = await reload()
+        if (freshPart) await host.applyPermission(host.botOf('b'), 'unpublished-part')
+      }
+      return resolve(id)
+    }
+
+    const response = await call('update-bot', { id: 'b', permission: 'read-only', name: 'Editor', role: 'Reviews changes' })
+    assert.equal(reloadOnResolve, false)
+    assert.equal(response.ok, true, JSON.stringify(response.error))
+    assert.equal(modes.get('b'), 'read-only')
+    assert.equal(savedBot().permission, 'read-only')
+    assert.equal(savedBot().name, 'Editor')
+    assert.equal(savedBot().role, 'Reviews changes')
+    assert.equal(savedBot().instructions, adoptedInstructions)
+    if (freshPart) {
+      assert.equal(modes.get('unpublished-part'), 'read-only', 'a part initialized with the adopted Bot joins the staged update')
+      host.botOf('b').sessionId = 'unpublished-part'
+      await host.save()
+      preparingSession = 'unpublished-part'
+    }
+
+    reloadOnResolve = true
+    const second = await call('update-bot', { id: 'b', permission: 'workspace-write' })
+    assert.equal(reloadOnResolve, false)
+    assert.equal(second.ok, true, JSON.stringify(second.error))
+    assert.equal(savedBot().permission, 'workspace-write')
+    assert.equal(savedBot().instructions, adoptedInstructions)
+    assert.equal(savedBot().name, 'Editor')
+    assert.equal(modes.get(preparingSession), 'workspace-write')
+    await reload()
+    assert.equal(host.botOf('b').permission, 'workspace-write')
+  })
+}
+
+test('issue #3496 a Bot being deleted cannot receive an outstanding permission edit', async t => {
+  const { rt: host, ctx, modes } = await permissionEditHost(t)
+  const prepared = Promise.withResolvers()
+  const releasePrepare = Promise.withResolvers()
+  const deleting = Promise.withResolvers()
+  const releaseDelete = Promise.withResolvers()
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async id => {
+    prepared.resolve()
+    await releasePrepare.promise
+    return resolve(id)
+  }
+  host.onBotDelete(async id => {
+    if (id !== 'b') return
+    deleting.resolve()
+    await releaseDelete.promise
+  })
+  const editing = assert.rejects(host.updateBot('b', { permission: 'read-only' }), /Unknown Bot/)
+  let deletion
+  try {
+    await Promise.race([prepared.promise, editing])
+    deletion = host.deleteBot('b')
+    await Promise.race([deleting.promise, deletion])
+    releasePrepare.resolve()
+    await editing
+    assert.equal(modes.get('b'), 'workspace-write')
+  } finally {
+    releasePrepare.resolve()
+    releaseDelete.resolve()
+    await deletion
+  }
+  assert.equal(host.botOf('b'), undefined)
+})
