@@ -49,6 +49,9 @@ const { outputFiles } = await build({
       const actions = {
         schedules: async () => {
           window.scheduleReads += 1
+          if (root.hasAttribute('data-delete-on-conflict-refresh') && window.scheduleReads === 2) {
+            view = { ...view, tasks: view.tasks.filter(task => task.id !== 'once') }
+          }
           if (root.hasAttribute('data-refresh-fails') && window.scheduleReads === 2) {
             await new Promise((resolve, reject) => {
               window.rejectRefresh = () => reject(new Error('Schedule refresh could not reach the host.'))
@@ -60,7 +63,8 @@ const { outputFiles } = await build({
         scheduleEdit: async (body) => {
           window.scheduleEdits.push(body)
           if (body.id === 'weekly' && window.scheduleEdits.length === 1) throw new Error('The schedule service is temporarily unavailable.')
-          if (body.id === 'once' && window.scheduleEdits.length === 1 && root.hasAttribute('data-refresh-fails')) {
+          if (body.id === 'once' && window.scheduleEdits.length === 1
+            && (root.hasAttribute('data-refresh-fails') || root.hasAttribute('data-delete-on-conflict-refresh'))) {
             view = { ...view, tasks: view.tasks.map(task => task.id === 'once'
               ? { ...task, title: 'Updated one-off reminder', updatedAt: '2079-12-31T07:01:00.000Z' } : task) }
           }
@@ -227,6 +231,21 @@ test('scheduled tasks can be edited without changing their target or deleting a 
         sessionId: 'part-7', id: 'once', expectedUpdatedAt: `2079-12-31T${revision}:00.000Z`,
         when: { kind: 'at', at: '2080-01-03T04:00:25.000Z' },
       })))
+    } finally { await page.close() }
+  })
+
+  await t.test('remove a task deleted elsewhere before the conflict refresh returns', async () => {
+    const page = await open('data-delete-on-conflict-refresh')
+    try {
+      const task = row(page, 'One-off reminder')
+      await task.getByRole('button', { name: 'Edit task' }).click()
+      const form = page.getByRole('form', { name: 'Edit task' })
+      await form.getByLabel('Name', { exact: true }).fill('Local draft')
+      await form.getByRole('button', { name: 'Save changes' }).click()
+      await task.waitFor({ state: 'detached' })
+      assert.equal(await form.count(), 0)
+      assert.equal(await row(page, 'Absolute reminder').count(), 1)
+      assert.deepEqual(await page.evaluate(() => [window.scheduleReads, window.scheduleEdits.length]), [2, 1])
     } finally { await page.close() }
   })
 

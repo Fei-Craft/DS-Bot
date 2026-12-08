@@ -52156,8 +52156,7 @@ function TaskRow2({ task, actions, onView, showBot, roster, canPause, canEdit })
       const next = freshRead ? result : shared;
       if (!next?.available) throw new Error(t("Scheduled tasks are off"));
       const current2 = next.tasks.find((item) => item.id === task.id);
-      if (current2 === void 0) throw new Error("No such task");
-      if (current2.canEdit === false) {
+      if (current2 === void 0 || current2.canEdit === false) {
         if (freshRead) onView(next);
         return;
       }
