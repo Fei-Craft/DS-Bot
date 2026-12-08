@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import React, { act, createElement as h } from 'react'
+import ReactDOM from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { loadClientBundle } from './stateful-react.js'
+
+const { JSDOM } = createRequire(new URL('../dev/harness/package.json', import.meta.url))('jsdom')
+
+test('mute changes refresh New replies through the real React subscription, without clearing unread', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  const values = {
+    window: win, document: win.document, localStorage: win.localStorage,
+    Element: win.Element, HTMLElement: win.HTMLElement, Node: win.Node,
+    requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  const saved = new Map(Object.keys(values).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
+  for (const [key, value] of Object.entries(values)) Object.defineProperty(globalThis, key, { configurable: true, value })
+  const root = createRoot(win.document.getElementById('root'))
+  try {
+    win.localStorage.setItem('ds-bot:notify', JSON.stringify({ enabled: true, muted: { chief: true } }))
+    const code = await loadClientBundle("export { InboxPane } from './src/client/inbox.js'; export { changeNotify } from './src/client/notification-watcher.js'")
+    const module = { exports: {} }
+    new Function('module', 'exports', 'require', code)(module, module.exports, id => id === 'react-dom' ? ReactDOM : React)
+    const { InboxPane, changeNotify } = module.exports
+    const bot = { id: 'chief', sessionId: 'chief-part', name: 'Chief' }
+    const room = { id: 'ops', sessionId: 'ops-part', name: 'Ops', members: ['chief'] }
+    const roster = { bots: [bot], rooms: [room], byId: { chief: bot }, roomsById: { ops: room }, inbox: { count: 0, items: [] } }
+    const statuses = new Map([['chief-part', { completionUnread: true }], ['ops-part', { completionUnread: true }]])
+    await act(async () => root.render(h(InboxPane, {
+      paneLeft: 280, roster, actions: { closeInbox() {}, openSession() {} },
+      useWork: pick => pick({ approvals: [], paused: [] }),
+      useComputer: pick => pick({ asks: {}, holds: {} }), useBrowserHolds: pick => pick({}),
+      useSessionStatus: pick => pick(statuses), useBotCompletions: pick => pick({ 'chief-part': true }),
+    })))
+    const tab = () => [...win.document.querySelectorAll('button')].find(node => node.textContent.startsWith('New replies'))
+    const replyIds = () => [...win.document.querySelectorAll('.bt-ib-reply-row')].map(node => node.dataset.itemId).sort()
+    await act(async () => tab().click())
+    assert.deepEqual(replyIds(), ['reply:ops'], 'persisted mute applies on first render')
+    await act(async () => changeNotify({ mute: { id: 'ops', on: true } }))
+    assert.deepEqual(replyIds(), [])
+    assert.match(win.document.body.textContent, /No new replies/)
+    assert.equal(tab().textContent, 'New replies')
+    await act(async () => changeNotify({ mute: { id: 'chief', on: false } }))
+    assert.deepEqual(replyIds(), ['reply:chief'], 'unmuting restores the row without root.render or a session event')
+    assert.equal(tab().textContent, 'New replies1')
+    win.localStorage.setItem('ds-bot:notify', JSON.stringify({ enabled: true, muted: {} }))
+    await act(async () => win.dispatchEvent(new win.StorageEvent('storage', { key: 'ds-bot:notify' })))
+    assert.deepEqual(replyIds(), ['reply:chief', 'reply:ops'], 'another window changing prefs refreshes the list')
+    assert.equal(tab().textContent, 'New replies2')
+    assert.ok([...statuses.values()].every(status => status.completionUnread), 'shared sidebar status remains unread')
+  } finally {
+    await act(async () => root.unmount())
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else delete globalThis[key]
+    }
+    win.close()
+  }
+})

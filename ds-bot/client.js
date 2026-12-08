@@ -89270,9 +89270,10 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     const [id, at2, preview] = entry.split("\0");
     return [id, { at: Number(at2) || 0, preview: preview ?? "" }];
   }) : []);
+  const { muted } = useNotifyPrefs();
   const replies = [
-    ...(roster.bots ?? []).filter((bot) => unreadParts.has(currentPart(bot))).map((bot) => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
-    ...unreadRoomIds.map((id) => roster.roomsById?.[id]).filter(Boolean).map((room2) => {
+    ...(roster.bots ?? []).filter((bot) => unreadParts.has(currentPart(bot)) && muted[bot.id] !== true).map((bot) => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
+    ...unreadRoomIds.filter((id) => muted[id] !== true).map((id) => roster.roomsById?.[id]).filter(Boolean).map((room2) => {
       const meta = roomMeta.get(room2.id);
       return { id: room2.id, room: room2, at: room2.lastAt || meta?.at || 0, preview: room2.preview || meta?.preview || "" };
     })

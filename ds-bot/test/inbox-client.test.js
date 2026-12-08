@@ -11,7 +11,7 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 async function load() {
-  const code = await loadClientBundle("export { InboxPane, InboxEntry } from './src/client/inbox.js'")
+  const code = await loadClientBundle("export { InboxPane, InboxEntry } from './src/client/inbox.js'; export { changeNotify } from './src/client/notification-watcher.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
@@ -585,6 +585,60 @@ test('watchBotCompletions marks replies on a covered active chat unread until it
   assert.deepEqual(unread.getSnapshot(), { w1: true }, 'closing the plugin panel reveals the chat and clears its unread flag')
   stop()
 })
+
+for (const windowCompletions of [true, false]) {
+  test(`New replies excludes muted conversations without clearing unread (${windowCompletions ? 'window completions' : 'session status'})`, async (t) => {
+    const restore = withDom()
+    const beforeStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const storage = new Map()
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } })
+    const { harness, InboxPane, changeNotify } = await load()
+    t.after(() => {
+      harness.unmount()
+      if (beforeStorage) Object.defineProperty(globalThis, 'localStorage', beforeStorage)
+      else delete globalThis.localStorage
+      restore()
+    })
+    const bots = [{ id: 'chief', sessionId: 'chief-part', name: 'Chief' }, { id: 'writer', sessionId: 'writer-part', name: 'Writer' }]
+    const rooms = [{ id: 'ops', sessionId: 'ops-part', name: 'Ops', members: ['chief'] }]
+    const roster = {
+      bots, rooms, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])),
+      roomsById: { ops: rooms[0] }, inbox: { count: 0, items: [] },
+    }
+    const statuses = new Map(['chief-part', 'writer-part', 'ops-part'].map(id => [id, { completionUnread: true }]))
+    const completions = { 'chief-part': true, 'writer-part': true }
+    const draw = () => harness.render(harness.React.createElement(InboxPane, {
+      paneLeft: 280, roster, actions: { closeInbox: () => {}, openSession: () => {} },
+      useWork: pick => pick({ approvals: [], paused: [] }),
+      useComputer: pick => pick({ asks: {}, holds: {} }), useBrowserHolds: pick => pick({}),
+      useSessionStatus: pick => pick(statuses),
+      ...(windowCompletions ? { useBotCompletions: pick => pick(completions) } : {}),
+    }))
+    const replyTab = tree => all(tree, node => node.type === 'button' && textOf(node).startsWith('New replies'))[0]
+    let tree = draw()
+    replyTab(tree).props.onClick()
+    tree = draw()
+    assert.deepEqual(rows(tree).map(row => row.props['data-item-id']).sort(), ['reply:chief', 'reply:ops', 'reply:writer'])
+    changeNotify({ mute: { id: 'chief', on: true } })
+    changeNotify({ mute: { id: 'ops', on: true } })
+    tree = draw()
+    assert.deepEqual(rows(tree).map(row => row.props['data-item-id']), ['reply:writer'])
+    assert.equal(textOf(replyTab(tree)), 'New replies1')
+    assert.deepEqual(completions, { 'chief-part': true, 'writer-part': true }, 'the window unread source is not cleared')
+    assert.ok([...statuses.values()].every(status => status.completionUnread), 'sidebar status stays unread')
+    changeNotify({ mute: { id: 'writer', on: true } })
+    tree = draw()
+    assert.equal(textOf(replyTab(tree)), 'New replies')
+    assert.match(textOf(tree), /No new replies/)
+    changeNotify({ mute: { id: 'chief', on: false } })
+    changeNotify({ mute: { id: 'ops', on: false } })
+    tree = draw()
+    assert.deepEqual(rows(tree).map(row => row.props['data-item-id']).sort(), ['reply:chief', 'reply:ops'])
+    assert.equal(textOf(replyTab(tree)), 'New replies2', 'unmuting restores still-unread rows without a session event')
+    changeNotify({ enabled: false })
+    assert.equal(rows(draw()).length, 2, 'global notification disable does not hide unmuted replies')
+  })
+}
 
 test('New replies falls back to sessions preview and timestamp for unread groups', async (t) => {
   const before = { window: globalThis.window, document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }

@@ -21,6 +21,7 @@ import { WorkPauseCard } from './work-pause-card.js'
 import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart, previewOf } from './text.js'
+import { useNotifyPrefs } from './notification-watcher.js'
 import { t } from './i18n.js'
 import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
 import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
@@ -337,9 +338,10 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
     const [id, at, preview] = entry.split('\u0000')
     return [id, { at: Number(at) || 0, preview: preview ?? '' }]
   }) : [])
+  const { muted } = useNotifyPrefs()
   const replies = [
-    ...(roster.bots ?? []).filter(bot => unreadParts.has(currentPart(bot))).map(bot => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
-    ...unreadRoomIds.map(id => roster.roomsById?.[id]).filter(Boolean).map((room) => {
+    ...(roster.bots ?? []).filter(bot => unreadParts.has(currentPart(bot)) && muted[bot.id] !== true).map(bot => ({ id: bot.id, bot, at: bot.lastAt ?? 0, preview: bot.preview })),
+    ...unreadRoomIds.filter(id => muted[id] !== true).map(id => roster.roomsById?.[id]).filter(Boolean).map((room) => {
       const meta = roomMeta.get(room.id)
       return { id: room.id, room, at: room.lastAt || meta?.at || 0, preview: room.preview || meta?.preview || '' }
     }),
