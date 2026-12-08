@@ -897,6 +897,257 @@ function holdCancellationFlush(root, session) {
   return { entered: entered.promise, release: release.resolve }
 }
 
+for (const [action, outcome] of [['reply', 'completed'], ['Stop', 'aborted'], ['report overflow', 'error']]) {
+  test(`real DSH R7 private turn can ${action} while a cancelled switch flushes`, { timeout: 10_000 }, async (t) => {
+    const answer = Promise.withResolvers()
+    const { root, rt, agent, calls } = await bootRealDshBot(t, {
+      onTurn: async step => {
+        if (step === 1) return firstPartStep()
+        await answer.promise
+        if (outcome === 'error') return { error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Context window exceeded' } }
+        return { text: 'Reply to the new message' }
+      },
+      onSteward: requestPartSwitch,
+    })
+    const move = holdPartCreation(rt, t)
+    const events = []
+    const notify = rt.notifyTurnLifecycle
+    rt.notifyTurnLifecycle = event => { events.push(event); return notify(event) }
+    let flush
+    try {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Original question' }], source: { kind: 'user' } }))
+      await move.entered
+      const [job] = rt.switchJobs()
+      const turn = job.turn
+      flush = holdCancellationFlush(root, agent.session)
+      agent.cancel({ kind: 'hook', reason: STEER_CUT }, { keepInbox: true })
+      move.release()
+      await flush.entered
+      const message = createUserMessage({ content: [{ type: 'text', text: 'New question during cleanup' }], source: { kind: 'user' } })
+      agent.followup(message)
+      assert.equal(await waitFor(() => calls.filter(call => call.kind === 'turn').length === 2 || agent.status === 'idle'), true)
+      assert.equal(calls.filter(call => call.kind === 'turn').length, 2, 'the new question reaches the model')
+      assert.equal(job.turn, turn)
+      assert.ok(calls.at(-1).messages.some(item => item.content.some(block => block.text === 'New question during cleanup')))
+      if (action === 'Stop') assert.equal(await rt.stopChat('m1'), true)
+      answer.resolve()
+      await agent.whenIdle()
+      assert.equal(agent.inbox.nextTurn.some(item => item.id === message.id), false)
+      const ends = agent.session.snapshotEvents().filter(event => event.type === 'turn/end')
+      assert.equal(ends.at(-1)?.data.reason.kind, outcome)
+      if (outcome === 'error') assert.equal(ends.at(-1).data.reason.error?.code, 'CONTEXT_WINDOW_EXCEEDED')
+      assert.deepEqual([...rt.switchJobs()], [job], 'the old switch retains its cleanup slot')
+      flush.release()
+      assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+      assert.deepEqual(events.filter(event => event.type === 'turn/aborted' && event.turn === turn)
+        .map(event => event.cancelCause), ['hook'], 'stopping the new turn does not change the old turn outcome')
+    } finally {
+      answer.resolve()
+      move.release()
+      flush?.release()
+      await waitFor(() => !rt.isSwitchingPart(agent.id))
+    }
+  })
+}
+
+for (const opening of [false, true]) {
+  test(`real DSH R7 group turn keeps its own waiter after a ${opening ? 'first-step' : 'mid-turn'} switch was stopped`, { timeout: 10_000 }, async (t) => {
+    const answer = Promise.withResolvers()
+    const { root, rt, roomAgent, roomMember, calls } = await bootRealDshBot(t, {
+      groupMemberMoves: opening,
+      onTurn: async step => {
+        if (!opening && step === 1) return firstPartStep()
+        await answer.promise
+        return { text: 'New group answer' }
+      },
+      onSteward: requestPartSwitch,
+    })
+    const move = holdPartCreation(rt, t)
+    let flush
+    const newExchange = 'new-group-exchange'
+    const expectedCalls = opening ? 1 : 2
+    try {
+      roomAgent.followup(createUserMessage({ content: [{ type: 'text', text: '@Chief check the build' }], source: { kind: 'user' } }))
+      await move.entered
+      const [job] = rt.switchJobs()
+      const originalTurn = job.turn
+      const [oldExchange, oldWaiter] = [...rt.roomWaiters].find(([, waiter]) => waiter.sessionId === roomMember.id) ?? []
+      assert.ok(oldWaiter)
+      const oldResults = []
+      const resolve = oldWaiter.resolve
+      oldWaiter.resolve = value => { oldResults.push(value); resolve(value) }
+      const room = rt.roomOf('ops')
+      const openCall = text => rt.openRoomCall(room, 'caller', [rt.botOf('m1')], { goalText: text }).children[0].work
+      const priorCall = opening ? openCall('Call present when the member stopped') : undefined
+      flush = holdCancellationFlush(root, roomMember.session)
+      const pinned = { sessionId: roomMember.id, roomId: 'ops', botId: 'm1', turn: originalTurn }
+      const stopped = opening
+        ? await rt.stopMemberWork('ops', 'm1')
+        : await rt.stopRoomActivity(pinned, () => assert.equal(rt.canStopRoomActivity(roomMember.id, originalTurn), true))
+      assert.equal(stopped, true)
+      move.release()
+      await flush.entered
+      assert.equal(rt.roomWaiters.has(oldExchange), true)
+      const laterCall = opening ? openCall('Call created during cleanup') : undefined
+
+      // A second room delivery can arrive independently of the open round.
+      const newResults = []
+      rt.roomWaiters.set(newExchange, {
+        sessionId: roomMember.id, touch() {}, say() {},
+        resolve: value => newResults.push(value), fail: failure => newResults.push(failure),
+      })
+      await rt.deliver({
+        toId: 'm1', sessionId: roomMember.id, role: 'room', roomId: 'ops', exchangeId: newExchange,
+        text: 'New question from the room',
+      })
+      await waitFor(() => calls.filter(call => call.kind === 'turn').length === expectedCalls, 1_000)
+      assert.equal(calls.filter(call => call.kind === 'turn').length, expectedCalls, 'the new room delivery reaches the model')
+      assert.ok(calls.at(-1).messages.some(message => message.content.some(block => block.text?.includes('New question from the room'))))
+      assert.equal(job.turn, originalTurn)
+      assert.equal(job.exchangeIds.has(newExchange), false)
+      if (opening) {
+        answer.resolve()
+        await roomMember.whenIdle()
+        assert.deepEqual(oldResults, [], 'the parked question still belongs to the old switch')
+      }
+      flush.release()
+      assert.equal(await waitFor(() => !rt.isSwitchingPart(roomMember.id)), true)
+      assert.deepEqual(oldResults, [null])
+      assert.equal(rt.roomWaiters.has(oldExchange), false)
+      assert.equal(rt.roomWaiters.has(newExchange), !opening)
+      answer.resolve()
+      await roomMember.whenIdle()
+      assert.deepEqual(newResults, ['New group answer'])
+      assert.equal(rt.roomWaiters.has(newExchange), false)
+      assert.equal(roomMember.inbox.nextTurn.some(message => message.source?.exchangeId === newExchange), false)
+      if (opening) {
+        assert.ok(roomMember.inbox.nextTurn.some(message => message.source?.exchangeId === oldExchange))
+        assert.equal(rt.coordDb.getWork(priorCall.workId)?.status, 'stopped')
+        const later = rt.coordDb.getWork(laterCall.workId)
+        assert.ok(later)
+        assert.notEqual(later.status, 'stopped')
+      }
+    } finally {
+      answer.resolve()
+      move.release()
+      flush?.release()
+      rt.roomWaiters.delete(newExchange)
+      rt.stopRoomRound('ops')
+      await waitFor(() => !rt.isSwitchingPart(roomMember.id) && !rt.roomActive('ops'))
+    }
+  })
+}
+
+test('real DSH R7 a late switch cancellation leaves the new coordination claim active', { timeout: 10_000 }, async (t) => {
+  const answer = Promise.withResolvers()
+  const { root, rt, agent, home, calls } = await bootRealDshBot(t, {
+    onTurn: async () => { await answer.promise; return { text: 'New work finished' } },
+  })
+  moveChatOnFirstStep(rt, home)
+  const move = holdPartCreation(rt, t)
+  const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', status: 'waiting', sessionId: agent.id })
+  let flush
+  try {
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Original legacy request' }],
+      source: { kind: SOURCE_KIND, form: 'relay', role: 'request', exchangeId: 'old-legacy-request', senderSessionId: 'caller' },
+    }))
+    await move.entered
+    flush = holdCancellationFlush(root, agent.session)
+    assert.equal(await rt.stopChat('m1'), true)
+    move.release()
+    await flush.entered
+    assert.equal((await rt.sendDirectContinuation({
+      workId: work.workId, sessionId: agent.id, coordWaitTarget: 'question:new-work',
+      content: [{ type: 'text', text: 'Continue the new work' }], source: { kind: REPLY_KIND },
+    })).sent, true)
+    assert.equal(await waitFor(() => calls.some(call => call.kind === 'turn'), 1_000), true)
+    const turn = rt.live.get(agent.id)
+    assert.equal(turn?.info?.coordWorkId, work.workId)
+    assert.equal(rt.hasActiveWorkClaim(work.workId, turn.info.coordClaimToken), true)
+    flush.release()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+    assert.equal(rt.hasActiveWorkClaim(work.workId, turn.info.coordClaimToken), true)
+    assert.equal(rt.coordDb.getWork(work.workId)?.status, 'running')
+  } finally {
+    answer.resolve()
+    move.release()
+    flush?.release()
+    await waitFor(() => !rt.isSwitchingPart(agent.id))
+    agent.cancel({ kind: 'user' })
+    await agent.whenIdle()
+  }
+})
+
+test('real DSH R7 Stop settles a steered claim the old switch parked before admission', { timeout: 10_000 }, async (t) => {
+  const tool = Promise.withResolvers()
+  const finishTool = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  const { root, rt, agent, calls } = await bootRealDshBot(t, {
+    onTurn: async step => {
+      if (step === 1) return firstPartStep()
+      await answer.promise
+      return { text: 'New turn completed' }
+    },
+    onSteward: requestPartSwitch,
+    toolExecute: async () => { tool.resolve(); await finishTool.promise; return 'Build log read' },
+  })
+  const move = holdPartCreation(rt, t)
+  let flush
+  try {
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Read the build log' }], source: { kind: 'user' } }))
+    await tool.promise
+    const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', sessionId: agent.id })
+    rt.coordDb.receiveMessage({
+      workId: work.workId, kind: 'request', bodyPreview: 'Check the build',
+      payload: { role: 'request', text: 'Check the build', steer: true }, wake: true,
+    })
+    await rt.kickScheduler({ workId: work.workId, throwOnError: true })
+    const steered = agent.inbox.nextStep.find(message => message.source?.coordWorkId === work.workId)
+    assert.ok(steered?.source.coordClaimToken && steered.source.coordDeliveryKey)
+    const claimIsActive = () => rt.hasActiveWorkClaim(work.workId, steered.source.coordClaimToken)
+    assert.equal(claimIsActive(), true)
+
+    finishTool.resolve()
+    await move.entered
+    const [job] = rt.switchJobs()
+    assert.equal(job.resume, true)
+    assert.ok(agent.inbox.nextTurn.some(message => message.id === steered.id), 'the switch parked the steered input')
+    assert.equal(job.info, undefined, 'the user still owns the opening of the old turn')
+    assert.ok(!job.joined?.some(request => request.info?.coordWorkId === work.workId))
+    flush = holdCancellationFlush(root, agent.session)
+    assert.equal(await rt.stopChat('m1'), true)
+    move.release()
+    await flush.entered
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'New question during cleanup' }], source: { kind: 'user' } }))
+    const turnCalls = () => calls.filter(call => call.kind === 'turn')
+    assert.equal(await waitFor(() => turnCalls().length === 2, 1_000), true)
+    const newTurn = rt.live.get(agent.id)?.turn
+    assert.ok(newTurn > job.turn)
+    assert.ok(turnCalls()[1].messages.some(message => message.content.some(block => block.text === 'New question during cleanup')))
+    answer.resolve()
+    await agent.whenIdle()
+    assert.equal(agent.session.snapshotEvents().find(event => event.type === 'turn/end' && event.data.turn === newTurn)?.data.reason.kind, 'completed')
+    assert.equal(claimIsActive(), true, 'the paused cleanup still owns the original claim')
+
+    flush.release()
+    assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+    assert.equal(rt.coordDb.getWork(work.workId)?.status, 'stopped')
+    assert.equal(claimIsActive(), false)
+    assert.equal(turnCalls().length, 2)
+  } finally {
+    answer.resolve()
+    finishTool.resolve()
+    move.release()
+    flush?.release()
+    rt.cancelPartSwitch(agent.id)
+    await waitFor(() => !rt.isSwitchingPart(agent.id))
+    agent.cancel({ kind: 'user' })
+    await agent.whenIdle()
+  }
+})
+
 test('real DSH R6 chat Stop upgrades external cancellation during the final flush', { timeout: 10_000 }, async (t) => {
   const { root, rt, agent } = await bootRealDshBot(t, {
     onTurn: firstPartStep,

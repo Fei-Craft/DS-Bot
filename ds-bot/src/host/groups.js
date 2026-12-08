@@ -5989,7 +5989,8 @@ export function install(rt) {
     const turnRunning = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
     const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIds.length > 0)
     const taskRunning = rt.hasRoomTasks?.(roomId, botId) === true
-    const hasOpenWork = listActiveRoomWorks(roomId, { botId }).length > 0
+    const activeWork = listActiveRoomWorks(roomId, { botId })
+    const hasOpenWork = activeWork.length > 0
     const jobsRunning = sessionId !== undefined && (
       (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
       || childIds.some(childId => (rt.runningJobs?.(childId)?.length ?? 0) > 0)
@@ -6002,7 +6003,8 @@ export function install(rt) {
     const part = sessionId === undefined ? undefined : rt.inTurnPartSwitch?.(sessionId)
     const switchHasWaiter = part !== undefined
       && [...part.exchangeIds].some(exchangeId => rt.roomWaiters.get(exchangeId)?.sessionId === sessionId)
-    const stoppedPart = sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId, { allRoomCalls: wake })
+    const roomCallIds = wake && part !== undefined ? activeWork.filter(isCallWork).map(work => work.workId) : undefined
+    const stoppedPart = sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId, { roomCallIds })
     const stoppedReplay = sessionId !== undefined && rt.cancelEffortReplay?.(sessionId)
     const closePrivateRequests = () => rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
     if (!turnRunning && !stoppedReplay && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {

@@ -3211,19 +3211,18 @@ export function install(rt) {
     }
 
     if (event.type === 'turn/ended' || event.type === 'turn/yielded' || event.type === 'turn/failed' || event.type === 'turn/aborted') {
-      clearPreStepAcceptedContinuations(sessionId)
-      if (Number.isInteger(event.turn)) {
-        const prev = latestObservedTurn.get(sessionId)
-        if (prev === undefined || event.turn >= prev.turn) {
-          latestObservedTurn.set(sessionId, { turn: event.turn, active: false })
+      const latest = latestObservedTurn.get(sessionId)
+      const olderTurn = Number.isInteger(event.turn) && latest !== undefined && event.turn < latest.turn
+      const fallbackYield = olderTurn ? undefined : fallbackYieldedSessions.get(sessionId)
+      if (!olderTurn) {
+        clearPreStepAcceptedContinuations(sessionId)
+        if (Number.isInteger(event.turn)) latestObservedTurn.set(sessionId, { turn: event.turn, active: false })
+        if (fallbackYield !== undefined) {
+          fallbackYieldedSessions.delete(sessionId)
+          if (Number.isInteger(event.turn)) recentFallbackYieldTurns.set(sessionId, event.turn)
         }
+        pendingFallbackNoteAcks.delete(sessionId)
       }
-      const fallbackYield = fallbackYieldedSessions.get(sessionId)
-      if (fallbackYield !== undefined) {
-        fallbackYieldedSessions.delete(sessionId)
-        if (Number.isInteger(event.turn)) recentFallbackYieldTurns.set(sessionId, event.turn)
-      }
-      pendingFallbackNoteAcks.delete(sessionId)
 
       // Snapshot this turn's committed delivery evidence, then clear it: the turn is over, so
       // its evidence must never grant ownership or cancellation authority for LATER turns.
@@ -3233,9 +3232,17 @@ export function install(rt) {
         && turnObservedUserMessages.get(sessionId)?.has(event.turn) === true
       clearTurnDeliveryEvidence(sessionId, event.turn)
 
-      const initialActive = pruneStaleActiveClaim(sessionId, { turnEnded: true })
+      const initialActive = olderTurn ? activeClaims.get(sessionId) : pruneStaleActiveClaim(sessionId, { turnEnded: true })
       let active = initialActive
-      if (active) {
+      const parkedSwitchClaim = event.type === 'turn/aborted' && event.preserveWork !== true
+        && event.parkedClaimSources?.some(source => matchesActiveRetryDelivery(source, initialActive)) === true
+      // Cancelled-switch cleanup can finish after the next turn is already live.
+      // An older terminal event needs ownership evidence before touching that claim.
+      if (olderTurn && active !== undefined && !parkedSwitchClaim && !infoMatchesClaim(event.info, active)
+        && !exactTurnDeliveryEvidence(sessionId, event, active.deliveryKey, turnEvidence)) active = undefined
+      // Stopping a parked claim needs the exact generation, even when a user
+      // opened the turn. This is cancellation authority, not input admission.
+      if (active && !parkedSwitchClaim) {
         const exact = exactTurnDeliveryEvidence(sessionId, event, active.deliveryKey, turnEvidence)
         // `info` is the message that OPENED this turn (never a steered/joined one): when it
         // names this exact coordDb work AND matches its claim generation (`coordClaimToken` /
@@ -3430,9 +3437,7 @@ export function install(rt) {
         return
       }
       clearTurnDeliveryEvidence(sessionId, event.turn)
-      activeClaims.delete(sessionId)
-      if (activeWorkClaims.get(active.workId) === sessionId) activeWorkClaims.delete(active.workId)
-      retryHeldAdoptions(sessionId)
+      if (!releaseClaimRecord(sessionId, active)) retryHeldAdoptions(sessionId)
       void scanPendingDirectContinuations()
 
       const work = coordDb.getWork(active.workId)
@@ -3458,7 +3463,7 @@ export function install(rt) {
         return
       }
       const isYielded = event.type === 'turn/yielded' || fallbackYield !== undefined || event.reasonKind === 'yielded'
-      const deliveryCommitted = event.hadUserMessage === true
+      const deliveryCommitted = (event.hadUserMessage === true && !parkedSwitchClaim)
         || event.verifiedConsumed === true
         || sourceClaimsDeliveryKey(event.info, active.deliveryKey)
         || sourceClaimsDeliveryKey(event.source, active.deliveryKey)

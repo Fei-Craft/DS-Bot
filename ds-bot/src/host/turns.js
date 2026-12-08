@@ -1180,12 +1180,14 @@ export function install(rt) {
     const stopped = cancelCause?.kind === 'user' || (cancelCause?.kind === 'hook' && cancelCause.reason === 'ds-bot/stopped')
     const opening = job.openingSources ?? []
     const info = job.info ?? opening.find(source => source.coordClaimToken && source.coordDeliveryKey) ?? opening[0]
+    const parkedClaimSources = stopped && job.parkedClaimSources?.size ? [...job.parkedClaimSources.values()] : undefined
     const reportError = error => rt.warn('ds-bot: settling the cancelled turn of %s failed: %s', id, error)
-    if (job.resume || info !== undefined) {
+    if (job.resume || info !== undefined || parkedClaimSources !== undefined) {
       try {
         rt.notifyTurnLifecycle?.({
           type: 'turn/aborted', sessionId: id, turn, reasonKind: 'aborted', cancelCause: cancelCause?.kind,
           info, text: '', isUserTurn: info === undefined, hadUserMessage: job.hadUserMessage === true,
+          parkedClaimSources,
           ...(!stopped ? { preserveWork: true } : {}),
         })
       } catch (error) { reportError(error) }
@@ -1219,7 +1221,7 @@ export function install(rt) {
         catch (error) { reportError(error) }
       }
       if (stoppedMember) {
-        const workIds = job.allRoomCalls ? undefined : new Set(waiters.map(waiter => waiter.slot?.workId))
+        const workIds = new Set([...(job.roomCallIds ?? []), ...waiters.map(waiter => waiter.slot?.workId)])
         await rt.finishStoppedRoomMember?.(roomId, botId, workIds)
       }
     } finally {

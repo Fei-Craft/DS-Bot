@@ -4209,6 +4209,12 @@ export function install(rt) {
       const source = message?.source
       add(source)
       if (Array.isArray(source?.joined)) for (const item of source.joined) add(item?.info)
+      // A parked steer has not reached user/message or the turn's joined list.
+      // Retain its claim generation without changing which input opened the turn.
+      if (isWakingSource(source) && [source.coordWorkId, source.coordClaimToken, source.coordDeliveryKey]
+        .every(value => typeof value === 'string' && value !== '')) {
+        (job.parkedClaimSources ??= new Map()).set(source.coordDeliveryKey, source)
+      }
     }
   }
 
@@ -4473,11 +4479,13 @@ export function install(rt) {
     return done.then(() => job.moved === true)
   }
 
-  function cancelPartWork(sessionId, { reason = 'The part switch was stopped', exchangeId, allRoomCalls = false } = {}) {
-    const job = switches.get(sessionId)
+  function cancelPartWork(sessionId, { reason = 'The part switch was stopped', exchangeId, roomCallIds } = {}) {
     const entry = rt.live?.get(sessionId)
+    const pending = switches.get(sessionId)
+    // Cleanup still owns the old switch, but Stop on the new live turn does not.
+    const job = pending?.cancelled && entry?.turn !== undefined && pending.turn !== entry.turn ? undefined : pending
     if (job?.committing || job?.moved) return undefined
-    if (job?.turn !== undefined && entry?.turn === job.turn) recordSwitchExchanges(job, entry)
+    if (!job?.cancelled && job?.turn !== undefined && entry?.turn === job.turn) recordSwitchExchanges(job, entry)
     if (exchangeId !== undefined && (!job?.exchangeIds.has(exchangeId)
       || (entry?.turn !== undefined && entry.turn !== job.turn))) return undefined
     const check = exchangeId === undefined ? checking.get(sessionId)?.controller : undefined
@@ -4497,7 +4505,10 @@ export function install(rt) {
       if (cause?.kind !== 'user' && !(cause?.kind === 'hook' && cause.reason === 'ds-bot/stopped')) {
         job.cancelCause = { kind: 'user' }
       }
-      if (allRoomCalls) job.allRoomCalls = true
+      if (roomCallIds?.length) {
+        const calls = job.roomCallIds ??= new Set()
+        for (const id of roomCallIds) calls.add(id)
+      }
     }
     if (runningSwitch || runningCheck) {
       const error = Object.assign(new Error(reason), { name: 'AbortError', retryStage: true })
@@ -5349,7 +5360,42 @@ export function install(rt) {
   // Hands a step's claimed messages to an already-running switch job. If a turn was
   // already past step 1 (or carried through a steer cut), promote the switch to resume
   // with the turn's routing state so in-flight work is never dropped behind HANDOFF_ACK.
-  const joinSwitch = async (agent, job, payload) => {
+  const joinSwitch = async (agent, job, payload, passThrough) => {
+    if (job.cancelled || job.settlingCancellation) {
+      const parkedBySwitch = ({ id, source }) => {
+        if (!isWakingSource(source)) return false
+        const claim = job.parkedClaimSources?.get(source.coordDeliveryKey)
+        return (id !== undefined && (job.carriedIds.has(id) || job.carry.some(held => held.id === id)))
+          || job.exchangeIds.has(source.exchangeId)
+          || (claim !== undefined && source.coordWorkId === claim.coordWorkId && source.coordClaimToken === claim.coordClaimToken)
+      }
+      const parked = (payload.messages ?? []).filter(parkedBySwitch)
+      if (parked.length === 0) return passThrough()
+      const incoming = payload.messages.filter(message => !parkedBySwitch(message))
+      if (incoming.some(message => isWakingSource(message.source))) {
+        restore(agent, parked)
+        payload.messages.splice(0, payload.messages.length, ...incoming)
+        const entry = rt.live?.get(agent.id)
+        if (entry?.claimed?.length) {
+          const exchanges = new Set(parked.map(message => message.source.exchangeId).filter(id => id !== undefined))
+          entry.claimed = entry.claimed.filter(info => !exchanges.has(info.exchangeId))
+        }
+        return passThrough()
+      }
+      // DSH claims one next-turn message at a time. If a new wake claimed an
+      // old parked message, redrive the newer input first at the idle boundary.
+      restore(agent, payload.messages)
+      const incomingIds = () => new Set(agent.inbox.nextTurn
+        .filter(message => isWakingSource(message.source) && !parkedBySwitch(message))
+        .map(message => message.id))
+      if (incomingIds().size > 0) {
+        void agent.whenIdle().then(() => {
+          const ids = incomingIds()
+          if (ids.size > 0 && agent.status === 'idle') wake(agent, ids)
+        }).catch(error => rt.warn('ds-bot: waking new input on %s after a stopped switch failed: %s', agent.id, error))
+      }
+      return takeOverStep(agent, payload)
+    }
     const entry = rt.live?.get(agent.id)
     recordSwitchExchanges(job, entry, payload.messages)
     const midTurn = payload.step > 1 || entry?.carried === true
@@ -5464,7 +5510,7 @@ export function install(rt) {
     if (place === undefined) return passThrough()
     adoptCompaction(agent)
     const job = switches.get(agent.id)
-    if (job !== undefined) return joinSwitch(agent, job, payload)
+    if (job !== undefined) return joinSwitch(agent, job, payload, passThrough)
     const fresh = freshParts.get(agent.id)
     if (fresh !== undefined) {
       freshParts.delete(agent.id)
@@ -5476,12 +5522,12 @@ export function install(rt) {
     if (!readOnly()) {
       const folder = await folderMove(agent, { midTurn: payload.step > 1 }).catch(ignoreAbort)
       if (signal?.aborted) return restoreAbortedStep(payload)
-      if (folder !== undefined) return switchBeforeStep(agent, payload, { folder: true })
+      if (folder !== undefined) return switchBeforeStep(agent, payload, passThrough, { folder: true })
     }
     // The group's own Session moves only for its folder, never for its size: its turns
     // are synthesized relay calls, so the steward's lines do not apply to it.
     if (place.botId === undefined) return passThrough()
-    if (!readOnly() && engineMoved(agent, place, payload.modelSelection)) return switchBeforeStep(agent, payload, { engine: true })
+    if (!readOnly() && engineMoved(agent, place, payload.modelSelection)) return switchBeforeStep(agent, payload, passThrough, { engine: true })
     if (offEngine(agent, place, payload.modelSelection)) return holdStep(agent, payload)
     rememberInFlightRoute(agent.id, payload.modelSelection?.provider && payload.modelSelection?.model ? payload.modelSelection : agent.session?.requestHeader?.()?.config)
     // A local agent CLI condenses on its own inside a running turn, and DS Bot cannot
@@ -5514,7 +5560,7 @@ export function install(rt) {
           malformed.messageIndex,
           malformed.callIds.length > 0 ? `: ${malformed.callIds.join(', ')}` : '',
         )
-        return switchBeforeStep(agent, payload, { toolHistoryRepair: true, hard: true })
+        return switchBeforeStep(agent, payload, passThrough, { toolHistoryRepair: true, hard: true })
       }
     }
     const lines = await contextLines(agent.session, { route: payload.modelSelection }).catch(() => undefined)
@@ -5700,15 +5746,15 @@ export function install(rt) {
       return passThrough()
     }
     hardPreStepBackoff.delete(agent.id)
-    return switchBeforeStep(agent, payload, { hard: true, ...(outcome.overflow ? { overflow: true } : {}) })
+    return switchBeforeStep(agent, payload, passThrough, { hard: true, ...(outcome.overflow ? { overflow: true } : {}) })
   }, { prepend: true })
 
   // `messages` left the inbox for this step, so persist and flush them back into the
   // old inbox immediately before starting the switch so a crash never drops them.
-  async function switchBeforeStep(agent, payload, options) {
+  async function switchBeforeStep(agent, payload, passThrough, options) {
     // A switch may have started while the checks above awaited.
     const running = switches.get(agent.id)
-    if (running !== undefined) return joinSwitch(agent, running, payload)
+    if (running !== undefined) return joinSwitch(agent, running, payload, passThrough)
     const entry = rt.liveOf(agent.id)
     // A turn carried through a steer cut keeps its trigger and joined work, so
     // its first step is already the middle of a turn for the folder check.
@@ -5911,6 +5957,7 @@ export function install(rt) {
       if (!rt.isBotSession(agent.id) || readOnly() || localPart(agent.session)) return next()
       const running = switches.get(agent.id)
       if (running !== undefined) {
+        if (running.cancelled || running.settlingCancellation) return next()
         const entry = rt.liveOf(agent.id)
         entry.switched = true
         running.resume = true
@@ -5976,8 +6023,9 @@ export function install(rt) {
       return next()
     }
     const entry = rt.liveOf(agent.id)
+    const started = startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], overflow: true })
+    if (started === false) return next()
     entry.switched = true
-    startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], overflow: true })
     return undefined
   }, { prepend: true })
 
@@ -7444,7 +7492,10 @@ export function install(rt) {
     check.since !== undefined && !rt.taskOwners?.has(id) ? [check] : [])
   const inTurnPartSwitch = (sessionId) => {
     const job = switches.get(sessionId)
-    return job?.preStep === true && Number.isInteger(job.turn) ? job : undefined
+    if (job?.preStep !== true || !Number.isInteger(job.turn)) return undefined
+    const turn = rt.live?.get(sessionId)?.turn
+    if (job.cancelled && turn !== undefined && turn !== job.turn) return undefined
+    return job
   }
   const partActivityOf = (sessionId, since) => {
     const job = switches.get(sessionId) ?? checking.get(sessionId)
