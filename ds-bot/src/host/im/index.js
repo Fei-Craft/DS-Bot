@@ -1239,16 +1239,6 @@ export function install(rt) {
     held.chatKey = origin.chatKey
     try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
   })
-  // P1-2: a turn that ends (normally, cancelled, or errored) without a final
-  // reply still owes its typing bubble a finish — ask the adapter to close it
-  // with whatever was generated, using the origin snapshotted while streaming.
-  const closeTurnTyping = (sessionId) => {
-    const held = streamTyping.get(sessionId)
-    if (held === undefined) return
-    streamTyping.delete(sessionId)
-    if (held.connId === undefined || held.chatKey === undefined) return
-    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text) } catch { /* isolate adapter faults */ }
-  }
   // A released session (turn cancelled, bot deleted, conversation reset) will
   // never see its closing send(): drop the accumulator so the entry does not
   // linger until the LRU evicts it.
