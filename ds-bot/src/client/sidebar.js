@@ -6,7 +6,7 @@ import { inkFill } from './inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
-import { LIST_END, nodeOfKey, orderedTeamEntries, slotAtPoint } from './sidebar-order.js'
+import { LIST_END, mainSlotKey, nodeOfKey, orderedTeamEntries, slotAtPoint } from './sidebar-order.js'
 import { dropIndicatorBoundary, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ResetIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
@@ -713,7 +713,7 @@ export function TeamSidebar(props) {
   }, [])
   // The column is one sequence now, so a drop is a place in that sequence rather than
   // a section: `topKeys` is the table as a drop would leave it.
-  const mainKey = roster.mainBotId ? slotKey('bot', roster.mainBotId) : null
+  const mainKey = mainSlotKey(roster.mainBotId)
   const topKeys = useMemo(
     () => mixed.map(node => slotKey(node.type === 'section' ? 'section' : node.kind, node.id)),
     [mixed],

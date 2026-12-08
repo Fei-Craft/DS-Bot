@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { dropSlotKeys } from '../src/shared/sidebar-slots.js'
-import { LIST_END, nodeOfKey, slotAtPoint } from '../src/client/sidebar-order.js'
+import { LIST_END, mainSlotKey, nodeKeyOf, nodeOfKey, slotAtPoint } from '../src/client/sidebar-order.js'
 import { SHELL_CSS } from '../src/client/styles.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -115,6 +115,36 @@ test('a team without a Main Bot names no anchor, so no bot:null slot is ever rea
   const keys = dropSlotKeys(['bot:chief', 'agent:dsh'], 'agent:dsh', at.key, at.side, null)
   assert.deepEqual(keys, ['agent:dsh', 'bot:chief'])
   assert.doesNotMatch(keys.join(' '), /bot:null/)
+})
+
+test('the column names the Main Bot tile as its anchor only when the team has one', () => {
+  assert.equal(mainSlotKey('chief'), 'bot:chief')
+  assert.equal(mainSlotKey(null), null)
+  assert.equal(mainSlotKey(undefined), null)
+  // The empty id is the case that tells a truthiness test from `!== undefined`: with the
+  // latter this returns the key `bot:`, a row no column ever draws.
+  assert.equal(mainSlotKey(''), null)
+})
+
+// The end of the column is a plain div the sidebar draws while a row is dragged; the drop
+// reads rows by their slot key, so the marker stays out of the way only because it names
+// no slot. Give it a data-*-id and the column grows a row under the last one.
+const endMarker = () => ({
+  className: 'bt-sec-ungrouped bt-slot-end',
+  attributes: { 'data-dragging': 'true', 'data-drop': 'true' },
+})
+
+test('the end-of-column marker names no slot, so a drop past the last row still ends there', () => {
+  const { list } = column([plainRow('bot', '1'), endMarker()])
+  const end = list.lastElementChild
+  assert.match(end.className, /bt-slot-end/)
+  for (const attribute of ['data-sec-id', 'data-bot-id', 'data-room-id', 'data-agent-id']) {
+    assert.equal(end.hasAttribute(attribute), false)
+  }
+  assert.equal(nodeKeyOf(end), undefined)
+  // 60 sits below the one row (0..48) and inside the marker (48..96): the marker is not a
+  // row, so the pointer is past the last row and the drop lands at the end.
+  assert.deepEqual(slotAtPoint(list, end, 60, 'agent:dsh', null), { key: LIST_END, side: 'after' })
 })
 
 // The restore button carries `.bt-account`, which is `flex:none`; without an override it

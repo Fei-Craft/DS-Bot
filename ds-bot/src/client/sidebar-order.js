@@ -39,6 +39,11 @@ export function nodeKeyOf(element) {
   }
 }
 
+// The slot the Main Bot tile always keeps, or null when the team has no Main Bot: the
+// tile stands above the column, so its key is the anchor a drop at the top names. An
+// empty id is no Main Bot either — `slotKey('bot', '')` would name a row that is not there.
+export const mainSlotKey = mainBotId => (mainBotId ? slotKey('bot', mainBotId) : null)
+
 // The top-level node a key names, which is also the node the drop line is drawn on.
 export function nodeOfKey(list, key) {
   return [...list?.children ?? []].find(node => nodeKeyOf(node) === key) ?? null

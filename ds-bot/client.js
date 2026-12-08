@@ -43500,6 +43500,7 @@ function nodeKeyOf(element) {
     }
   }
 }
+var mainSlotKey = (mainBotId) => mainBotId ? slotKey("bot", mainBotId) : null;
 function nodeOfKey(list, key) {
   return [...list?.children ?? []].find((node) => nodeKeyOf(node) === key) ?? null;
 }
@@ -62020,7 +62021,7 @@ function TeamSidebar(props) {
     event.dataTransfer?.setData?.("text/plain", key);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }, []);
-  const mainKey = roster.mainBotId ? slotKey("bot", roster.mainBotId) : null;
+  const mainKey = mainSlotKey(roster.mainBotId);
   const topKeys = (0, import_react58.useMemo)(
     () => mixed.map((node) => slotKey(node.type === "section" ? "section" : node.kind, node.id)),
     [mixed]
