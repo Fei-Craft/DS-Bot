@@ -1027,11 +1027,14 @@ export function install(rt) {
     const names = scope.map(id => rt.botOf(id)?.name).filter(Boolean)
     return names.length === 0 ? 'no Bot' : names.join(', ')
   }
+  const variableOf = name => (shellMode() === 'file' ? envFileName(name) : envName(name))
+  const referenceRule = variable => `A command receives the variable only when its own text names it, so a script that reads it internally sees nothing: name it in the command, for example \`${variable}="$${variable}" python script.py\``
   const usage = (name) => {
-    if (shellMode() === 'file') {
-      return `the file path in $${envFileName(name)} in bash, or $env:${envFileName(name)} in PowerShell`
-    }
-    return `$${envName(name)} in bash, or $env:${envName(name)} in PowerShell`
+    const variable = variableOf(name)
+    const how = shellMode() === 'file'
+      ? `the file path in $${variable} in bash, or $env:${variable} in PowerShell`
+      : `$${variable} in bash, or $env:${variable} in PowerShell`
+    return `${how}. ${referenceRule(variable)}`
   }
 
   const groupAnswerText = status => status === 'canceled'
@@ -2222,10 +2225,10 @@ export function install(rt) {
         return !saved.groupPrivate || (!group && saved.approvedRequesters?.includes(self) && canUse(saved, self))
       })
       if (visible.length === 0) return 'No keys are saved yet. Ask for one with request_secret.'
-      const varFor = name => (shellMode() === 'file' ? `$${envFileName(name)}` : `$${envName(name)}`)
       return [
         'Saved keys (values are never shown):',
-        ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${canUse(secrets.get(secret.name), self) ? `you may use it as ${varFor(secret.name)}` : 'you may not use it; ask with request_secret'}`),
+        ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${canUse(secrets.get(secret.name), self) ? `you may use it as $${variableOf(secret.name)}` : 'you may not use it; ask with request_secret'}`),
+        `${referenceRule(variableOf('<NAME>'))}.`,
       ].join('\n')
     },
   }))
