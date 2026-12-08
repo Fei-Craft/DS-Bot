@@ -36,6 +36,8 @@ const CARD_OPTION_BYTES = 120
 // Bound the grey-out registry: entries expire after 30 minutes anyway, but a
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
+// S5 (W34): the placeholder copy for streams opened by a card submission.
+const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
 // Wire diagnostics (W30): every onReplyStream decision lands in the wire log
 // so a missing typing frame can be traced to the exact early-return reason.
 const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
@@ -465,6 +467,9 @@ export default {
         messageId: eventMsgId,
       }) === true
       if (!accepted || headers?.req_id === undefined || ids.length === 0) return
+      // S5 (W34): the accepted action opens a typing stream on the event's
+      // req_id — the answer for this submission grows in the chat.
+      openEventStream(key, headers.req_id)
       const greyTaskId = card.task_id ?? evt.task_id
       const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
       if (reg === undefined) {
@@ -697,7 +702,9 @@ export default {
       throttleMs: Number(env.config?.streamThrottleMs) > 0 ? Number(env.config.streamThrottleMs) : STREAM_THROTTLE_MS,
     }
     const finishTyping = async (chatKey, held, content) => {
-      const reqId = passiveReqId(chatKey)
+      // The stream is bound to the reqId it was opened on (a card submission's
+      // event req_id): the passive-window lookup alone cannot see it.
+      const reqId = held.reqId ?? passiveReqId(chatKey)
       if (reqId === undefined) return false
       if (Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) {
         // The full reply overflows the stream cap: close the open bubble with
@@ -721,7 +728,7 @@ export default {
         // held.closed is NOT checked here — send() closes the entry before
         // calling finishTyping, and this frame IS the closing action; only a
         // dead connection or a moved passive window may abort it.
-        if (stopped || stopping.signal.aborted || passiveReqId(chatKey) !== reqId) {
+        if (stopped || stopping.signal.aborted || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
           return Promise.reject(new Error('typing stream closed before finish'))
         }
         return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
@@ -776,8 +783,28 @@ export default {
         } catch { /* best effort: the bubble just stays partial */ }
       })()
     }
+    // S5 (W34): a card submission also opens a typing stream — the answer the
+    // core generates for the accepted action grows in the chat like any other
+    // reply. The placeholder rides the event's req_id (serialized behind the
+    // grey-out update, which the 5-second window makes urgent). A failure
+    // drops the stream at once; the answer falls back to the ordinary loop.
+    const openEventStream = (chatKey, reqId) => {
+      if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
+      if (typing.get(chatKey) !== undefined || typingThrottled.has(chatKey)) return
+      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+      typing.set(chatKey, held)
+      void (async () => {
+        try {
+          const frame = { msgtype: 'stream', stream: { id: held.id, finish: false, content: STREAM_PLACEHOLDER } }
+          if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
+        } catch {
+          stopTyping(chatKey)
+        }
+      })()
+    }
     const onReplyStream = (chatKey, text, phase) => {
-      const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : passiveReqId(chatKey) === undefined ? 'no-reqid' : undefined)
+      const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
       diag('ors-enter', { chatKey, textLen: String(text ?? '').length, phase, reason })
       if (reason) return
       let held = typing.get(chatKey)
