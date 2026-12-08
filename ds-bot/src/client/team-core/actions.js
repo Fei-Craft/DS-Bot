@@ -343,7 +343,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call('set-flags', { id, ...flags })),
     saveSection,
     reorderSections: ids => after(call('section-order', { ids })),
-    reorderSlots: keys => after(call('sidebar-order', { keys })),
+    reorderSlots: (keys, flags) => after(call('sidebar-order', { keys, ...flags })),
     deleteSection: id => after(call('section-delete', { id })),
     beginSectionRename: id => ui.set(state => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set(state => (state.renameSection ? { ...state, renameSection: null } : state)),

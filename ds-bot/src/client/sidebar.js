@@ -7,8 +7,8 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { dropPointAt, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ResetIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -704,7 +704,9 @@ export function TeamSidebar(props) {
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const [dragId, setDragId] = useState(null)
-  const [dropTarget, setDropTarget] = useState(null)
+  // Where a drop would land: the slot and which side of it the line is drawn on, or
+  // 'inside' for a section box, which takes the row in instead of reordering.
+  const [dropAt, setDropAt] = useState(null)
   const onDragStart = useCallback((event, key) => {
     setDragId(key)
     event.dataTransfer?.setData?.('text/plain', key)
@@ -712,6 +714,7 @@ export function TeamSidebar(props) {
   }, [])
   // The column is one sequence now, so a drop is a place in that sequence rather than
   // a section: `topKeys` is the table as a drop would leave it.
+  const mainKey = slotKey('bot', roster.mainBotId)
   const topKeys = useMemo(
     () => mixed.map(node => slotKey(node.type === 'section' ? 'section' : node.kind, node.id)),
     [mixed],
@@ -719,97 +722,126 @@ export function TeamSidebar(props) {
   const saveSlots = useCallback((keys) => {
     void Promise.resolve(actions.reorderSlots(keys)).catch(error => actions.reportError(error, 'sidebar'))
   }, [actions])
-  // The table with `key` moved in front of `before`, or to the end when it is null.
-  const movedKeys = (key, before) => {
-    const keys = topKeys.filter(other => other !== key)
-    const at = before === null ? -1
-      : before === slotKey('bot', roster.mainBotId) ? 0
-        : keys.indexOf(before)
-    if (at === -1) keys.push(key)
-    else keys.splice(at, 0, key)
-    return keys
-  }
-  // The slot a pointer position names: the row or section box under it, else nothing
-  // (the gap below the last row, which appends).
-  const slotUnder = (target) => {
-    if (!(target instanceof Element)) return undefined
-    const node = target.closest('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')
-    if (node === null) return undefined
-    const section = node.getAttribute('data-sec-id')
+  // A saved column keeps dragged rows where they were let go, which is what was asked
+  // for; this hands the order back to pinning and activity.
+  const restoreOrder = useCallback(() => {
+    void Promise.resolve(actions.reorderSlots([])).catch(error => actions.reportError(error, 'sidebar'))
+  }, [actions])
+  const joinSection = useCallback((id, secId) => {
+    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch(error => actions.reportError(error, 'section'))
+    if (sections.find(sec => sec.id === secId)?.collapsed) {
+      void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
+    }
+  }, [actions, sections])
+  // The key of one top-level node of the column, read off the element it drew.
+  const keyOfNode = (element) => {
+    const section = element.getAttribute('data-sec-id')
     if (section !== null) return slotKey('section', section)
-    const bot = node.getAttribute('data-bot-id')
+    const bot = element.getAttribute('data-bot-id')
     if (bot !== null) return slotKey('bot', bot)
-    const room = node.getAttribute('data-room-id')
+    const room = element.getAttribute('data-room-id')
     if (room !== null) return slotKey('room', room)
-    return slotKey('agent', node.getAttribute('data-agent-id'))
+    const agent = element.getAttribute('data-agent-id')
+    if (agent !== null) return slotKey('agent', agent)
+    return undefined
+  }
+  // The slot a pointer names, from where it sits against the top-level nodes: above a
+  // node is the line above that node, either half of it splits at its middle, and past
+  // the last one is the end of the column. Reading the middle is what makes a row let
+  // go over the lower half of the row above it land, instead of doing nothing.
+  const slotAt = (event) => {
+    const list = listRef.current
+    if (list === null) return null
+    const dragging = parseSlotKey(dragId)
+    // A section box means "into this section" for a row; for a section it is a place.
+    if (dragging?.kind !== 'section' && event.target instanceof Element) {
+      const box = event.target.closest('[data-sec-id]')
+      if (box !== null) return { key: box.getAttribute('data-sec-id'), side: 'inside' }
+    }
+    const y = event.clientY
+    const rows = []
+    const keys = []
+    for (const node of list.children) {
+      if (typeof node.getAttribute !== 'function' || node.classList?.contains('bt-slot-end')) continue
+      const key = keyOfNode(node)
+      if (key === undefined) continue
+      const rect = node.getBoundingClientRect()
+      if (rect.height === 0) continue
+      rows.push({ top: rect.top, bottom: rect.bottom })
+      keys.push(key)
+    }
+    const point = dropPointAt(rows, y)
+    if (point.index >= keys.length) return { key: LIST_END, side: 'after' }
+    // The Main Bot tile is drawn above the column: its top half is the top of the
+    // list, so the line goes under it rather than over it.
+    if (keys[point.index] === mainKey && point.side === 'before') return { key: mainKey, side: 'after' }
+    return { key: keys[point.index], side: point.side }
+  }
+  const applyDrop = (event) => {
+    const key = dragId
+    const slot = parseSlotKey(key)
+    const at = slotAt(event)
+    setDragId(null)
+    setDropAt(null)
+    if (slot === undefined || at === null) return
+    if (at.side === 'inside') {
+      if (slot.kind === 'section' || slot.id === at.key) return
+      joinSection(slot.id, at.key)
+      return
+    }
+    const keys = dropSlotKeys(topKeys, key, at.key === LIST_END ? null : at.key, at.side, mainKey)
+    // A row let go outside a group leaves it in the same write, so it keeps the place
+    // it was dropped at instead of being drawn inside the group first.
+    const entry = slot.kind === 'section' ? undefined : order.find(item => item.kind === slot.kind && item.item.id === slot.id)
+    const leaves = entry?.item.sectionId != null
+    if (keys.join('\n') === topKeys.join('\n') && !leaves) return
+    if (leaves) {
+      void Promise.resolve(actions.reorderSlots(keys, { id: slot.id, sectionId: null }))
+        .catch(error => actions.reportError(error, 'sidebar'))
+      return
+    }
+    saveSlots(keys)
   }
   const onListDragOver = (event) => {
     if (dragId === null) return
-    // A section keeps its own target: an entry dropped there joins that section.
-    if (event.target instanceof Element && event.target.closest('.bt-sec') !== null) return
     event.preventDefault()
-    const next = slotUnder(event.target) ?? LIST_END
-    if (dropTarget !== next) setDropTarget(next)
+    const next = slotAt(event)
+    if (next === null) return
+    if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
   }
   const onListDrop = (event) => {
     if (dragId === null) return
-    if (event.target instanceof Element && event.target.closest('.bt-sec') !== null) return
     event.preventDefault()
-    const key = dragId
-    const slot = parseSlotKey(key)
-    const before = slotUnder(event.target) ?? null
-    setDragId(null)
-    setDropTarget(null)
-    if (slot === undefined || before === key) return
-    if (slot.kind === 'section') {
-      saveSlots(movedKeys(key, before))
-      return
-    }
-    // A row dropped between rows leaves its section: the column is where it now sits.
-    void Promise.resolve(actions.reorderSlots(movedKeys(key, before)))
-      .then(() => {
-        const entry = order.find(item => item.item.id === slot.id)
-        return entry?.item.sectionId === undefined ? undefined : actions.setFlags(slot.id, { sectionId: null })
-      })
-      .catch(error => actions.reportError(error, 'sidebar'))
+    applyDrop(event)
   }
-  const onDragOverSec = (event, secId) => {
+  const onDragOverSec = (event) => {
     if (dragId === null) return
     event.preventDefault()
-    if (dropTarget !== secId) setDropTarget(secId)
+    const next = slotAt(event)
+    if (next === null) return
+    if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
   }
-  const onDropSec = (event, secId) => {
+  const onDropSec = (event) => {
     event.preventDefault()
     event.stopPropagation()
-    const key = dragId
-    setDragId(null)
-    setDropTarget(null)
-    const slot = parseSlotKey(key)
-    if (slot === undefined) return
-    // A section dropped on a section takes that place; an entry joins the section,
-    // which is what a drop on a section has always done.
-    if (slot.kind === 'section') {
-      if (secId && secId !== slot.id) saveSlots(movedKeys(key, slotKey('section', secId)))
-      return
-    }
-    void Promise.resolve(actions.setFlags(slot.id, { sectionId: secId })).catch(error => actions.reportError(error, 'section'))
-    if (secId && sections.find(s => s.id === secId)?.collapsed) {
-      void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
-    }
+    if (dragId === null) return
+    applyDrop(event)
   }
   // The rows are memoized and do not take the drag state as a prop, so the line that
-  // shows where the drop lands is set on the row the slot names.
+  // shows where the drop lands is set on the node the slot names.
   useEffect(() => {
     const list = listRef.current
-    const slot = parseSlotKey(dropTarget)
-    if (list === null || slot === undefined || slot.kind === 'section') return undefined
-    const attribute = { bot: 'data-bot-id', room: 'data-room-id', agent: 'data-agent-id' }[slot.kind]
+    if (list === null || dropAt === null || dropAt.side === 'inside' || dropAt.key === LIST_END) return undefined
+    const slot = parseSlotKey(dropAt.key)
+    if (slot === undefined) return undefined
+    const attribute = { bot: 'data-bot-id', room: 'data-room-id', agent: 'data-agent-id', section: 'data-sec-id' }[slot.kind]
     const id = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(slot.id) : slot.id
     const row = list.querySelector(`[${attribute}="${id}"]`)
     if (row === null) return undefined
-    row.dataset.dropBefore = 'true'
-    return () => { delete row.dataset.dropBefore }
-  }, [dropTarget, mixed])
+    const property = dropAt.side === 'after' ? 'dropAfter' : 'dropBefore'
+    row.dataset[property] = 'true'
+    return () => { delete row.dataset[property] }
+  }, [dropAt, mixed])
   const sectionBlock = section => h(SectionBlock, {
     key: section.id,
     section,
@@ -817,7 +849,9 @@ export function TeamSidebar(props) {
     rowProps,
     markedUnread,
     renaming: renameSection === section.id,
-    dropTarget,
+    // A group is the drop target only when the pointer is inside its box; a section
+    // dragged over another one is a place in the column, not a container.
+    dropTarget: dropAt !== null && dropAt.side === 'inside' ? dropAt.key : null,
     onDragStart,
     onDragOverSec,
     onDropSec,
@@ -1282,8 +1316,17 @@ export function TeamSidebar(props) {
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
   // The foot stands in for the shell's hidden footer: the account avatar, and on
   // the rail the inbox and new-chat buttons above it.
+  // A saved column keeps rows where they were dropped, so pinning no longer floats
+  // them up. This is the way back: it shows only while a column order is saved.
   const foot = wideContent
-    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, roster, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
+    ? h('div', { className: 'bt-leftcol-foot' },
+        slots.length > 0
+          ? h('button', {
+              type: 'button', className: 'bt-account', 'aria-label': t('Restore automatic order'),
+              title: t('Restore automatic order'), onClick: restoreOrder,
+            }, h('span', { className: 'bt-you', 'aria-hidden': true }, h(ResetIcon)))
+          : null,
+        h(AccountLauncher, { seat: false, roster, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
         h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
@@ -1295,8 +1338,8 @@ export function TeamSidebar(props) {
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
-      onDragEnd: () => { setDragId(null); setDropTarget(null) },
-      onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
+      onDragEnd: () => { setDragId(null); setDropAt(null) },
+      onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null) },
       onDragOver: onListDragOver,
       onDrop: onListDrop,
     },
@@ -1314,7 +1357,7 @@ export function TeamSidebar(props) {
         ? h('div', {
             className: 'bt-sec-ungrouped bt-slot-end',
             'data-dragging': 'true',
-            'data-drop': dropTarget === LIST_END ? 'true' : undefined,
+            'data-drop': dropAt?.key === LIST_END ? 'true' : undefined,
           })
         : null),
     foot)
@@ -1892,6 +1935,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 /* Where a dragged row will land: a line above the row it goes in front of. */
 .bt-list [data-drop-before=true]{box-shadow:inset 0 2px 0 0 var(--bt-accent)}
+.bt-list [data-drop-after=true]{box-shadow:inset 0 -2px 0 0 var(--bt-accent)}
 .bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}

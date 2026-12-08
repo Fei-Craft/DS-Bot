@@ -8,7 +8,10 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { cleanSlotOrder, mixSidebar, parseSlotKey, slotKey } from '../src/shared/sidebar-slots.js'
+import { cleanSlotOrder, dropPointAt, dropSlotKeys, mixSidebar, parseSlotKey, sectionOrderFromSlots, slotKey } from '../src/shared/sidebar-slots.js'
+import { orderedTeamEntries } from '../src/client/sidebar-order.js'
+import { EMPTY_ROSTER, indexRoster } from '../src/client/sources.js'
+import { visibleSidebarTargets } from '../src/client/shortcuts-model.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
@@ -235,4 +238,194 @@ test('the wide sidebar draws the saved column, and the old one when nothing is s
   // Saved: the section stands above the ungrouped Bot.
   assert.deepEqual(draw(['section:sec-1', 'bot:editor']), ['bot:chief', 'section:sec-1', 'bot:editor'])
   assert.deepEqual(draw(['bot:editor', 'section:sec-1']), ['bot:chief', 'bot:editor', 'section:sec-1'])
+})
+// ---------------------------------------------------------------------------
+// The drop itself: where a pointer lands, and what the column looks like after.
+
+test('a row let go over the lower half of the row above it lands there', () => {
+  // The old rule read the target's index after the dragged key had been taken out, so
+  // these two adjacent drops came back unchanged and wrote the same table again.
+  assert.deepEqual(dropSlotKeys(['section:A', 'section:B'], 'section:A', 'section:B', 'after'), ['section:B', 'section:A'])
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2'], 'bot:1', 'bot:2', 'after'), ['bot:2', 'bot:1'])
+  // Dropped above the row it started on, and below the last one.
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2'], 'bot:2', 'bot:1', 'before'), ['bot:2', 'bot:1'])
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2'], 'bot:1', null, 'after'), ['bot:2', 'bot:1'])
+  // A drop that names the place the row already has leaves the table alone.
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2'], 'bot:2', 'bot:1', 'after'), ['bot:1', 'bot:2'])
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2'], 'bot:2', null, 'after'), ['bot:1', 'bot:2'])
+})
+
+test('the Main Bot tile keeps the top of the column', () => {
+  // The tile is drawn above the list, so the pointer on it names the first row and
+  // nothing ever stands above it.
+  assert.deepEqual(dropSlotKeys(['bot:a', 'bot:b'], 'bot:b', 'bot:chief', 'before', 'bot:chief'), ['bot:b', 'bot:a'])
+  assert.deepEqual(dropSlotKeys(['bot:a', 'bot:b'], 'bot:a', 'bot:chief', 'after', 'bot:chief'), ['bot:a', 'bot:b'])
+  assert.deepEqual(dropSlotKeys(['bot:a', 'bot:b'], 'bot:b', 'bot:chief', 'after', 'bot:chief'), ['bot:b', 'bot:a'])
+})
+
+test('a pointer splits each row at its middle, and past the last row is the end', () => {
+  const rows = [{ top: 100, bottom: 130 }, { top: 130, bottom: 160 }, { top: 160, bottom: 190 }]
+  // Above every row, and in the gap between two of them.
+  assert.deepEqual(dropPointAt(rows, 90), { index: 0, side: 'before' })
+  // The halves of one row: this is the pair the old rule collapsed into a no-op.
+  assert.deepEqual(dropPointAt(rows, 140), { index: 1, side: 'before' })
+  assert.deepEqual(dropPointAt(rows, 150), { index: 1, side: 'after' })
+  // Past the last row's middle but still on it, then past the whole column.
+  assert.deepEqual(dropPointAt(rows, 180), { index: 2, side: 'after' })
+  assert.deepEqual(dropPointAt(rows, 200), { index: 3, side: 'after' })
+  assert.deepEqual(dropPointAt([], 200), { index: 0, side: 'after' })
+  // Reading a pointer on the lower half of row 2, then dropping there.
+  const point = dropPointAt(rows, 150)
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2', 'bot:3'], 'bot:1', ['bot:1', 'bot:2', 'bot:3'][point.index], point.side), ['bot:2', 'bot:1', 'bot:3'])
+})
+
+test('dragging a section to the front reorders the section list with it', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  const a = (await call('section-save', { name: 'A' })).value
+  const b = (await call('section-save', { name: 'B' })).value
+  const c = (await call('section-save', { name: 'C' })).value
+  const keys = [`section:${c.id}`, `section:${a.id}`, `section:${b.id}`]
+  const moved = await call('sidebar-order', { keys })
+  assert.equal(moved.ok, true)
+  const state = (await call('state', {})).value
+  // One order, two readers: the column and the section list agree.
+  assert.deepEqual(state.sections.map(sec => sec.id), [c.id, a.id, b.id])
+  assert.deepEqual(state.sidebarSlots, keys)
+  // The section's own menu now moves A below B, which it could not do while the
+  // section list still read the old order.
+  const after = await call('section-order', { ids: [c.id, b.id, a.id] })
+  assert.equal(after.ok, true)
+  assert.deepEqual(after.value.sections.map(sec => sec.id), [c.id, b.id, a.id])
+  assert.deepEqual(after.value.sidebarSlots, [`section:${c.id}`, `section:${b.id}`, `section:${a.id}`])
+})
+
+test('a section the column does not name keeps its place', () => {
+  const sections = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  assert.deepEqual(sectionOrderFromSlots(sections, ['section:c', 'section:a']).map(sec => sec.id), ['c', 'a', 'b'])
+  // A table naming nothing at all leaves the section list alone.
+  assert.deepEqual(sectionOrderFromSlots(sections, []).map(sec => sec.id), ['a', 'b', 'c'])
+})
+
+test('a saved column stops pinned rows floating up, and clearing it brings them back', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  assert.equal((await call('set-flags', { id: 'writer', pinned: true })).ok, true)
+  const saved = await call('sidebar-order', { keys: ['bot:editor', 'bot:writer', 'room:r1'] })
+  assert.equal(saved.ok, true)
+  const column = async () => {
+    const roster = { ...(await call('state', {})).value, ready: true }
+    const order = orderedTeamEntries(roster, () => 0)
+    return mixSidebar(order, roster.sections ?? [], roster.sidebarSlots ?? []).map(node => node.id)
+  }
+  // Pinned used to float Writer to the top no matter where the user put it.
+  assert.deepEqual(await column(), ['editor', 'writer', 'r1'])
+  // The way back clears the table, and pinning decides the order again.
+  assert.equal((await call('sidebar-order', { keys: [] })).ok, true)
+  const cleared = (await call('state', {})).value
+  assert.deepEqual(cleared.sidebarSlots, [])
+  const back = await column()
+  assert.equal(back[0], 'writer')
+})
+
+test('deleting a group leaves its rows where the group stood', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  const { id } = (await call('section-save', { name: 'A', items: ['writer'] })).value
+  await call('sidebar-order', { keys: ['bot:editor', `section:${id}`, 'room:r1'] })
+  await call('section-delete', { id })
+  const state = (await call('state', {})).value
+  // Not at the end of the column: the member takes the place the group had.
+  assert.deepEqual(state.sidebarSlots, ['bot:editor', 'bot:writer', 'room:r1'])
+  assert.equal(state.bots.find(bot => bot.id === 'writer').sectionId, undefined)
+})
+
+test('a row let go outside its group leaves it in one write', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  const { id } = (await call('section-save', { name: 'A', items: ['writer'] })).value
+  await call('sidebar-order', { keys: [`section:${id}`, 'room:r1'] })
+  const moved = await call('sidebar-order', { keys: [`section:${id}`, 'bot:writer', 'room:r1'], id: 'writer', sectionId: null })
+  assert.equal(moved.ok, true)
+  // One call carries both halves: the row is out of the group and in its new place,
+  // so it is never drawn inside the group first.
+  assert.deepEqual(moved.value.sidebarSlots, [`section:${id}`, 'bot:writer', 'room:r1'])
+  assert.equal(moved.value.bots.find(bot => bot.id === 'writer').sectionId, undefined)
+})
+
+test('the number shortcuts follow the mixed column', () => {
+  const chief = { id: 'chief', name: 'Chief' }
+  const writer = { id: 'writer', name: 'Writer', sectionId: 'sec-1' }
+  const editor = { id: 'editor', name: 'Editor' }
+  const room = { id: 'r1', name: 'Video Room', members: ['writer'] }
+  const roster = {
+    mainBotId: 'chief', mainBotIds: ['chief'],
+    bots: [chief, writer, editor], rooms: [room], agents: [],
+    sections: [{ id: 'sec-1', name: '短片', collapsed: false }],
+    byId: { chief, writer, editor }, roomsById: { r1: room }, agentsById: {},
+    sidebarSlots: ['section:sec-1', 'bot:editor'],
+  }
+  // The group takes its turn in the column, so its row is the second shortcut rather
+  // than the last one.
+  assert.deepEqual(visibleSidebarTargets(roster, {}, null).map(target => target.id), ['chief', 'writer', 'editor', 'r1'])
+  // A collapsed group keeps its rows out of the shortcuts, as it did before.
+  assert.deepEqual(
+    visibleSidebarTargets({ ...roster, sections: [{ id: 'sec-1', name: '短片', collapsed: true }] }, {}, null).map(target => target.id),
+    ['chief', 'editor', 'r1'],
+  )
+})
+
+test('the saved column survives an unrelated refresh', () => {
+  assert.deepEqual(EMPTY_ROSTER.sidebarSlots, [])
+  const base = { ...EMPTY_ROSTER, bots: [] }
+  const first = indexRoster({ ...base, sidebarSlots: ['bot:editor'] })
+  const next = indexRoster({ ...base, sidebarSlots: ['bot:editor'] }, first)
+  // Same table, same array: the sidebar is not asked to draw again.
+  assert.equal(next.sidebarSlots, first.sidebarSlots)
+  // A table that really changed is a new array.
+  const changed = indexRoster({ ...base, sidebarSlots: ['bot:writer'] }, first)
+  assert.notEqual(changed.sidebarSlots, first.sidebarSlots)
+})
+
+test('the way back to automatic order shows only while a column order is saved', () => {
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+  const editor = { id: 'editor', name: 'Editor', createdAt: 3 }
+  const roster = {
+    mainBotId: 'chief', mainBotIds: ['chief'],
+    bots: [chief, editor], rooms: [], agents: [], sections: [],
+    byId: { chief, editor }, roomsById: {}, agentsById: {},
+    exchangeTurns: {}, ready: true,
+  }
+  const actions = {
+    openSession: id => id, openAgent: id => id, openAgentSession: id => id, newAgentSession: id => id,
+    setFlags() {}, saveSection() {}, reorderSlots() {}, reportError() {},
+  }
+  const resetButtons = (slots) => {
+    const tree = TeamSidebar({
+      wide: true,
+      actions,
+      useRoster: pick => pick({ ...roster, sidebarSlots: slots }),
+      useUi: pick => pick({ unread: {} }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useSessionStatus: pick => pick(new Map()),
+      useSessionRetainInfo: (_id, pick) => pick({}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({}),
+      useUpdate: () => ({}),
+    })
+    const labels = []
+    const walk = (node) => {
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (!node || typeof node !== 'object') return
+      if (typeof node.type === 'function' && node.type !== react.Fragment) { walk(node.type(node.props ?? {})); return }
+      if (node.props?.['aria-label'] === 'Restore automatic order') labels.push(node.props['aria-label'])
+      walk(node.props?.children)
+    }
+    walk(tree)
+    return labels
+  }
+  // Nothing saved means nothing to restore, so the button is not there.
+  assert.deepEqual(resetButtons([]), [])
+  assert.deepEqual(resetButtons(['bot:editor']), ['Restore automatic order'])
 })

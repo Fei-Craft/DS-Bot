@@ -8,7 +8,7 @@ import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
-import { parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
+import { expandSectionSlot, fillSectionSlots, parseSlotKey, sectionOrderFromSlots, slotKey } from '../shared/sidebar-slots.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -1113,16 +1113,20 @@ export function install(rt) {
     return room !== undefined && !deletingRooms.has(room.id) ? room : undefined
   }
 
+  // Which section a row belongs to; `null` takes it out. The Main Bot tile never
+  // joins one, since it is drawn above the column.
+  function applySectionId(entry, id, sectionId) {
+    if (sectionId === null || sectionId === '' || id === state.mainBotIds[0]) delete entry.sectionId
+    else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) entry.sectionId = sectionId
+    else throw new Error('Unknown section')
+  }
+
   async function setFlags(id, { pinned, hidden, sectionId }) {
     const entry = rt.botOf(id) ?? liveRoom(id) ?? rt.own(state.agents, id)
     if (entry === undefined) throw new Error('Unknown conversation')
     if (typeof pinned === 'boolean') entry.pinned = pinned
     if (typeof hidden === 'boolean') entry.hidden = hidden
-    if (sectionId !== undefined) {
-      if (sectionId === null || sectionId === '' || id === state.mainBotIds[0]) delete entry.sectionId
-      else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) entry.sectionId = sectionId
-      else throw new Error('Unknown section')
-    }
+    if (sectionId !== undefined) applySectionId(entry, id, sectionId)
     await rt.save()
     return entry
   }
@@ -1195,15 +1199,7 @@ export function install(rt) {
     // Sections also have a slot in the mixed column, so their new order is written
     // into that table in the same pass: one sequence, no second opinion to drift from.
     const slots = state.sidebarSlots ?? []
-    if (slots.length > 0) {
-      const queue = next.map(sec => slotKey('section', sec.id))
-      const kept = []
-      for (const key of slots) {
-        if (parseSlotKey(key)?.kind !== 'section') kept.push(key)
-        else if (queue.length > 0) kept.push(queue.shift())
-      }
-      state.sidebarSlots = [...kept, ...queue]
-    }
+    if (slots.length > 0) state.sidebarSlots = fillSectionSlots(slots, next.map(sec => sec.id))
     await rt.save()
     return state.sections
   }
@@ -1211,7 +1207,11 @@ export function install(rt) {
   // The sidebar's single sequence of top-level slots: section headers and the
   // ungrouped Bots, group chats and Agents between them. Only keys that still name
   // something are kept, so a deleted Bot leaves no slot behind.
-  async function reorderSlots(keys) {
+  //
+  // `id` with a `sectionId` moves that row in or out of a section in the same write:
+  // a row dropped out of a group must keep the place it was let go, and two writes
+  // would show it back inside the group first.
+  async function reorderSlots(keys, { id, sectionId } = {}) {
     if (!Array.isArray(keys)) throw new Error('Sidebar order must be an array of slot keys')
     const next = []
     const seen = new Set()
@@ -1226,7 +1226,15 @@ export function install(rt) {
       seen.add(key)
       next.push(key)
     }
+    if (sectionId !== undefined) {
+      const entry = id === undefined ? undefined : rt.botOf(id) ?? liveRoom(id) ?? rt.own(state.agents, id)
+      if (entry === undefined) throw new Error('Unknown conversation')
+      applySectionId(entry, id, sectionId)
+    }
     state.sidebarSlots = next
+    // The column and the section list are one order: whichever entry wrote it, the
+    // other reads the same sequence. Sections the table does not name keep theirs.
+    state.sections = sectionOrderFromSlots(state.sections ?? [], next)
     await rt.save()
     return state.sidebarSlots
   }
@@ -1234,10 +1242,19 @@ export function install(rt) {
   async function deleteSection(id) {
     const list = (state.sections ??= [])
     if (!list.some(sec => sec.id === id)) throw new Error('Unknown section')
-    state.sections = list.filter(sec => sec.id !== id)
-    for (const entry of [...Object.values(state.bots), ...Object.values(state.rooms), ...Object.values(state.agents)]) {
-      if (entry.sectionId === id) delete entry.sectionId
+    // The members stand where the group stood: they keep their order instead of
+    // falling to the end of the column the group no longer names.
+    const memberKeys = []
+    for (const [kind, entries] of [['bot', state.bots], ['room', state.rooms], ['agent', state.agents]]) {
+      for (const entry of Object.values(entries ?? {})) {
+        if (entry.sectionId !== id) continue
+        delete entry.sectionId
+        memberKeys.push(slotKey(kind, entry.id))
+      }
     }
+    state.sections = list.filter(sec => sec.id !== id)
+    const slots = state.sidebarSlots ?? []
+    if (slots.length > 0) state.sidebarSlots = expandSectionSlot(slots, slotKey('section', id), memberKeys)
     await rt.save()
   }
 

@@ -289,6 +289,7 @@ var init_zh = __esm({
       "Default model": "默认模型",
       // Sidebar and account menu
       "Bot list": "Bot 列表",
+      "Restore automatic order": "恢复自动排序",
       "Setting up your Main Bot…": "正在设置你的主 Bot…",
       "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot 团队启动失败。原因在引擎的启动输出里——它的控制台，或应用的启动错误框。",
       "The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot 团队启动失败。{error}。原因在引擎的启动输出里——它的控制台，或应用的启动错误框。",
@@ -4357,6 +4358,7 @@ var init_ja = __esm({
       "New Bots": "新しい Bot",
       "Default model": "デフォルトモデル",
       "Bot list": "Bot 一覧",
+      "Restore automatic order": "自動順序に戻す",
       "Setting up your Main Bot…": "メイン Bot を準備しています…",
       "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot チームを起動できませんでした。原因はエンジンの起動出力（コンソールまたはアプリの起動エラー画面）を確認してください。",
       "The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot チームを起動できませんでした。{error}。原因はエンジンの起動出力（コンソールまたはアプリの起動エラー画面）を確認してください。",
@@ -8718,6 +8720,7 @@ var init_ko = __esm({
       "Default model": "기본 모델",
       // Sidebar and account menu
       "Bot list": "Bot 목록",
+      "Restore automatic order": "자동 순서로 복원",
       "Setting up your Main Bot…": "메인 Bot을 설정하는 중…",
       "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot 팀을 시작할 수 없습니다. 엔진의 시작 출력(콘솔 또는 앱의 시작 오류 창)에서 원인을 확인할 수 있습니다.",
       "The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Bot 팀을 시작할 수 없습니다. {error}. 엔진의 시작 출력(콘솔 또는 앱의 시작 오류 창)에서 원인을 확인할 수 있습니다.",
@@ -13122,6 +13125,7 @@ var init_es = __esm({
       "Default model": "Modelo predeterminado",
       // Sidebar and account menu
       "Bot list": "Lista de Bots",
+      "Restore automatic order": "Restaurar el orden automático",
       "Setting up your Main Bot…": "Configurando tu Bot principal…",
       "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "El equipo de Bots no pudo iniciarse. La salida de inicio del motor —su consola o el cuadro de error de inicio de la aplicación— indica la causa.",
       "The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "El equipo de Bots no pudo iniciarse. {error}. La salida de inicio del motor —su consola o el cuadro de error de inicio de la aplicación— indica la causa.",
@@ -17524,6 +17528,7 @@ var init_fr = __esm({
       "New Bots": "Nouveaux Bots",
       "Default model": "Modèle par défaut",
       "Bot list": "Liste des Bots",
+      "Restore automatic order": "Revenir à l'ordre automatique",
       "Setting up your Main Bot…": "Configuration de votre Bot principal…",
       "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "L’équipe de Bots n’a pas pu démarrer. La sortie de démarrage du moteur — sa console ou la boîte d’erreur de l’application — en indique la cause.",
       "The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "L’équipe de Bots n’a pas pu démarrer. {error}. La sortie de démarrage du moteur — sa console ou la boîte d’erreur de l’application — en indique la cause.",
@@ -21885,6 +21890,7 @@ var init_de = __esm({
       "Default model": "Standardmodell",
       // Sidebar and account menu
       "Bot list": "Bot-Liste",
+      "Restore automatic order": "Automatische Reihenfolge wiederherstellen",
       "Setting up your Main Bot…": "Dein Haupt-Bot wird eingerichtet…",
       "The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Das Bot-Team konnte nicht starten. Die Ursache steht in der Startausgabe der Engine – in ihrer Konsole oder im Startfehlerfenster der App.",
       "The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.": "Das Bot-Team konnte nicht starten. {error}. Die Ursache steht in der Startausgabe der Engine – in ihrer Konsole oder im Startfehlerfenster der App.",
@@ -26741,7 +26747,7 @@ function createSource(initial) {
     }
   };
 }
-var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
+var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], sidebarSlots: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
 var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
 var sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
 function deepEqual(a, b2) {
@@ -26785,6 +26791,7 @@ function shareByIdList(nextList, prevList, prevById) {
 var SHARED_ROSTER_FIELDS = [
   "mainBotIds",
   "sections",
+  "sidebarSlots",
   "prefs",
   "models",
   "exchangeTurns",
@@ -35521,7 +35528,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call2("set-flags", { id, ...flags })),
     saveSection,
     reorderSections: (ids) => after(call2("section-order", { ids })),
-    reorderSlots: (keys) => after(call2("sidebar-order", { keys })),
+    reorderSlots: (keys, flags) => after(call2("sidebar-order", { keys, ...flags })),
     deleteSection: (id) => after(call2("section-delete", { id })),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
@@ -43357,6 +43364,65 @@ function cleanSlotOrder(value) {
     keys.push(key);
   }
   return keys;
+}
+function dropSlotKeys(keys, key, target, side2 = "before", anchor = null) {
+  const rest = keys.filter((other) => other !== key);
+  if (target !== null && target === anchor) return [key, ...rest];
+  const at2 = target === null ? -1 : rest.indexOf(target);
+  if (at2 === -1) return [...rest, key];
+  if (side2 === "after") return [...rest.slice(0, at2 + 1), key, ...rest.slice(at2 + 1)];
+  return [...rest.slice(0, at2), key, ...rest.slice(at2)];
+}
+function dropPointAt(rows2, y) {
+  for (let index = 0; index < rows2.length; index += 1) {
+    const row = rows2[index];
+    if (y < row.top) return { index, side: "before" };
+    if (y <= row.bottom) {
+      const middle = row.top + (row.bottom - row.top) / 2;
+      return { index, side: y < middle ? "before" : "after" };
+    }
+  }
+  return { index: rows2.length, side: "after" };
+}
+function sectionOrderFromSlots(sections, keys) {
+  const byId = new Map(sections.map((section) => [section.id, section]));
+  const seen = /* @__PURE__ */ new Set();
+  const ordered = [];
+  for (const key of keys) {
+    const slot = parseSlotKey(key);
+    if (slot === void 0 || slot.kind !== "section" || seen.has(slot.id)) continue;
+    const section = byId.get(slot.id);
+    if (section === void 0) continue;
+    seen.add(slot.id);
+    ordered.push(section);
+  }
+  for (const section of sections) {
+    if (seen.has(section.id)) continue;
+    seen.add(section.id);
+    ordered.push(section);
+  }
+  return ordered;
+}
+function fillSectionSlots(keys, sectionIds) {
+  const queue2 = [...new Set(sectionIds)];
+  const out = [];
+  for (const key of keys) {
+    const slot = parseSlotKey(key);
+    if (slot === void 0 || slot.kind !== "section") {
+      out.push(key);
+      continue;
+    }
+    const id = queue2.shift();
+    if (id !== void 0) out.push(slotKey("section", id));
+  }
+  for (const id of queue2) out.push(slotKey("section", id));
+  return out;
+}
+function expandSectionSlot(keys, sectionKey, memberKeys) {
+  const at2 = keys.indexOf(sectionKey);
+  const fresh = memberKeys.filter((key) => !keys.includes(key));
+  if (at2 === -1) return [...keys, ...fresh];
+  return [...keys.slice(0, at2), ...fresh, ...keys.slice(at2 + 1)];
 }
 function mixSidebar(entries2, sections, slots) {
   const sectionIds = new Set(sections.map((section) => section.id));
@@ -61872,12 +61938,13 @@ function TeamSidebar(props) {
   useLandOnMainBot(roster, useSessions, actions);
   useReportReady(roster.ready, roster);
   const [dragId, setDragId] = (0, import_react58.useState)(null);
-  const [dropTarget, setDropTarget] = (0, import_react58.useState)(null);
+  const [dropAt, setDropAt] = (0, import_react58.useState)(null);
   const onDragStart = (0, import_react58.useCallback)((event, key) => {
     setDragId(key);
     event.dataTransfer?.setData?.("text/plain", key);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }, []);
+  const mainKey = slotKey("bot", roster.mainBotId);
   const topKeys = (0, import_react58.useMemo)(
     () => mixed.map((node) => slotKey(node.type === "section" ? "section" : node.kind, node.id)),
     [mixed]
@@ -61885,87 +61952,114 @@ function TeamSidebar(props) {
   const saveSlots = (0, import_react58.useCallback)((keys) => {
     void Promise.resolve(actions.reorderSlots(keys)).catch((error) => actions.reportError(error, "sidebar"));
   }, [actions]);
-  const movedKeys = (key, before) => {
-    const keys = topKeys.filter((other) => other !== key);
-    const at2 = before === null ? -1 : before === slotKey("bot", roster.mainBotId) ? 0 : keys.indexOf(before);
-    if (at2 === -1) keys.push(key);
-    else keys.splice(at2, 0, key);
-    return keys;
-  };
-  const slotUnder = (target) => {
-    if (!(target instanceof Element)) return void 0;
-    const node = target.closest("[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]");
-    if (node === null) return void 0;
-    const section = node.getAttribute("data-sec-id");
-    if (section !== null) return slotKey("section", section);
-    const bot = node.getAttribute("data-bot-id");
-    if (bot !== null) return slotKey("bot", bot);
-    const room2 = node.getAttribute("data-room-id");
-    if (room2 !== null) return slotKey("room", room2);
-    return slotKey("agent", node.getAttribute("data-agent-id"));
-  };
-  const onListDragOver = (event) => {
-    if (dragId === null) return;
-    if (event.target instanceof Element && event.target.closest(".bt-sec") !== null) return;
-    event.preventDefault();
-    const next = slotUnder(event.target) ?? LIST_END;
-    if (dropTarget !== next) setDropTarget(next);
-  };
-  const onListDrop = (event) => {
-    if (dragId === null) return;
-    if (event.target instanceof Element && event.target.closest(".bt-sec") !== null) return;
-    event.preventDefault();
-    const key = dragId;
-    const slot = parseSlotKey(key);
-    const before = slotUnder(event.target) ?? null;
-    setDragId(null);
-    setDropTarget(null);
-    if (slot === void 0 || before === key) return;
-    if (slot.kind === "section") {
-      saveSlots(movedKeys(key, before));
-      return;
-    }
-    void Promise.resolve(actions.reorderSlots(movedKeys(key, before))).then(() => {
-      const entry = order.find((item) => item.item.id === slot.id);
-      return entry?.item.sectionId === void 0 ? void 0 : actions.setFlags(slot.id, { sectionId: null });
-    }).catch((error) => actions.reportError(error, "sidebar"));
-  };
-  const onDragOverSec = (event, secId) => {
-    if (dragId === null) return;
-    event.preventDefault();
-    if (dropTarget !== secId) setDropTarget(secId);
-  };
-  const onDropSec = (event, secId) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const key = dragId;
-    setDragId(null);
-    setDropTarget(null);
-    const slot = parseSlotKey(key);
-    if (slot === void 0) return;
-    if (slot.kind === "section") {
-      if (secId && secId !== slot.id) saveSlots(movedKeys(key, slotKey("section", secId)));
-      return;
-    }
-    void Promise.resolve(actions.setFlags(slot.id, { sectionId: secId })).catch((error) => actions.reportError(error, "section"));
-    if (secId && sections.find((s) => s.id === secId)?.collapsed) {
+  const restoreOrder = (0, import_react58.useCallback)(() => {
+    void Promise.resolve(actions.reorderSlots([])).catch((error) => actions.reportError(error, "sidebar"));
+  }, [actions]);
+  const joinSection = (0, import_react58.useCallback)((id, secId) => {
+    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch((error) => actions.reportError(error, "section"));
+    if (sections.find((sec) => sec.id === secId)?.collapsed) {
       void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {
       });
     }
+  }, [actions, sections]);
+  const keyOfNode = (element) => {
+    const section = element.getAttribute("data-sec-id");
+    if (section !== null) return slotKey("section", section);
+    const bot = element.getAttribute("data-bot-id");
+    if (bot !== null) return slotKey("bot", bot);
+    const room2 = element.getAttribute("data-room-id");
+    if (room2 !== null) return slotKey("room", room2);
+    const agent = element.getAttribute("data-agent-id");
+    if (agent !== null) return slotKey("agent", agent);
+    return void 0;
+  };
+  const slotAt = (event) => {
+    const list = listRef.current;
+    if (list === null) return null;
+    const dragging = parseSlotKey(dragId);
+    if (dragging?.kind !== "section" && event.target instanceof Element) {
+      const box = event.target.closest("[data-sec-id]");
+      if (box !== null) return { key: box.getAttribute("data-sec-id"), side: "inside" };
+    }
+    const y = event.clientY;
+    const rows2 = [];
+    const keys = [];
+    for (const node of list.children) {
+      if (typeof node.getAttribute !== "function" || node.classList?.contains("bt-slot-end")) continue;
+      const key = keyOfNode(node);
+      if (key === void 0) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.height === 0) continue;
+      rows2.push({ top: rect.top, bottom: rect.bottom });
+      keys.push(key);
+    }
+    const point = dropPointAt(rows2, y);
+    if (point.index >= keys.length) return { key: LIST_END, side: "after" };
+    if (keys[point.index] === mainKey && point.side === "before") return { key: mainKey, side: "after" };
+    return { key: keys[point.index], side: point.side };
+  };
+  const applyDrop = (event) => {
+    const key = dragId;
+    const slot = parseSlotKey(key);
+    const at2 = slotAt(event);
+    setDragId(null);
+    setDropAt(null);
+    if (slot === void 0 || at2 === null) return;
+    if (at2.side === "inside") {
+      if (slot.kind === "section" || slot.id === at2.key) return;
+      joinSection(slot.id, at2.key);
+      return;
+    }
+    const keys = dropSlotKeys(topKeys, key, at2.key === LIST_END ? null : at2.key, at2.side, mainKey);
+    const entry = slot.kind === "section" ? void 0 : order.find((item) => item.kind === slot.kind && item.item.id === slot.id);
+    const leaves = entry?.item.sectionId != null;
+    if (keys.join("\n") === topKeys.join("\n") && !leaves) return;
+    if (leaves) {
+      void Promise.resolve(actions.reorderSlots(keys, { id: slot.id, sectionId: null })).catch((error) => actions.reportError(error, "sidebar"));
+      return;
+    }
+    saveSlots(keys);
+  };
+  const onListDragOver = (event) => {
+    if (dragId === null) return;
+    event.preventDefault();
+    const next = slotAt(event);
+    if (next === null) return;
+    if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
+  };
+  const onListDrop = (event) => {
+    if (dragId === null) return;
+    event.preventDefault();
+    applyDrop(event);
+  };
+  const onDragOverSec = (event) => {
+    if (dragId === null) return;
+    event.preventDefault();
+    const next = slotAt(event);
+    if (next === null) return;
+    if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
+  };
+  const onDropSec = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (dragId === null) return;
+    applyDrop(event);
   };
   (0, import_react58.useEffect)(() => {
     const list = listRef.current;
-    const slot = parseSlotKey(dropTarget);
-    if (list === null || slot === void 0 || slot.kind === "section") return void 0;
-    const attribute = { bot: "data-bot-id", room: "data-room-id", agent: "data-agent-id" }[slot.kind];
+    if (list === null || dropAt === null || dropAt.side === "inside" || dropAt.key === LIST_END) return void 0;
+    const slot = parseSlotKey(dropAt.key);
+    if (slot === void 0) return void 0;
+    const attribute = { bot: "data-bot-id", room: "data-room-id", agent: "data-agent-id", section: "data-sec-id" }[slot.kind];
     const id = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(slot.id) : slot.id;
     const row = list.querySelector(`[${attribute}="${id}"]`);
     if (row === null) return void 0;
-    row.dataset.dropBefore = "true";
+    const property = dropAt.side === "after" ? "dropAfter" : "dropBefore";
+    row.dataset[property] = "true";
     return () => {
-      delete row.dataset.dropBefore;
+      delete row.dataset[property];
     };
-  }, [dropTarget, mixed]);
+  }, [dropAt, mixed]);
   const sectionBlock = (section) => (0, import_react58.createElement)(SectionBlock, {
     key: section.id,
     section,
@@ -61973,7 +62067,9 @@ function TeamSidebar(props) {
     rowProps,
     markedUnread,
     renaming: renameSection === section.id,
-    dropTarget,
+    // A group is the drop target only when the pointer is inside its box; a section
+    // dragged over another one is a place in the column, not a container.
+    dropTarget: dropAt !== null && dropAt.side === "inside" ? dropAt.key : null,
     onDragStart,
     onDragOverSec,
     onDropSec
@@ -62402,7 +62498,20 @@ function TeamSidebar(props) {
     main ? (0, import_react58.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react58.createElement)(BootFailed, { actions }) : (0, import_react58.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")),
     (0, import_react58.createElement)("span", { className: "bt-rail-sep", "aria-hidden": true })
   );
-  const foot = wideContent ? (0, import_react58.createElement)("div", { className: "bt-leftcol-foot" }, (0, import_react58.createElement)(AccountLauncher, { seat: false, roster, actions }), (0, import_react58.createElement)(PluginsButton, { actions }), props.renderFooterActions?.(wideContent)) : (0, import_react58.createElement)(
+  const foot = wideContent ? (0, import_react58.createElement)(
+    "div",
+    { className: "bt-leftcol-foot" },
+    slots.length > 0 ? (0, import_react58.createElement)("button", {
+      type: "button",
+      className: "bt-account",
+      "aria-label": t("Restore automatic order"),
+      title: t("Restore automatic order"),
+      onClick: restoreOrder
+    }, (0, import_react58.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react58.createElement)(ResetIcon))) : null,
+    (0, import_react58.createElement)(AccountLauncher, { seat: false, roster, actions }),
+    (0, import_react58.createElement)(PluginsButton, { actions }),
+    props.renderFooterActions?.(wideContent)
+  ) : (0, import_react58.createElement)(
     "div",
     { className: "bt-leftcol-foot bt-leftcol-foot-rail" },
     (0, import_react58.createElement)(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
@@ -62425,10 +62534,10 @@ function TeamSidebar(props) {
         "aria-label": t("Bot list"),
         onDragEnd: () => {
           setDragId(null);
-          setDropTarget(null);
+          setDropAt(null);
         },
         onDragLeave: (event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
+          if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null);
         },
         onDragOver: onListDragOver,
         onDrop: onListDrop
@@ -62442,7 +62551,7 @@ function TeamSidebar(props) {
       dragId !== null && wideContent ? (0, import_react58.createElement)("div", {
         className: "bt-sec-ungrouped bt-slot-end",
         "data-dragging": "true",
-        "data-drop": dropTarget === LIST_END ? "true" : void 0
+        "data-drop": dropAt?.key === LIST_END ? "true" : void 0
       }) : null
     ),
     foot
@@ -63019,6 +63128,7 @@ var SIDEBAR_CSS = `
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 /* Where a dragged row will land: a line above the row it goes in front of. */
 .bt-list [data-drop-before=true]{box-shadow:inset 0 2px 0 0 var(--bt-accent)}
+.bt-list [data-drop-after=true]{box-shadow:inset 0 -2px 0 0 var(--bt-accent)}
 .bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}
@@ -64885,24 +64995,21 @@ function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, secti
     return activeId === item.id || activeId === currentPart(item);
   };
   const ordered = orderedTeamEntries(roster, (id) => sessionsById?.[id]?.updatedAt).filter((entry) => isVisible(entry.item, entry.kind));
-  const sections = roster.sections ?? [];
-  const sectionSet = new Set(sections.map((sec) => sec.id));
+  const mixed = mixSidebar(ordered, roster.sections ?? [], roster.sidebarSlots ?? []);
   const targets = [];
   const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null;
   if (main && isVisible(main, "bot")) {
     targets.push({ kind: "bot", id: main.id, name: main.name });
   }
-  for (const entry of ordered) {
-    if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
-      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+  const push = (entry) => targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+  for (const node of mixed) {
+    if (node.type === "entry") {
+      push(node.entry);
+      continue;
     }
-  }
-  for (const section of sections) {
-    if (sectionCollapsed(section, sectionFolds)) continue;
+    if (sectionCollapsed(node.section, sectionFolds)) continue;
     for (const entry of ordered) {
-      if (entry.item.sectionId === section.id) {
-        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
-      }
+      if (entry.item.sectionId === node.section.id) push(entry);
     }
   }
   return targets;

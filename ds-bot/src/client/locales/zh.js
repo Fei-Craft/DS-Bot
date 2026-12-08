@@ -242,6 +242,7 @@ export const ZH = {
 
   // Sidebar and account menu
   'Bot list': 'Bot 列表',
+'Restore automatic order': '恢复自动排序',
   'Setting up your Main Bot…': '正在设置你的主 Bot…',
   'The Bot team could not start. The engine’s startup output — its console, or the app’s startup error box — has the cause.': 'Bot 团队启动失败。原因在引擎的启动输出里——它的控制台，或应用的启动错误框。',
   'The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.': 'Bot 团队启动失败。{error}。原因在引擎的启动输出里——它的控制台，或应用的启动错误框。',

@@ -740,7 +740,7 @@ export function install(rt) {
     'sidebar-order': {
       handler: async ({ body }) => {
         await rt.load()
-        await rt.reorderSlots(body?.keys)
+        await rt.reorderSlots(body?.keys, { id: body?.id, sectionId: body?.sectionId })
         return view()
       },
     },

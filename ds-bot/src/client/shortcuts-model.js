@@ -1,5 +1,6 @@
 import { isImeComposing } from './enter-key.js'
 import { orderedTeamEntries } from './sidebar-order.js'
+import { mixSidebar } from '../shared/sidebar-slots.js'
 import { sectionCollapsed } from './sources.js'
 import { currentPart } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
@@ -756,26 +757,24 @@ export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null
 
   const ordered = orderedTeamEntries(roster, id => sessionsById?.[id]?.updatedAt)
     .filter(entry => isVisible(entry.item, entry.kind))
-
-  const sections = roster.sections ?? []
-  const sectionSet = new Set(sections.map(sec => sec.id))
+  // The column is one sequence, so the shortcut follows it: a section and the rows
+  // under it take their turn where they stand, not all at the end.
+  const mixed = mixSidebar(ordered, roster.sections ?? [], roster.sidebarSlots ?? [])
   const targets = []
 
   const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null
   if (main && isVisible(main, 'bot')) {
     targets.push({ kind: 'bot', id: main.id, name: main.name })
   }
-  for (const entry of ordered) {
-    if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
-      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
+  const push = entry => targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
+  for (const node of mixed) {
+    if (node.type === 'entry') {
+      push(node.entry)
+      continue
     }
-  }
-  for (const section of sections) {
-    if (sectionCollapsed(section, sectionFolds)) continue
+    if (sectionCollapsed(node.section, sectionFolds)) continue
     for (const entry of ordered) {
-      if (entry.item.sectionId === section.id) {
-        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
-      }
+      if (entry.item.sectionId === node.section.id) push(entry)
     }
   }
   return targets
