@@ -360,6 +360,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           newChatSection: null,
           exchange: null,
           inbox: false,
+          groupActivity: null,
           details: keepPanel ? state.details : null,
           ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }
@@ -451,7 +452,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         try {
           return await dispatch(payload)
         } catch (error) {
-          if (!updateSendRequest(request, error) || options.requestId || request.restageAttachments) throw error
+          if (!updateSendRequest(request, error) || options.requestId) throw error
           try {
             return await dispatch({ ...payload, requestId: request.requestId })
           } catch (retryError) {
@@ -553,6 +554,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
     phoneRemove: id => after(call('phone-remove', { id })),
+    phoneProbe: () => after(call('phone-probe')),
+    phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
     cloudAuthStart: provider => after(call('cloud-auth-start', { provider })),
     cloudAuthCancel: () => after(call('cloud-auth-cancel')),
