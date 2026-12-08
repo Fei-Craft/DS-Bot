@@ -255,6 +255,23 @@ test('shell commands receive only the secret variables they explicitly reference
   })
 })
 
+test('key hints show a script command that actually receives the key', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  const value = fresh()
+  await bench.call('secret-set', { name: 'DEMO_TOKEN', value, scope: 'all' })
+  // A script that reads the variable itself does not name it in the command, so it gets nothing.
+  assert.deepEqual(bench.env('b2', 'python script.py'), {})
+
+  const listed = await bench.tool('list_secrets', {}, 'b2')
+  const saved = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'x' }, 'b2')
+  for (const text of [listed.text, saved.text]) {
+    const [, command] = text.match(/`([^`]*python script\.py)`/) ?? []
+    assert.ok(command, text)
+    assert.deepEqual(bench.env('b2', command.replaceAll('<NAME>', 'DEMO_TOKEN')), { DSH_SECRET_DEMO_TOKEN: value }, command)
+  }
+})
+
 test('a Bot outside the scope gets an allow card, and allowing resolves it', async (t) => {
   const bench = start()
   t.after(bench.stop)
