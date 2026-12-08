@@ -266,6 +266,16 @@ test('a row dragged down lands after its target whichever half of it the pointer
   assert.deepEqual(dropSlotKeys(['section:A', 'section:B', 'section:C'], 'section:C', 'section:B', 'before'), ['section:A', 'section:C', 'section:B'])
 })
 
+test('a row let go on itself keeps its place', () => {
+  // Nothing about the column changed, so nothing is written. Reading the target's index
+  // after the row was taken out is what used to send a row let go on itself to the end.
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2', 'bot:3'], 'bot:1', 'bot:1', 'before'), ['bot:1', 'bot:2', 'bot:3'])
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2', 'bot:3'], 'bot:2', 'bot:2', 'before'), ['bot:1', 'bot:2', 'bot:3'])
+  assert.deepEqual(dropSlotKeys(['section:A', 'section:B', 'section:C'], 'section:B', 'section:B', 'after'), ['section:A', 'section:B', 'section:C'])
+  // The Main Bot tile is a row like any other here.
+  assert.deepEqual(dropSlotKeys(['bot:chief', 'bot:1'], 'bot:chief', 'bot:chief', 'before', 'bot:chief'), ['bot:chief', 'bot:1'])
+})
+
 test('the Main Bot tile keeps the top of the column', () => {
   // The tile is drawn above the list, so the pointer on it names the first row and
   // nothing ever stands above it.

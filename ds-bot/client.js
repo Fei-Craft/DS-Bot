@@ -43366,6 +43366,7 @@ function cleanSlotOrder(value) {
   return keys;
 }
 function dropSlotKeys(keys, key, target, side2 = "before", anchor = null) {
+  if (key === target) return [...keys];
   const rest = keys.filter((other) => other !== key);
   if (target !== null && target === anchor) return [key, ...rest];
   const at2 = target === null ? -1 : rest.indexOf(target);

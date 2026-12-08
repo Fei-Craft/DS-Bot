@@ -61,6 +61,7 @@ export function cleanSlotOrder(value) {
  * Two rows next to each other used to be a no-op here, because the target's index
  * was read after the dragged key had already been removed from the list. A row that
  * moves down always lands after its target, whatever side of it the pointer was on.
+ * A row let go on itself keeps its place.
  *
  * @param {readonly string[]} keys The column as it is drawn now.
  * @param {string} key The dragged slot key.
@@ -70,6 +71,10 @@ export function cleanSlotOrder(value) {
  * @returns {string[]}
  */
 export function dropSlotKeys(keys, key, target, side = 'before', anchor = null) {
+  // A row let go on itself stays where it is. Without this the row is taken out of the
+  // list before its own place is looked up, the target is no longer there, and the row
+  // is sent to the end of the column.
+  if (key === target) return [...keys]
   const rest = keys.filter(other => other !== key)
   // The Main Bot tile stands above the column, so a pointer on it names the top of
   // the list and nothing is ever placed above the tile.
