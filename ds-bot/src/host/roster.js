@@ -9,6 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
 import { expandSectionSlot, fillSectionSlots, parseSlotKey, sectionOrderFromSlots, slotKey } from '../shared/sidebar-slots.js'
+import { orderConversations } from '../shared/conversation-order.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -1239,19 +1240,34 @@ export function install(rt) {
     return state.sidebarSlots
   }
 
+  // How recently a row was used, as far as this side can see it: a Bot's own chat
+  // tail and a group's last line, the same two numbers the window reads. An Agent's
+  // Sessions belong to the window, so here it keeps its creation time.
+  function lastUseOf(kind, entry) {
+    if (kind === 'bot') return rt.chatTail?.(rt.chatOf?.(entry.id))?.lastAt ?? 0
+    if (kind !== 'room') return 0
+    const raw = (entry.log ?? []).filter(line => line.kind === undefined).at(-1)
+    if (raw === undefined) return 0
+    return rt.projectRoomLine?.(entry, raw)?.time ?? 0
+  }
+
   async function deleteSection(id) {
     const list = (state.sections ??= [])
     if (!list.some(sec => sec.id === id)) throw new Error('Unknown section')
-    // The members stand where the group stood: they keep their order instead of
-    // falling to the end of the column the group no longer names.
-    const memberKeys = []
+    // The members stand where the group stood, in the order the column drew them:
+    // pinned first, then the most recently used. Reading them out of the stored
+    // objects hands back the order they were created in, which is not what the user
+    // saw inside the group.
+    const members = []
     for (const [kind, entries] of [['bot', state.bots], ['room', state.rooms], ['agent', state.agents]]) {
       for (const entry of Object.values(entries ?? {})) {
         if (entry.sectionId !== id) continue
         delete entry.sectionId
-        memberKeys.push(slotKey(kind, entry.id))
+        members.push({ kind, item: entry })
       }
     }
+    const memberKeys = orderConversations(members, member => lastUseOf(member.kind, member.item))
+      .map(member => slotKey(member.kind, member.item.id))
     state.sections = list.filter(sec => sec.id !== id)
     const slots = state.sidebarSlots ?? []
     if (slots.length > 0) state.sidebarSlots = expandSectionSlot(slots, slotKey('section', id), memberKeys)

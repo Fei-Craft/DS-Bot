@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { cleanSlotOrder, dropPointAt, dropSlotKeys, mixSidebar, parseSlotKey, sectionOrderFromSlots, slotKey } from '../src/shared/sidebar-slots.js'
+import { cleanSlotOrder, dropIndicatorBoundary, dropPointAt, dropSlotKeys, expandSectionSlot, mixSidebar, parseSlotKey, sectionOrderFromSlots, slotKey } from '../src/shared/sidebar-slots.js'
 import { orderedTeamEntries } from '../src/client/sidebar-order.js'
 import { EMPTY_ROSTER, indexRoster } from '../src/client/sources.js'
 import { visibleSidebarTargets } from '../src/client/shortcuts-model.js'
@@ -435,18 +435,178 @@ test('the way back to automatic order shows only while a column order is saved',
       useWork: pick => pick({}),
       useUpdate: () => ({}),
     })
+    const buttons = []
     const labels = []
     const walk = (node) => {
       if (Array.isArray(node)) { node.forEach(walk); return }
       if (!node || typeof node !== 'object') return
       if (typeof node.type === 'function' && node.type !== react.Fragment) { walk(node.type(node.props ?? {})); return }
-      if (node.props?.['aria-label'] === 'Restore automatic order') labels.push(node.props['aria-label'])
+      if (node.props?.['aria-label'] === 'Restore automatic order') buttons.push({ name: node.props['aria-label'], title: node.props.title })
+      if (node.props?.className === 'bt-restore-label') labels.push([].concat(node.props.children).join(''))
       walk(node.props?.children)
     }
     walk(tree)
-    return labels
+    return { buttons, labels }
   }
   // Nothing saved means nothing to restore, so the button is not there.
-  assert.deepEqual(resetButtons([]), [])
-  assert.deepEqual(resetButtons(['bot:editor']), ['Restore automatic order'])
+  assert.deepEqual(resetButtons([]), { buttons: [], labels: [] })
+  const shown = resetButtons(['bot:editor'])
+  // The icon alone said nothing about what it undoes, so the button carries its name
+  // in the column as well as in its accessible name and its tooltip.
+  assert.deepEqual(shown.buttons, [{ name: 'Restore automatic order', title: 'Restore automatic order' }])
+  assert.deepEqual(shown.labels, ['Restore automatic order'])
+})
+
+test('the drop line sits on the boundary the row lands on, not on the half of the row', () => {
+  const keys = ['section:A', 'section:B', 'section:C']
+  // Dragged down, the row goes under its target on either half of it, and the line
+  // says so instead of sitting where the pointer happened to be.
+  assert.deepEqual(dropIndicatorBoundary(keys, 'section:A', 'section:B', 'before'), { key: 'section:B', side: 'after' })
+  assert.deepEqual(dropIndicatorBoundary(keys, 'section:A', 'section:B', 'after'), { key: 'section:B', side: 'after' })
+  // Dragged up, the pointer decides: above or below the target.
+  assert.deepEqual(dropIndicatorBoundary(keys, 'section:C', 'section:A', 'before'), { key: 'section:A', side: 'before' })
+  assert.deepEqual(dropIndicatorBoundary(keys, 'section:C', 'section:A', 'after'), { key: 'section:A', side: 'after' })
+  assert.deepEqual(dropIndicatorBoundary(keys, 'section:C', 'section:B', 'before'), { key: 'section:A', side: 'after' })
+  // Past the last row is the end of the column: the line goes under it.
+  assert.deepEqual(dropIndicatorBoundary(keys, 'section:A', null, 'after'), { key: 'section:C', side: 'after' })
+  // A gap between two groups: the row lands after the group below the gap, and the
+  // line is drawn there. The drop itself is unchanged — it still lands after the
+  // group the pointer was on, which is what the line now shows.
+  assert.deepEqual(dropSlotKeys(['bot:1', 'section:B', 'section:C'], 'bot:1', 'section:C', 'before'), ['section:B', 'section:C', 'bot:1'])
+  assert.deepEqual(dropIndicatorBoundary(['bot:1', 'section:B', 'section:C'], 'bot:1', 'section:C', 'before'), { key: 'section:C', side: 'after' })
+})
+
+test('a row let go on itself moves nowhere, so no line is drawn', () => {
+  assert.equal(dropIndicatorBoundary(['bot:1', 'bot:2'], 'bot:1', 'bot:1', 'before'), null)
+  // Above the first row there is a line only while the Main Bot tile stays above it.
+  assert.deepEqual(dropIndicatorBoundary(['bot:1', 'bot:2'], 'bot:2', 'bot:1', 'before'), { key: 'bot:1', side: 'before' })
+  // The Main Bot tile is the top of the column: a row dropped there lands first, and
+  // the line goes under the tile, never above it.
+  assert.deepEqual(dropIndicatorBoundary(['bot:1', 'bot:2'], 'bot:2', 'bot:chief', 'before', 'bot:chief'), { key: 'bot:chief', side: 'after' })
+  assert.deepEqual(dropIndicatorBoundary(['bot:1', 'bot:2'], 'bot:1', 'bot:chief', 'after', 'bot:chief'), { key: 'bot:chief', side: 'after' })
+})
+
+test('every quadrant draws the line the drop will honour', () => {
+  const keys = ['bot:1', 'bot:2', 'bot:3', 'bot:4']
+  for (const key of keys) {
+    for (const target of [...keys, null]) {
+      for (const side of ['before', 'after']) {
+        if (key === target) {
+          assert.equal(dropIndicatorBoundary(keys, key, target, side), null)
+          continue
+        }
+        const next = dropSlotKeys(keys, key, target, side)
+        const at = next.indexOf(key)
+        const line = dropIndicatorBoundary(keys, key, target, side)
+        // The line names the row the dragged row ends up under: the one above it in
+        // the column the drop leaves.
+        assert.deepEqual(line, at > 0 ? { key: next[at - 1], side: 'after' } : { key: next[1], side: 'before' })
+      }
+    }
+  }
+})
+
+test('a group opens up where it stood, and a member whose key was left behind moves with it', () => {
+  // The row was dragged through the column before it joined the group, so its key is
+  // still in the table away from the group. Dissolving the group must not leave that
+  // second copy behind.
+  assert.deepEqual(
+    expandSectionSlot(['bot:editor', 'section:A', 'room:r1'], 'section:A', ['bot:writer', 'bot:editor']),
+    ['bot:writer', 'bot:editor', 'room:r1'],
+  )
+  // A group the table does not name has no place to open: what is placed stays, the
+  // rest is added at the end.
+  assert.deepEqual(expandSectionSlot(['bot:editor'], 'section:A', ['bot:writer', 'bot:editor']), ['bot:editor', 'bot:writer'])
+  // The members stand in the order they were handed over.
+  assert.deepEqual(expandSectionSlot(['section:A', 'bot:x'], 'section:A', ['bot:b', 'bot:a']), ['bot:b', 'bot:a', 'bot:x'])
+})
+
+test('a group lets its rows go in the order the column drew them', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  const { id } = (await call('section-save', { name: 'A', items: ['writer', 'editor'] })).value
+  await call('set-flags', { id: 'writer', pinned: true })
+  // Editor's key is still in the table, away from the group: it was dragged through
+  // the column before it joined.
+  await call('sidebar-order', { keys: [`section:${id}`, 'room:r1', 'bot:editor'] })
+  const before = (await call('state', {})).value
+  const drawnInside = orderedTeamEntries({ ...before, ready: true }, () => 0)
+    .filter(entry => entry.item.sectionId === id)
+    .map(entry => slotKey(entry.kind, entry.item.id))
+  assert.deepEqual(drawnInside, ['bot:writer', 'bot:editor'])
+  await call('section-delete', { id })
+  const after = (await call('state', {})).value
+  // The rows stand where the group stood, in the order it drew them: pinned Writer
+  // first, Editor second — not the order the objects were created in, and not the
+  // place Editor's old key still names further down the column.
+  assert.deepEqual(after.sidebarSlots, ['bot:writer', 'bot:editor', 'room:r1'])
+  assert.deepEqual(after.sections, [])
+})
+
+test('the rail draws the same rows and takes no drop', () => {
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+  const writer = { id: 'writer', name: 'Writer', createdAt: 2, sectionId: 'sec-1' }
+  const room = { id: 'r1', name: 'Room', createdAt: 4, members: ['chief'] }
+  const roster = {
+    mainBotId: 'chief', mainBotIds: ['chief'],
+    bots: [chief, writer], rooms: [room], agents: [], sections: [{ id: 'sec-1', name: 'A' }],
+    byId: { chief, writer, r1: room }, roomsById: { r1: room }, agentsById: {},
+    exchangeTurns: {}, ready: true,
+  }
+  const actions = {
+    openSession: id => id, openAgent: id => id, openAgentSession: id => id, newAgentSession: id => id,
+    setFlags() {}, saveSection() {}, reorderSlots() {}, reportError() {},
+    openSectionMenu() {}, toggleSection() {}, beginSectionRename() {}, endSectionRename() {}, deleteSection() {},
+  }
+  const render = (open, slots) => TeamSidebar({
+    wide: open,
+    // The column is open while the chat still fits beside it, and folds to the rail
+    // when it does not; the frame decides which, not the caller.
+    useFrame: pick => pick({ viewport: open ? 1200 : 600, sidebarWidth: 280, collapsedWidth: 0 }),
+    actions,
+    useRoster: pick => pick({ ...roster, sidebarSlots: slots }),
+    useUi: pick => pick({ unread: {} }),
+    useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }),
+    useSessionStatus: pick => pick(new Map()),
+    useSessionRetainInfo: (_id, pick) => pick({}),
+    useActivity: pick => pick({}),
+    useWork: pick => pick({}),
+    useUpdate: () => ({}),
+  })
+  const hostNodes = (tree) => {
+    const out = []
+    const walk = (node) => {
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (!node || typeof node !== 'object') return
+      if (typeof node.type === 'function' && node.type !== react.Fragment) { walk(node.type(node.props ?? {})); return }
+      out.push(node)
+      walk(node.props?.children)
+    }
+    walk(tree)
+    return out
+  }
+  const dragHandlers = tree => ['onDragStart', 'onDragOver', 'onDrop', 'onDragEnd']
+    .filter(name => hostNodes(tree).some(node => typeof node.props?.[name] === 'function'))
+  const draggables = tree => hostNodes(tree).filter(node => node.props?.draggable === true).length
+  const rows = tree => [...new Set(hostNodes(tree).map(node => node.props?.['data-bot-id'] ?? node.props?.['data-room-id']).filter(id => id !== undefined))].sort()
+  const groups = tree => hostNodes(tree).filter(node => node.props?.['data-sec-id'] !== undefined).length
+  const slots = ['section:sec-1', 'bot:writer', 'room:r1']
+
+  const wide = hostNodes(render(true, slots)).find(node => node.props?.className === 'bt-list')
+  assert.equal(typeof wide.props.onDragOver, 'function')
+  assert.equal(typeof wide.props.onDrop, 'function')
+  assert.deepEqual(dragHandlers(render(true, slots)), ['onDragStart', 'onDragOver', 'onDrop', 'onDragEnd'])
+
+  // The rail draws one tile per row and has no column order to change. Nothing there
+  // starts a drag or takes a drop, so a drag on the rail writes no order at all.
+  const rail = hostNodes(render(false, slots)).find(node => node.props?.className === 'bt-list')
+  assert.equal(rail.props.onDragOver, undefined)
+  assert.equal(rail.props.onDrop, undefined)
+  assert.equal(draggables(render(false, slots)), 0)
+  assert.deepEqual(dragHandlers(render(false, slots)), [])
+  // The rail is the same column folded, not a different one: same rows, same group.
+  assert.deepEqual(rows(render(false, slots)), ['chief', 'r1', 'writer'])
+  assert.deepEqual(rows(render(true, slots)), ['chief', 'r1', 'writer'])
+  assert.equal(groups(render(false, slots)), 1)
 })

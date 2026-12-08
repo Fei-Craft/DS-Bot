@@ -39891,6 +39891,11 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-account-menu{width:224px}
 .bt-account-menu .bt-menu-hint{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-account{flex:none;width:36px;height:36px;border:0;padding:0;background:none;border-radius:50%;cursor:pointer;display:inline-flex}
+/* The way back to automatic order carries its name: the icon alone said nothing about
+   what it undoes. It grows to the right and gives the text room, cut short rather than
+   pushing the footer apart. */
+.bt-restore{width:auto;max-width:100%;min-width:0;align-items:center;gap:7px;padding-right:10px;border-radius:18px}
+.bt-restore-label{min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-account:hover .bt-you,.bt-account[aria-expanded=true] .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 /* Popover keyframes move translate and scale, which compose with a transform the popover
    already has. */
@@ -43377,6 +43382,17 @@ function dropSlotKeys(keys, key, target, side2 = "before", anchor = null) {
   if (side2 === "after" || downwards) return [...rest.slice(0, at2 + 1), key, ...rest.slice(at2 + 1)];
   return [...rest.slice(0, at2), key, ...rest.slice(at2)];
 }
+function dropIndicatorBoundary(keys, key, target, side2 = "before", anchor = null) {
+  if (key === target) return null;
+  const next = dropSlotKeys(keys, key, target, side2, anchor);
+  const at2 = next.indexOf(key);
+  if (at2 === 0) {
+    if (anchor !== null) return { key: anchor, side: "after" };
+    return next.length > 1 ? { key: next[1], side: "before" } : null;
+  }
+  if (at2 > 0) return { key: next[at2 - 1], side: "after" };
+  return null;
+}
 function dropPointAt(rows2, y) {
   for (let index = 0; index < rows2.length; index += 1) {
     const row = rows2[index];
@@ -43423,10 +43439,26 @@ function fillSectionSlots(keys, sectionIds) {
   return out;
 }
 function expandSectionSlot(keys, sectionKey, memberKeys) {
+  const members = [...new Set(memberKeys)];
   const at2 = keys.indexOf(sectionKey);
-  const fresh = memberKeys.filter((key) => !keys.includes(key));
-  if (at2 === -1) return [...keys, ...fresh];
-  return [...keys.slice(0, at2), ...fresh, ...keys.slice(at2 + 1)];
+  if (at2 === -1) {
+    const fresh = members.filter((key) => !keys.includes(key));
+    return [...keys, ...fresh];
+  }
+  const memberSet = new Set(members);
+  const before = [];
+  const after = [];
+  let opened = false;
+  for (const key of keys) {
+    if (key === sectionKey) {
+      opened = true;
+      continue;
+    }
+    if (memberSet.has(key)) continue;
+    if (opened) after.push(key);
+    else before.push(key);
+  }
+  return [...before, ...members, ...after];
 }
 function mixSidebar(entries2, sections, slots) {
   const sectionIds = new Set(sections.map((section) => section.id));
@@ -62024,11 +62056,19 @@ function TeamSidebar(props) {
     }
     saveSlots(keys);
   };
+  const indicatorAt = (event) => {
+    const next = slotAt(event);
+    if (next === null || next.side === "inside" || next.key === LIST_END) return next;
+    return dropIndicatorBoundary(topKeys, dragId, next.key, next.side, mainKey);
+  };
   const onListDragOver = (event) => {
     if (dragId === null) return;
     event.preventDefault();
-    const next = slotAt(event);
-    if (next === null) return;
+    const next = indicatorAt(event);
+    if (next === null) {
+      if (dropAt !== null) setDropAt(null);
+      return;
+    }
     if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
   };
   const onListDrop = (event) => {
@@ -62039,8 +62079,11 @@ function TeamSidebar(props) {
   const onDragOverSec = (event) => {
     if (dragId === null) return;
     event.preventDefault();
-    const next = slotAt(event);
-    if (next === null) return;
+    const next = indicatorAt(event);
+    if (next === null) {
+      if (dropAt !== null) setDropAt(null);
+      return;
+    }
     if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
   };
   const onDropSec = (event) => {
@@ -62074,9 +62117,10 @@ function TeamSidebar(props) {
     // A group is the drop target only when the pointer is inside its box; a section
     // dragged over another one is a place in the column, not a container.
     dropTarget: dropAt !== null && dropAt.side === "inside" ? dropAt.key : null,
-    onDragStart,
-    onDragOverSec,
-    onDropSec
+    // A group on the rail is a folded strip, not a place in a column.
+    onDragStart: wideContent ? onDragStart : void 0,
+    onDragOverSec: wideContent ? onDragOverSec : void 0,
+    onDropSec: wideContent ? onDropSec : void 0
   });
   const openWidth = drag?.width ?? frameSnap.sidebarWidth;
   const ourWidth = shown === "rail" ? RAIL_WIDTH : openWidth;
@@ -62505,13 +62549,18 @@ function TeamSidebar(props) {
   const foot = wideContent ? (0, import_react58.createElement)(
     "div",
     { className: "bt-leftcol-foot" },
-    slots.length > 0 ? (0, import_react58.createElement)("button", {
-      type: "button",
-      className: "bt-account",
-      "aria-label": t("Restore automatic order"),
-      title: t("Restore automatic order"),
-      onClick: restoreOrder
-    }, (0, import_react58.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react58.createElement)(ResetIcon))) : null,
+    slots.length > 0 ? (0, import_react58.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "bt-account bt-restore",
+        "aria-label": t("Restore automatic order"),
+        title: t("Restore automatic order"),
+        onClick: restoreOrder
+      },
+      (0, import_react58.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react58.createElement)(ResetIcon)),
+      (0, import_react58.createElement)("span", { className: "bt-restore-label", "aria-hidden": true }, t("Restore automatic order"))
+    ) : null,
     (0, import_react58.createElement)(AccountLauncher, { seat: false, roster, actions }),
     (0, import_react58.createElement)(PluginsButton, { actions }),
     props.renderFooterActions?.(wideContent)
@@ -62536,19 +62585,21 @@ function TeamSidebar(props) {
         className: "bt-list",
         role: "region",
         "aria-label": t("Bot list"),
-        onDragEnd: () => {
+        // The rail draws one tile per row and has no column order to change, so nothing
+        // there takes a drop: no line, no write, the pointer stays the pointer.
+        onDragEnd: wideContent ? () => {
           setDragId(null);
           setDropAt(null);
-        },
-        onDragLeave: (event) => {
+        } : void 0,
+        onDragLeave: wideContent ? (event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null);
-        },
-        onDragOver: onListDragOver,
-        onDrop: onListDrop
+        } : void 0,
+        onDragOver: wideContent ? onListDragOver : void 0,
+        onDrop: wideContent ? onListDrop : void 0
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react58.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react58.createElement)(BootFailed, { actions }) : (0, import_react58.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
-      wideContent ? mixed.map((node) => node.type === "section" ? sectionBlock(node.section) : renderSidebarEntry(node.entry, rowProps, markedUnread, onDragStart)) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+      wideContent ? mixed.map((node) => node.type === "section" ? sectionBlock(node.section) : renderSidebarEntry(node.entry, rowProps, markedUnread, onDragStart)) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread)),
       wideContent ? null : sections.map(sectionBlock),
       // While something is dragged, the end of the column is a place to drop it: out
       // of every section, last in the list.

@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { dropPointAt, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
+import { dropIndicatorBoundary, dropPointAt, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ResetIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -802,11 +802,23 @@ export function TeamSidebar(props) {
     }
     saveSlots(keys)
   }
+  // The line is drawn on the boundary the drop lands on, not on the half of the row the
+  // pointer sits on: a row dragged down goes under its target, so the line goes there.
+  // A section box keeps its whole-box highlight (a row drops in) and the end of the
+  // column keeps its own slot, which is already where the drop lands.
+  const indicatorAt = (event) => {
+    const next = slotAt(event)
+    if (next === null || next.side === 'inside' || next.key === LIST_END) return next
+    return dropIndicatorBoundary(topKeys, dragId, next.key, next.side, mainKey)
+  }
   const onListDragOver = (event) => {
     if (dragId === null) return
     event.preventDefault()
-    const next = slotAt(event)
-    if (next === null) return
+    const next = indicatorAt(event)
+    if (next === null) {
+      if (dropAt !== null) setDropAt(null)
+      return
+    }
     if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
   }
   const onListDrop = (event) => {
@@ -817,8 +829,11 @@ export function TeamSidebar(props) {
   const onDragOverSec = (event) => {
     if (dragId === null) return
     event.preventDefault()
-    const next = slotAt(event)
-    if (next === null) return
+    const next = indicatorAt(event)
+    if (next === null) {
+      if (dropAt !== null) setDropAt(null)
+      return
+    }
     if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
   }
   const onDropSec = (event) => {
@@ -852,9 +867,10 @@ export function TeamSidebar(props) {
     // A group is the drop target only when the pointer is inside its box; a section
     // dragged over another one is a place in the column, not a container.
     dropTarget: dropAt !== null && dropAt.side === 'inside' ? dropAt.key : null,
-    onDragStart,
-    onDragOverSec,
-    onDropSec,
+    // A group on the rail is a folded strip, not a place in a column.
+    onDragStart: wideContent ? onDragStart : undefined,
+    onDragOverSec: wideContent ? onDragOverSec : undefined,
+    onDropSec: wideContent ? onDropSec : undefined,
   })
 
   // Our column pushes the conversation over by what it takes beyond the shell's
@@ -1322,9 +1338,11 @@ export function TeamSidebar(props) {
     ? h('div', { className: 'bt-leftcol-foot' },
         slots.length > 0
           ? h('button', {
-              type: 'button', className: 'bt-account', 'aria-label': t('Restore automatic order'),
+              type: 'button', className: 'bt-account bt-restore', 'aria-label': t('Restore automatic order'),
               title: t('Restore automatic order'), onClick: restoreOrder,
-            }, h('span', { className: 'bt-you', 'aria-hidden': true }, h(ResetIcon)))
+            },
+            h('span', { className: 'bt-you', 'aria-hidden': true }, h(ResetIcon)),
+            h('span', { className: 'bt-restore-label', 'aria-hidden': true }, t('Restore automatic order')))
           : null,
         h(AccountLauncher, { seat: false, roster, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
@@ -1338,10 +1356,12 @@ export function TeamSidebar(props) {
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
-      onDragEnd: () => { setDragId(null); setDropAt(null) },
-      onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null) },
-      onDragOver: onListDragOver,
-      onDrop: onListDrop,
+      // The rail draws one tile per row and has no column order to change, so nothing
+      // there takes a drop: no line, no write, the pointer stays the pointer.
+      onDragEnd: wideContent ? () => { setDragId(null); setDropAt(null) } : undefined,
+      onDragLeave: wideContent ? (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null) } : undefined,
+      onDragOver: wideContent ? onListDragOver : undefined,
+      onDrop: wideContent ? onListDrop : undefined,
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
@@ -1349,7 +1369,7 @@ export function TeamSidebar(props) {
         ? mixed.map(node => (node.type === 'section'
           ? sectionBlock(node.section)
           : renderSidebarEntry(node.entry, rowProps, markedUnread, onDragStart)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)),
       wideContent ? null : sections.map(sectionBlock),
       // While something is dragged, the end of the column is a place to drop it: out
       // of every section, last in the list.

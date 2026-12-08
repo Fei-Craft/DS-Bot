@@ -92,6 +92,39 @@ export function dropSlotKeys(keys, key, target, side = 'before', anchor = null) 
 }
 
 /**
+ * Where the drop line goes: the boundary the drop lands on. The line names the row
+ * it is drawn against and the side of it, and it is read off the column the drop
+ * would leave, so it always matches what `dropSlotKeys` does with the same pointer —
+ * a row dragged down is drawn under its target even when the pointer was on the
+ * target's upper half.
+ *
+ * The dragged row is still drawn in the place it stood while it is dragged, which is
+ * why the line names its neighbour instead of the row after the pointer.
+ *
+ * @param {readonly string[]} keys The column as it is drawn now.
+ * @param {string} key The dragged slot key.
+ * @param {string | null} target The slot under the pointer, null past the last one.
+ * @param {'before' | 'after'} [side] Which side of `target` the pointer was on.
+ * @param {string | null} [anchor] A slot that always stays first, the Main Bot tile.
+ * @returns {{ key: string, side: 'before' | 'after' } | null} Nothing when the row
+ * would not move, so a drop that changes nothing draws no line.
+ */
+export function dropIndicatorBoundary(keys, key, target, side = 'before', anchor = null) {
+  // A row let go on itself moves nowhere.
+  if (key === target) return null
+  const next = dropSlotKeys(keys, key, target, side, anchor)
+  const at = next.indexOf(key)
+  // The top of the column: under the Main Bot tile when there is one, otherwise
+  // above the row that now follows it.
+  if (at === 0) {
+    if (anchor !== null) return { key: anchor, side: 'after' }
+    return next.length > 1 ? { key: next[1], side: 'before' } : null
+  }
+  if (at > 0) return { key: next[at - 1], side: 'after' }
+  return null
+}
+
+/**
  * Which row a pointer height names, and which side of it. A row splits at its middle,
  * so a row let go over the lower half of the row above it lands after that row instead
  * of reading as the place it already had. `index === rows.length` is past the last row.
@@ -166,17 +199,38 @@ export function fillSectionSlots(keys, sectionIds) {
 
 /**
  * The table with one section's slot opened up where it stood: its members take that
- * place, in the order given, except the ones the table already names elsewhere.
+ * place, in the order given. A member the table still names elsewhere is moved there
+ * instead of left behind — a row dragged through the column before it joined the group
+ * keeps its old key, and that key must not survive next to the group's place.
+ *
+ * A section the table does not name has no place to open: members the table already
+ * names keep the place they have, and the rest are added at the end.
  *
  * @param {readonly string[]} keys
  * @param {string} sectionKey
  * @param {readonly string[]} memberKeys
  */
 export function expandSectionSlot(keys, sectionKey, memberKeys) {
+  const members = [...new Set(memberKeys)]
   const at = keys.indexOf(sectionKey)
-  const fresh = memberKeys.filter(key => !keys.includes(key))
-  if (at === -1) return [...keys, ...fresh]
-  return [...keys.slice(0, at), ...fresh, ...keys.slice(at + 1)]
+  if (at === -1) {
+    const fresh = members.filter(key => !keys.includes(key))
+    return [...keys, ...fresh]
+  }
+  const memberSet = new Set(members)
+  const before = []
+  const after = []
+  let opened = false
+  for (const key of keys) {
+    if (key === sectionKey) {
+      opened = true
+      continue
+    }
+    if (memberSet.has(key)) continue
+    if (opened) after.push(key)
+    else before.push(key)
+  }
+  return [...before, ...members, ...after]
 }
 
 /**
