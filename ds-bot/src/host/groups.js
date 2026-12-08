@@ -4024,6 +4024,48 @@ export function install(rt) {
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
+  const stoppingRoomWork = new Map()
+  const whileStoppingRoomWork = async (roomId, stop) => {
+    stoppingRoomWork.set(roomId, (stoppingRoomWork.get(roomId) ?? 0) + 1)
+    try {
+      return await stop()
+    } finally {
+      const count = stoppingRoomWork.get(roomId) - 1
+      if (count === 0) stoppingRoomWork.delete(roomId)
+      else stoppingRoomWork.set(roomId, count)
+    }
+  }
+
+  const offWorkSettled = rt.onWorkSettled?.(({ work, outcome } = {}) => {
+    if (work?.roomId == null || !isCallWork(work)) return
+    const room = rt.roomOf(work.roomId)
+    if (room === undefined || stoppingRoomWork.has(room.id)) return
+    // Let SQLite settlement and its callers finish unwinding before a quiet-room check.
+    setImmediate(() => {
+      if (disposed || rt.roomOf(room.id) !== room || stoppingRoomWork.has(room.id)) return
+      const sessionId = work.sessionId ?? rt.own(room.sessions, work.botId)
+      if (rt.live.get(sessionId)?.turn !== undefined) return
+      const parentId = work.parentWorkId ?? work.meta?.parentWorkId
+      if ((outcome === 'stopped' || outcome === 'failed') && parentId && !rt.roomActive(room.id)) {
+        const db = writableDb()
+        const parent = db?.getWork(parentId)
+        // The adapter yields a group caller instead of dispatching it. When all
+        // children ended without a result, its unread receipt cannot wake a turn.
+        if (isCallerWork(parent) && (parent.status === 'waiting' || parent.status === 'queued')
+          && rt.live.get(parent.sessionId)?.turn === undefined
+          && !hasPendingChildWork(parentId) && wakeSnapshotOfParent(parentId) === undefined
+          && !db.listWaits({ workId: parentId, status: 'open' }).some(wait => wait.required)) {
+          try {
+            db.stopWork(parentId, { reason: 'All child room calls ended without results' })
+          } catch (error) {
+            rt.warn('ds-bot: closing empty group caller %s failed: %s', parentId, error)
+          }
+        }
+      }
+      void rt.goalSettled?.(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+      void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+    })
+  })
   // A post whose line landed after its round closed waits here for the next round, which
   // opens right away when nothing else is running. The line is already on the book, so the
   // post carries `logged` and the relay says it without numbering it again.
@@ -4325,6 +4367,7 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    offWorkSettled?.()
     presented.clear()
     explicitCallsByExchange.clear()
     pendingResumedRoomWorks.clear()
@@ -6006,7 +6049,7 @@ export function install(rt) {
           cancelError = error
         }
       }
-      await rt.stopSubagents?.(sessionId)
+      await rt.stopSubagents?.(sessionId, { settleRoom: false })
       // 2. Kill running background shell jobs, clean queued `tool-jobs` inbox notices,
       //    and cancel pending approvals for the member's session lineage.
       await rt.stopSessionJobs?.(sessionId, 'stopped in group')
@@ -6046,7 +6089,7 @@ export function install(rt) {
     }
     return true
   }
-  rt.stopMemberWork = stopMemberWork
+  rt.stopMemberWork = (roomId, botId, options) => whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, options))
 
   async function cancelRoomQueues(room) {
     const cancelPending = (list) => {
@@ -6154,7 +6197,7 @@ export function install(rt) {
     if (failures.length > 0) throw failures[0]
     return round || stopped
   }
-  rt.stopRoomWork = stopRoomWork
+  rt.stopRoomWork = roomId => whileStoppingRoomWork(roomId, () => stopRoomWork(roomId))
 
   Object.assign(rt, {
     workingInRoom: workingIn,

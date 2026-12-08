@@ -311,6 +311,9 @@ export function passGoal(room, input, by, now = Date.now()) {
   return { goal, reply: { event: 'pass', title: goal.title, stage: goal.current, count: goal.stages.length, ...(next !== undefined ? { next: next.title } : {}), text: evidence } }
 }
 
+// An ended helper's job may finish without waking a turn or retaining its parent.
+const deferredGoalChecks = new WeakMap()
+
 export function reworkGoal(room, input, by, memberOf, memberNames, now = Date.now()) {
   const goal = room.goal
   if (goal === undefined) return { error: noGoal(room) }
@@ -338,6 +341,7 @@ export function reworkGoal(room, input, by, memberOf, memberNames, now = Date.no
   touchGoal(goal, { kind: 'rework', by, stage: stage.id, text: headOf(reason, EVENT_TEXT_MAX) }, now)
   if (stage.reworksSinceResume >= GOAL_STAGE_REWORK_LIMIT) {
     const pauseReason = `Paused after ${stage.reworksSinceResume} consecutive reworks on stage ${goal.current + 1} ("${stage.title}"). Review progress or resume to continue.`
+    deferredGoalChecks.delete(goal)
     goal.status = 'paused'
     goal.pausedBy = 'system'
     goal.pauseCause = 'rework-limit'
@@ -364,6 +368,7 @@ export function completeGoal(room, input, by, now = Date.now()) {
   const summary = String(input.summary ?? '').trim()
   if (summary === '') return { error: required('summary', 'complete') }
   if (summary.length > TEXT_MAX) return { error: tooLong('summary', TEXT_MAX) }
+  deferredGoalChecks.delete(goal)
   goal.status = 'complete'
   goal.summary = summary
   goal.evidence = evidence
@@ -376,6 +381,7 @@ export function pauseGoal(room, by, now = Date.now(), reason) {
   const goal = room.goal
   if (goal === undefined) return { error: noGoal(room) }
   if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
+  deferredGoalChecks.delete(goal)
   goal.status = 'paused'
   goal.pausedBy = by
   const text = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined
@@ -390,6 +396,7 @@ export function resumeGoal(room, by, now = Date.now()) {
   if (by !== 'user' && (goal.pauseCause === 'rework-limit' || goal.pausedBy === 'user')) {
     return { error: `The goal of "${room.name}" is paused and must be resumed by the user.` }
   }
+  deferredGoalChecks.delete(goal)
   goal.status = 'active'
   delete goal.pausedBy
   delete goal.pauseCause
@@ -408,6 +415,7 @@ export function stopGoal(room, reason, by, now = Date.now()) {
   const text = String(reason ?? '').trim()
   if (text === '') return { error: required('reason', 'stop') }
   if (text.length > REASON_MAX) return { error: tooLong('reason', REASON_MAX) }
+  deferredGoalChecks.delete(goal)
   goal.status = 'stopped'
   goal.reason = text
   goal.endedAt = now
@@ -689,10 +697,6 @@ export function install(rt) {
     return { error: 'Nothing to do', code: 'bot/invalid' }
   }
 
-  // Remember job owners while a goal check waits: an ended helper's job may
-  // finish without waking another turn or retaining its parent registration.
-  const deferredGoalChecks = new WeakMap()
-
   const runningJobOwners = (room) => {
     const owners = new Set()
     for (const botId of room.members) {
@@ -723,12 +727,14 @@ export function install(rt) {
     const passedCheck = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
     const jobOwners = runningJobOwners(room)
     if ((rt.workingInRoom?.(room) ?? []).length > 0
+      || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
+      || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
       || rt.roomBatchPending?.(room.id) === true
       || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       || jobOwners.size > 0) {
       // A check that ended while the room was busy did not use an idle attempt.
       if (passedCheck) goal.nudges = Math.max(0, (goal.nudges ?? 0) - 1)
-      if (passedCheck || jobOwners.size > 0 || deferredGoalChecks.has(goal)) deferredGoalChecks.set(goal, jobOwners)
+      deferredGoalChecks.set(goal, jobOwners)
       return
     }
     deferredGoalChecks.delete(goal)
@@ -772,8 +778,8 @@ export function install(rt) {
   // to allow the check, but do not reset the idle check budget.
   const SETTLE_ROUND = Object.freeze({ stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
 
-  async function goalSettled(room) {
-    if (room === undefined) return
+  async function goalSettled(room, { deferredOnly = false } = {}) {
+    if (room === undefined || (deferredOnly && !deferredGoalChecks.has(room.goal))) return
     if ([...rt.roomProgress.values()].some(round => round.roomId === room.id)) return
     await goalDrive(room, SETTLE_ROUND)
   }
@@ -803,7 +809,9 @@ export function install(rt) {
     const goal = rt.roomOf(roomId)?.goal
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0
-    if (goal === undefined || (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak)) return
+    if (goal === undefined) return
+    deferredGoalChecks.delete(goal)
+    if (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak) return
     delete goal.idle
     goal.nudges = 0
     if (hasReworkStreak) stage.reworksSinceResume = 0

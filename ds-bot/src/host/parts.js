@@ -2626,7 +2626,7 @@ export function install(rt) {
     return carryOriginSource(job, base)
   }
 
-  /** @type {Map<string, {botId:string, roomId?:string, carry:any[], info?:any, joined?:any[], resume:boolean, overflow:boolean, cutoff?:boolean, failed?:string, bare?:boolean, folder?:boolean, engine?:boolean, hard:boolean, started?:boolean, moved?:boolean, noteFailed?:boolean}>} */
+  /** @type {Map<string, {botId:string, roomId?:string, carry:any[], info?:any, joined?:any[], resume:boolean, overflow:boolean, cutoff?:boolean, failed?:string, bare?:boolean, folder?:boolean, engine?:boolean, hard:boolean, started?:boolean, moved?:boolean, successorWakeQueued?:boolean, noteFailed?:boolean}>} */
   const switches = new Map()
   // Parts whose move to their working folder failed, and the time before which it is
   // not tried again.
@@ -2944,7 +2944,7 @@ export function install(rt) {
 
   // Input for an earlier part goes on in the current one: a browser may still show the
   // old part, and a turn stopped for a switch hands on what it claimed.
-  async function forward(owner, messages, target = currentOf(owner), { recordToolHistoryRecovery = false, onForwarded, heldOrigins } = {}) {
+  async function forward(owner, messages, target = currentOf(owner), { recordToolHistoryRecovery = false, onForwarded, onWakeQueued, heldOrigins } = {}) {
     if (target === undefined || messages.length === 0) return
     await rt.ensureCapabilities(target, partActivationOptions())
     const agent = await rt.resolveAgent(target, partActivationOptions())
@@ -2997,6 +2997,7 @@ export function install(rt) {
         flushNeeded = true
       } else if (isWakingSource(message.source)) {
         followupPartInput(agent, copy, heldOrigins?.get(message))
+        onWakeQueued?.()
         flushNeeded = true
       } else {
         agent.inject(copy)
@@ -4205,7 +4206,6 @@ export function install(rt) {
           }
           // The folder may have changed again while the switch ran.
           void followFolder(job)
-          if (job.roomId !== undefined) void rt.settleRoomReports?.(job.roomId).catch(error => rt.warn('ds-bot: settling reports after part switch failed: %s', error))
           return
         }
         if (folder) folderRetry.set(agent.id, Date.now() + FOLDER_RETRY_MS)
@@ -4347,7 +4347,13 @@ export function install(rt) {
         }
         if (!job.originSent) rt.dropImOrigin?.(job.resumeOrigin)
         await rt.save()
-        if (job.roomId !== undefined) void rt.settleRoomReports?.(job.roomId).catch(error => rt.warn('ds-bot: settling reports after part switch failed: %s', error))
+      })
+      .then(() => {
+        if (job.roomId === undefined || job.unloaded) return
+        if (!job.successorWakeQueued) {
+          void rt.goalSettled?.(rt.roomOf(job.roomId), { deferredOnly: true }).catch(error => rt.warn('ds-bot: settling goal after part switch failed: %s', error))
+        }
+        void rt.settleRoomReports?.(job.roomId).catch(error => rt.warn('ds-bot: settling reports after part switch failed: %s', error))
       })
       // A state write that fails here (full disk, a file another program holds, a lost lock)
       // must not end up as an unhandled rejection, which stops the whole host.
@@ -4973,6 +4979,10 @@ export function install(rt) {
     const carry = []
     let folder
     let budgeted = carried
+    // The committed pointer is not a wake. A failed activation before followup
+    // leaves no successor turn to recheck a deferred group goal.
+    const noteSuccessorWake = () => { job.successorWakeQueued = true }
+    const forwardOptions = { recordToolHistoryRecovery: job.toolHistoryRepair === true, onWakeQueued: noteSuccessorWake }
     try {
       await rt.ensureCapabilities(freshId)
       const fresh = await rt.resolveAgent(freshId)
@@ -5023,6 +5033,7 @@ export function install(rt) {
         const matchesHandoff = (m) => m?.source?.handoff === true
           && (handoffSrc.exchangeId === undefined || m.source?.exchangeId === handoffSrc.exchangeId)
         followupPartInput(fresh, createUserMessage({ content: [{ type: 'text', text }], source: handoffSrc }))
+        noteSuccessorWake()
         const handoffConfirmed = await confirmHandoffFlushed(fresh, matchesHandoff, { justQueued: true })
         if (handoffConfirmed) {
           // Handoff package is now durably flushed to the fresh part: clear the pending flag
@@ -5053,7 +5064,7 @@ export function install(rt) {
       if (job.toolHistoryRepair === true) {
         registerToolHistoryRecoveryMessages(freshId, toForward)
       }
-      await forward(job, toForward, freshId, { recordToolHistoryRecovery: job.toolHistoryRepair === true })
+      await forward(job, toForward, freshId, forwardOptions)
       // Migrate buffered silent entries after forward succeeds so entry.ledger stays
       // intact until freshId actually flushes (or takes them on pre-step), and a failed
       // forward never leaves duplicate silent notes on both old and new parts.
@@ -5073,7 +5084,7 @@ export function install(rt) {
     for (let late = job.carry.splice(0); late.length > 0; late = job.carry.splice(0)) {
       const lateTarget = threadTargetOf(agent.id, job)
       if (job.toolHistoryRepair === true) registerToolHistoryRecoveryMessages(lateTarget, late)
-      await forward(job, late, lateTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).catch((error) => {
+      await forward(job, late, lateTarget, forwardOptions).catch((error) => {
         job.kept = true
         try { restore(agent, late) } catch {}
         throw error
