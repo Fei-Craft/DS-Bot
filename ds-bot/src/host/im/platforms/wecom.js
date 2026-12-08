@@ -746,16 +746,11 @@ export default {
       const prevReqId = passiveReqId(chatKey)
       const held = typing.get(chatKey)
       if (held === undefined || held.closed) return
-      if (prevReqId !== undefined) {
-        const tail = held.text ?? ''
-        void (async () => {
-          try {
-            const frame = { msgtype: 'stream', stream: { id: held.id, finish: true, content: tail } }
-            if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-            await serializePassive(prevReqId, () => request('aibot_respond_msg', frame, prevReqId, { retireOnAmbiguous: true }))
-          } catch { /* the old window is gone — the bubble just stays partial */ }
-        })()
-      }
+      // P-A (W43): do NOT send a tail finish here — a follow-up message
+      // arriving while the bot is still generating would truncate the visible
+      // answer mid-sentence (the tail is partial text). The bubble stays at
+      // its partial state; the follow-up turn's reply arrives as a separate
+      // complete message via the chunk loop.
       stopTyping(chatKey)
     }
     const stopTyping = (chatKey) => {
@@ -790,7 +785,12 @@ export default {
     // drops the stream at once; the answer falls back to the ordinary loop.
     const openEventStream = (chatKey, reqId) => {
       if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
-      if (typing.get(chatKey) !== undefined || typingThrottled.has(chatKey)) return
+      // W39 Bug①: a stale typing held from the previous turn (card submissions
+      // do not trigger the turn-boundary reset in onCallback — that only fires
+      // on message callbacks) is bookkeeping residue: clear it so the event
+      // can open a fresh stream.
+      stopTyping(chatKey)
+      if (typingThrottled.has(chatKey)) return
       const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, state: 'OPEN', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
       typing.set(chatKey, held)
       void (async () => {
