@@ -16,6 +16,7 @@ import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundR
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
+import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 
@@ -1204,6 +1205,62 @@ export function install(rt) {
     if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
     return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
   }
+
+  // Real-time typing: the core streams text-delta through the feed as
+  // agent/assistant-stream events; a session that started from an IM chat (the
+  // origins table holds it) forwards the accumulated text to the platform
+  // adapter's onReplyStream, so the chat watches the reply grow instead of
+  // waiting in silence. Non-IM turns have no origin and are skipped; platforms
+  // without onReplyStream are skipped; every send/retry failure inside the
+  // adapter is the adapter's to degrade from — this tap only forwards. Purely
+  // additive: nothing here touches the reply path when the platform has no
+  // onReplyStream.
+  const streamTyping = new Map() // sessionId → { attemptId, text }
+  const STREAM_TYPING_MAX = 200
+  // Wire diagnostics (W30): feed stream events and origin misses land in the
+  // workspace wire log so a missing typing frame can be traced to the exact
+  // break point (feed filter vs origin lookup vs adapter early-return).
+  const diag = (tag, extra = {}) => {
+    try {
+      _diagAppend('/root/.dsh/bot/workspace/logs/wecom-wire.log', JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
+    } catch { /* diagnostics never break the bridge */ }
+  }
+  const offReplyStream = rt.subscribeFeed?.((event, data) => {
+    if (event !== 'stream' || data === undefined) return
+    const { sessionId, attemptId, phase } = data
+    diag('feed-ev', { sessionId: String(sessionId ?? '').slice(-8), attemptId: String(attemptId ?? '').slice(-6), phase, textLen: String(data.text ?? '').length })
+    if (sessionId === undefined) return
+    if (phase !== undefined) {
+      // attempt ends do not close the typing stream: tool calls produce
+      // several start/end pairs for one reply, and only send() finishes it.
+      if (phase === 'start') {
+        streamTyping.set(sessionId, { attemptId, text: '' })
+        while (streamTyping.size >= STREAM_TYPING_MAX) streamTyping.delete(streamTyping.keys().next().value)
+      }
+      return
+    }
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    // Accumulate only for sessions that actually started from an IM chat: a
+    // desktop/API turn with the same bot streams nothing, and capturing it
+    // would only fill the ledger.
+    const origin = originOf(sessionId)
+    if (origin === undefined) { diag('origin-miss', { sessionId: String(sessionId).slice(-8) }); return }
+    if (attemptId !== undefined && held.attemptId !== attemptId) {
+      held.attemptId = attemptId
+      held.text = ''
+    }
+    held.text += String(data.text ?? '')
+    // Snapshot the origin while it is valid: by turn/end the origins table may
+    // already be cleared, and the closure needs the chat to finish the bubble.
+    held.connId = origin.conn.id
+    held.chatKey = origin.chatKey
+    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
+  })
+  // A released session (turn cancelled, bot deleted, conversation reset) will
+  // never see its closing send(): drop the accumulator so the entry does not
+  // linger until the LRU evicts it.
+  rt.onSessionReleased?.((id) => { streamTyping.delete(id) })
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
@@ -1504,7 +1561,7 @@ export function install(rt) {
       && imageLinks.length > 0
     const maybeFiles = filesPossible && fileLinks.length > 0
     if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
-      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
+      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
       return
     }
     afterStage(conn, chatKey, async () => {
@@ -1513,7 +1570,7 @@ export function install(rt) {
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
-        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
+        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
         return
       }
       const prepared = await prepareOutboundReply(body, {
@@ -1537,7 +1594,7 @@ export function install(rt) {
       if (liveConn === undefined) return
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
-      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
+      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
@@ -2119,10 +2176,24 @@ export function install(rt) {
   const processInboundInner = async (conn, msg, inboundKey, legacyKey = '', accountPin) => {
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
-      if (!requested(conn, msg)) return
-      await rt.save()
-      await sendText(conn, msg.chat, text('requested'))
-      return
+      // Connection-level auto-approve: the enterprise already controls who can
+      // reach the bot through the WeCom admin visibility scope, so a human
+      // pairing approval per user is redundant friction there. When enabled,
+      // the first message from an unpaired user pairs them (same ledger shape
+      // as a manual approval) and the message continues down the paired path
+      // — it is answered, not parked in the requests list. Default off: with
+      // the flag absent or false, the requested flow behaves exactly as before.
+      if (conn.autoApprovePairs === true) {
+        conn.paired = [...(conn.paired ?? []), { id: msg.sender.id, name: msg.sender.name, at: Date.now() }]
+        conn.chats ??= {}
+        conn.chats[msg.chat.key] ??= { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
+        await rt.save()
+      } else {
+        if (!requested(conn, msg)) return
+        await rt.save()
+        await sendText(conn, msg.chat, text('requested'))
+        return
+      }
     }
     conn.chats ??= {}
     if (msg.chat.kind === 'group' && !msg.mentioned) return
@@ -2516,8 +2587,13 @@ export function install(rt) {
     const choice = data.slice(cut + 1)
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
-      const label = found?.question.options?.[Number(choice)]?.label
-      if (label === undefined) {
+      // choice is one option index, or comma-separated indices for a
+      // multi-select vote pick (the WeCom checkbox card composes them). Parts
+      // are validated strictly: an empty or non-numeric part would coerce
+      // Number('') === 0 and silently pick the first option.
+      const labels = [...new Set(choice.split(',').filter(part => /^\d+$/.test(part)))]
+        .map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
+      if (labels.length === 0) {
         // The question (or this button index) is gone. Never dismiss a
         // deterministic action as stale before its own receipt was checked:
         // the question can be gone because this very action answered it, and
@@ -2525,14 +2601,14 @@ export function install(rt) {
         // back instead of being acked as consumed.
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return
+        return false
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin)
+      const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('v:') && cut > 2) {
       const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin)
@@ -2540,7 +2616,7 @@ export function install(rt) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      return false
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
@@ -2548,16 +2624,23 @@ export function install(rt) {
         const answered = await answerApprovalCard(conn, chat, cardKey, choice)
         if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
+        return answered === 'answered'
       }
-      return
+      return false
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
       if (isPrivacyApprovalId(cardKey.slice(2))) await sendCardReply(conn, chat, text('privacyApprovalRefused'))
       else await sendCardReply(conn, chat, text('stale'))
     }
+    return false
   }
 
   // ------------------------------------------------------------------ cards
+  // Card text stays complete here: detail.text and detail.code ride the card
+  // body whole, because every platform panel can render them and shortening
+  // them here would leak beyond the WeCom card scope (its compact summary —
+  // short path in the card desc, full text as a readable plain detail — is the
+  // WeCom adapter's job, driven by the `approvalPath` field on the buttons).
   const cardText = {
     question: (bot, question) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
@@ -2569,8 +2652,22 @@ export function install(rt) {
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
   const cardButtons = {
-    question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
-    approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    question: (question) => {
+      const buttons = (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))
+      // Multi-select questions vote too: the WeCom adapter reads the flag off
+      // the array and renders a mode-1 checkbox card (multi-pick + submit);
+      // the number-reply path keeps working everywhere.
+      if (question.multiSelect === true) buttons.multiSelect = true
+      return buttons
+    },
+    approval: (id, detailPath) => {
+      const buttons = [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }]
+      // A shortened primary argument for card budgets (pure paths only — see
+      // approval-path.js); the WeCom adapter reads it off the array, every
+      // other platform ignores it.
+      if (typeof detailPath === 'string' && detailPath !== '') buttons.approvalPath = detailPath
+      return buttons
+    },
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
@@ -2645,7 +2742,11 @@ export function install(rt) {
         if (origin === undefined || origin.conn.id !== conn.id) continue
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
+        // Multi-select questions vote only where the button card can carry a
+    // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
+    // the number-reply path, whose in-range check already accepts several picks.
+    const questionPlatform = imPlatform(conn.platform)
+    const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -2663,7 +2764,7 @@ export function install(rt) {
           continue
         }
         const cardKey = `a:${entry.id}`
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
+        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry)) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
@@ -4645,7 +4746,7 @@ export function install(rt) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data)) : undefined
         await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
@@ -4707,6 +4808,8 @@ export function install(rt) {
       taintedCoordWorks.clear()
       withheldQuestions.clear()
       sentQuestions.clear()
+      streamTyping.clear()
+      offReplyStream?.()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         await drainOutboundBounded()
         runtimeWritesClosed = true

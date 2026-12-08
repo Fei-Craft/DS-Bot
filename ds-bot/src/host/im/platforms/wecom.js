@@ -9,6 +9,7 @@
 // matches Connection / Upgrade case-sensitively, so the socket comes from `ws`:
 // Node's built-in WebSocket sends those header names in lowercase.
 import { createDecipheriv } from 'node:crypto'
+import { appendFileSync as _appendDiag } from 'node:fs'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
 import { retryDelay } from './retry.js'
@@ -21,7 +22,56 @@ import { loadWs, terminateSocket } from './socket.js'
 
 const WSS = 'wss://openws.work.weixin.qq.com'
 const TEXT_LIMIT = 4000
+// Card budgets measured against the WeCom client: desc and option caps are
+// schema-side sanity bounds (the official "<=11 chars" per option is a soft
+// suggestion, and the client ellipsizes whatever a line cannot hold anyway);
+// the detail trigger is where a card stops being able to carry its own text.
+const CARD_DESC_MAX = 60
+const CARD_DETAIL_OPTION_CHARS = 14
+const CARD_DETAIL_DESC_CHARS = 24
+// A question line longer than this cannot be the plain "<header>: <question>"
+// skeleton — it carries option descriptions or extra body a card would lose.
+const CARD_DETAIL_LINE_CHARS = 24
+// Wire fields are byte-limited by the gateway (option text/id <= 128 UTF-8
+// bytes); keep a margin under the cap.
+const CARD_OPTION_BYTES = 120
+// Bound the grey-out registry: entries expire after 30 minutes anyway, but a
+// burst of cards must not grow the map without limit.
+const CARD_REGISTRY_MAX = 200
+// S5 (W34): the placeholder copy for streams opened by a card submission.
+const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
+// Wire diagnostics (W30): every onReplyStream decision lands in the wire log
+// so a missing typing frame can be traced to the exact early-return reason.
+const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
+const diag = (tag, extra = {}) => {
+  try {
+    _appendDiag(WIRE_DIAG_LOG, JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
+  } catch { /* diagnostics never break the stream */ }
+}
+// Real-time typing: a stream frame no sooner than this many ms per chat, and
+// only after this many new characters — a trade-off between liveliness and the
+// gateway's rate budgets. The final content always goes out whole in the
+// finish frame, so throttled-away middles lose nothing.
+const STREAM_THROTTLE_MS = 2000
+const STREAM_MIN_DELTA = 30
+const STREAM_CONTENT_MAX = 20480
+// The empty-submit hint rides the event's passive channel; it is copy, not a
+// data payload, so it lives with the other wire-facing strings here.
+const EMPTY_PICK_HINT = '未选择任何选项，请先勾选后再提交'
+// Truncate to a UTF-8 byte budget without splitting a code point (UTF-8
+// encodes whole code points, so walking code points is surrogate-pair-safe).
+const byteTruncate = (text, maxBytes) => {
+  const value = String(text ?? '')
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
+  let out = ''
+  for (const ch of value) {
+    if (Buffer.byteLength(out + ch, 'utf8') > maxBytes) break
+    out += ch
+  }
+  return out
+}
 const LAST_REQ_ID_MAX = 1000
+const LAST_EVENT_ID_MAX = 1000
 // A callback req_id dies with the socket session that issued it, and the passive
 // reply window itself is short-lived. Past it, aibot_respond_msg goes nowhere —
 // the chat falls back to an active aibot_send_msg instead. A send near the edge
@@ -228,6 +278,10 @@ export default {
         return false
       }
     }
+    // task_id -> { title, desc, sub, mode, optionList } so a vote card can grey
+    // itself out, with the pick highlighted, inside WeCom's 5-second
+    // update_template_card window after the submit event arrives.
+    const cardRegistry = new Map()
     // Outbound user traffic is the opposite: a message that cannot leave must
     // reject, so the core retries it instead of silently losing the reply. The
     // gateway routes nothing before the subscription lands, so an open but
@@ -274,6 +328,7 @@ export default {
     const onCallback = async (headers, body, session = {}) => {
       if (stopped) return
       const key = chatKeyOf(body)
+      closePrevTurnStream(key) // W24 turn boundary: close the previous turn's stream (see below)
       // Inside the serialized item, so the id replaces the previous chat's one
       // only once the message it came with is the one being handled. Only a
       // frame of the live socket session counts: a callback that waited out a
@@ -332,22 +387,148 @@ export default {
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
-        mentioned: body.chattype !== 'single' && body.mention_robot === true,
+        // Groups only count when the bot was @-ed — and WeCom pushes ONLY the
+        // group messages that @-ed the bot, with no reliable mention flag on
+        // the wire (the official SDK types define none; lobehub's protocol
+        // spec §3.4 and Tencent's WeKnora longconn.go both treat every pushed
+        // group message as mentioned). mention_robot was a guessed field that
+        // never exists, and it silently dropped every group mention in the core.
+        mentioned: body.chattype !== 'single',
         messageId: String(body.msgid ?? ''),
       })
     }
 
+    // The gateway replays card events after timeouts (the 12-06 upgrade hit a
+    // replay regression on the send side): a replayed event must not run the
+    // action twice, so each event msgid is answered once. Bounded like the
+    // other ledgers.
+    const seenEventIds = new Map()
     const onEvent = async (headers, body) => {
       if (stopped) return
-      if (body.event?.event_type !== 'template_card_event' && body.event_type !== 'template_card_event') return
-      const card = body.event?.template_card_event ?? body.template_card_event ?? {}
+      // The wire puts the card event fields FLAT on body.event and names the
+      // discriminator "eventtype" (SDK EventMessage.event: EventContent), not
+      // "event_type", and there is no nested template_card_event object. The
+      // nested/snake_case shapes stay accepted for the documented form.
+      const evt = body.event ?? body
+      const isCardEvent = evt.eventtype === 'template_card_event'
+        || evt.event_type === 'template_card_event'
+        || evt.template_card_event !== undefined
+      if (!isCardEvent) return
+      const card = evt.template_card_event ?? evt
+      const eventMsgId = String(body.msgid ?? '')
+      if (eventMsgId !== '') {
+        if (seenEventIds.has(eventMsgId)) return
+        seenEventIds.set(eventMsgId, Date.now())
+        while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
+      }
       const key = chatKeyOf(body, card)
-      await handlers.onAction({
+      // Checkbox votes answer with selected_items, whose option ids are this
+      // adapter's button data payloads; button taps answer with event_key.
+      // selected_items wins over event_key: the submit button's key ("submit")
+      // also arrives in event_key and must not shadow the real selection.
+      let actionData = ''
+      const selItems = card.selected_items?.selected_item ?? []
+      const ids = selItems.flatMap(item => item?.option_ids?.option_id ?? item?.option_ids ?? [])
+      if (ids.length > 0) {
+        // Compose multi-pick answers as "q:<qid>:i1,i2" — the cardKey prefix is
+        // shared, the core splits the comma-separated indices.
+        const prefix = ids[0].slice(0, ids[0].lastIndexOf(':'))
+        actionData = ids.length === 1 ? String(ids[0]) : `${prefix}:${ids.map(id => id.slice(id.lastIndexOf(':') + 1)).join(',')}`
+      }
+      // A submit with nothing selected has no answer for the core to accept:
+      // tell the user right away on the event's own passive channel instead of
+      // forwarding a bare 'submit' the core would silently drop.
+      const eventKey = String(card.event_key ?? card.key ?? '')
+      if (ids.length === 0 && eventKey === 'submit') {
+        if (headers?.req_id !== undefined) {
+          sendFrame({
+            cmd: 'aibot_respond_msg',
+            headers: { req_id: headers.req_id },
+            body: { msgtype: 'markdown', markdown: { content: EMPTY_PICK_HINT } },
+          })
+        }
+        return
+      }
+      if (actionData === '') actionData = eventKey
+      // The core owns authorization and state: let it accept or reject the
+      // action BEFORE the card is touched. Greying out unconditionally let an
+      // unpaired group member disable the card for everyone (the update frame
+      // carries no userids in groups) and locked in a stranger's pick even
+      // when the core then rejected the action. The core's answer path is
+      // in-memory work, well inside WeCom's 5-second update window.
+      const accepted = await handlers.onAction({
         chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
-        data: String(card.event_key ?? card.key ?? ''),
-        messageId: String(body.msgid ?? ''),
+        data: actionData,
+        messageId: eventMsgId,
+      }) === true
+      if (!accepted || headers?.req_id === undefined || ids.length === 0) return
+      // S5 (W34): the accepted action opens a typing stream on the event's
+      // req_id — the answer for this submission grows in the chat.
+      openEventStream(key, headers.req_id)
+      const greyTaskId = card.task_id ?? evt.task_id
+      const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
+      if (reg === undefined) {
+        // The registry entry is gone (restart, the 30-minute budget, an unknown
+        // task_id): the core accepted the action, so grey the card out with
+        // what the event itself carries — the picks stay visible, everything
+        // else unticked — instead of leaving an answered card clickable. The
+        // option texts are best-effort reconstructions from the payload ids.
+        env.log?.warn?.('ds-bot im: wecom card %s has no registry entry, greying out from the event', String(greyTaskId ?? '<none>'))
+        sendFrame({
+          cmd: 'aibot_respond_update_msg',
+          headers: { req_id: headers.req_id },
+          body: {
+            response_type: 'update_template_card',
+            ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
+            template_card: {
+              card_type: 'vote_interaction',
+              ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
+              main_title: { title: '已提交' },
+              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+              checkbox: {
+                question_key: 'choice',
+                disable: true,
+                mode: 0,
+                option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
+              },
+              submit_button: { text: '已提交', key: 'submit' },
+            },
+          },
+        })
+        if (greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
+        return
+      }
+      // Accepted: grey the card out — update_template_card rides the event
+      // frame's req_id and must land inside WeCom's 5-second window, with the
+      // pick kept visible on the answered card.
+      const selSet = new Set(ids)
+      const greyed = sendFrame({
+        cmd: 'aibot_respond_update_msg',
+        headers: { req_id: headers.req_id },
+        body: {
+          response_type: 'update_template_card',
+          ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
+          template_card: {
+            card_type: 'vote_interaction',
+            task_id: greyTaskId,
+            main_title: { title: reg.title, ...(reg.desc ? { desc: reg.desc } : {}) },
+            card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+            checkbox: {
+              question_key: 'choice',
+              disable: true,
+              mode: reg.mode ?? 0,
+              option_list: reg.optionList.map(o => ({ id: o.id, text: o.text, is_checked: selSet.has(o.id) })),
+            },
+            submit_button: { text: '已提交', key: 'submit' },
+          },
+        },
       })
+      // Dropping the entry before the frame left would waste the replay: if
+      // the grey-out never reached the wire, a later replay of this event can
+      // still grey the card out through the surviving registry entry.
+      if (greyed) cardRegistry.delete(greyTaskId)
+      else env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
     }
 
     const open = async () => {
@@ -499,6 +680,306 @@ export default {
     handlers.onStatus({ state: 'connecting' })
     void open()
 
+    // ---- Real-time typing (the core streams text-delta through the feed) ----
+    // chatKey → { id, text, lastAt, lastLen, timer, closed }. The frames ride
+    // the callback's passive req_id (an active aibot_send_msg cannot open a
+    // stream), serialize on the same per-req_id queue as every other passive
+    // send, and carry the accumulated text — the client renders a stream frame
+    // by replacing the message content. A failure (rate limit, retired req_id,
+    // socket loss) drops the session at once and the reply falls back to the
+    // ordinary chunk loop; typing never makes a reply less reliable.
+    const typing = new Map()
+    // Chats whose typing hit the gateway's rate budget: frames stop for the
+    // rest of the turn, and the next send() re-opens the window for a fresh
+    // try — a rate limit must not wedge typing off forever, just quiet.
+    const typingThrottled = new Set()
+    const typingConfig = {
+      enabled: env.config?.streamTypingEnabled !== false,
+      throttleMs: Number(env.config?.streamThrottleMs) > 0 ? Number(env.config.streamThrottleMs) : STREAM_THROTTLE_MS,
+    }
+    const finishTyping = async (chatKey, held, content) => {
+      // The stream is bound to the reqId it was opened on (a card submission's
+      // event req_id): the passive-window lookup alone cannot see it.
+      const reqId = held.reqId ?? passiveReqId(chatKey)
+      if (reqId === undefined) return false
+      if (Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) {
+        // The full reply overflows the stream cap: close the open bubble with
+        // a safely truncated prefix (P2-3) instead of leaving it dangling
+        // next to the chunked re-send of the whole reply.
+        const prefix = byteTruncate(content, STREAM_CONTENT_MAX)
+        const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: prefix } }
+        if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+        await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }))
+        return false
+      }
+      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content } }
+      if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+      // The finish frame joins the same per-req_id queue as the typing frames:
+      // sent directly it would overtake a queued typing frame (WeCom stream
+      // frames replace content wholesale, so the stale partial text would
+      // overwrite the finished answer) and two unacked frames on one req_id
+      // break the FIFO ack matching.
+      await serializePassive(reqId, () => {
+        // Re-check under the lock: the queue may have waited a while. Note
+        // held.closed is NOT checked here — send() closes the entry before
+        // calling finishTyping, and this frame IS the closing action; only a
+        // dead connection or a moved passive window may abort it.
+        if (stopped || stopping.signal.aborted || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
+          return Promise.reject(new Error('typing stream closed before finish'))
+        }
+        return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
+      })
+      return true
+    }
+    // Turn boundary (W24): a NEW inbound message ends the previous turn's
+    // typing stream on this chat. Close it now — with the OLD callback req_id,
+    // which rememberReqId is about to replace — so a legitimately long
+    // multi-send turn (detail markdown, ask_user question, card, then the
+    // final answer) is never left with a dangling partial bubble, and the
+    // per-chat typing entry does not linger. Hoisted: onCallback calls it
+    // before this lexical position.
+    function closePrevTurnStream(chatKey) {
+      const prevReqId = passiveReqId(chatKey)
+      const held = typing.get(chatKey)
+      if (held === undefined || held.closed) return
+      // P-A (W43): do NOT send a tail finish here — a follow-up message
+      // arriving while the bot is still generating would truncate the visible
+      // answer mid-sentence (the tail is partial text). The bubble stays at
+      // its partial state; the follow-up turn's reply arrives as a separate
+      // complete message via the chunk loop.
+      stopTyping(chatKey)
+    }
+    const stopTyping = (chatKey) => {
+      const held = typing.get(chatKey)
+      if (held?.timer !== undefined) clearTimeout(held.timer)
+      typing.delete(chatKey)
+    }
+    // P1-2: turn/end / abort / session-release closure — the core asks the
+    // adapter to finish the bubble with whatever was generated. Bound to the
+    // reqId the stream was opened on: if onCallback has rotated the req_id
+    // (a newer turn started), the stale state is dropped instead of written
+    // over the newer bubble.
+    const onReplyStreamEnd = (chatKey, text) => {
+      const held = typing.get(chatKey)
+      if (held === undefined || held.closed) return
+      held.closed = true
+      if (held.timer !== undefined) clearTimeout(held.timer)
+      typing.delete(chatKey)
+      if (passiveReqId(chatKey) === undefined) return
+      void (async () => {
+        try {
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: String(text ?? '') } }
+          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          await serializePassive(passiveReqId(chatKey), () => request('aibot_respond_msg', body, passiveReqId(chatKey), { retireOnAmbiguous: true }))
+        } catch { /* best effort: the bubble just stays partial */ }
+      })()
+    }
+    // S5 (W34): a card submission also opens a typing stream — the answer the
+    // core generates for the accepted action grows in the chat like any other
+    // reply. The placeholder rides the event's req_id (serialized behind the
+    // grey-out update, which the 5-second window makes urgent). A failure
+    // drops the stream at once; the answer falls back to the ordinary loop.
+    const openEventStream = (chatKey, reqId) => {
+      if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
+      // W39 Bug①: a stale typing held from the previous turn (card submissions
+      // do not trigger the turn-boundary reset in onCallback — that only fires
+      // on message callbacks) is bookkeeping residue: clear it so the event
+      // can open a fresh stream.
+      stopTyping(chatKey)
+      if (typingThrottled.has(chatKey)) return
+      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, state: 'OPEN', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+      typing.set(chatKey, held)
+      void (async () => {
+        try {
+          const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: STREAM_PLACEHOLDER } }
+          if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
+        } catch {
+          stopTyping(chatKey)
+        }
+      })()
+    }
+    const onReplyStream = (chatKey, text, phase) => {
+      const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
+      diag('ors-enter', { chatKey, textLen: String(text ?? '').length, phase, reason })
+      if (reason) return
+      let held = typing.get(chatKey)
+      if (held?.closed === true) { diag('ors-skip', { chatKey, why: 'closed' }); return }
+      if (held === undefined) {
+        if (phase === 'end') { diag('ors-skip', { chatKey, why: 'end-no-session' }); return }
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+        typing.set(chatKey, held)
+      }
+      // Attempt reset after a tool call: the accumulator restarts from zero,
+      // so the throttle bookkeeping must restart with it — otherwise the
+      // stream stalls until the new text outgrows the old attempt's length.
+      if (held.text.length > String(text ?? '').length) held.lastLen = Math.min(held.lastLen, String(text ?? '').length)
+      held.text = String(text ?? '')
+      const flush = async () => {
+        held.timer = undefined
+        if (held.closed || stopped || stopping.signal.aborted) { diag('flush-skip', { chatKey, why: 'closed/stopped' }); return }
+        if (held.text === '' && held.lastLen === 0) { diag('flush-skip', { chatKey, why: 'empty' }); return }
+        const reqId = passiveReqId(chatKey)
+        if (reqId === undefined) { diag('flush-skip', { chatKey, why: 'no-reqid' }); stopTyping(chatKey); return }
+        // The first frame goes out whatever its size (the chat should see the
+        // stream start right away); later frames wait for a worthwhile delta
+        // inside an open throttle window.
+        const first = held.lastAt === 0
+        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) { diag('flush-skip', { chatKey, why: 'min-delta' }); return }
+        // Past the protocol content cap the gateway would refuse the frame:
+        // stop typing here, the reply's finish path decides how to close.
+        if (Buffer.byteLength(held.text, 'utf8') > STREAM_CONTENT_MAX) {
+          typingThrottled.add(chatKey)
+          stopTyping(chatKey)
+          return
+        }
+        try {
+          // The typing frame joins the same per-req_id serialization as the
+          // reply chunks, so a finish frame can never overtake a queued
+          // typing frame on the wire. The frame content is re-read under the
+          // lock: a burst of deltas during the first RTT queues several
+          // evaluations, and each transmits the LATEST accumulated text —
+          // frames are ordered and content-monotonic, never stale.
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content: held.text } }
+          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          await serializePassive(reqId, () => {
+            if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
+            return request('aibot_respond_msg', body, reqId)
+          })
+          held.lastAt = Date.now()
+          held.lastLen = held.text.length
+        } catch {
+          // Rate limit, retired req_id, lost socket: stop typing for this chat
+          // at once — the reply itself still goes out through the ordinary
+          // loop, which is exactly the pre-typing behavior.
+          typingThrottled.add(chatKey)
+          stopTyping(chatKey)
+        }
+      }
+      // First frame immediately, later frames inside the throttle window.
+      if (held.lastAt !== 0 && Date.now() - held.lastAt < typingConfig.throttleMs) {
+        if (held.timer === undefined) {
+          held.timer = setTimeout(() => { void flush() }, typingConfig.throttleMs - (Date.now() - held.lastAt))
+          held.timer.unref?.()
+        }
+        return
+      }
+      void flush()
+    }
+
+    // Builds the vote_interaction card frame for a reply's last chunk, shared
+    // by the ordinary chunk loop and the typing-stream finish path (which
+    // passes withDetail=false: the stream already carried the full text, so
+    // the plain-message detail would only repeat it). The wire keeps
+    // msgtype:'template_card' — losing it silently degrades the card to plain
+    // text with errcode 0 (the 2026-12-06 production regression).
+    const buildCardFrame = async (chatKey, chunk, buttons, withDetail) => {
+      const body = { msgtype: 'markdown', markdown: { content: chunk } }
+      body.msgtype = 'template_card'
+      // vote_interaction + checkbox + submit_button is the shape verified
+      // end-to-end against WeCom smart robots: text_notice renders NO
+      // interactive fields (button_selection is silently dropped there),
+      // and button_interaction + button_selection alone answers 40016
+      // "invalid button size". Approvals are told from questions by the
+      // button data prefix ("a:" vs "q:").
+      const plain = chunk.replace(/[#*>|`]/g, '').replace(/\s+/g, ' ').trim()
+      // Split the markdown chunk at a natural break (。/，/—/space) so the
+      // main title stays within WeCom's ~26-char ellipsis budget.
+      let cardTitle = plain.slice(0, 26)
+      const cutAt = Math.max(
+        plain.lastIndexOf('。', 26),
+        plain.lastIndexOf('，', 26),
+        plain.lastIndexOf('—', 26),
+        plain.lastIndexOf(' ', 26),
+      )
+      if (cutAt > 10) cardTitle = plain.slice(0, cutAt + 1).trim()
+      const isApproval = buttons.some(b => String(b.data ?? '').startsWith('a:'))
+      let cardDesc = ''
+      let descTruncated = false
+      const headAt = plain.search(/[:：]/)
+      if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
+      if (isApproval) {
+        // WeCom narrow screens ellipse main_title.title at ~13 display
+        // chars, and vote_interaction officially supports NO
+        // sub_title_text (it is silently dropped). Keep the greeting
+        // header in a short title and pack the decision facts
+        // (tool ｜ primary argument ｜ reason) into main_title.desc,
+        // which vote_interaction renders. The "escalate sandbox to …"
+        // phrasing is harness mechanism copy, not a human reason. A bot
+        // name long enough to push the first colon past the title budget
+        // leaves no header to strip: keep the full text instead of
+        // slicing at a fixed offset that would cut mid-word.
+        const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
+          .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
+        // No dedup regex here: `(.{4,}) \1` also collapsed legitimate
+        // repeated arguments like `cp data1 data1`, and the escalation
+        // strip above already removes the phrase it was guarding.
+        const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
+        cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
+        if (cardDesc.length > CARD_DESC_MAX) {
+          cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+          descTruncated = true
+        }
+      } else {
+        // Question cards: header in the title, the question line in desc.
+        const qLine = (chunk.split('\n').find(l => l.trim() !== '') ?? '').replace(/[#*>|`]/g, '').trim()
+        const qAt = qLine.search(/[:：]/)
+        if (qAt > 0) {
+          cardDesc = qLine.slice(qAt + 1).trim()
+          if (cardDesc.length > CARD_DESC_MAX) {
+            cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
+            descTruncated = true
+          }
+        }
+      }
+      // WeCom renders each checkbox option on a single line (~14 chars)
+      // with its own ellipsis and never wraps, so long question/option
+      // text cannot live on the card alone. When the content outgrows
+      // the card — a long option label, a long question line, option
+      // descriptions riding the text, more options than the schema
+      // carries, or a truncated desc — precede it with a plain markdown
+      // message holding the full text (markdown wraps freely); the card
+      // stays interactive. Approvals get the same treatment when their
+      // facts were truncated: a destructive command must be readable
+      // before it is approved. Best effort: a retried card chunk can
+      // duplicate the detail message.
+      const needDetail = withDetail && (!isApproval
+        ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
+          || cardDesc.length > CARD_DETAIL_DESC_CHARS
+          || buttons.length > 20
+          || descTruncated
+          || chunk.split('\n').some(l => l.trim().length > CARD_DETAIL_LINE_CHARS))
+        : (descTruncated || plain.length > 120))
+      if (needDetail) {
+        try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
+      }
+      const optionList = buttons.slice(0, 20).map(b => ({ id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES), text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES) }))
+      body.template_card = {
+        card_type: 'vote_interaction',
+        task_id: `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        main_title: { title: cardTitle, ...(cardDesc ? { desc: cardDesc } : {}) },
+        card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+        checkbox: {
+          question_key: 'choice',
+          mode: buttons.multiSelect === true ? 1 : 0,
+          option_list: optionList,
+        },
+        submit_button: { text: '提交', key: 'submit' },
+      }
+      // Registered so the submit event can grey this card out with the
+      // pick highlighted; the entry dies with the question's own budget.
+      while (cardRegistry.size >= CARD_REGISTRY_MAX) cardRegistry.delete(cardRegistry.keys().next().value)
+      cardRegistry.set(body.template_card.task_id, {
+        title: cardTitle,
+        desc: cardDesc,
+        mode: buttons.multiSelect === true ? 1 : 0,
+        optionList,
+      })
+      const regTimer = setTimeout(() => cardRegistry.delete(body.template_card.task_id), 30 * 60_000)
+      regTimer.unref?.()
+      return body
+    }
+
     const sendChunk = async (chatKey, body, previousMessageId) => {
       for (;;) {
         if (stopped || stopping.signal.aborted) {
@@ -532,27 +1013,78 @@ export default {
     }
 
     return {
+      onReplyStream,
+      onReplyStreamEnd,
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
-        const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
+        const fullText = String(text ?? '')
+        // Any send on this chat may close the chat's live typing stream —
+        // detail markdown, the ask_user question itself, cards, the final
+        // answer are all legitimate closures of the turn's stream. The turn
+        // boundary itself is enforced in onCallback: a NEW inbound message
+        // closes the previous stream (watchdog included) before this send
+        // runs, so a stale stream can never be closed by a LATER turn's send.
+        typingThrottled.delete(chat.key)
+        const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
-        const done = delivered.get(message)?.text === String(text ?? '') ? delivered.get(message) : undefined
+        const done = delivered.get(message)?.text === fullText ? delivered.get(message) : undefined
+        if (done !== undefined && done.count >= chunks.length) return { messageId: done.messageId }
         let count = done?.count ?? 0
         let messageId = done?.messageId
+
+        // A live typing stream turns this reply into one finish frame carrying
+        // the full text — the stream the chat has been watching is closed with
+        // the real answer, and the chunk loop is skipped (its markdown would
+        // duplicate the stream). Any failure here falls back to the ordinary
+        // loop below, which is exactly the pre-typing behavior; the card still
+        // rides its own template_card frame either way.
+        const typingHeld = typing.get(chat.key)
+        if (typingHeld !== undefined && typingHeld.closed === false) {
+          typingHeld.closed = true
+          if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)
+          let finished = false
+          try {
+            finished = await finishTyping(chat.key, typingHeld, fullText)
+          } catch (error) {
+            // An ambiguous finish (the frame left but no receipt came back in
+            // time) must count as sent: a core retry re-running send() would
+            // otherwise duplicate the whole reply on top of the possibly
+            // delivered stream. The ledger below makes that retry a no-op.
+            if (error?.unknown === true) {
+              delivered.set(message, { text: fullText, count: chunks.length, messageId })
+              return { messageId }
+            }
+            finished = false
+          }
+          typing.delete(chat.key)
+          if (finished) {
+            // The finish frame is part of the delivered ledger — but the
+            // interactive card is NOT yet (P2-4): a transient card failure
+            // must let the retry re-send the card instead of short-circuiting
+            // and dropping it.
+            delivered.set(message, { text: fullText, count: chunks.length - (buttons?.length > 0 ? 1 : 0), messageId })
+            // The stream carried the full text, so the detail markdown that
+            // guards long cards would only repeat it: the card is built with
+            // detail suppressed, exactly like the chunk loop's own last chunk.
+            if (buttons?.length > 0) {
+              const body = await buildCardFrame(chat.key, chunks[chunks.length - 1], buttons, false)
+              messageId = await sendChunk(chat.key, body, messageId)
+            }
+            // The ledger stays: a core retry of this message object must be a
+            // no-op (the finish frame and the card are already on the wire).
+            delivered.set(message, { text: fullText, count: chunks.length, messageId })
+            return { messageId }
+          }
+        }
+
         for (const [index, chunk] of chunks.entries()) {
           if (index < count) continue
-          const body = { msgtype: 'markdown', markdown: { content: chunk } }
+          let body = { msgtype: 'markdown', markdown: { content: chunk } }
           // Buttons ride a template card on the last chunk.
           if (index === chunks.length - 1 && buttons?.length > 0) {
-            body.msgtype = 'template_card'
-            body.template_card = {
-              card_type: 'text_notice',
-              main_title: { title: chunk.slice(0, 100) },
-              card_action: { type: 2, url: 'https://work.weixin.qq.com' },
-              button_selection: { question_key: 'choice', option_list: buttons.slice(0, 10).map(b => ({ id: b.data, text: b.label.slice(0, 30) })) },
-            }
+            body = await buildCardFrame(chat.key, chunk, buttons, true)
           }
           // One callback req_id answers the whole turn: the protocol streams a
           // reply across several frames on the same req_id, so the id is reused
@@ -560,7 +1092,7 @@ export default {
           // inside the socket session that issued it, and never after a timeout.
           messageId = await sendChunk(chat.key, body, messageId)
           count += 1
-          delivered.set(message, { text: String(text ?? ''), count, messageId })
+          delivered.set(message, { text: fullText, count, messageId })
         }
         delivered.delete(message)
         return { messageId }
@@ -575,6 +1107,13 @@ export default {
         clearTimeout(subscribeTimer)
         subscribeTimer = undefined
         clearSessionReqIds()
+        // Pending grey-outs die with the connection: their update frames could
+        // not land after the socket went away anyway.
+        cardRegistry.clear()
+        typingThrottled.clear()
+        // Deleting the current entry while a Map iterates is safe.
+        for (const chatKey of typing.keys()) stopTyping(chatKey)
+        seenEventIds.clear()
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a

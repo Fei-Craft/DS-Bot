@@ -1,0 +1,59 @@
+# WeCom live typing (real streaming into the chat window)
+
+Date: 2026-12-07 · Status: implemented on feat/wecom-live-typing · Author area: perrypeng-peng
+
+## Goal
+
+Bot replies grow in the WeCom chat window as they are generated (typewriter),
+without changing any existing behavior: vote cards, approval cards, the
+grey-out pipeline, chunking, watchdogs, placeholders and replay guards stay
+byte-identical when typing is off or fails.
+
+## Data flow (all pieces pre-existing except the last hop)
+
+1. The core emits `agent/assistant-stream` frames (`start` / `chunk`
+   text-delta / `end`, keyed by agent sessionId and attemptId).
+2. `feed.js` already aggregates them per attempt and publishes
+   `stream` events on the feed (`{ botId, sessionId, attemptId, text | phase }`).
+3. `im/index.js` taps `rt.subscribeFeed`, keeps a per-session accumulator
+   (reset when the attemptId changes — tool calls produce several start/end
+   pairs for one reply), resolves the IM origin through `originOf`
+   (sessions that never started from an IM chat have no origin and are
+   skipped), and forwards `(chatKey, accumulatedText, 'chunk')` to the
+   platform adapter's new `onReplyStream` hook. The tap only forwards and
+   isolates adapter faults; it is purely additive.
+4. The WeCom adapter throttles and emits `aibot_respond_msg`
+   `msgtype:'stream'` frames on the callback's passive req_id.
+
+## Adapter rules
+
+- Throttle: one frame per chat no sooner than `streamThrottleMs` (default
+  2000) and only after ≥30 new characters; every frame carries the
+  accumulated text (the client replaces the message content, verified).
+- Serialization: typing frames join the same per-req_id queue as every other
+  passive send, so a queued typing frame can never overtake a finish frame.
+- Finish: `send()` closes the stream with one `finish:true` frame holding the
+  real answer and skips the chunk loop (its markdown would duplicate the
+  stream). The card still rides its own `template_card` frame, built by the
+  shared `buildCardFrame` so the typing and non-typing paths stay
+  byte-identical.
+- Degradation: no passive window, rate limits (45009/45011), a retired req_id
+  or a lost socket stop typing for that chat at once — the next `send()`
+  re-opens the window — and the reply takes the ordinary loop, which is
+  exactly the pre-typing behavior. Typing never makes a reply less reliable.
+- Config: `streamTypingEnabled` (default on), `streamThrottleMs`,
+  `streamPlaceholderText` (v2), watchdog unchanged and not reset by typing
+  frames.
+
+## Hard acceptance line (user requirement)
+
+With typing off, or after any degradation, the wire frame sequence is
+byte-identical to the previous release. Tests compare card and approval
+frames byte-for-byte across typing on/off (only the random `task_id`
+excluded), plus throttling, accumulation, finish, silent degradation without
+a passive channel and under rate limiting.
+
+## Out of scope
+
+Other platforms (Telegram/Feishu/Discord/Slack): the hook is optional and
+they skip it. Token-level streaming of the model service itself is unchanged.
