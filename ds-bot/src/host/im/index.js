@@ -15,6 +15,7 @@ import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
+import { appendFileSync as _diagAppend } from 'node:fs'
 import { boundedFetch } from './platforms/media.js'
 import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
@@ -1199,9 +1200,18 @@ export function install(rt) {
   // onReplyStream.
   const streamTyping = new Map() // sessionId → { attemptId, text }
   const STREAM_TYPING_MAX = 200
+  // Wire diagnostics (W30): feed stream events and origin misses land in the
+  // workspace wire log so a missing typing frame can be traced to the exact
+  // break point (feed filter vs origin lookup vs adapter early-return).
+  const diag = (tag, extra = {}) => {
+    try {
+      _diagAppend('/root/.dsh/bot/workspace/logs/wecom-wire.log', JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
+    } catch { /* diagnostics never break the bridge */ }
+  }
   const offReplyStream = rt.subscribeFeed?.((event, data) => {
     if (event !== 'stream' || data === undefined) return
     const { sessionId, attemptId, phase } = data
+    diag('feed-ev', { sessionId: String(sessionId ?? '').slice(-8), attemptId: String(attemptId ?? '').slice(-6), phase, textLen: String(data.text ?? '').length })
     if (sessionId === undefined) return
     if (phase !== undefined) {
       // attempt ends do not close the typing stream: tool calls produce
@@ -1218,7 +1228,7 @@ export function install(rt) {
     // desktop/API turn with the same bot streams nothing, and capturing it
     // would only fill the ledger.
     const origin = originOf(sessionId)
-    if (origin === undefined) return
+    if (origin === undefined) { diag('origin-miss', { sessionId: String(sessionId).slice(-8) }); return }
     if (attemptId !== undefined && held.attemptId !== attemptId) {
       held.attemptId = attemptId
       held.text = ''

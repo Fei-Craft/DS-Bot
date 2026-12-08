@@ -9,6 +9,7 @@
 // matches Connection / Upgrade case-sensitively, so the socket comes from `ws`:
 // Node's built-in WebSocket sends those header names in lowercase.
 import { createDecipheriv } from 'node:crypto'
+import { appendFileSync as _appendDiag } from 'node:fs'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
 import { retryDelay } from './retry.js'
@@ -35,6 +36,14 @@ const CARD_OPTION_BYTES = 120
 // Bound the grey-out registry: entries expire after 30 minutes anyway, but a
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
+// Wire diagnostics (W30): every onReplyStream decision lands in the wire log
+// so a missing typing frame can be traced to the exact early-return reason.
+const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
+const diag = (tag, extra = {}) => {
+  try {
+    _appendDiag(WIRE_DIAG_LOG, JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
+  } catch { /* diagnostics never break the stream */ }
+}
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
 // only after this many new characters — a trade-off between liveliness and the
 // gateway's rate budgets. The final content always goes out whole in the
@@ -768,30 +777,32 @@ export default {
       })()
     }
     const onReplyStream = (chatKey, text, phase) => {
-      if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
-      if (typingThrottled.has(chatKey) || passiveReqId(chatKey) === undefined) return
+      const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : passiveReqId(chatKey) === undefined ? 'no-reqid' : undefined)
+      diag('ors-enter', { chatKey, textLen: String(text ?? '').length, phase, reason })
+      if (reason) return
       let held = typing.get(chatKey)
-      if (held?.closed === true) return
+      if (held?.closed === true) { diag('ors-skip', { chatKey, why: 'closed' }); return }
       if (held === undefined) {
-        if (phase === 'end') return
+        if (phase === 'end') { diag('ors-skip', { chatKey, why: 'end-no-session' }); return }
         held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
         typing.set(chatKey, held)
       }
+      // Attempt reset after a tool call: the accumulator restarts from zero,
+      // so the throttle bookkeeping must restart with it — otherwise the
+      // stream stalls until the new text outgrows the old attempt's length.
+      if (held.text.length > String(text ?? '').length) held.lastLen = Math.min(held.lastLen, String(text ?? '').length)
       held.text = String(text ?? '')
       const flush = async () => {
         held.timer = undefined
-        if (held.closed || stopped || stopping.signal.aborted) return
-        if (held.text === '' && held.lastLen === 0) return
+        if (held.closed || stopped || stopping.signal.aborted) { diag('flush-skip', { chatKey, why: 'closed/stopped' }); return }
+        if (held.text === '' && held.lastLen === 0) { diag('flush-skip', { chatKey, why: 'empty' }); return }
         const reqId = passiveReqId(chatKey)
-        if (reqId === undefined) {
-          stopTyping(chatKey)
-          return
-        }
+        if (reqId === undefined) { diag('flush-skip', { chatKey, why: 'no-reqid' }); stopTyping(chatKey); return }
         // The first frame goes out whatever its size (the chat should see the
         // stream start right away); later frames wait for a worthwhile delta
         // inside an open throttle window.
         const first = held.lastAt === 0
-        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) return
+        if (!first && held.text.length - held.lastLen < STREAM_MIN_DELTA) { diag('flush-skip', { chatKey, why: 'min-delta' }); return }
         // Past the protocol content cap the gateway would refuse the frame:
         // stop typing here, the reply's finish path decides how to close.
         if (Buffer.byteLength(held.text, 'utf8') > STREAM_CONTENT_MAX) {
