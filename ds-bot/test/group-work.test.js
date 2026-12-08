@@ -8619,7 +8619,11 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
   const childRelay = host.takePost()
   host.emit('gb', 'tool/result', { callId: 'w-slow-leave' })
   host.finish('gb', '核对安排出去了。')
-  await settle(() => true, 500)
+  await settle(
+    () => activeCallWorks('r1').some(work => work.botId === 'b' && work.status === 'waiting'),
+    SETTLE_MS,
+    "Writer's call work parks on the queued relay",
+  )
 
   const writerWork = activeCallWorks('r1').find(work => work.botId === 'b')
   assert.ok(writerWork !== undefined, "Writer's call work is parked on the queued relay")
@@ -8631,13 +8635,10 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
 
   const round2 = host.round('c2', childRelay)
   await waitRound(round2)
-  // Round completion can precede the async settlement of Writer's late reply.
-  let after
   await settle(() => {
-    after = rt.coordDb.getWork(writerWork.workId)
-    return after === undefined || ['done', 'failed', 'stopped'].includes(after.status)
-      || (after.status !== 'waiting' && rt.coordDb.listWaits({ workId: writerWork.workId, status: 'open' }).length > 0)
-  }, SETTLE_MS, () => `the parent work settles cleanly (status: ${after?.status})`)
+    const current = rt.coordDb.getWork(writerWork.workId)
+    return current === undefined || ['done', 'failed', 'stopped'].includes(current.status)
+  }, SETTLE_MS, () => `the parent work settles cleanly (status: ${rt.coordDb.getWork(writerWork.workId)?.status})`)
 
   assert.equal(host.agentOf('gc').calls.length, 0, 'the departed Tester is never woken')
   assert.equal(rt.coordDb.listWorks({ botId: 'c', roomId: 'r1', activeOnly: true, limit: 100 })
