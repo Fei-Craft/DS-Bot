@@ -716,7 +716,7 @@ export default {
         await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }))
         return false
       }
-      const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content } }
+      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content } }
       if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
       // The finish frame joins the same per-req_id queue as the typing frames:
       // sent directly it would overtake a queued typing frame (WeCom stream
@@ -777,7 +777,7 @@ export default {
       if (passiveReqId(chatKey) === undefined) return
       void (async () => {
         try {
-          const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: String(text ?? '') } }
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: String(text ?? '') } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(passiveReqId(chatKey), () => request('aibot_respond_msg', body, passiveReqId(chatKey), { retireOnAmbiguous: true }))
         } catch { /* best effort: the bubble just stays partial */ }
@@ -791,11 +791,11 @@ export default {
     const openEventStream = (chatKey, reqId) => {
       if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
       if (typing.get(chatKey) !== undefined || typingThrottled.has(chatKey)) return
-      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, state: 'OPEN', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
       typing.set(chatKey, held)
       void (async () => {
         try {
-          const frame = { msgtype: 'stream', stream: { id: held.id, finish: false, content: STREAM_PLACEHOLDER } }
+          const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: STREAM_PLACEHOLDER } }
           if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
         } catch {
@@ -811,7 +811,7 @@ export default {
       if (held?.closed === true) { diag('ors-skip', { chatKey, why: 'closed' }); return }
       if (held === undefined) {
         if (phase === 'end') { diag('ors-skip', { chatKey, why: 'end-no-session' }); return }
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
         typing.set(chatKey, held)
       }
       // Attempt reset after a tool call: the accumulator restarts from zero,
@@ -844,7 +844,7 @@ export default {
           // lock: a burst of deltas during the first RTT queues several
           // evaluations, and each transmits the LATEST accumulated text —
           // frames are ordered and content-monotonic, never stale.
-          const body = { msgtype: 'stream', stream: { id: held.id, finish: false, content: held.text } }
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'TYPING', finish: false, content: held.text } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => {
             if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()

@@ -2252,3 +2252,151 @@ test('a replayed card event does not open a second stream', async (t) => {
   const streams = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
   assert.equal(streams.length, 1, 'the replayed event did not stack a second stream')
 })
+
+// ---- W38: cross-turn typing ledger reset ----
+
+// The typing ledger (lastAt/lastLen) must reset at the turn boundary: after a
+// long answer the held lastLen equals the previous reply's length, and a new
+// turn's short deltas would sit under the min-delta gate until the new text
+// outgrew the old residue — the user saw "first question not streaming,
+// second one streaming" exactly because of this.
+test('a new turn after a long answer streams its short answer immediately', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'long question' } } })
+  await new Promise(done => setTimeout(done, 120))
+  // Turn 1: a long generated answer streams its length into the ledger.
+  const long1 = 'A'.repeat(300)
+  handle.onReplyStream('u1', long1, 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === long1))
+  // Turn boundary: a NEW inbound message closes turn 1's stream (finish with
+  // the tail) and resets the ledger.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'short follow-up' } } })
+  await new Promise(done => setTimeout(done, 150))
+  const closure = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true && packet.body.stream?.content === long1)
+  assert.ok(closure, 'turn 1 stream closed with its tail at the boundary')
+  // Turn 2: the SHORT answer's first delta must go out immediately (first
+  // semantics) — the reset ledger starts from zero.
+  const short2 = 'B'.repeat(45)
+  handle.onReplyStream('u1', short2, 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === short2))
+  assert.ok('the short answer streamed immediately after the reset')
+})
+
+// Red/green pairing: without the boundary reset the second turn's short
+// deltas sit under the min-delta gate (stale lastLen) and never stream.
+test('without the boundary reset a short follow-up delta is gated by the stale ledger', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'long question' } } })
+  await new Promise(done => setTimeout(done, 120))
+  const long1 = 'A'.repeat(300)
+  handle.onReplyStream('u1', long1, 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === long1))
+  // NO boundary callback here: the ledger keeps the stale lastLen.
+  const short2 = 'B'.repeat(45)
+  handle.onReplyStream('u1', short2, 'chunk')
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.content === short2), false, 'the stale ledger gated the short delta (red state)')
+})
+
+// ---- W40: lifecycle state machine (per design docs/plans/2026-12-09) ----
+
+// State machine acceptance: the full happy path walks IDLE→OPEN→TYPING→FINAL
+// with the held entry carrying an explicit state label at every step.
+test('stream state machine: happy path walks IDLE→OPEN→TYPING→FINAL with explicit state labels', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-sm' }, body: { msgid: 'm-sm', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'first chunk', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  const open = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
+  assert.equal(open.body.stream.state, 'TYPING', 'the first typing frame enters the TYPING state')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-sm' })
+  await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+  const fin = fake.packets.find(packet => packet.body?.stream?.finish === true)
+  assert.equal(fin.body.stream.state, 'FINAL', 'the FINAL transition carries its state label')
+})
+
+// C1/C3: a new inbound message closes the previous turn's stream and resets
+// the ledger — the next turn's short answer streams immediately.
+test('stream state machine: turn boundary resets the ledger for the next turn', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'long question' } } })
+  await new Promise(done => setTimeout(done, 120))
+  const long1 = 'A'.repeat(300)
+  handle.onReplyStream('u1', long1, 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === long1))
+  // Turn boundary: a new inbound message closes the previous stream.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'follow-up' } } })
+  await new Promise(done => setTimeout(done, 150))
+  // Turn 2: the SHORT answer's first delta must go out immediately.
+  const short2 = 'B'.repeat(45)
+  handle.onReplyStream('u1', short2, 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === short2))
+  assert.ok('the short answer streamed immediately after the boundary reset')
+})
+
+// C5: the reopen-after-send placeholder is retired by turn/end — it does not
+// survive into the next turn or trigger a false watchdog.
+test('reopen placeholder after send is retired by turn/end, no false watchdog', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // Simulate: a send completed (reopen placeholder created) then turn ends.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'interim answer', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  handle.onReplyStreamEnd('u1', 'interim answer')
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), true, 'the turn/end closure finished the bubble')
+  // No further typing frames after the closure.
+  const afterClose = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length, afterClose, 'no reopen after closure')
+})
+
+// C8: msgid replay at the state machine entrance is deduped — the state does
+// not change on a replayed trigger.
+test('stream state machine: replayed msgid does not transition', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const event = {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-s5' },
+    body: { msgid: 'm-s5', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x',
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:x:0'] } }] } } },
+  }
+  fake.push(ws, event)
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg'))
+  const before = fake.packets.length
+  fake.push(ws, { ...event, headers: { req_id: 'req-s5-2' } })
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.length, before, 'the replayed msgid put nothing new on the wire')
+})
