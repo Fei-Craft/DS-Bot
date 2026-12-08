@@ -136,6 +136,19 @@ test('a stray backtick in a heading does not swallow links in the next block', (
   assert.deepEqual(fileLinks('# Using `\nSee [notes](notes.md) and `x`.'), ['notes.md'])
 })
 
+test('a heading indented inside a list item still ends the code span', () => {
+  // `100. ` puts the item content at column five, so the heading is indented
+  // three columns past it and still a heading -- not prose to scan through.
+  const text = '100. Press the ` key.\n     # Setup\n     Read [notes](notes.md) and run `npm test`.'
+  assert.deepEqual(fileLinks(text), ['notes.md'])
+  assert.equal(absoluteLinks(text, folder), `100. Press the \` key.\n     # Setup\n     Read [notes](${full('notes.md').replaceAll(' ', '%20')}) and run \`npm test\`.`)
+  // Four columns past the item content is indented code, so the link stays literal.
+  assert.deepEqual(
+    fileLinks('100. Press the ` key.\n          # not a heading\n     Read [notes](notes.md) and run `npm test`.'),
+    [],
+  )
+})
+
 test('a stray backtick cannot pair across a thematic break, setext underline or nested item', () => {
   for (const text of [
     'Press `\n---\nSee [real](real.md) and `x`.',
