@@ -7,8 +7,8 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { dropIndicatorBoundary, dropSlotKeys } from '../src/shared/sidebar-slots.js'
-import { LIST_END, mainSlotKey, markerNodeOf, slotAtPoint } from '../src/client/sidebar-hit.js'
+import { dropSlotKeys } from '../src/shared/sidebar-slots.js'
+import { LIST_END, nodeOfKey, slotAtPoint } from '../src/client/sidebar-order.js'
 import { SHELL_CSS } from '../src/client/styles.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -76,7 +76,7 @@ test('the Main Bot tile is read through its wrapper, and its top half means belo
     agentRow(),
   ])
   const target = list.querySelector('[data-bot-id="chief"]')
-  const at = slotAtPoint(list, target, 20, 'agent:dsh', mainSlotKey('chief'))
+  const at = slotAtPoint(list, target, 20, 'agent:dsh', 'bot:chief')
   assert.deepEqual(at, { key: 'bot:chief', side: 'after' })
   // The tile stands above the column, so the row it names becomes the first row below it.
   assert.deepEqual(dropSlotKeys(['bot:chief', 'agent:dsh'], 'agent:dsh', at.key, at.side, 'bot:chief'), ['agent:dsh', 'bot:chief'])
@@ -87,7 +87,7 @@ test('the drop line is drawn on the Agent wrapper, under its open session list',
   const wrapper = list.firstElementChild
   const button = list.querySelector('[data-agent-id="dsh"]')
   assert.notEqual(button, wrapper)
-  assert.equal(markerNodeOf(list, 'agent:dsh'), wrapper)
+  assert.equal(nodeOfKey(list, 'agent:dsh'), wrapper)
   assert.match(wrapper.className, /bt-agent/)
 })
 
@@ -97,20 +97,24 @@ test('a plain row draws its line on itself, and the tile on its wrapper', () => 
     plainRow('bot', '2'),
     agentRow(),
   ])
-  assert.equal(markerNodeOf(list, 'bot:2'), list.children[1])
-  assert.equal(markerNodeOf(list, 'bot:chief'), list.children[0])
-  assert.equal(markerNodeOf(list, LIST_END), null)
-  assert.equal(markerNodeOf(list, 'section:missing'), null)
+  assert.equal(nodeOfKey(list, 'bot:2'), list.children[1])
+  assert.equal(nodeOfKey(list, 'bot:chief'), list.children[0])
+  assert.equal(nodeOfKey(list, LIST_END), null)
+  assert.equal(nodeOfKey(list, 'section:missing'), null)
 })
 
 test('a team without a Main Bot names no anchor, so no bot:null slot is ever read', () => {
-  assert.equal(mainSlotKey(null), null)
-  assert.equal(mainSlotKey(undefined), null)
-  assert.equal(mainSlotKey(''), null)
-  assert.equal(mainSlotKey('chief'), 'bot:chief')
-  const boundary = dropIndicatorBoundary(['agent:dsh', 'bot:2'], 'bot:2', 'agent:dsh', 'before', mainSlotKey(null))
-  assert.deepEqual(boundary, { key: 'agent:dsh', side: 'before' })
-  assert.doesNotMatch(JSON.stringify(boundary), /bot:null/)
+  const { list } = column([
+    { className: 'bt-tile-wrap', html: '<button class="bt-tile" data-bot-id="chief"></button>', height: 96 },
+    agentRow(),
+  ])
+  const target = list.querySelector('[data-bot-id="chief"]')
+  // With no anchor the tile is an ordinary row, so its top half means the line above it.
+  const at = slotAtPoint(list, target, 20, 'agent:dsh', null)
+  assert.deepEqual(at, { key: 'bot:chief', side: 'before' })
+  const keys = dropSlotKeys(['bot:chief', 'agent:dsh'], 'agent:dsh', at.key, at.side, null)
+  assert.deepEqual(keys, ['agent:dsh', 'bot:chief'])
+  assert.doesNotMatch(keys.join(' '), /bot:null/)
 })
 
 // The restore button carries `.bt-account`, which is `flex:none`; without an override it

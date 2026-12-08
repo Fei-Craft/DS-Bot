@@ -43331,23 +43331,6 @@ function installDshAdapter(doc = document, subscribeCovered) {
 // src/client/dsh-primitives.js
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 
-// src/client/sidebar-order.js
-function orderedTeamEntries(roster, updatedAtOf) {
-  const entries2 = [
-    ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
-    ...(roster.rooms ?? []).map((item) => ({ kind: "room", item })),
-    ...(roster.agents ?? []).map((item) => ({ kind: "agent", item }))
-  ];
-  return orderConversations(entries2, ({ kind, item }) => {
-    if (kind !== "agent") {
-      const savedAt = kind === "bot" ? roster.botTails?.[item.id]?.lastAt : item.lastAt;
-      return Math.max(activityTime(updatedAtOf(currentPart(item))), activityTime(savedAt));
-    }
-    const ids = Array.isArray(item.sessions) ? item.sessions : [];
-    return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
-  });
-}
-
 // src/shared/sidebar-slots.js
 var SLOT_KINDS = Object.freeze(["bot", "room", "agent", "section"]);
 function slotKey(kind, id) {
@@ -43490,63 +43473,56 @@ function mixSidebar(entries2, sections, slots) {
   return mixed;
 }
 
-// src/client/sidebar-hit.js
-var LIST_END = "__end__";
-function mainSlotKey(mainBotId) {
-  return mainBotId ? slotKey("bot", mainBotId) : null;
+// src/client/sidebar-order.js
+function orderedTeamEntries(roster, updatedAtOf) {
+  const entries2 = [
+    ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
+    ...(roster.rooms ?? []).map((item) => ({ kind: "room", item })),
+    ...(roster.agents ?? []).map((item) => ({ kind: "agent", item }))
+  ];
+  return orderConversations(entries2, ({ kind, item }) => {
+    if (kind !== "agent") {
+      const savedAt = kind === "bot" ? roster.botTails?.[item.id]?.lastAt : item.lastAt;
+      return Math.max(activityTime(updatedAtOf(currentPart(item))), activityTime(savedAt));
+    }
+    const ids = Array.isArray(item.sessions) ? item.sessions : [];
+    return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
+  });
 }
-var ATTRIBUTES = [["data-sec-id", "section"], ["data-bot-id", "bot"], ["data-room-id", "room"], ["data-agent-id", "agent"]];
-var keyOn = (element) => {
-  if (typeof element?.getAttribute !== "function") return void 0;
-  for (const [attribute, kind] of ATTRIBUTES) {
-    const value = element.getAttribute(attribute);
-    if (value !== null && value !== void 0 && value !== "") return slotKey(kind, value);
-  }
-  return void 0;
-};
+var LIST_END = "__end__";
+var SLOT_FIELDS = { secId: "section", botId: "bot", roomId: "room", agentId: "agent" };
 function nodeKeyOf(element) {
-  const own = keyOn(element);
-  if (own !== void 0) return own;
-  for (const child of element?.children ?? []) {
-    const key = keyOn(child);
-    if (key !== void 0) return key;
+  for (const node of [element, ...element?.children ?? []]) {
+    if (typeof node?.getAttribute !== "function") continue;
+    for (const field in SLOT_FIELDS) {
+      const id = node.dataset?.[field];
+      if (id) return slotKey(SLOT_FIELDS[field], id);
+    }
   }
-  return void 0;
+}
+function nodeOfKey(list, key) {
+  return [...list?.children ?? []].find((node) => nodeKeyOf(node) === key) ?? null;
 }
 function slotAtPoint(list, target, y, dragId, mainKey) {
-  if (list === null || list === void 0) return null;
-  const dragging = parseSlotKey(dragId);
-  if (dragging?.kind !== "section" && typeof target?.closest === "function") {
+  if (!list) return null;
+  if (parseSlotKey(dragId)?.kind !== "section" && typeof target?.closest === "function") {
     const box = target.closest("[data-sec-id]");
     if (box !== null) return { key: box.getAttribute("data-sec-id"), side: "inside" };
   }
   const rows2 = [];
-  const keys = [];
   for (const node of list.children ?? []) {
-    if (typeof node.getAttribute !== "function" || node.classList?.contains("bt-slot-end")) continue;
     const key = nodeKeyOf(node);
-    if (key === void 0) continue;
     const rect = node.getBoundingClientRect();
-    if (rect.height === 0) continue;
-    rows2.push({ top: rect.top, bottom: rect.bottom });
-    keys.push(key);
+    if (key === void 0 || rect.height === 0) continue;
+    rows2.push({ top: rect.top, bottom: rect.bottom, key });
   }
-  const point = dropPointAt(rows2, y);
-  if (point.index >= keys.length) return { key: LIST_END, side: "after" };
-  if (keys[point.index] === mainKey && point.side === "before") return { key: mainKey, side: "after" };
-  return { key: keys[point.index], side: point.side };
-}
-function markerNodeOf(list, key) {
-  const slot = parseSlotKey(key);
-  if (list === null || list === void 0 || slot === void 0) return null;
-  const attribute = { bot: "data-bot-id", room: "data-room-id", agent: "data-agent-id", section: "data-sec-id" }[slot.kind];
-  if (attribute === void 0) return null;
-  const id = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(slot.id) : slot.id;
-  const row = list.querySelector(`[${attribute}="${id}"]`);
-  if (row === null) return null;
-  if (slot.kind === "agent") return row.closest?.(".bt-agent") ?? row;
-  if (slot.kind === "bot") return row.closest?.(".bt-tile-wrap") ?? row;
-  return row;
+  for (const row of rows2) {
+    if (y > row.bottom) continue;
+    const side2 = y < row.top || y < row.top + (row.bottom - row.top) / 2 ? "before" : "after";
+    if (row.key === mainKey && side2 === "before") return { key: row.key, side: "after" };
+    return { key: row.key, side: side2 };
+  }
+  return { key: LIST_END, side: "after" };
 }
 
 // src/shared/agent-logos.js
@@ -61681,7 +61657,7 @@ function pileFaces(bots, roster, parsedStatuses) {
     return face(bot, 3);
   }).sort((a, b2) => a.rank - b2.rank).slice(0, 3);
 }
-function SectionBlock({ section, entries: entries2, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
+function SectionBlock({ section, entries: entries2, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOver, onDrop }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps;
   const input = (0, import_react58.useRef)(null);
   (0, import_react58.useLayoutEffect)(() => {
@@ -61800,8 +61776,8 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
       "data-sec-id": section.id,
       "data-collapsed": section.collapsed ? "true" : "false",
       "data-drop": dropTarget === section.id ? "true" : void 0,
-      onDragOver: onDragOverSec ? (event) => onDragOverSec(event, section.id) : void 0,
-      onDrop: onDropSec ? (event) => onDropSec(event, section.id) : void 0
+      onDragOver,
+      onDrop
     },
     renaming ? (0, import_react58.createElement)(
       "div",
@@ -62027,10 +62003,13 @@ function TeamSidebar(props) {
   const slots = (0, import_react58.useMemo)(() => roster.sidebarSlots ?? [], [roster.sidebarSlots]);
   const mixed = (0, import_react58.useMemo)(() => mixSidebar(order, sections, slots), [order, sections, slots]);
   const main = roster.byId[roster.mainBotId];
-  const glideKey = (0, import_react58.useMemo)(
-    () => `${sections.map((s) => `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${mixed.map((node) => `${node.type === "section" ? "sec" : node.kind}:${node.id}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
-    [sections, mixed, order]
-  );
+  const glideKey = (0, import_react58.useMemo)(() => [
+    ...sections.map((s) => `${s.id}:${s.collapsed ? 1 : 0}`),
+    "|",
+    ...mixed.map((node) => `${node.type === "section" ? "sec" : node.kind}:${node.id}`),
+    "|",
+    ...order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`)
+  ].join(","), [sections, mixed, order]);
   useListGlide(listRef, wideContent, glideKey);
   useLandOnMainBot(roster, useSessions, actions);
   useReportReady(roster.ready, roster);
@@ -62041,29 +62020,29 @@ function TeamSidebar(props) {
     event.dataTransfer?.setData?.("text/plain", key);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }, []);
-  const mainKey = mainSlotKey(roster.mainBotId);
+  const mainKey = roster.mainBotId ? slotKey("bot", roster.mainBotId) : null;
   const topKeys = (0, import_react58.useMemo)(
     () => mixed.map((node) => slotKey(node.type === "section" ? "section" : node.kind, node.id)),
     [mixed]
   );
-  const saveSlots = (0, import_react58.useCallback)((keys) => {
-    void Promise.resolve(actions.reorderSlots(keys)).catch((error) => actions.reportError(error, "sidebar"));
-  }, [actions]);
-  const restoreOrder = (0, import_react58.useCallback)(() => {
-    void Promise.resolve(actions.reorderSlots([])).catch((error) => actions.reportError(error, "sidebar"));
-  }, [actions]);
-  const joinSection = (0, import_react58.useCallback)((id, secId) => {
-    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch((error) => actions.reportError(error, "section"));
+  const fail2 = (where) => (error) => actions.reportError(error, where);
+  const saveSlots = (keys) => {
+    void Promise.resolve(actions.reorderSlots(keys)).catch(fail2("sidebar"));
+  };
+  const restoreOrder = () => {
+    void Promise.resolve(actions.reorderSlots([])).catch(fail2("sidebar"));
+  };
+  const joinSection = (id, secId) => {
+    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch(fail2("section"));
     if (sections.find((sec) => sec.id === secId)?.collapsed) {
       void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {
       });
     }
-  }, [actions, sections]);
-  const slotAt = (event) => slotAtPoint(listRef.current, event.target, event.clientY, dragId, mainKey);
+  };
   const applyDrop = (event) => {
     const key = dragId;
     const slot = parseSlotKey(key);
-    const at2 = slotAt(event);
+    const at2 = slotAtPoint(listRef.current, event.target, event.clientY, key, mainKey);
     setDragId(null);
     setDropAt(null);
     if (slot === void 0 || at2 === null) return;
@@ -62073,46 +62052,26 @@ function TeamSidebar(props) {
       return;
     }
     const keys = dropSlotKeys(topKeys, key, at2.key === LIST_END ? null : at2.key, at2.side, mainKey);
-    const entry = slot.kind === "section" ? void 0 : order.find((item) => item.kind === slot.kind && item.item.id === slot.id);
-    const leaves = entry?.item.sectionId != null;
+    const leaves = slot.kind !== "section" && order.find((item) => item.kind === slot.kind && item.item.id === slot.id)?.item.sectionId != null;
     if (keys.join("\n") === topKeys.join("\n") && !leaves) return;
     if (leaves) {
-      void Promise.resolve(actions.reorderSlots(keys, { id: slot.id, sectionId: null })).catch((error) => actions.reportError(error, "sidebar"));
+      void Promise.resolve(actions.reorderSlots(keys, { id: slot.id, sectionId: null })).catch(fail2("sidebar"));
       return;
     }
     saveSlots(keys);
   };
-  const indicatorAt = (event) => {
-    const next = slotAt(event);
-    if (next === null || next.side === "inside" || next.key === LIST_END) return next;
-    return dropIndicatorBoundary(topKeys, dragId, next.key, next.side, mainKey);
-  };
-  const onListDragOver = (event) => {
+  const onDragOver = (event) => {
     if (dragId === null) return;
     event.preventDefault();
-    const next = indicatorAt(event);
-    if (next === null) {
-      if (dropAt !== null) setDropAt(null);
+    const at2 = slotAtPoint(listRef.current, event.target, event.clientY, dragId, mainKey);
+    const next = !at2 || at2.side === "inside" || at2.key === LIST_END ? at2 : dropIndicatorBoundary(topKeys, dragId, at2.key, at2.side, mainKey);
+    if (!next) {
+      if (dropAt) setDropAt(null);
       return;
     }
-    if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
+    if (!dropAt || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
   };
-  const onListDrop = (event) => {
-    if (dragId === null) return;
-    event.preventDefault();
-    applyDrop(event);
-  };
-  const onDragOverSec = (event) => {
-    if (dragId === null) return;
-    event.preventDefault();
-    const next = indicatorAt(event);
-    if (next === null) {
-      if (dropAt !== null) setDropAt(null);
-      return;
-    }
-    if (dropAt === null || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
-  };
-  const onDropSec = (event) => {
+  const onDrop = (event) => {
     event.preventDefault();
     event.stopPropagation();
     if (dragId === null) return;
@@ -62120,8 +62079,8 @@ function TeamSidebar(props) {
   };
   (0, import_react58.useEffect)(() => {
     const list = listRef.current;
-    if (list === null || dropAt === null || dropAt.side === "inside" || dropAt.key === LIST_END) return void 0;
-    const row = markerNodeOf(list, dropAt.key);
+    if (!list || !dropAt || dropAt.side === "inside" || dropAt.key === LIST_END) return void 0;
+    const row = nodeOfKey(list, dropAt.key);
     if (row === null) return void 0;
     const property = dropAt.side === "after" ? "dropAfter" : "dropBefore";
     row.dataset[property] = "true";
@@ -62141,8 +62100,8 @@ function TeamSidebar(props) {
     dropTarget: dropAt !== null && dropAt.side === "inside" ? dropAt.key : null,
     // A group on the rail is a folded strip, not a place in a column.
     onDragStart: wideContent ? onDragStart : void 0,
-    onDragOverSec: wideContent ? onDragOverSec : void 0,
-    onDropSec: wideContent ? onDropSec : void 0
+    onDragOver: wideContent ? onDragOver : void 0,
+    onDrop: wideContent ? onDrop : void 0
   });
   const openWidth = drag?.width ?? frameSnap.sidebarWidth;
   const ourWidth = shown === "rail" ? RAIL_WIDTH : openWidth;
@@ -62616,8 +62575,8 @@ function TeamSidebar(props) {
         onDragLeave: wideContent ? (event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null);
         } : void 0,
-        onDragOver: wideContent ? onListDragOver : void 0,
-        onDrop: wideContent ? onListDrop : void 0
+        onDragOver: wideContent ? onDragOver : void 0,
+        onDrop: wideContent ? onDrop : void 0
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react58.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react58.createElement)(BootFailed, { actions }) : (0, import_react58.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
