@@ -1386,7 +1386,10 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 /* The way back to automatic order carries its name: the icon alone said nothing about
    what it undoes. It grows to the right and gives the text room, cut short rather than
    pushing the footer apart. */
-.bt-restore{width:auto;max-width:100%;min-width:0;align-items:center;gap:7px;padding-right:10px;border-radius:18px}
+/* A long label gives way here instead of pushing the account and plugin buttons out of
+   the foot: .bt-account is flex:none, which would otherwise let this button refuse to shrink. */
+.bt-restore{flex:0 1 auto;width:auto;max-width:100%;min-width:0;align-items:center;gap:7px;padding-right:10px;border-radius:18px}
+.bt-restore .bt-you{flex:none}
 .bt-restore-label{min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-account:hover .bt-you,.bt-account[aria-expanded=true] .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 /* Popover keyframes move translate and scale, which compose with a transform the popover

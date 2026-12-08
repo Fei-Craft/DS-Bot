@@ -7,7 +7,8 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { dropIndicatorBoundary, dropPointAt, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
+import { dropIndicatorBoundary, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
+import { LIST_END, mainSlotKey, markerNodeOf, slotAtPoint } from './sidebar-hit.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ResetIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -29,10 +30,6 @@ import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './b
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
 export const MAX_COLLAPSE_RETRIES = 3
-
-// The drop target of the empty space below the last row: appending to the end of the
-// column, which is also how a row leaves a section when it is dropped there.
-const LIST_END = '__end__'
 
 // -------------------------------------------------------------------------
 // Sidebar
@@ -714,7 +711,7 @@ export function TeamSidebar(props) {
   }, [])
   // The column is one sequence now, so a drop is a place in that sequence rather than
   // a section: `topKeys` is the table as a drop would leave it.
-  const mainKey = slotKey('bot', roster.mainBotId)
+  const mainKey = mainSlotKey(roster.mainBotId)
   const topKeys = useMemo(
     () => mixed.map(node => slotKey(node.type === 'section' ? 'section' : node.kind, node.id)),
     [mixed],
@@ -733,50 +730,11 @@ export function TeamSidebar(props) {
       void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
     }
   }, [actions, sections])
-  // The key of one top-level node of the column, read off the element it drew.
-  const keyOfNode = (element) => {
-    const section = element.getAttribute('data-sec-id')
-    if (section !== null) return slotKey('section', section)
-    const bot = element.getAttribute('data-bot-id')
-    if (bot !== null) return slotKey('bot', bot)
-    const room = element.getAttribute('data-room-id')
-    if (room !== null) return slotKey('room', room)
-    const agent = element.getAttribute('data-agent-id')
-    if (agent !== null) return slotKey('agent', agent)
-    return undefined
-  }
   // The slot a pointer names, from where it sits against the top-level nodes: above a
   // node is the line above that node, either half of it splits at its middle, and past
   // the last one is the end of the column. Reading the middle is what makes a row let
   // go over the lower half of the row above it land, instead of doing nothing.
-  const slotAt = (event) => {
-    const list = listRef.current
-    if (list === null) return null
-    const dragging = parseSlotKey(dragId)
-    // A section box means "into this section" for a row; for a section it is a place.
-    if (dragging?.kind !== 'section' && event.target instanceof Element) {
-      const box = event.target.closest('[data-sec-id]')
-      if (box !== null) return { key: box.getAttribute('data-sec-id'), side: 'inside' }
-    }
-    const y = event.clientY
-    const rows = []
-    const keys = []
-    for (const node of list.children) {
-      if (typeof node.getAttribute !== 'function' || node.classList?.contains('bt-slot-end')) continue
-      const key = keyOfNode(node)
-      if (key === undefined) continue
-      const rect = node.getBoundingClientRect()
-      if (rect.height === 0) continue
-      rows.push({ top: rect.top, bottom: rect.bottom })
-      keys.push(key)
-    }
-    const point = dropPointAt(rows, y)
-    if (point.index >= keys.length) return { key: LIST_END, side: 'after' }
-    // The Main Bot tile is drawn above the column: its top half is the top of the
-    // list, so the line goes under it rather than over it.
-    if (keys[point.index] === mainKey && point.side === 'before') return { key: mainKey, side: 'after' }
-    return { key: keys[point.index], side: point.side }
-  }
+  const slotAt = (event) => slotAtPoint(listRef.current, event.target, event.clientY, dragId, mainKey)
   const applyDrop = (event) => {
     const key = dragId
     const slot = parseSlotKey(key)
@@ -847,11 +805,7 @@ export function TeamSidebar(props) {
   useEffect(() => {
     const list = listRef.current
     if (list === null || dropAt === null || dropAt.side === 'inside' || dropAt.key === LIST_END) return undefined
-    const slot = parseSlotKey(dropAt.key)
-    if (slot === undefined) return undefined
-    const attribute = { bot: 'data-bot-id', room: 'data-room-id', agent: 'data-agent-id', section: 'data-sec-id' }[slot.kind]
-    const id = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(slot.id) : slot.id
-    const row = list.querySelector(`[${attribute}="${id}"]`)
+    const row = markerNodeOf(list, dropAt.key)
     if (row === null) return undefined
     const property = dropAt.side === 'after' ? 'dropAfter' : 'dropBefore'
     row.dataset[property] = 'true'

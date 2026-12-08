@@ -39894,7 +39894,10 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 /* The way back to automatic order carries its name: the icon alone said nothing about
    what it undoes. It grows to the right and gives the text room, cut short rather than
    pushing the footer apart. */
-.bt-restore{width:auto;max-width:100%;min-width:0;align-items:center;gap:7px;padding-right:10px;border-radius:18px}
+/* A long label gives way here instead of pushing the account and plugin buttons out of
+   the foot: .bt-account is flex:none, which would otherwise let this button refuse to shrink. */
+.bt-restore{flex:0 1 auto;width:auto;max-width:100%;min-width:0;align-items:center;gap:7px;padding-right:10px;border-radius:18px}
+.bt-restore .bt-you{flex:none}
 .bt-restore-label{min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-account:hover .bt-you,.bt-account[aria-expanded=true] .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-sidebar))}
 /* Popover keyframes move translate and scale, which compose with a transform the popover
@@ -43485,6 +43488,65 @@ function mixSidebar(entries2, sections, slots) {
     mixed.push(node);
   }
   return mixed;
+}
+
+// src/client/sidebar-hit.js
+var LIST_END = "__end__";
+function mainSlotKey(mainBotId) {
+  return mainBotId ? slotKey("bot", mainBotId) : null;
+}
+var ATTRIBUTES = [["data-sec-id", "section"], ["data-bot-id", "bot"], ["data-room-id", "room"], ["data-agent-id", "agent"]];
+var keyOn = (element) => {
+  if (typeof element?.getAttribute !== "function") return void 0;
+  for (const [attribute, kind] of ATTRIBUTES) {
+    const value = element.getAttribute(attribute);
+    if (value !== null && value !== void 0 && value !== "") return slotKey(kind, value);
+  }
+  return void 0;
+};
+function nodeKeyOf(element) {
+  const own = keyOn(element);
+  if (own !== void 0) return own;
+  for (const child of element?.children ?? []) {
+    const key = keyOn(child);
+    if (key !== void 0) return key;
+  }
+  return void 0;
+}
+function slotAtPoint(list, target, y, dragId, mainKey) {
+  if (list === null || list === void 0) return null;
+  const dragging = parseSlotKey(dragId);
+  if (dragging?.kind !== "section" && typeof target?.closest === "function") {
+    const box = target.closest("[data-sec-id]");
+    if (box !== null) return { key: box.getAttribute("data-sec-id"), side: "inside" };
+  }
+  const rows2 = [];
+  const keys = [];
+  for (const node of list.children ?? []) {
+    if (typeof node.getAttribute !== "function" || node.classList?.contains("bt-slot-end")) continue;
+    const key = nodeKeyOf(node);
+    if (key === void 0) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height === 0) continue;
+    rows2.push({ top: rect.top, bottom: rect.bottom });
+    keys.push(key);
+  }
+  const point = dropPointAt(rows2, y);
+  if (point.index >= keys.length) return { key: LIST_END, side: "after" };
+  if (keys[point.index] === mainKey && point.side === "before") return { key: mainKey, side: "after" };
+  return { key: keys[point.index], side: point.side };
+}
+function markerNodeOf(list, key) {
+  const slot = parseSlotKey(key);
+  if (list === null || list === void 0 || slot === void 0) return null;
+  const attribute = { bot: "data-bot-id", room: "data-room-id", agent: "data-agent-id", section: "data-sec-id" }[slot.kind];
+  if (attribute === void 0) return null;
+  const id = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(slot.id) : slot.id;
+  const row = list.querySelector(`[${attribute}="${id}"]`);
+  if (row === null) return null;
+  if (slot.kind === "agent") return row.closest?.(".bt-agent") ?? row;
+  if (slot.kind === "bot") return row.closest?.(".bt-tile-wrap") ?? row;
+  return row;
 }
 
 // src/shared/agent-logos.js
@@ -61281,7 +61343,6 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
 var import_react58 = require("react");
 var import_react_dom12 = require("react-dom");
 var MAX_COLLAPSE_RETRIES = 3;
-var LIST_END = "__end__";
 function useMarkedUnread(id, active, marked2, actions) {
   (0, import_react58.useEffect)(() => {
     if (active && marked2) actions.clearUnread(id);
@@ -61980,7 +62041,7 @@ function TeamSidebar(props) {
     event.dataTransfer?.setData?.("text/plain", key);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }, []);
-  const mainKey = slotKey("bot", roster.mainBotId);
+  const mainKey = mainSlotKey(roster.mainBotId);
   const topKeys = (0, import_react58.useMemo)(
     () => mixed.map((node) => slotKey(node.type === "section" ? "section" : node.kind, node.id)),
     [mixed]
@@ -61998,42 +62059,7 @@ function TeamSidebar(props) {
       });
     }
   }, [actions, sections]);
-  const keyOfNode = (element) => {
-    const section = element.getAttribute("data-sec-id");
-    if (section !== null) return slotKey("section", section);
-    const bot = element.getAttribute("data-bot-id");
-    if (bot !== null) return slotKey("bot", bot);
-    const room2 = element.getAttribute("data-room-id");
-    if (room2 !== null) return slotKey("room", room2);
-    const agent = element.getAttribute("data-agent-id");
-    if (agent !== null) return slotKey("agent", agent);
-    return void 0;
-  };
-  const slotAt = (event) => {
-    const list = listRef.current;
-    if (list === null) return null;
-    const dragging = parseSlotKey(dragId);
-    if (dragging?.kind !== "section" && event.target instanceof Element) {
-      const box = event.target.closest("[data-sec-id]");
-      if (box !== null) return { key: box.getAttribute("data-sec-id"), side: "inside" };
-    }
-    const y = event.clientY;
-    const rows2 = [];
-    const keys = [];
-    for (const node of list.children) {
-      if (typeof node.getAttribute !== "function" || node.classList?.contains("bt-slot-end")) continue;
-      const key = keyOfNode(node);
-      if (key === void 0) continue;
-      const rect = node.getBoundingClientRect();
-      if (rect.height === 0) continue;
-      rows2.push({ top: rect.top, bottom: rect.bottom });
-      keys.push(key);
-    }
-    const point = dropPointAt(rows2, y);
-    if (point.index >= keys.length) return { key: LIST_END, side: "after" };
-    if (keys[point.index] === mainKey && point.side === "before") return { key: mainKey, side: "after" };
-    return { key: keys[point.index], side: point.side };
-  };
+  const slotAt = (event) => slotAtPoint(listRef.current, event.target, event.clientY, dragId, mainKey);
   const applyDrop = (event) => {
     const key = dragId;
     const slot = parseSlotKey(key);
@@ -62095,11 +62121,7 @@ function TeamSidebar(props) {
   (0, import_react58.useEffect)(() => {
     const list = listRef.current;
     if (list === null || dropAt === null || dropAt.side === "inside" || dropAt.key === LIST_END) return void 0;
-    const slot = parseSlotKey(dropAt.key);
-    if (slot === void 0) return void 0;
-    const attribute = { bot: "data-bot-id", room: "data-room-id", agent: "data-agent-id", section: "data-sec-id" }[slot.kind];
-    const id = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(slot.id) : slot.id;
-    const row = list.querySelector(`[${attribute}="${id}"]`);
+    const row = markerNodeOf(list, dropAt.key);
     if (row === null) return void 0;
     const property = dropAt.side === "after" ? "dropAfter" : "dropBefore";
     row.dataset[property] = "true";
