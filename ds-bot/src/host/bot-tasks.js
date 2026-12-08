@@ -866,7 +866,7 @@ export function install(rt) {
       }
     }
     const src = message?.source
-    if (src?.kind === SOURCE_KIND && src.role === 'post') {
+    if (src?.kind === SOURCE_KIND && (src.role === 'post' || src.role === 'goal')) {
       if (!rt.isMovingInboxMessage?.(message.id)) {
         rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id)
       }

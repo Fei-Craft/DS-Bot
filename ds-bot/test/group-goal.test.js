@@ -96,7 +96,7 @@ async function start(t, room, services, extraRooms) {
     emit(sessionId, 'turn/end', { turn: turns.get(sessionId), reason: { kind: 'completed' } })
   }
   const round = (callId, message, roomId = 'r1') => {
-    emit(roomId, 'user/message', message)
+    if (message !== undefined) emit(roomId, 'user/message', message)
     let result
     const stop = new AbortController()
     roundStops.push(stop)
@@ -678,6 +678,321 @@ test('R2 goal pause and resume discard a deferred check before a notice-only rou
   assert.equal(goal(host).nudges, 0)
 })
 
+test('R3 goal does not park while a concurrent check is saving, queued, or awaiting a reply', async (t) => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  await host.rt.goalSettled(room)
+  const first = host.round('first-check', host.takeGoal())
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+
+  const saving = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.after(release.resolve)
+  const save = host.rt.save
+  let blocked = false
+  host.rt.save = (...args) => {
+    if (!blocked && room.goal.nudges === GOAL_IDLE_NUDGES) {
+      blocked = true
+      saving.resolve()
+      return release.promise.then(() => save(...args))
+    }
+    return save(...args)
+  }
+  host.finish('ga', 'Still working on it')
+  await saving.promise
+  assert.equal(host.rt.roomProgress.size, 0)
+  const interleaved = host.rt.goalSettled(room)
+  try {
+    await loopTurn()
+    assert.notEqual(room.goal.idle, true, 'a settlement cannot park during the check save')
+  } finally {
+    release.resolve()
+    await interleaved
+  }
+  await settle(() => first() !== undefined)
+  await host.rt.goalSettled(room)
+  assert.notEqual(room.goal.idle, true, 'the queued check has not been answered')
+  const next = host.takeGoal()
+  assert.match(text(next), /^\[Goal check\]$/)
+  assert.equal(host.takeGoal(), undefined)
+  host.emit('r1', 'user/message', next)
+  await host.rt.goalSettled(room)
+  assert.notEqual(room.goal.idle, true, 'the relay is still waiting for the round to claim it')
+  const second = host.round('second-check')
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  host.begin('ga')
+  await host.rt.goalDrive(room, { slots: [{ id: 'a', worked: false }] })
+  assert.notEqual(room.goal.idle, true, 'the active check has not been answered')
+  host.finish('ga', '[PASS]')
+  await settle(() => second() !== undefined)
+  assert.equal(goal(host).idle, true)
+  assert.equal(host.takeGoal(), undefined)
+})
+
+for (const active of [true, false]) {
+  test(`R3 goal reconciles a stopped member and its reports via ${active ? 'direct member Stop' : 'the goal-less endpoint'}`, async (t) => {
+    const host = await start(t)
+    if (active) await startGoal(host)
+    const room = host.rt.roomOf('r1')
+    const { parentWork } = host.rt.openRoomCall(room, 'c', [host.rt.botOf('b')])
+    assert.ok(parentWork)
+    host.emit('gb', 'turn/start', { turn: 1 })
+    host.emit('gb', 'subagent/catalog', { childId: 'stopped-writer-child', label: 'Verify', mode: 'continuable' })
+    host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    assert.equal(host.rt.live.get('gb')?.turn, undefined)
+    if (active) {
+      const round = host.round('defer-check', host.say('@Chief proceed'))
+      await settle(() => host.agentOf('ga').calls.length === 1)
+      host.begin('ga')
+      host.finish('ga', 'Waiting on Writer')
+      await settle(() => round() !== undefined)
+      assert.equal(host.takeGoal(), undefined)
+    }
+    host.rt.openRoomReportCall(room, {
+      id: 'r3-member-report', botId: 'a', status: 'tracking', fromSeq: 1, ids: ['b'],
+    })
+    assert.equal(activeRoomReports(host, 'r1').length, 1)
+    const stopped = active
+      ? await host.rt.stopMemberWork(room.id, 'b')
+      : (await host.call('stop-member-work', { roomId: room.id, botId: 'b' })).value
+    assert.equal(stopped, true)
+    await settle(() => activeRoomReports(host, 'r1').length === 0, 800)
+    assert.equal(host.rt.coordDb.getWork(parentWork.workId).status, 'stopped')
+    if (active) {
+      await settle(() => host.agentOf('r1').calls.some(call => call.source?.goal === 'nudge'), 800)
+      assert.notEqual(room.goal.idle, true)
+    }
+  })
+}
+
+test('R3 goal resumes after the suppressed terminal notice of a stopped helper', async (t) => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'subagent/catalog', { childId: 'ending-helper', label: 'Verify', mode: 'continuable' })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const round = host.round('defer-check', host.say('@Chief proceed'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  host.finish('ga', 'Waiting on Writer')
+  await settle(() => round() !== undefined)
+  assert.equal(host.takeGoal(), undefined)
+
+  host.emit('gb', 'turn/start', { turn: 2 })
+  const stopped = await host.rt.stopRoomActivity({ sessionId: 'gb', turn: 1, roomId: room.id, botId: 'b' }, () => {})
+  assert.equal(stopped, true)
+  host.emit('gb', 'user/message', { content: [], source: { kind: 'subagent-settled', senderSessionId: 'ending-helper' } })
+  assert.equal(host.rt.live.get('gb').suppressedSubagent, true)
+  assert.equal(host.takeGoal(), undefined)
+  host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } })
+  await settle(() => host.agentOf('r1').calls.some(call => call.source?.goal === 'nudge'), 800)
+})
+
+test('R3 goal waits for the original part to take its rollback wake', async (t) => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  const release = Promise.withResolvers()
+  t.after(release.resolve)
+  const wakes = []
+  const writer = host.agentOf('gb')
+  Object.assign(writer, {
+    id: 'gb', status: 'idle', whenIdle: () => release.promise,
+    runMaintenance: async () => { throw new Error('maintenance unavailable before commit') },
+    send(message, lane, wake) {
+      this.calls.push(message)
+      this.inbox[lane === 'next-turn' ? 'nextTurn' : 'nextStep'].push(message)
+      if (wake) wakes.push(message)
+    },
+  })
+  host.rt.botOf('b').failures = { gb: { code: 'CONTEXT_WINDOW_EXCEEDED' } }
+  const switching = host.call('new-part', { botId: 'b', sessionId: 'gb' })
+  await settle(() => host.rt.isSwitchingPart('gb'), 2_000)
+  writer.inbox.nextTurn.push({ id: 'parked-writer-input', ...host.say('Continue the edit') })
+  const round = host.round('defer-during-switch', host.say('@Chief proceed'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  host.finish('ga', 'Waiting on the switch')
+  await settle(() => round() !== undefined)
+  assert.equal(host.takeGoal(), undefined)
+  const settlements = []
+  const originalSettle = host.rt.goalSettled
+  host.rt.goalSettled = (...args) => {
+    const result = originalSettle(...args)
+    settlements.push(result)
+    return result
+  }
+  release.resolve()
+  assert.equal((await switching).ok, false)
+  assert.equal(room.sessions.b, 'gb')
+  assert.equal(wakes[0]?.id, 'parked-writer-input', 'rollback queued the old part wake')
+  await Promise.all(settlements)
+  assert.equal(host.takeGoal(), undefined, 'goal waits until the woken turn finishes')
+  host.begin('gb')
+  host.finish('gb', 'The edit is complete')
+  await settle(() => host.agentOf('r1').calls.some(call => call.source?.goal === 'nudge'), 800)
+})
+
+test('R3 goal remembers the earlier job owner after a second busy check', async (t) => {
+  const older = { id: 'old-job', owner: 'gb-old', status: 'running' }
+  const newer = { id: 'new-job', owner: 'gb', status: 'completed' }
+  const jobs = { list: id => [older, newer].filter(job => job.owner === id) }
+  const host = await start(t, { segments: { b: [{ sessionId: older.owner, endedAt: 1 }] } }, { jobs })
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  await host.rt.goalSettled(room)
+  assert.equal(host.takeGoal(), undefined)
+  older.status = 'completed'
+  newer.status = 'running'
+  await host.rt.goalSettled(room)
+  assert.equal(host.takeGoal(), undefined)
+  newer.status = 'completed'
+  await host.rt.goalJobSettled(older.owner)
+  const check = host.takeGoal()
+  assert.ok(check, 'the earlier tracked owner still releases the check')
+  assert.match(text(check), /^\[Goal check\]$/)
+})
+
+for (const cleanPart of [true, false]) {
+  test(`R3 goal refunds a discarded check once via ${cleanPart ? 'the room clean-part boundary' : 'the inbox event'}`, async (t) => {
+    const host = await start(t)
+    await startGoal(host)
+    const room = host.rt.roomOf('r1')
+    room.goal.nudges = GOAL_IDLE_NUDGES - 1
+    await host.rt.goalSettled(room)
+    const old = host.agentOf('r1')
+    const nudge = old.inbox.nextTurn.find(message => message.source.goal === 'nudge')
+    assert.ok(nudge, 'a check is queued in the room relay inbox')
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES)
+    const pending = () => host.rt.goalCheckPending?.(room, room.goal.id)
+    assert.notEqual(pending(), false)
+
+    const discarded = () => host.ctx.emit('agent/inbox/discarded', { agent: old, message: nudge })
+    let current = old
+    if (cleanPart) {
+      old.inbox.nextTurn.unshift({ id: 'blocked-before-check', ...host.say('A blocked input before the check') })
+      Object.assign(old, {
+        id: 'r1', status: 'idle', whenIdle: async () => {},
+        runMaintenance: async fn => fn(AbortSignal.timeout(5_000)),
+      })
+      Object.assign(old.session, { seq: 0, deriveMessages: () => [], toolHistory: () => [] })
+      host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+
+      // Public recovery requires a Bot. Supply just its failure record here so the
+      // real switch runs on the room relay owner and commits the room part pointer.
+      const botOf = host.rt.botOf
+      const recoveryId = 'relay-recovery-fixture'
+      host.rt.botOf = id => id === recoveryId
+        ? { failures: { r1: { code: 'INPUT_CONTENT_BLOCKED' } } }
+        : botOf(id)
+      try {
+        await host.rt.recoverNewPart(recoveryId, 'r1')
+      } finally {
+        host.rt.botOf = botOf
+      }
+      assert.equal(room.sessionId, 's1')
+      assert.equal(host.rt.isSwitchingPart('r1'), false)
+      current = host.agentOf(room.sessionId)
+      assert.deepEqual(current.calls, [], 'clean recovery does not forward the blocked inbox')
+    } else {
+      const moving = host.rt.isMovingInboxMessage
+      host.rt.isMovingInboxMessage = id => id === nudge.id
+      discarded()
+      assert.notEqual(pending(), false, 'a normal move keeps the pending check')
+      host.rt.isMovingInboxMessage = moving
+      assert.equal(old.inbox.remove(nudge.id), true)
+      discarded()
+    }
+
+    assert.notEqual(pending(), true)
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES - 1)
+    discarded()
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES - 1, 'duplicate or old-part discards cannot refund again')
+    await Promise.all([host.rt.goalSettled(room), host.rt.goalSettled(room)])
+    const replacement = current.calls.findLast(message => message.source.goal === 'nudge')
+    assert.ok(replacement)
+    assert.notEqual(replacement.source.exchangeId, nudge.source.exchangeId)
+    const expectedCount = cleanPart ? 1 : 2
+    assert.equal(current.calls.filter(message => message.source.goal === 'nudge').length, expectedCount)
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES)
+    assert.notEqual(room.goal.idle, true)
+  })
+}
+
+for (const oldUnavailable of [false, true]) {
+  test(`R3 goal check follows the room part when the old resolve ${oldUnavailable ? 'rejects' : 'succeeds'}`, async (t) => {
+    const host = await start(t, { sessionId: 's0' })
+    await startGoal(host)
+    const room = host.rt.roomOf('r1')
+    room.goal.nudges = GOAL_IDLE_NUDGES - 1
+    const resolving = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    t.after(release.resolve)
+    const resolveAgent = host.rt.resolveAgent
+    host.rt.resolveAgent = async sessionId => {
+      if (sessionId === 's0') {
+        resolving.resolve()
+        await release.promise
+        if (oldUnavailable) throw new Error('Previous room part was archived')
+      }
+      return resolveAgent(sessionId)
+    }
+
+    const sending = host.rt.goalSettled(room)
+    try {
+      await Promise.race([resolving.promise, sending])
+      room.parts = [{ sessionId: 's0', endedAt: 1 }]
+      room.sessionId = 's1'
+      await host.rt.save()
+    } finally {
+      release.resolve()
+      await sending
+      host.rt.resolveAgent = resolveAgent
+    }
+
+    assert.deepEqual(host.agentOf('s0').inbox.nextTurn, [], 'the retired part must receive no check')
+    await host.rt.goalSettled(room)
+    const inbox = host.agentOf('s1').inbox.nextTurn
+    assert.equal(inbox.length, 1, 'the current part receives exactly one check')
+    assert.equal(inbox[0].source.goal, 'nudge')
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES)
+    assert.notEqual(room.goal.idle, true)
+
+    const check = host.round('check-after-room-move', inbox.shift(), 's1')
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    host.begin('ga')
+    host.finish('ga', '[PASS]')
+    await settle(() => check() !== undefined)
+    assert.notEqual(host.rt.goalCheckPending?.(room, room.goal.id), true)
+    assert.equal(room.goal.idle, true, 'the admin can answer the transferred check')
+  })
+}
+
+test('R3 goal refunds an undelivered check when the current room part cannot resolve', async (t) => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  room.goal.nudges = GOAL_IDLE_NUDGES - 1
+  const resolveAgent = host.rt.resolveAgent
+  host.rt.resolveAgent = async sessionId => {
+    if (sessionId === 'r1') throw new Error('Current room part is unavailable')
+    return resolveAgent(sessionId)
+  }
+  await host.rt.goalSettled(room)
+  host.rt.resolveAgent = resolveAgent
+
+  assert.equal(goal(host).nudges, GOAL_IDLE_NUDGES - 1)
+  assert.notEqual(host.rt.goalCheckPending?.(room, room.goal.id), true)
+  assert.equal(room.goal.idle, true, 'a terminal relay failure still settles the goal')
+  host.rt.goalUserMessage(room.id)
+  await host.rt.goalSettled(room)
+  assert.equal(host.takeGoal()?.source.goal, 'nudge')
+  assert.equal(host.takeGoal(), undefined)
+})
+
 const backgroundJobCases = [
   { label: 'current member job', owner: 'gb', wake: true, cause: 'producer' },
   { label: 'ended helper job', owner: 'finished-helper', helper: true, cause: 'producer' },
@@ -1156,74 +1471,95 @@ test('a member still working at round end wakes the admin when its work settles'
   assert.equal(host.takeGoal(), undefined)
 })
 
-test('repeated turn settlements without member progress respect the idle check budget (#1330)', async (t) => {
+const answerGoalCheck = async (host, tag, reply) => {
+  const check = host.takeGoal()
+  assert.ok(check, 'a check was queued')
+  assert.equal(check.source.goal, 'nudge')
+  const previous = host.agentOf('ga').calls.length
+  const round = host.round(tag, check)
+  await settle(() => host.agentOf('ga').calls.length === previous + 1)
+  host.begin('ga')
+  host.finish('ga', reply)
+  await settle(() => round() !== undefined)
+}
+
+test('repeated turn settlements respect the outstanding check and the idle budget (#1330)', async (t) => {
   const host = await start(t)
   await startGoal(host)
-  const nudges = () => host.agentOf('r1').calls.filter(call => call.source?.role === 'goal' && call.source.goal === 'nudge')
   const settled = []
-  const orig = host.rt.goalSettled
+  const original = host.rt.goalSettled
   host.rt.goalSettled = (...args) => {
-    const pending = orig(...args)
+    const pending = original(...args)
     settled.push(pending)
     return pending
   }
 
   for (let turn = 1; turn <= 6; turn += 1) {
-    host.emit('ga', 'turn/start', { turn })
-    host.emit('ga', 'assistant/message', { message: { content: [{ type: 'text', text: '[PASS]' }] } })
-    host.emit('ga', 'turn/end', { turn, reason: { kind: 'completed' } })
+    host.emit('gb', 'turn/start', { turn })
+    host.emit('gb', 'assistant/message', { message: { content: [{ type: 'text', text: '[PASS]' }] } })
+    host.emit('gb', 'turn/end', { turn, reason: { kind: 'completed' } })
     assert.equal(settled.length, 1)
     await Promise.all(settled.splice(0))
   }
+  assert.equal(host.agentOf('r1').calls.filter(call => call.source?.goal === 'nudge').length, 1)
+  assert.equal(goal(host).nudges, 1)
+  assert.notEqual(goal(host).idle, true)
 
-  assert.equal(nudges().length, 2, 'PASS-only settlements must stop after 2 goal checks')
+  await answerGoalCheck(host, 'first-check', 'Waiting')
   assert.equal(goal(host).nudges, 2)
+  assert.notEqual(goal(host).idle, true)
+  await answerGoalCheck(host, 'second-check', 'Still waiting')
   assert.equal(goal(host).idle, true)
+  assert.equal(host.takeGoal(), undefined)
 })
 
-test('concurrent and admin-interleaved goalSettled calls stop at the idle limit (#1330)', async (t) => {
+test('concurrent and admin-interleaved goalSettled calls respect the idle limit (#1330)', async (t) => {
   const host = await start(t)
   await startGoal(host)
   const room = host.rt.roomOf('r1')
-  const nudges = () => host.agentOf('r1').calls.filter(call => call.source?.role === 'goal' && call.source.goal === 'nudge')
+  const pending = () => host.agentOf('r1').calls.filter(call => call.source?.goal === 'nudge').length
 
   await Promise.all(Array.from({ length: 6 }, () => host.rt.goalSettled(room)))
-  assert.equal(nudges().length, 2)
-  assert.equal(goal(host).nudges, 2)
+  assert.equal(pending(), 1)
+  assert.equal(goal(host).nudges, 1)
+  await answerGoalCheck(host, 'initial-one', 'Waiting')
+  await answerGoalCheck(host, 'initial-two', 'Still waiting')
   assert.equal(goal(host).idle, true)
 
-  // User message clears idle, then admin-only rounds + settlements still stop at 2 more checks.
+  // A user message resets the budget. Admin-only work cannot spend a second check
+  // until the first is answered.
   host.rt.goalUserMessage('r1')
   for (let i = 0; i < 6; i += 1) {
-    await host.rt.goalDrive(room, { stoppedOnly: false, slots: [{ id: 'a', status: 'posted', worked: true }] })
+    await host.rt.goalDrive(room, { slots: [{ id: 'a', status: 'posted', worked: true }] })
     await host.rt.goalSettled(room)
   }
-  assert.equal(nudges().length, 4)
-  assert.equal(goal(host).nudges, 2)
+  assert.equal(pending(), 1)
+  assert.equal(goal(host).nudges, 1)
+  await answerGoalCheck(host, 'reset-one', 'Waiting')
+  await answerGoalCheck(host, 'reset-two', 'Still waiting')
   assert.equal(goal(host).idle, true)
 
-  // Real non-admin member work in a round still resets the check budget once idle is cleared.
+  // Real non-admin progress resets an already-used budget before driving a check.
   host.rt.goalUserMessage('r1')
   room.goal.nudges = 2
-  await host.rt.goalDrive(room, { stoppedOnly: false, slots: [{ id: 'b', status: 'posted', worked: true }] })
-  assert.equal(nudges().length, 5)
+  await host.rt.goalDrive(room, { slots: [{ id: 'b', status: 'posted', worked: true }] })
+  assert.equal(pending(), 1)
   assert.equal(goal(host).nudges, 1)
   assert.notEqual(goal(host).idle, true)
+  await answerGoalCheck(host, 'member-progress', '[PASS]')
+  assert.equal(goal(host).idle, true)
 
-  // A late task report clears idle and lets a subsequent settlement queue one check.
+  // A late task report releases a parked goal. An admin PASS parks it again
+  // without leaving another check to run.
   room.goal.nudges = 2
-  room.goal.idle = true
   room.goal.stages[0].tasks[0].status = 'working'
   host.rt.goalTaskReported('r1', 'b')
   await host.rt.goalSettled(room)
-  assert.equal(nudges().length, 6)
+  assert.equal(pending(), 1)
   assert.equal(goal(host).nudges, 1)
-  assert.notEqual(goal(host).idle, true)
-
-  // Admin [PASS] on a goal-check round marks idle immediately; later settlements do not wake it.
-  await host.rt.goalDrive(room, { goalNudge: true, stoppedOnly: false, slots: [{ id: 'a', status: 'passed' }] })
+  await answerGoalCheck(host, 'late-task-report', '[PASS]')
   for (let i = 0; i < 4; i += 1) await host.rt.goalSettled(room)
-  assert.equal(nudges().length, 6)
+  assert.equal(pending(), 0)
   assert.equal(goal(host).idle, true)
 })
 
@@ -1522,16 +1858,30 @@ test('goalDrive marks goal idle and settles waiting roomReports when queueGoalRe
   host.rt.openRoomReportCall(host.rt.roomOf('r2'), {
     id: 'rep-fail-relay', botId: 'a', name: 'Chief', status: 'tracking', fromSeq: 1,
   })
-  const origFlush = host.ctx.sessions.flush
-  host.ctx.sessions.flush = async (session) => {
-    if (session?.id === 'r2') throw new Error('session flush failed')
-    return origFlush(session)
-  }
+  host.agentOf('r2').followup = () => { throw new Error('followup unavailable') }
 
   await host.rt.goalDrive(host.rt.roomOf('r2'), { stoppedOnly: false, slots: [{ id: 'b', worked: false }] })
   assert.equal(host.rt.roomOf('r2').goal.idle, true, 'failed goal check relay must mark goal idle instead of stranding reports')
   await settle(() => host.agentOf('a').calls.length === 1)
   assert.deepEqual(activeRoomReports(host, 'r2'), [])
+})
+
+test('R3 goal still waits for an accepted check when the relay flush fails', async (t) => {
+  const host = await start(t)
+  await startGoal(host)
+  const room = host.rt.roomOf('r1')
+  const flush = host.ctx.sessions.flush
+  host.ctx.sessions.flush = async session => {
+    if (session?.id === 'r1') throw new Error('check flush unavailable')
+    return flush(session)
+  }
+  await host.rt.goalSettled(room)
+  host.ctx.sessions.flush = flush
+  await host.rt.goalSettled(room)
+  assert.notEqual(goal(host).idle, true, 'the accepted check still has a reply outstanding')
+  assert.equal(host.agentOf('r1').calls.filter(call => call.source?.goal === 'nudge').length, 1)
+  await answerGoalCheck(host, 'accepted-before-flush-error', '[PASS]')
+  assert.equal(goal(host).idle, true)
 })
 
 test('group_goal task supports task_id disambiguation and ledgerLines shows task ids only for duplicate-member tasks', async (t) => {
@@ -1695,19 +2045,26 @@ test('a park resumed while its save is in flight is not reported as parked', asy
   // Drive the goal to the budget without going through rounds: park it once, then call
   // goalDrive directly with the budget already spent.
   room.goal.nudges = 2
-  let released
-  const held = new Promise(resolve => { released = resolve })
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.after(release.resolve)
   const realSave = host.rt.save
   let heldOnce = false
   host.rt.save = async (...args) => {
-    if (!heldOnce) { heldOnce = true; await held }
+    if (!heldOnce) {
+      heldOnce = true
+      entered.resolve()
+      await release.promise
+    }
     return realSave.apply(host.rt, args)
   }
   const drive = host.rt.goalDrive(room, { stoppedOnly: false, slots: [{ id: '', worked: false }] })
+  await entered.promise
+  assert.equal(room.goal.idle, true)
   // While the park's save is held, the user speaks: goalUserMessage is what clears idle in
   // the real host. The report must not go out describing a park that no longer holds.
   host.rt.goalUserMessage('r1')
-  released()
+  release.resolve()
   await drive
   host.rt.save = realSave
   await new Promise(resolve => setTimeout(resolve, 150))

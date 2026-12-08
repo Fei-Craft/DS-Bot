@@ -1391,7 +1391,7 @@ export function install(rt) {
         // A stop that fails partway still parks the goal, or it wakes the admin again.
         case 'stop-member-work':
           try {
-            return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')))
+            return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? ''), { settleGoal: false }))
           } finally {
             rt.goalUserStopped?.(String(body.roomId ?? ''))
           }

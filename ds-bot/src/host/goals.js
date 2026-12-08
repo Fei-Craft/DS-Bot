@@ -569,21 +569,53 @@ export function install(rt) {
     rt.logRoom?.(room, { who: 'DS Bot', kind: 'notice', reason: 'goal', ...reply })
   }
 
+  const canDriveGoal = (room, goal) =>
+    rt.roomOf(room.id) === room && room.goal === goal && goal?.status === 'active' && goal.idle !== true
+
   // A goal message into the room's own Session, which relays it as a new round:
   // the user's draft request, a resume after the user continues, or an idle nudge.
-  async function queueGoalRelay(room, goal, text, senderName = 'You', origin) {
+  async function queueGoalRelay(room, kind, text, senderName = 'You', origin) {
     const exchangeId = randomUUID()
-    if (goal !== 'draft') rt.noteRoomRelayQueued?.(room.id, exchangeId)
+    const goal = room.goal
+    const nudge = kind === 'nudge'
+    const stillQueued = kind === 'draft' ? undefined
+      : rt.noteRoomRelayQueued?.(room.id, exchangeId, undefined, nudge ? goal?.id : undefined)
+    const canSend = () => !nudge || (canDriveGoal(room, goal) && stillQueued?.() !== false)
+    let queued = false
     try {
-      const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
-      agent.followup(createUserMessage({
-        content: [{ type: 'text', text }],
-        source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId: room.goal?.id, exchangeId, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
-      }))
-      await ctx.sessions.flush(agent.session)
+      // A room can commit a new part while the relay agent is being activated.
+      // Keep this check registered through a few moves without spending more nudges.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const targetSession = rt.sessionOfRoom(room)
+        let agent
+        try {
+          agent = await rt.resolveAgent(targetSession)
+        } catch (error) {
+          if (!canSend()) return
+          if (nudge && rt.sessionOfRoom(room) !== targetSession) continue
+          throw error
+        }
+        if (!canSend()) return
+        if (nudge && rt.sessionOfRoom(room) !== targetSession) continue
+        agent.followup(createUserMessage({
+          content: [{ type: 'text', text }],
+          source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal: kind, goalId: goal?.id, exchangeId, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
+        }))
+        queued = true
+        await ctx.sessions.flush(agent.session)
+        return
+      }
+      throw new Error('Could not resolve the current room part for the goal check')
     } catch (error) {
-      if (goal !== 'draft') rt.roomRelayTaken?.(room.id, exchangeId)
+      if (queued && nudge) {
+        // Followup owns the wake even if the subsequent persistence barrier fails.
+        rt.warn('ds-bot: flushing a queued goal check in %s failed: %s', room.name, error)
+        return
+      }
+      if (kind === 'resume') rt.roomRelayTaken?.(room.id, exchangeId)
       throw error
+    } finally {
+      if (nudge && !queued) rt.roomRelayTaken?.(room.id, exchangeId, { refundGoalCheck: true })
     }
   }
 
@@ -713,17 +745,34 @@ export function install(rt) {
     return owners
   }
 
+  const goalDrives = new WeakMap()
+
+  function goalDrive(room, round, { deferredOnly = false } = {}) {
+    const goal = room.goal
+    if (!canDriveGoal(room, goal)) return Promise.resolve()
+    const previous = goalDrives.get(goal) ?? Promise.resolve()
+    const pending = previous.catch(() => {}).then(() => {
+      if (deferredOnly && !deferredGoalChecks.has(goal)) return
+      if (round === SETTLE_ROUND && [...rt.roomProgress.values()].some(active => active.roomId === room.id)) return
+      return driveGoal(room, round, goal)
+    }).finally(() => {
+      if (goalDrives.get(goal) === pending) goalDrives.delete(goal)
+    })
+    goalDrives.set(goal, pending)
+    return pending
+  }
+
   // The idle driver: once a round ends with the goal active and nothing running,
   // wake the admin for a goal check. Progress — a user message or a member's work
   // (the admin's own tools do not count) — only resets the check count; the round
   // still gets its check. An admin that passes waits for the user, and two checks
   // without progress mark the goal idle until something happens.
-  async function goalDrive(room, round) {
-    const goal = room.goal
+  async function driveGoal(room, round, goal) {
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
-    if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
+    if (!canDriveGoal(room, goal) || admin === undefined || !room.members.includes(admin.id)) return
     if (round.stoppedOnly === true || (round.slots.length === 0 && !deferredGoalChecks.has(goal))) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
+    if (rt.goalCheckPending?.(room, goal.id)) return
     const passedCheck = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
     const jobOwners = runningJobOwners(room)
     if ((rt.workingInRoom?.(room) ?? []).length > 0
@@ -734,7 +783,9 @@ export function install(rt) {
       || jobOwners.size > 0) {
       // A check that ended while the room was busy did not use an idle attempt.
       if (passedCheck) goal.nudges = Math.max(0, (goal.nudges ?? 0) - 1)
-      deferredGoalChecks.set(goal, jobOwners)
+      const previousOwners = deferredGoalChecks.get(goal)
+      if (previousOwners === undefined) deferredGoalChecks.set(goal, jobOwners)
+      else for (const owner of jobOwners) previousOwners.add(owner)
       return
     }
     deferredGoalChecks.delete(goal)
@@ -760,10 +811,12 @@ export function install(rt) {
     goal.revision += 1
     goal.updatedAt = Date.now()
     await rt.save()
+    if (!canDriveGoal(room, goal)) return
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot')
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
+      if (!canDriveGoal(room, goal)) return
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
@@ -780,13 +833,12 @@ export function install(rt) {
 
   async function goalSettled(room, { deferredOnly = false } = {}) {
     if (room === undefined || (deferredOnly && !deferredGoalChecks.has(room.goal))) return
-    if ([...rt.roomProgress.values()].some(round => round.roomId === room.id)) return
-    await goalDrive(room, SETTLE_ROUND)
+    await goalDrive(room, SETTLE_ROUND, { deferredOnly })
   }
 
   async function goalJobSettled(sessionId) {
     for (const room of Object.values(rt.state.rooms ?? {})) {
-      if (deferredGoalChecks.get(room.goal)?.has(sessionId)) await goalSettled(room)
+      if (deferredGoalChecks.get(room.goal)?.has(sessionId)) await goalSettled(room, { deferredOnly: true })
     }
   }
 

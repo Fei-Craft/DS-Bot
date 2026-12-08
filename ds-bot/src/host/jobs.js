@@ -108,7 +108,7 @@ export function install(rt) {
       // Let the normal completion wake start first. A job without a wake can
       // still release a goal that was waiting for it.
       if (entry.settled) {
-        void rt.goalJobSettled?.(sessionId).catch(error => rt.warn('ds-bot: goal settle after a background job failed: %s', error))
+        void rt.goalJobSettled?.(sessionId).catch(error => rt.warn('ds-bot: deferred goal check after background job settlement failed: %s', error))
       }
     }, FEED_COALESCE_MS)
     entry.timer.unref?.()

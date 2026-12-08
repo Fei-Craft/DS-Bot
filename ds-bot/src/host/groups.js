@@ -2385,7 +2385,7 @@ export function install(rt) {
     if (!disposed && rt.roomOf(room.id) === room && !signal?.aborted && !round?.abort?.signal.aborted) {
       for (const asker of res.wokenAskers ?? []) await wakeRoomClarification(asker, 'answer')
     }
-    if (!disposed && rt.roomOf(room.id) === room) {
+    if (!disposed && rt.roomOf(room.id) === room && !stoppingRoomWork.has(room.id)) {
       void rt.goalSettled?.(room).catch(err => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, err))
     }
 
@@ -2592,6 +2592,7 @@ export function install(rt) {
     isStoppedRelay,
     isBotPendingPost,
     noteRoomRelayQueued,
+    hasQueuedGoalCheck,
     roomRelayTaken,
     enterLate,
     leaveLate,
@@ -4024,44 +4025,75 @@ export function install(rt) {
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
+  rt.goalCheckPending = (room, goalId) => {
+    if (!goalId) return false
+    const isCheck = post => post.goal === 'nudge' && post.goalId === goalId && !isStoppedRelay(post)
+    return hasQueuedGoalCheck(room.id, goalId)
+      || (rt.roomInbox.get(room.id) ?? []).some(isCheck)
+      || (laterPosts.get(room.id) ?? []).some(isCheck)
+      || [...inflightDequeuedPosts.values()].some(byRoom => (byRoom.get(room.id) ?? []).some(isCheck))
+      || [...rt.roomProgress.values()].some(round => round.roomId === room.id && round.goalNudgeId === goalId)
+  }
+
+  const closeEmptyRoomCaller = (room, parentId) => {
+    if (!parentId || rt.roomActive(room.id)) return
+    const db = writableDb()
+    const parent = db?.getWork(parentId)
+    // The adapter yields a group caller instead of dispatching it. When all
+    // children ended without a result, its unread receipt cannot wake a turn.
+    if (isCallerWork(parent) && (parent.status === 'waiting' || parent.status === 'queued')
+      && rt.live.get(parent.sessionId)?.turn === undefined
+      && !hasPendingChildWork(parentId) && wakeSnapshotOfParent(parentId) === undefined
+      && !db.listWaits({ workId: parentId, status: 'open' }).some(wait => wait.required)) {
+      try {
+        db.stopWork(parentId, { reason: 'All child room calls ended without results' })
+      } catch (error) {
+        rt.warn('ds-bot: closing empty group caller %s failed: %s', parentId, error)
+      }
+    }
+  }
+
   const stoppingRoomWork = new Map()
   const whileStoppingRoomWork = async (roomId, stop) => {
-    stoppingRoomWork.set(roomId, (stoppingRoomWork.get(roomId) ?? 0) + 1)
+    let stopping = stoppingRoomWork.get(roomId)
+    if (stopping === undefined) stoppingRoomWork.set(roomId, stopping = { count: 0, callers: new Set() })
+    stopping.count += 1
     try {
       return await stop()
     } finally {
-      const count = stoppingRoomWork.get(roomId) - 1
-      if (count === 0) stoppingRoomWork.delete(roomId)
-      else stoppingRoomWork.set(roomId, count)
+      stopping.count -= 1
+      if (stopping.count === 0) {
+        stoppingRoomWork.delete(roomId)
+        const room = rt.roomOf(roomId)
+        if (room !== undefined) {
+          for (const parentId of stopping.callers) closeEmptyRoomCaller(room, parentId)
+        }
+      }
     }
   }
 
   const offWorkSettled = rt.onWorkSettled?.(({ work, outcome } = {}) => {
     if (work?.roomId == null || !isCallWork(work)) return
     const room = rt.roomOf(work.roomId)
-    if (room === undefined || stoppingRoomWork.has(room.id)) return
+    if (room === undefined) return
+    const parentId = outcome === 'stopped' || outcome === 'failed'
+      ? work.parentWorkId ?? work.meta?.parentWorkId : undefined
+    const stopping = stoppingRoomWork.get(room.id)
+    if (stopping !== undefined) {
+      if (parentId) stopping.callers.add(parentId)
+      return
+    }
     // Let SQLite settlement and its callers finish unwinding before a quiet-room check.
     setImmediate(() => {
-      if (disposed || rt.roomOf(room.id) !== room || stoppingRoomWork.has(room.id)) return
+      if (disposed || rt.roomOf(room.id) !== room) return
+      const stopping = stoppingRoomWork.get(room.id)
+      if (stopping !== undefined) {
+        if (parentId) stopping.callers.add(parentId)
+        return
+      }
       const sessionId = work.sessionId ?? rt.own(room.sessions, work.botId)
       if (rt.live.get(sessionId)?.turn !== undefined) return
-      const parentId = work.parentWorkId ?? work.meta?.parentWorkId
-      if ((outcome === 'stopped' || outcome === 'failed') && parentId && !rt.roomActive(room.id)) {
-        const db = writableDb()
-        const parent = db?.getWork(parentId)
-        // The adapter yields a group caller instead of dispatching it. When all
-        // children ended without a result, its unread receipt cannot wake a turn.
-        if (isCallerWork(parent) && (parent.status === 'waiting' || parent.status === 'queued')
-          && rt.live.get(parent.sessionId)?.turn === undefined
-          && !hasPendingChildWork(parentId) && wakeSnapshotOfParent(parentId) === undefined
-          && !db.listWaits({ workId: parentId, status: 'open' }).some(wait => wait.required)) {
-          try {
-            db.stopWork(parentId, { reason: 'All child room calls ended without results' })
-          } catch (error) {
-            rt.warn('ds-bot: closing empty group caller %s failed: %s', parentId, error)
-          }
-        }
-      }
+      closeEmptyRoomCaller(room, parentId)
       void rt.goalSettled?.(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
       void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     })
@@ -4539,7 +4571,8 @@ export function install(rt) {
     const admin = everyone.find(bot => rt.isAdminOf(room, bot.id))
     const kickoff = !hasUserPost && open.some(post => post.kickoff === true)
     const callsNobody = post => post.member === true && openingSpeakers(room, post).length === 0
-    const goalNudge = !hasUserPost && !open.some(post => !event(post) && !callsNobody(post)) && open.some(post => post.goal === 'nudge')
+    const goalCheck = open.find(post => post.goal === 'nudge' && post.goalId === room.goal?.id)
+    const goalNudge = goalCheck !== undefined && !hasUserPost && !open.some(post => !event(post) && !callsNobody(post))
     const goalResume = open.some(post => post.goal === 'resume')
 
     const round = {
@@ -4549,7 +4582,7 @@ export function install(rt) {
       goalRevision: room.goal?.revision,
       ...(hasUserPost ? { userMessage: true } : {}),
       ...(kickoff ? { kickoff: true } : {}),
-      ...(goalNudge ? { goalNudge: true } : {}),
+      ...(goalNudge ? { goalNudge: true, goalNudgeId: goalCheck.goalId } : {}),
       ...(goalResume ? { goalResume: true } : {}),
       ...(stoppedOnly ? { stoppedOnly: true } : {}),
       ...(references.length > 0 ? { references, shown: [] } : {}),
@@ -6089,7 +6122,19 @@ export function install(rt) {
     }
     return true
   }
-  rt.stopMemberWork = (roomId, botId, options) => whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, options))
+  rt.stopMemberWork = async (roomId, botId, { settleGoal = true, wake = true } = {}) => {
+    try {
+      return await whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, { wake }))
+    } finally {
+      const room = rt.roomOf(roomId)
+      if (room !== undefined && !stoppingRoomWork.has(roomId)) {
+        if (settleGoal) {
+          void rt.goalSettled?.(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+        }
+        void settleRoomReports(roomId).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      }
+    }
+  }
 
   async function cancelRoomQueues(room) {
     const cancelPending = (list) => {

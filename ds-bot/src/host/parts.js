@@ -4220,6 +4220,11 @@ export function install(rt) {
             delete state.switching[agent.id]
           }
         }
+        const noteWakeQueued = () => { job.successorWakeQueued = true }
+        const forwardOptions = { recordToolHistoryRecovery: job.toolHistoryRepair === true, onWakeQueued: noteWakeQueued }
+        const wakeRollback = priorityIds => {
+          if (wake(agent, priorityIds)) noteWakeQueued()
+        }
         const rollbackTarget = threadTargetOf(agent.id, job)
         if (job.contentBlocked) {
           if (rollbackTarget === agent.id) {
@@ -4266,7 +4271,7 @@ export function install(rt) {
           const inboxAccepted = toPrepend.length === 0
             || [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(m => toPrepend.some(p => p.id === m.id))
           if (!inboxAccepted) {
-            await forward(job, toPrepend, rollbackTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).then(() => {
+            await forward(job, toPrepend, rollbackTarget, forwardOptions).then(() => {
               clearSwitching()
             }).catch((error) => {
               job.kept = true
@@ -4285,7 +4290,7 @@ export function install(rt) {
               await rt.ensureCapabilities(agent.id)
               await ctx.sessions.flush(agent.session)
               if (agent.inbox.nextStep.length > 0 || agent.inbox.nextTurn.length > 0) {
-                wake(agent, priorityIds)
+                wakeRollback(priorityIds)
                 await ctx.sessions.flush(agent.session)
               }
             })().then(() => {
@@ -4302,7 +4307,7 @@ export function install(rt) {
               }
               rt.warn('ds-bot: input for %s was not handed on: %s', agent.id, error)
               // The input is already in exact order in agent.inbox; wake it at once.
-              try { wake(agent, priorityIds) } catch {}
+              try { wakeRollback(priorityIds) } catch {}
               scheduleHeldBackRetry()
             })
           }
@@ -4327,7 +4332,7 @@ export function install(rt) {
               messages: back,
             })
           }
-          await forward(job, back, rollbackTarget, { recordToolHistoryRecovery: job.toolHistoryRepair === true }).then(() => {
+          await forward(job, back, rollbackTarget, forwardOptions).then(() => {
             clearSwitching()
           }).catch((error) => {
             job.kept = true
@@ -4341,7 +4346,7 @@ export function install(rt) {
             }
             rt.warn('ds-bot: input for %s was not handed on: %s', agent.id, error)
             // The input is back where it was; the turn that owns it goes on at once.
-            try { wake(agent) } catch {}
+            try { wakeRollback() } catch {}
             scheduleHeldBackRetry()
           })
         }
@@ -4968,7 +4973,16 @@ export function install(rt) {
       autoSwitchChains.delete(agent.id)
     }
     if (job.contentBlocked) {
-      rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry])
+      const discarded = [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry]
+      if (job.botId === undefined && job.roomId !== undefined) {
+        for (const message of discarded) {
+          const source = message.source
+          if (source?.kind === SOURCE_KIND && source.role === 'goal' && source.roomId === job.roomId) {
+            rt.roomRelayDiscarded?.(source, agent.id, { cleanPart: true })
+          }
+        }
+      }
+      rt.stopBlockedPartRuns?.(discarded)
       ctx.logger.info('ds-bot: %s started a clean part after a provider content block', name)
       return
     }

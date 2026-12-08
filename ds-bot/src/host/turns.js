@@ -2485,8 +2485,10 @@ export function install(rt) {
           rt.dropRoomStepEcho?.(id)
           rt.clearGroupPresented?.(id)
           if (joined.length === 0 && later.length === 0) {
-            if (rt.groupOwners.has(id)) {
-              void rt.settleRoomReports?.(rt.groupOwners.get(id).roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
+            const group = rt.groupOwners.get(id)
+            if (group !== undefined) {
+              void rt.goalSettled?.(rt.roomOf(group.roomId), { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+              void rt.settleRoomReports?.(group.roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
             }
             break
           }

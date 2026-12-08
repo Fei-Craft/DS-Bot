@@ -608,6 +608,8 @@ export interface HostRuntime {
   goalAdminCleared: any
   /** @owner src/host/goals.js */
   goalBlock: any
+  /** @owner src/host/groups.js */
+  goalCheckPending: any
   /** @owner src/host/goals.js */
   goalControl: any
   /** @owner src/host/goals.js */
