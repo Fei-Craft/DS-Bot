@@ -2059,7 +2059,7 @@ test('an ambiguous finish counts as delivered and a retry does not duplicate', a
 // A card riding the same handle mid-stream (sendCard sends without
 // replyOfSession) must leave the typing bubble open and keep the throttle
 // window state untouched.
-test('a card send mid-stream does not close the typing stream', async (t) => {
+test('a card send mid-stream closes the typing stream with the draft, and later sends never resurrect it', async (t) => {
   const fake = await fakeWecom()
   const statuses = []
   const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
@@ -2070,10 +2070,24 @@ test('a card send mid-stream does not close the typing stream', async (t) => {
   await new Promise(done => setTimeout(done, 120))
   handle.onReplyStream('u1', 'draft explanation', 'chunk')
   await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'draft explanation'))
+  // Same-turn send: the card legitimately closes the turn's stream (the draft
+  // went out inside it) and fires no separate markdown duplicate.
   await handle.send({ key: 'u1', kind: 'direct' }, { text: '先选一个', buttons: [{ data: 'q:q1:0', label: 'A' }] })
   await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
-  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true), false, 'the card did not close the typing stream')
-  handle.onReplyStream('u1', 'draft explanation continues', 'chunk')
-  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'draft explanation continues'), 60)
-  assert.ok('typing still flows after the card')
+  const finish = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true)
+  assert.ok(finish, 'the same-turn card closed the typing stream')
+  assert.equal(finish.body.stream.content, '先选一个', 'the closure carries the actual sent text (v3.1 semantics: finish = what the send delivers)')
+  const finishAt = fake.packets.indexOf(finish)
+  assert.equal(fake.packets.slice(finishAt + 1).some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false), false, 'no stale typing frame follows the closure')
+  // A LATER turn (a new inbound message already moved the passive req_id)
+  // must not resurrect or touch the closed stream: its reply takes the
+  // ordinary loop.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-turn2' }, body: { msgid: 'm-turn2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'next question' } } })
+  await new Promise(done => setTimeout(done, 150))
+  const beforeTurn2 = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'second turn answer' })
+  await until(() => fake.packets.length > beforeTurn2)
+  await new Promise(done => setTimeout(done, 200))
+  const streamFrames = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  assert.equal(streamFrames.length, 2, 'exactly placeholder and one closure — no resurrected stream')
 })

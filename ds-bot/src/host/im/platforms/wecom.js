@@ -321,6 +321,7 @@ export default {
     const onCallback = async (headers, body, session = {}) => {
       if (stopped) return
       const key = chatKeyOf(body)
+      closePrevTurnStream(key) // W24 turn boundary: close the previous turn's stream (see below)
       // Inside the serialized item, so the id replaces the previous chat's one
       // only once the message it came with is the one being handled. Only a
       // frame of the live socket session counts: a callback that waited out a
@@ -708,6 +709,29 @@ export default {
       })
       return true
     }
+    // Turn boundary (W24): a NEW inbound message ends the previous turn's
+    // typing stream on this chat. Close it now — with the OLD callback req_id,
+    // which rememberReqId is about to replace — so a legitimately long
+    // multi-send turn (detail markdown, ask_user question, card, then the
+    // final answer) is never left with a dangling partial bubble, and the
+    // per-chat typing entry does not linger. Hoisted: onCallback calls it
+    // before this lexical position.
+    function closePrevTurnStream(chatKey) {
+      const prevReqId = passiveReqId(chatKey)
+      const held = typing.get(chatKey)
+      if (held === undefined || held.closed) return
+      if (prevReqId !== undefined) {
+        const tail = held.text ?? ''
+        void (async () => {
+          try {
+            const frame = { msgtype: 'stream', stream: { id: held.id, finish: true, content: tail } }
+            if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+            await serializePassive(prevReqId, () => request('aibot_respond_msg', frame, prevReqId, { retireOnAmbiguous: true }))
+          } catch { /* the old window is gone — the bubble just stays partial */ }
+        })()
+      }
+      stopTyping(chatKey)
+    }
     const stopTyping = (chatKey) => {
       const held = typing.get(chatKey)
       if (held?.timer !== undefined) clearTimeout(held.timer)
@@ -929,13 +953,13 @@ export default {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
         const fullText = String(text ?? '')
-        // Only the reply that owns the typing stream may close it or re-open
-        // the throttle window: cards, approvals and notifications arriving
-        // mid-stream (sendCard / sendText) ride the same handle but must leave
-        // the answer's typing bubble alone. The reply pipeline marks its jobs
-        // with replyOfSession.
-        const isReply = message.replyOfSession !== undefined
-        if (isReply) typingThrottled.delete(chat.key)
+        // Any send on this chat may close the chat's live typing stream —
+        // detail markdown, the ask_user question itself, cards, the final
+        // answer are all legitimate closures of the turn's stream. The turn
+        // boundary itself is enforced in onCallback: a NEW inbound message
+        // closes the previous stream (watchdog included) before this send
+        // runs, so a stale stream can never be closed by a LATER turn's send.
+        typingThrottled.delete(chat.key)
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
@@ -950,7 +974,7 @@ export default {
         // duplicate the stream). Any failure here falls back to the ordinary
         // loop below, which is exactly the pre-typing behavior; the card still
         // rides its own template_card frame either way.
-        const typingHeld = isReply ? typing.get(chat.key) : undefined
+        const typingHeld = typing.get(chat.key)
         if (typingHeld !== undefined && typingHeld.closed === false) {
           typingHeld.closed = true
           if (typingHeld.timer !== undefined) clearTimeout(typingHeld.timer)
