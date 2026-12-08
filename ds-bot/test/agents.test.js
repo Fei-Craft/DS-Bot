@@ -144,6 +144,113 @@ test('agent-open recovers on disk, preferring a surviving session before creatin
   assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, [next])
 })
 
+async function startAgentOpen(t, persistence) {
+  const fixture = start({
+    ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['old'], createdAt: 1 } },
+  })
+  t.after(fixture.stop)
+  const get = fixture.ctx.get
+  fixture.ctx.get = name => name === 'sessionPersistence' ? persistence : get(name)
+  await fixture.call('state', {})
+  return fixture
+}
+
+for (const secondCanAbort of [true, false]) {
+  test(`R2 agent-open keeps the shared lookup alive for another ${secondCanAbort ? 'cancellable' : 'uncancellable'} caller`, async (t) => {
+    const disk = Promise.withResolvers()
+    let activeSignal
+    let reads = 0
+    const { rt } = await startAgentOpen(t, {
+      stat: async (_id, { signal }) => {
+        activeSignal = signal
+        reads += 1
+        await disk.promise
+        signal?.throwIfAborted()
+        return { header: { id: 'old' } }
+      },
+    })
+    const first = new AbortController()
+    const second = secondCanAbort ? new AbortController() : undefined
+    const firstResult = rt.openAgentSession('a1', 'old', first.signal).catch(error => error)
+    const secondResult = rt.openAgentSession('a1', 'old', second?.signal).catch(error => error)
+    first.abort()
+    const early = await Promise.race([firstResult, new Promise(resolve => setImmediate(resolve, 'pending'))])
+    const wasAborted = activeSignal?.aborted
+    disk.resolve()
+    assert.equal(early, first.signal.reason)
+    assert.equal(wasAborted, false)
+    assert.deepEqual(await secondResult, { sessionId: 'old' })
+    assert.equal(reads, 1)
+  })
+}
+
+test('R2 agent-open stops lookup and writes when the last caller aborts', async (t) => {
+  const disk = Promise.withResolvers()
+  let activeSignal
+  let opens = 0
+  const { rt, home, created } = await startAgentOpen(t, {
+    stat: async (_id, { signal }) => { activeSignal = signal; return disk.promise },
+    open: async () => { opens += 1; return { close: async () => {} } },
+  })
+  const first = new AbortController()
+  const second = new AbortController()
+  const firstResult = rt.openAgentSession('a1', 'old', first.signal).catch(error => error)
+  const secondResult = rt.openAgentSession('a1', 'old', second.signal).catch(error => error)
+  await flush()
+  first.abort()
+  const abortedWhileSecondActive = activeSignal.aborted
+  second.abort()
+  const abortedAfterBothLeft = activeSignal.aborted
+  disk.resolve(undefined)
+  await Promise.all([firstResult, secondResult])
+  assert.equal(abortedWhileSecondActive, false)
+  assert.equal(abortedAfterBothLeft, true)
+  assert.equal(await firstResult, first.signal.reason)
+  assert.equal(await secondResult, second.signal.reason)
+  assert.equal(opens, 0)
+  assert.equal(created.length, 0)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, ['old'])
+})
+
+test('R2 agent-open rejects an already-aborted caller without joining its lookup', async (t) => {
+  const disk = Promise.withResolvers()
+  let reads = 0
+  const { rt } = await startAgentOpen(t, {
+    stat: async (id) => { reads += 1; await disk.promise; return { header: { id } } },
+  })
+  const active = rt.openAgentSession('a1', 'old')
+  const stopped = AbortSignal.abort(new Error('request already closed'))
+  const rejected = rt.openAgentSession('a1', 'old', stopped).catch(error => error)
+  const early = await Promise.race([rejected, new Promise(resolve => setImmediate(resolve, 'pending'))])
+  disk.resolve()
+  assert.equal(early, stopped.reason)
+  assert.deepEqual(await active, { sessionId: 'old' })
+  assert.equal(reads, 1)
+})
+
+test('R2 agent-open checks the Session added while its initial lookup was pending', async (t) => {
+  const disk = Promise.withResolvers()
+  const checked = []
+  const { call, rt, home, created } = await startAgentOpen(t, {
+    stat: async (id) => {
+      checked.push(id)
+      return id === 'old' ? disk.promise : { header: { id } }
+    },
+    open: async (id) => {
+      throw Object.assign(new Error('Stored session not found'), { name: 'SessionPersistenceNotFoundError', sessionId: id })
+    },
+  })
+  const opening = rt.openAgentSession('a1', 'old')
+  await flush()
+  assert.deepEqual(checked, ['old'])
+  const added = (await call('agent-session', { agentId: 'a1' })).value.sessionId
+  disk.resolve(undefined)
+  assert.deepEqual(await opening, { sessionId: added })
+  assert.deepEqual(checked, ['old', added])
+  assert.equal(created.length, 1)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, [added])
+})
+
 test('agent-open preserves session records on header corruption and storage errors', async (t) => {
   const ids = ['bad-header', 'storage-error']
   const { call, stop, ctx, home, created } = start({

@@ -701,14 +701,20 @@ export function apply(ctx) {
     },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.
-    openAgentSession: (sessionId, options) => {
+    openAgentSession: (sessionId, options = {}) => {
       nav.bumpNavSeq()
       cancelMessageJump?.()
       cancelMessageJump = null
       const fromInbox = ui.getSnapshot().inbox === true
       ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
       setPlain(true)
-      show(sessionId, { waitForInitialList: true, ...options })
+      show(sessionId, () => {
+        const navigation = options.navigation ?? ctx.layout.beginNavigation?.()
+        const mayRestore = options.navigation === undefined
+          ? navigation !== undefined && mainView() === undefined && ctx.sessions.list.getSnapshot().phase === 'pending'
+          : options.mayRestore
+        return { waitForInitialList: true, navigation, mayRestore }
+      })
     },
     addAgent: async () => {
       const agent = await after(call('add-agent'))

@@ -97381,9 +97381,16 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
   let drop = () => {
   };
   let waitingTarget = null;
-  return (target, { waitForInitialList = false, navigation, mayRestore = false } = {}) => {
+  let rebind;
+  const resolveOptions = (options) => (typeof options === "function" ? options() : options) ?? {};
+  return (target, options) => {
+    if (waitingTarget === target) {
+      if (options !== void 0) rebind?.(options);
+      return;
+    }
+    const initialOptions = resolveOptions(options);
+    let { navigation, mayRestore = false } = initialOptions;
     if (navigation?.aborted) return;
-    if (waitingTarget === target) return;
     drop();
     drop = () => {
     };
@@ -97398,7 +97405,7 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       const snapshot = list.getSnapshot();
       return snapshot.phase === "pending" && snapshot.state !== "error";
     };
-    let waitingForInitialList = waitForInitialList && initialListPending();
+    let waitingForInitialList = initialOptions.waitForInitialList === true && initialListPending();
     waitingTarget = target;
     begin?.(target);
     let state = "waiting";
@@ -97423,20 +97430,32 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       if (waitingTarget === target) waitingTarget = null;
       drop = () => {
       };
+      rebind = void 0;
       clearTimer();
       unsubscribe();
-      navigation?.removeEventListener("abort", onNavigation);
+      unbindNavigation();
       done?.(target);
       return true;
     };
     const onNavigation = () => {
       settle();
     };
+    const unbindNavigation = () => navigation?.removeEventListener("abort", onNavigation);
+    const bindNavigation = () => {
+      if (navigation?.aborted) {
+        settle();
+        return false;
+      }
+      navigation?.addEventListener("abort", onNavigation, { once: true });
+      return true;
+    };
     const failWait = (reason) => {
       if (state !== "waiting") return false;
       state = "failed";
       if (waitingTarget === target) waitingTarget = null;
+      rebind = void 0;
       clearTimer();
+      unbindNavigation();
       fail2?.(target, reason);
       return true;
     };
@@ -97454,6 +97473,13 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
     };
     drop = () => {
       settle();
+    };
+    rebind = (next) => {
+      unbindNavigation();
+      const nextOptions = resolveOptions(next);
+      navigation = nextOptions.navigation;
+      mayRestore = nextOptions.mayRestore === true;
+      bindNavigation();
     };
     off = list.subscribe(() => {
       if (navigation?.aborted) {
@@ -97478,11 +97504,7 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       }
       if (settle()) open(target);
     });
-    navigation?.addEventListener("abort", onNavigation, { once: true });
-    if (navigation?.aborted) {
-      settle();
-      return;
-    }
+    if (!bindNavigation()) return;
     if (gone?.(target) === true) {
       failWait("missing");
       return;
@@ -98601,14 +98623,18 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.
-    openAgentSession: (sessionId, options) => {
+    openAgentSession: (sessionId, options = {}) => {
       nav.bumpNavSeq();
       cancelMessageJump?.();
       cancelMessageJump = null;
       const fromInbox = ui.getSnapshot().inbox === true;
       ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null }));
       setPlain(true);
-      show2(sessionId, { waitForInitialList: true, ...options });
+      show2(sessionId, () => {
+        const navigation = options.navigation ?? ctx.layout.beginNavigation?.();
+        const mayRestore = options.navigation === void 0 ? navigation !== void 0 && mainView() === void 0 && ctx.sessions.list.getSnapshot().phase === "pending" : options.mayRestore;
+        return { waitForInitialList: true, navigation, mayRestore };
+      });
     },
     addAgent: async () => {
       const agent = await after(call("add-agent"));

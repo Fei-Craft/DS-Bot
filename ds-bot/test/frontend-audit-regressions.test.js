@@ -87,7 +87,7 @@ test('renderer-only drafts and retries use bounded LRU maps and cancel their rep
   assert.match(index, /cancelChangesReview\(\)[\s\S]*setInterval/)
   assert.match(index, /ctx\.effect\(\(\) => cancelChangesReview, 'ds-bot: changes review'\)/)
   assert.match(index, /setPinnedPicture\(pictureOwner, undefined\)\s*disposePictureCache\(\)/)
-  assert.match(index, /openAgentSession: \(sessionId, options\) => \{\s*nav\.bumpNavSeq\(\)\s*cancelMessageJump\?\.\(\)\s*cancelMessageJump = null/)
+  assert.match(index, /openAgentSession: \(sessionId, options = \{\}\) => \{\s*nav\.bumpNavSeq\(\)\s*cancelMessageJump\?\.\(\)\s*cancelMessageJump = null/)
   assert.match(index, /clearTimeout\(switchTimer\)[\s\S]*setTimeout\(\(\) =>/)
 })
 

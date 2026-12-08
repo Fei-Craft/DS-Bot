@@ -15,12 +15,19 @@ const INITIAL_LIST_FAIL_MS = 30_000
 export function listedOpener({ list, open, refresh, current, begin, done, fail, gone, waitMs = OPENING_FAIL_MS, schedule = setTimeout, clear = clearTimeout }) {
   let drop = () => {}
   let waitingTarget = null
-  return (target, { waitForInitialList = false, navigation, mayRestore = false } = {}) => {
-    if (navigation?.aborted) return
+  let rebind
+  const resolveOptions = options => (typeof options === 'function' ? options() : options) ?? {}
+  return (target, options) => {
     // Re-requesting the Session we are already waiting for keeps the wait and its
     // cover steady instead of tearing them down and flashing them back in. Once a wait
     // has failed, `waitingTarget` is cleared so clicking the same target retries.
-    if (waitingTarget === target) return
+    if (waitingTarget === target) {
+      if (options !== undefined) rebind?.(options)
+      return
+    }
+    const initialOptions = resolveOptions(options)
+    let { navigation, mayRestore = false } = initialOptions
+    if (navigation?.aborted) return
     drop()
     drop = () => {}
     if (current?.() === target) return
@@ -31,7 +38,7 @@ export function listedOpener({ list, open, refresh, current, begin, done, fail, 
       const snapshot = list.getSnapshot()
       return snapshot.phase === 'pending' && snapshot.state !== 'error'
     }
-    let waitingForInitialList = waitForInitialList && initialListPending()
+    let waitingForInitialList = initialOptions.waitForInitialList === true && initialListPending()
     waitingTarget = target
     begin?.(target)
     let state = 'waiting'
@@ -55,18 +62,27 @@ export function listedOpener({ list, open, refresh, current, begin, done, fail, 
       state = 'settled'
       if (waitingTarget === target) waitingTarget = null
       drop = () => {}
+      rebind = undefined
       clearTimer()
       unsubscribe()
-      navigation?.removeEventListener('abort', onNavigation)
+      unbindNavigation()
       done?.(target)
       return true
     }
     const onNavigation = () => { settle() }
+    const unbindNavigation = () => navigation?.removeEventListener('abort', onNavigation)
+    const bindNavigation = () => {
+      if (navigation?.aborted) { settle(); return false }
+      navigation?.addEventListener('abort', onNavigation, { once: true })
+      return true
+    }
     const failWait = (reason) => {
       if (state !== 'waiting') return false
       state = 'failed'
       if (waitingTarget === target) waitingTarget = null
+      rebind = undefined
       clearTimer()
+      unbindNavigation()
       fail?.(target, reason)
       return true
     }
@@ -83,6 +99,14 @@ export function listedOpener({ list, open, refresh, current, begin, done, fail, 
       armTimeout(waitMs)
     }
     drop = () => { settle() }
+    rebind = (next) => {
+      unbindNavigation()
+      // Beginning a new layout navigation synchronously aborts the old one.
+      const nextOptions = resolveOptions(next)
+      navigation = nextOptions.navigation
+      mayRestore = nextOptions.mayRestore === true
+      bindNavigation()
+    }
     off = list.subscribe(() => {
       if (navigation?.aborted) { settle(); return }
       const now = current?.()
@@ -100,8 +124,7 @@ export function listedOpener({ list, open, refresh, current, begin, done, fail, 
       }
       if (settle()) open(target)
     })
-    navigation?.addEventListener('abort', onNavigation, { once: true })
-    if (navigation?.aborted) { settle(); return }
+    if (!bindNavigation()) return
     if (gone?.(target) === true) { failWait('missing'); return }
     armTimeout(waitingForInitialList ? Math.max(waitMs, INITIAL_LIST_FAIL_MS) : waitMs)
     if (waitingForInitialList && refresh) {

@@ -32,7 +32,7 @@ export function install(rt) {
     return agent
   }
 
-  async function createAgentSession(agentId, workspaceId, agentPreset, workDir) {
+  async function createAgentSession(agentId, workspaceId, agentPreset, workDir, signal) {
     writeCheck()
     const agent = record(agentId)
     // A known workspace id or explicit working directory wins; anything else gets the team's own.
@@ -54,6 +54,7 @@ export function install(rt) {
     const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
       ? agentPreset.trim()
       : undefined
+    signal?.throwIfAborted()
     const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({
       workspaceId: target,
       ...(preset ? { agentPreset: preset } : {}),
@@ -64,16 +65,37 @@ export function install(rt) {
   }
 
   const opening = new Map()
-  function openAgentSession(agentId, preferredId, signal) {
-    const pending = opening.get(agentId)
-    if (pending !== undefined) return pending
-    const request = selectAgentSession(agentId, preferredId, signal).finally(() => opening.delete(agentId))
-    opening.set(agentId, request)
-    return request
+  async function openAgentSession(agentId, preferredId, signal) {
+    signal?.throwIfAborted()
+    let task = opening.get(agentId)
+    if (task === undefined || task.controller.signal.aborted) {
+      const controller = new AbortController()
+      const pending = { controller, callers: 0, promise: null }
+      pending.promise = selectAgentSession(agentId, preferredId, controller.signal).finally(() => {
+        if (opening.get(agentId) === pending) opening.delete(agentId)
+      })
+      opening.set(agentId, pending)
+      task = pending
+    }
+    task.callers += 1
+    if (signal === undefined) return task.promise
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason)
+        task.callers -= 1
+        if (task.callers === 0) task.controller.abort(signal.reason)
+      }
+      const finish = (complete, value) => {
+        signal.removeEventListener('abort', onAbort)
+        complete(value)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      task.promise.then(value => finish(resolve, value), error => finish(reject, error))
+    })
   }
 
   async function selectAgentSession(agentId, preferredId, signal) {
-    const ids = [...record(agentId).sessions].reverse()
+    let ids = [...record(agentId).sessions].reverse()
     const preferred = ids.indexOf(preferredId)
     if (preferred > 0) ids.unshift(...ids.splice(preferred, 1))
     const persistence = ctx.get?.('sessionPersistence')
@@ -82,27 +104,32 @@ export function install(rt) {
     const missing = new Set()
     let sessionId
     let lookupError
-    for (const id of ids) {
-      signal?.throwIfAborted()
-      try {
-        if (sessions?.get?.(id) !== undefined || agents?.get?.(id)?.session !== undefined
-          || await storedSessionMayExist(persistence, id, signal)) {
-          sessionId = id
-          break
+    while (ids.length > 0) {
+      for (const id of ids) {
+        signal.throwIfAborted()
+        try {
+          if (sessions?.get?.(id) !== undefined || agents?.get?.(id)?.session !== undefined
+            || await storedSessionMayExist(persistence, id, signal)) {
+            sessionId = id
+            break
+          }
+          missing.add(id)
+        } catch (error) {
+          lookupError ??= error
         }
-        missing.add(id)
-      } catch (error) {
-        lookupError ??= error
       }
+      if (sessionId !== undefined || lookupError !== undefined) break
+      // A new or adopted Session can arrive while storage checks are pending.
+      ids = record(agentId).sessions.filter(id => !missing.has(id)).reverse()
     }
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     let created = false
     if (sessionId === undefined) {
       if (lookupError !== undefined) throw lookupError
-      sessionId = await createAgentSession(agentId)
+      sessionId = await createAgentSession(agentId, undefined, undefined, undefined, signal)
       created = true
     }
-    if (missing.size > 0 && rt.readOnly() === undefined) {
+    if (!signal.aborted && missing.size > 0 && rt.readOnly() === undefined) {
       try {
         await forgetMissingSessions(record(agentId), missing)
       } catch (error) {
@@ -118,6 +145,7 @@ export function install(rt) {
     // undefined for an unreadable header, so confirm misses with a read handle.
     if (typeof persistence?.stat !== 'function' || await persistence.stat(sessionId, { signal }) !== undefined
       || typeof persistence.open !== 'function') return true
+    signal.throwIfAborted()
     let handle
     try {
       handle = await persistence.open(sessionId, 'read', { signal })

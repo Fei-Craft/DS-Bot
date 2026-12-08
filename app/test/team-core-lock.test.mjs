@@ -457,6 +457,7 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     kv,
     openedSessions,
     openNativeSession: fakeCtx.uiWorkspace.openSession,
+    selectNativePanel: fakeCtx.layout.selectPanel,
     sessionsList,
     storage,
     dispose: () => { for (const stop of effectsCleanups.splice(0).reverse()) { try { stop() } catch {} } },
@@ -618,6 +619,40 @@ test('DSH Agent row can open a replacement listed after the Web restores its pri
     byId: { ...list.byId, replacement: { id: 'replacement', retainedBy: {} } },
   }))
   assert.deepEqual(plugin.openedSessions, ['replacement'])
+})
+
+test('R2 DSH Agent direct Session click survives the cold Web list restoring its prior view', async (t) => {
+  const plugin = await bootPlugin({
+    built: true,
+    refreshSessions: () => new Promise(() => {}),
+    callHandler: async endpoint => endpoint === 'state' ? makeRealHostState() : {},
+  })
+  t.after(plugin.dispose)
+  await tick()
+  const original = plugin.sessionsList.getSnapshot()
+  plugin.sessionsList.set({ ids: [], byId: {}, phase: 'pending' })
+  plugin.face.actions.openAgentSession('cs-1')
+  plugin.sessionsList.set({ ids: ['bot-a-p2'], byId: { 'bot-a-p2': original.byId['bot-a-p2'] }, phase: 'ready' })
+  plugin.sessionsList.set({ ...original, phase: 'ready' })
+  assert.deepEqual(plugin.openedSessions, ['cs-1'])
+})
+
+test('R2 DSH Agent direct Session click is cancelled by native panel navigation', async (t) => {
+  const plugin = await bootPlugin({
+    built: true,
+    refreshSessions: () => new Promise(() => {}),
+    callHandler: async endpoint => endpoint === 'state' ? makeRealHostState() : {},
+  })
+  t.after(plugin.dispose)
+  await tick()
+  const original = plugin.sessionsList.getSnapshot()
+  plugin.sessionsList.set({ ids: [], byId: {}, phase: 'pending' })
+  plugin.face.actions.openAgentSession('cs-1')
+  assert.ok(plugin.face.hooks.ui.getSnapshot().pendingOpen)
+  plugin.selectNativePanel()
+  assert.equal(plugin.face.hooks.ui.getSnapshot().pendingOpen, null)
+  plugin.sessionsList.set({ ...original, phase: 'ready' })
+  assert.deepEqual(plugin.openedSessions, [])
 })
 
 test('DSH Agent row discards a late reply after switching to a Bot on desktop', async (t) => {

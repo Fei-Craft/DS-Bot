@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { test } from 'node:test'
 import { OPENING_FAIL_MS, listedOpener } from '../src/client/open-listed.js'
 
@@ -102,6 +103,68 @@ test('native navigation cancels an Agent list wait before its selection is liste
   assert.deepEqual(opened, [])
   assert.deepEqual(failed, [])
 })
+
+test('R2 asking for the same Session rebinds navigation without restarting the wait', () => {
+  const list = store()
+  list.update({ phase: 'pending' })
+  const { show, opened, began, finished, lastTimer } = rig(list)
+  const first = new AbortController()
+  const second = new AbortController()
+  show('agent-session', { navigation: first.signal })
+  const deadline = lastTimer()
+  show('agent-session', { navigation: second.signal, mayRestore: true })
+  assert.equal(lastTimer(), deadline)
+  assert.deepEqual(began, ['agent-session'])
+  assert.deepEqual(finished, [])
+  assert.equal(getEventListeners(first.signal, 'abort').length, 0)
+  assert.equal(getEventListeners(second.signal, 'abort').length, 1)
+  first.abort()
+  list.setMain('restored-session')
+  list.set('agent-session')
+  assert.deepEqual(opened, ['agent-session'])
+  assert.equal(getEventListeners(second.signal, 'abort').length, 0)
+})
+
+test('R2 an aborted replacement navigation settles the same pending target', () => {
+  const list = store()
+  const { show, opened, finished } = rig(list)
+  const first = new AbortController()
+  show('agent-session', { navigation: first.signal })
+  show('agent-session', { navigation: AbortSignal.abort() })
+  assert.deepEqual(finished, ['agent-session'])
+  assert.equal(getEventListeners(first.signal, 'abort').length, 0)
+  list.set('agent-session')
+  assert.deepEqual(opened, [])
+})
+
+test('R2 synchronous navigation replacement keeps the existing list wait', () => {
+  const list = store()
+  const { show, opened, began, finished, refreshCount } = rig(list)
+  const first = new AbortController()
+  const second = new AbortController()
+  show('agent-session', { navigation: first.signal })
+  show('agent-session', () => {
+    first.abort()
+    return { navigation: second.signal }
+  })
+  assert.equal(first.signal.aborted, true)
+  assert.deepEqual(began, ['agent-session'])
+  assert.deepEqual(finished, [])
+  assert.equal(refreshCount(), 1)
+  list.set('agent-session')
+  assert.deepEqual(opened, ['agent-session'])
+})
+
+for (const reason of ['missing', 'timeout']) {
+  test(`R2 a ${reason} list failure removes its abort listener`, () => {
+    const navigation = new AbortController()
+    const { show, lastTimer, failReasons } = rig(store(), { gone: () => reason === 'missing' })
+    show('agent-session', { navigation: navigation.signal })
+    if (reason === 'timeout') lastTimer().fn()
+    assert.deepEqual(failReasons, [reason])
+    assert.equal(getEventListeners(navigation.signal, 'abort').length, 0)
+  })
+}
 
 test('a wait is reported from the moment the Session is missing', () => {
   const list = store(['bot-1'])
