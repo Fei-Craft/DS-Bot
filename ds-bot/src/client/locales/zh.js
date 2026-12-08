@@ -2471,6 +2471,8 @@ export const ZH = {
   "Your own themes stay.": "你自己的主题会保留。",
   // Own frontend conversation (app/ui)
   "Tool call": "工具调用",
+  'The outcome is unknown. Check the external service before retrying any write.': '调用结果未知。重试写入前，请先到外部服务确认。',
+  'Still waiting for a result. Check the external service before retrying any write.': '仍在等待结果。重试写入前，请先到外部服务确认。',
   "Result": "结果",
   "Show all ({count} lines)": "显示全部（{count} 行）",
   "Conversation compacted": "对话已压缩",

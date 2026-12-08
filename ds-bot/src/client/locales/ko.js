@@ -2715,6 +2715,8 @@ export const KO = {
   "Your own themes stay.": "내 테마는 남습니다.",
   // Own frontend conversation (app/ui)
   "Tool call": "도구 호출",
+  "The outcome is unknown. Check the external service before retrying any write.": "결과를 알 수 없습니다. 쓰기 작업을 다시 시도하기 전에 외부 서비스에서 확인하세요.",
+  "Still waiting for a result. Check the external service before retrying any write.": "아직 결과를 기다리고 있습니다. 쓰기 작업을 다시 시도하기 전에 외부 서비스에서 확인하세요.",
   "Result": "결과",
   "Show all ({count} lines)": "모두 보기 ({count}줄)",
   "Conversation compacted": "대화가 압축되었습니다",

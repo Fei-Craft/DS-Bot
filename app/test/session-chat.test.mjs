@@ -2095,13 +2095,13 @@ test('createTeam followWork marks activeRooms running before member turns start 
   }
 })
 
-test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mode while keeping them in Classic Agent mode', () => {
+test('SessionTranscript hides regular tool cards in Bot DM mode and surfaces interrupted MCP calls', () => {
   const T0 = 1_700_000_000_000
   const T_LATER = T0 + 45 * 60 * 1000
   const snapshot = {
     type: 'snapshot',
     header: { id: 'b1', cwd: '/repo' },
-    cursor: 16,
+    cursor: 18,
     hasMore: false,
     records: [
       { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'check github issues' }] } } },
@@ -2123,6 +2123,8 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
       { type: 'event', event: { type: 'tool/ptc-dispatch', seq: 14, time: T_LATER + 640, data: { turn: 1, parentCallId: 'ptc-mix', rootCallId: 'ptc-mix', subCallId: 'sub-ask', name: 'ask_user', isError: false, content: [] } } },
       { type: 'event', event: { type: 'tool/result', seq: 15, time: T_LATER + 650, data: { turn: 1, step: 2, message: { toolCallId: 'ptc-mix', isError: false, content: [{ type: 'text', text: 'ok' }] } } } },
       { type: 'event', event: { type: 'assistant/message', seq: 16, time: T_LATER + 700, data: { turn: 1, step: 3, message: { content: [{ type: 'text', text: 'Draft ready.' }] } } } },
+      { type: 'event', event: { type: 'tool/call', seq: 17, time: T_LATER + 800, data: { turn: 1, step: 3, callId: 'mcp-write', name: 'mcp__github__issue_write', arguments: '{}' } } },
+      { type: 'event', event: { type: 'turn/end', seq: 18, time: T_LATER + 900, data: { turn: 1, reason: { kind: 'interrupted' } } } },
     ],
   }
   const { log } = applyFrame(emptyLog(), snapshot)
@@ -2155,6 +2157,8 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
     assert.equal(all(tree, n => n.type === 'bot-tool-cell' && n.props?.toolName === 'ask_user').length, 1, 'PTC nested Bot tool still renders via ToolCell')
     assert.equal(all(tree, n => n.props?.className === 'bt-group-name').length, 1, 'flat-layout SpeakerHead renders once on the assistant reply')
     assert.match(rendered, /Draft ready\./)
+    assert.match(rendered, /mcp__github__issue_write/)
+    assert.match(rendered, /The outcome is unknown/)
     // Time separators: 1 before user message (T0) + 1 before the first visible row after 45m gap (ptc-mix with ask_user).
     assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 2, 'hidden compaction and non-Bot tools do not add extra time separators')
   } finally {
@@ -2180,6 +2184,79 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
     assert.match(rendered, /run_code/)
   } finally {
     classicInst.unmount()
+  }
+})
+
+test('SessionTranscript holds the MCP wait notice during approval in both Classic and Bot DM modes (#2407)', () => {
+  const T0 = Date.now() - 200_000
+  const snapshot = {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 3,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'update the issue' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 2, time: T0 + 100, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'tool/call', seq: 3, time: T0 + 200, data: { turn: 1, step: 1, callId: 'mcp-write', name: 'mcp__github__issue_write', arguments: '{}' } } },
+    ],
+  }
+  const { log } = applyFrame(emptyLog(), snapshot)
+  const bot = { id: 'b1', name: 'Chief', color: 'blue' }
+  const roster = { bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, prefs: { layout: 'flat' }, exchangeTurns: {} }
+  const approval = { id: 'a1', sessionId: 's1', tool: 'mcp__github__issue_write', at: T0 + 200 }
+  // The notice schedules its per-second refresh; this test only reads the first render.
+  const timers = { setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, setInterval: sandbox.setInterval, clearInterval: sandbox.clearInterval }
+  Object.assign(sandbox, { setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {} })
+  try {
+    for (const classic of [true, false]) {
+      for (const [approvals, waiting] of [[[], true], [[approval], false]]) {
+        const inst = mount(SessionTranscript, {
+          log, sessionId: 's1', bot: classic ? undefined : bot, roster, actions: {}, classic,
+          useWork: select => select({ approvals }),
+        })
+        try {
+          const rendered = textOf(inst.render())
+          const mode = classic ? 'Classic' : 'Bot DM'
+          if (waiting) assert.match(rendered, /Still waiting for a result/, `${mode}: a call past two minutes warns`)
+          else assert.doesNotMatch(rendered, /Still waiting for a result/, `${mode}: a call held at approval does not warn`)
+        } finally {
+          inst.unmount()
+        }
+      }
+    }
+  } finally {
+    Object.assign(sandbox, timers)
+  }
+})
+
+test('SessionTranscript Bot DM with a numeric visit and a tool row still renders', () => {
+  const T0 = 1_700_000_000_000
+  const snapshot = {
+    type: 'snapshot',
+    header: { id: 'b1', cwd: '/repo' },
+    cursor: 5,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'look it up' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 2, time: T0 + 1000, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'tool/call', seq: 3, time: T0 + 1100, data: { turn: 1, step: 1, callId: 'mcp-1', name: 'mcp__github__get_me', arguments: '{}' } } },
+      { type: 'event', event: { type: 'tool/result', seq: 4, time: T0 + 1200, data: { turn: 1, step: 1, message: { toolCallId: 'mcp-1', isError: false, content: [{ type: 'text', text: 'ok' }] } } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 5, time: T0 + 1300, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Found it.' }] } } } },
+    ],
+  }
+  const { log } = applyFrame(emptyLog(), snapshot)
+  const bot = { id: 'b1', name: 'Chief', color: 'blue' }
+  const roster = { bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, prefs: { layout: 'flat' }, exchangeTurns: {} }
+  // A conversation reopened after the user last left it: `seen` is a number.
+  const uiState = { visits: { b1: { seen: T0 + 500, entered: T0 + 5000 } } }
+  const inst = mount(SessionTranscript, {
+    log, sessionId: 'b1', bot, roster, actions: {}, classic: false,
+    useUi: select => select(uiState),
+  })
+  try {
+    assert.match(textOf(inst.render()), /Found it\./)
+  } finally {
+    inst.unmount()
   }
 })
 

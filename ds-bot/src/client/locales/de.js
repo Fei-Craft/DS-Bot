@@ -2715,6 +2715,8 @@ export const DE = {
   "Your own themes stay.": "Deine eigenen Designs bleiben erhalten.",
   // Own frontend conversation (app/ui)
   "Tool call": "Werkzeugaufruf",
+  "The outcome is unknown. Check the external service before retrying any write.": "Das Ergebnis ist unbekannt. Prüfe den externen Dienst, bevor du einen Schreibvorgang wiederholst.",
+  "Still waiting for a result. Check the external service before retrying any write.": "Das Ergebnis steht noch aus. Prüfe den externen Dienst, bevor du einen Schreibvorgang wiederholst.",
   "Result": "Ergebnis",
   "Show all ({count} lines)": "Alle anzeigen ({count} Zeilen)",
   "Conversation compacted": "Unterhaltung komprimiert",

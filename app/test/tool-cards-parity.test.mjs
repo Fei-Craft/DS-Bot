@@ -18,7 +18,7 @@ const { outputFiles } = await build({
       export * from './app/ui/src/subagent-job-tool-views.js'
       export * from './app/ui/src/subagent-viewer.js'
       export { buildSessionRows } from './app/ui/src/session-transcript.js'
-      export { ToolCallCard } from './app/ui/src/tool-card.js'
+      export { ToolCallCard, McpToolWait } from './app/ui/src/tool-card.js'
       export { createSlotRegistry, TOOL_VIEW_SLOT } from './app/ui/src/slots.js'
       export { ensureLocale, installLocale } from './ds-bot/src/client/i18n.js'
       export { PartialArguments } from '@deepseek-ai/dsh-util-values'
@@ -230,6 +230,114 @@ function createHarness() {
 
   return { exports: sandbox.module.exports, sandbox, mount, all, textOf, makeBlock, winListeners }
 }
+
+test('a pending MCP call warns after two minutes and an interruption leaves its outcome unknown (#2407)', () => {
+  const h = createHarness()
+  const { createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  const time = 1000
+  let now = time
+  h.sandbox.Date = { now: () => now }
+  const timers = new Set()
+  h.sandbox.setTimeout = (fn) => { timers.add(fn); return fn }
+  h.sandbox.clearTimeout = fn => timers.delete(fn)
+  h.sandbox.setInterval = (fn) => { timers.add(fn); return fn }
+  h.sandbox.clearInterval = fn => timers.delete(fn)
+  const pending = { ...h.makeBlock('mcp__github__issue_write', {}, { phase: 'start' }), time }
+  const props = block => ({ registry, entry: { block } })
+  const card = h.mount(ToolCallCard, props(pending))
+  const draw = block => h.textOf(card.render(props(block)))
+  try {
+    assert.doesNotMatch(draw(pending), /Check the external service/)
+    assert.equal(timers.size, 1, 'one timeout waits for the threshold; no per-second refresh before it')
+    now += 120_000
+    for (const timer of [...timers]) timer()
+    const stalled = draw(pending)
+    assert.match(stalled, /mcp__github__issue_write/)
+    assert.match(stalled, /2m 0s/)
+    assert.match(stalled, /Check the external service/)
+
+    const interrupted = { ...pending, kind: 'tool-result', phase: 'result', error: { code: 'interrupted' } }
+    assert.match(draw(interrupted), /outcome is unknown/)
+    assert.equal(timers.size, 0)
+    assert.match(draw({ ...interrupted, error: { code: 'ABORTED' } }), /outcome is unknown/)
+    assert.doesNotMatch(draw({ ...interrupted, error: { code: 'ABORTED_BEFORE_DISPATCH' } }), /outcome is unknown/)
+    assert.doesNotMatch(draw({ ...interrupted, error: undefined }), /Check the external service/)
+    assert.doesNotMatch(draw({ ...pending, name: 'bash' }), /Check the external service/)
+  } finally { card.unmount() }
+})
+
+test('a pending MCP call is not timed while its approval waits, and the clock restarts when the approval clears (#2407)', () => {
+  const h = createHarness()
+  const { McpToolWait } = h.exports
+  let now = 1000
+  h.sandbox.Date = { now: () => now }
+  const timers = new Set()
+  h.sandbox.setTimeout = (fn) => { timers.add(fn); return fn }
+  h.sandbox.clearTimeout = fn => timers.delete(fn)
+  h.sandbox.setInterval = (fn) => { timers.add(fn); return fn }
+  h.sandbox.clearInterval = fn => timers.delete(fn)
+  const fire = () => { for (const timer of [...timers]) timer() }
+  const call = { ...h.makeBlock('mcp__github__issue_write', {}, { phase: 'start' }), time: 1000 }
+  const approval = { id: 'a1', sessionId: 's1', botId: 'b1', tool: 'mcp__github__issue_write', at: 1000 }
+  let approvals = [approval]
+  const useWork = select => select({ approvals })
+  const props = { block: call, sessionId: 's1', useWork }
+  const wait = h.mount(McpToolWait, props)
+  const draw = () => h.textOf(wait.render(props))
+  try {
+    draw()
+    now += 300_000
+    fire()
+    assert.doesNotMatch(draw(), /Check the external service/, 'five minutes at the approval gate is not a stalled service')
+    approvals = []
+    draw() // React re-renders at once after the render-phase setState; the stub needs a second pass
+    assert.doesNotMatch(draw(), /Check the external service/, 'answering the approval restarts the clock')
+    now += 120_000
+    fire()
+    const stalled = draw()
+    assert.match(stalled, /Check the external service/)
+    assert.match(stalled, /2m 0s/, 'only the time after the approval counts')
+  } finally { wait.unmount() }
+
+  // An approval for another tool or session does not hold this call.
+  for (const other of [{ ...approval, tool: 'bash' }, { ...approval, sessionId: 's2' }]) {
+    approvals = [other]
+    const unheld = h.mount(McpToolWait, { block: { ...call, time: now - 130_000 }, sessionId: 's1', useWork })
+    try {
+      assert.match(h.textOf(unheld.render()), /Check the external service/)
+    } finally { unheld.unmount() }
+  }
+
+  // A settled interruption stays visible even while a later approval waits.
+  approvals = [approval]
+  const interrupted = { ...call, kind: 'tool-result', phase: 'result', error: { code: 'ABORTED' } }
+  const settled = h.mount(McpToolWait, { block: interrupted, sessionId: 's1', useWork })
+  try {
+    assert.match(h.textOf(settled.render()), /outcome is unknown/)
+  } finally { settled.unmount() }
+})
+
+test('Classic tool cards hold the MCP wait notice while the call, or a PTC sub-call, waits for approval (#2407)', () => {
+  const h = createHarness()
+  const { createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  const now = 1_000_000
+  h.sandbox.Date = { now: () => now }
+  const call = { ...h.makeBlock('mcp__github__issue_write', {}, { phase: 'start', callId: 'mcp-1' }), time: now - 130_000 }
+  const script = { ...h.makeBlock('run_code', {}, { phase: 'start', callId: 'ptc-1' }), time: now - 130_000, subCalls: [{ ...call, callId: 'mcp-2' }] }
+  const approval = { id: 'a1', sessionId: 's1', tool: 'mcp__github__issue_write', at: now - 130_000 }
+  const draw = (block, approvals) => {
+    const card = h.mount(ToolCallCard, { registry, entry: { block }, sessionId: 's1', useWork: select => select({ approvals }) })
+    try { return h.textOf(card.render()) } finally { card.unmount() }
+  }
+  for (const block of [call, script]) {
+    assert.match(draw(block, []), /Still waiting for a result/)
+    assert.doesNotMatch(draw(block, [approval]), /Still waiting for a result/, `${block.name}: the approval gate is not the service`)
+    // A subagent's approval for the same tool belongs to the subagent's own transcript.
+    assert.match(draw(block, [{ ...approval, sessionId: 'sub-1', ownerSessionId: 's1' }]), /Still waiting for a result/)
+  }
+})
 
 test('Office tools (office_render, office_convert, office.js CLI) render document kind, rendered thumbnails, missing fonts, and Preview action', async () => {
   const h = createHarness()
