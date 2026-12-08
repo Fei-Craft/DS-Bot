@@ -1098,7 +1098,11 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
 
 test('indexedParts skips catchUpToolOutputs on parts where message catchUp already failed', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-chat-idx-skip-tool-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = makeMockCtx()
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     version: 1,
     bots: {
@@ -1119,28 +1123,24 @@ test('indexedParts skips catchUpToolOutputs on parts where message catchUp alrea
   }))
   const pageCalls = []
   const warnings = []
-  const ctx = {
-    on: () => () => {},
-    effect: f => f(),
-    sessionController: {
-      async page({ address }) {
-        pageCalls.push(address.sessionId)
-        if (address.sessionId === 'corrupt-p1') {
-          throw Object.assign(new Error('corrupt session archive'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
-        }
-        return {
-          records: [{
-            event: {
-              seq: 0,
-              time: 1_700_000_000_000,
-              type: 'user/message',
-              data: { content: [{ type: 'text', text: 'Healthy message' }] },
-            },
-          }],
-          hasMore: false,
-          cursor: 0,
-        }
-      },
+  ctx.sessionController = {
+    async page({ address }) {
+      pageCalls.push(address.sessionId)
+      if (address.sessionId === 'corrupt-p1') {
+        throw Object.assign(new Error('corrupt session archive'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
+      }
+      return {
+        records: [{
+          event: {
+            seq: 0,
+            time: 1_700_000_000_000,
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Healthy message' }] },
+          },
+        }],
+        hasMore: false,
+        cursor: 0,
+      }
     },
   }
   const rt = {

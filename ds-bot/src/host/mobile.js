@@ -76,6 +76,171 @@ const NOTICES_KEPT = 200
 const PREVIEWS_KEPT = 200
 const NOTICE_TEXT_MAX = 300
 const ROOM_PAGE = 60
+export const ROOM_EMPTY_SCAN_PAGES = 8
+const ABORT_OR_TIMEOUT_CODES = new Set(['ABORT_ERR', 'SESSION_QUERY_ABORTED', 'gateway/cancelled', 'ETIMEDOUT'])
+const UNREADABLE_HISTORY_CODES = new Set([
+  'session/not-found',
+  'SESSION_QUERY_SESSION_NOT_FOUND',
+  'SESSION_QUERY_CORRUPT_SESSION',
+  'SESSION_QUERY_INVALID_SURFACE',
+  'SESSION_QUERY_SOURCE_CONFLICT',
+  'session/log_unreadable',
+])
+const UNREADABLE_HISTORY_NAMES = new Set([
+  'SessionPersistenceNotFoundError',
+  'SessionPersistenceCorruptionError',
+  'SessionFormatError',
+  'SessionFormatUnsupportedError',
+])
+// Permanent on-disk header/identity corruption messages that DSH 0.2.2-rc.5
+// `dsh-session-persistence-jsonl` throws as plain `Error` (no errno/code),
+// which `dsh-session-query` wraps in `SESSION_QUERY_PERSISTENCE_FAILED`.
+const PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields)/i
+const DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/
+const LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/
+const ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/
+const RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i
+const GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i
+const UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i
+const CORRUPT_LOG_PATH_RE = /^corrupt session log "([\s\S]+?)": /
+const RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/
+const GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/
+const SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY)/
+
+function isHistoricalRawLog(rawPath) {
+  const match = GEN_VERSION_SUFFIX_RE.exec(rawPath)
+  if (match === null) return /\.jsonl(?:\.zstd)?$/.test(rawPath)
+  return Number(match[1]) < 4
+}
+
+function collectErrorChain(error) {
+  const nodes = []
+  const seen = new Set()
+  const stack = [error]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (current === undefined || current === null || typeof current !== 'object') continue
+    if (seen.has(current)) continue
+    seen.add(current)
+    nodes.push(current)
+    if (Array.isArray(current.errors)) {
+      for (let i = current.errors.length - 1; i >= 0; i -= 1) stack.push(current.errors[i])
+    }
+    if (current.cause !== undefined && current.cause !== null) stack.push(current.cause)
+  }
+  return nodes
+}
+
+function isCompressionDecodeError(node) {
+  return typeof node?.code === 'string' && (
+    node.code.startsWith('ZSTD_')
+    || node.code.startsWith('ERR_ZSTD')
+    || node.code.startsWith('Z_')
+  )
+}
+
+function isAbortOrTimeoutNode(node) {
+  if (node?.name === 'AbortError' || node?.name === 'TimeoutError') return true
+  return typeof node?.code === 'string' && ABORT_OR_TIMEOUT_CODES.has(node.code)
+}
+
+function isSystemOrSqliteError(node) {
+  if (node === undefined || node === null || typeof node !== 'object') return false
+  if (isCompressionDecodeError(node)) return false
+  if (typeof node.syscall === 'string') return true
+  if (typeof node.errcode === 'number') return true
+  if (typeof node.code === 'string') {
+    if (node.code === 'ERR_SQLITE_ERROR' || SQLITE_TRANSIENT_OR_IO_CODE_RE.test(node.code)) return true
+    if (/^E(?!RR_)[A-Z0-9_]+$/.test(node.code)) return true
+  }
+  return typeof node.errno === 'number'
+}
+
+// Distinguishes permanently unreadable/missing persisted session logs for the
+// target `sessionId` from transient, timeout/abort, OS/SQLite I/O, whole-root
+// misconfiguration (encoding mismatch / flat-file layout), or cross-session
+// migration scan failures against DSH 0.2.2-rc.5's `sessionController.page()` contract.
+export function isUnreadableHistoryPartError(error, signal, sessionId) {
+  if (signal?.aborted === true) return false
+  if (error === undefined || error === null || typeof error !== 'object') return false
+
+  const chain = collectErrorChain(error)
+  // 1. Transient / abort / OS / SQLite failures anywhere in the cause chain ALWAYS win.
+  for (const node of chain) {
+    if (isAbortOrTimeoutNode(node) || isSystemOrSqliteError(node)) return false
+  }
+
+  // 2. Reject whole-root misconfiguration or cross-session corpus-scan failures
+  //    (e.g. flat-file root layout, compression mismatch, foreign duplicate id, or
+  //    DSH rc.5 v3->v4 migration failing in `listArtifacts()` on an unrelated sibling).
+  let historicalRawLogPath
+  for (const node of chain) {
+    const msg = String(node.message ?? '')
+    const rawMatch = RAW_LOG_CAPTURE_RE.exec(msg)
+    if (ENCODING_MISMATCH_RE.test(msg) || LEGACY_FLAT_LAYOUT_RE.test(msg)) return false
+    if (node.name === 'SessionFormatUnsupportedError' || node.name === 'SessionFormatUnsupportedMigrationError') {
+      const msgWithoutRawLog = rawMatch !== null ? msg.slice(0, rawMatch.index).trimEnd() : msg
+      if (UNSUPPORTED_MIGRATION_RE.test(msgWithoutRawLog)) return false
+      if (rawMatch !== null && isHistoricalRawLog(rawMatch[1])) return false
+    }
+    const dupMatch = DUPLICATE_SESSION_ID_RE.exec(msg)
+    if (dupMatch !== null && typeof sessionId === 'string' && sessionId !== '' && dupMatch[1] !== sessionId) {
+      return false
+    }
+    if (node.name === 'SessionPersistenceCorruptionError' && rawMatch !== null && isHistoricalRawLog(rawMatch[1])) {
+      historicalRawLogPath = rawMatch[1]
+    }
+  }
+  if (historicalRawLogPath !== undefined) {
+    // Before v3->v4 migration calls `listArtifacts()` across sibling sessions, DSH rc.5
+    // already validated the target v3 session's own header via `readGenerationHeader`.
+    // Therefore, inside a historical non-v4 `SessionPersistenceCorruptionError`:
+    //   - `retired policy baseline fields` or `generation filename identifies vX...`
+    //     came from an unrelated sibling header, not the target v3 session;
+    //   - `corrupt session log "<path>": ...` naming a path other than `historicalRawLogPath`
+    //     came from an unrelated sibling's identity validation.
+    // Meanwhile, target v3 body corruption (e.g. torn JSONL record inside a Zstd frame)
+    // stays classified as permanently unreadable so earlier intact history stays reachable.
+    for (let i = 1; i < chain.length; i += 1) {
+      const msg = String(chain[i].message ?? '')
+      if (RETIRED_POLICY_BASELINE_RE.test(msg) || GENERATION_VERSION_MISMATCH_RE.test(msg)) {
+        return false
+      }
+      const pathMatch = CORRUPT_LOG_PATH_RE.exec(msg)
+      if (pathMatch !== null && pathMatch[1] !== historicalRawLogPath) {
+        return false
+      }
+    }
+  }
+
+  const code = typeof error.code === 'string' ? error.code : undefined
+  if (code !== undefined) {
+    if (UNREADABLE_HISTORY_CODES.has(code)) return true
+    if (code === 'SESSION_QUERY_PERSISTENCE_FAILED') {
+      const cause = error.cause
+      if (cause === undefined || cause === null || typeof cause !== 'object') return false
+      if (typeof cause.name === 'string' && UNREADABLE_HISTORY_NAMES.has(cause.name)) return true
+      if (typeof cause.code === 'string' && UNREADABLE_HISTORY_CODES.has(cause.code)) return true
+      if (cause.code === undefined) {
+        const causeMsg = String(cause.message ?? '')
+        if (PERMANENT_PERSISTENCE_CAUSE_RE.test(causeMsg)) return true
+        const dupMatch = DUPLICATE_SESSION_ID_RE.exec(causeMsg)
+        if (dupMatch !== null && (typeof sessionId !== 'string' || sessionId === '' || dupMatch[1] === sessionId)) {
+          return true
+        }
+      }
+      return false
+    }
+    return false
+  }
+
+  return typeof error.name === 'string' && UNREADABLE_HISTORY_NAMES.has(error.name)
+}
+
+const liveThroughSeqOf = (agent) => {
+  const raw = agent?.session?.seq
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw - 1 : undefined
+}
 // A round's events come in bursts; one `room` feed event covers each burst.
 const ROOM_SIGNAL_MS = 150
 // Non-revision pending items (approvals, browser holds) coalesce briefly into one `live` signal.
@@ -414,12 +579,13 @@ export function install(rt) {
     const parts = rt.partsOf(undefined, room.id)
     const index = Number.isInteger(cursor?.part) ? cursor.part : parts.length - 1
     if (index < 0 || index >= parts.length) return { roomId: room.id, items: [], cursor: null, running: false, speaking: null }
-    const part = parts[index]
-    const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(part.sessionId).catch(() => undefined)
+    const headPart = parts[index]
+    const headAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(headPart.sessionId).catch(() => undefined)
+    const headThroughSeq = liveThroughSeqOf(headAgent)
     const running = [...rt.roomProgress.entries()].filter(([, round]) => round.roomId === room.id)
     const speaking = running.map(([, round]) => round.slots?.find(slot => slot.status === 'speaking')?.id ?? round.speaking).find(Boolean) ?? null
-    const currentSeq = agent && Number.isInteger(Number(agent.session.seq)) ? Number(agent.session.seq) - 1 : -1
-    const turnAt = events => openTurnAt(ctx.get?.('sessionProjections'), agent?.session, events[0]?.seq)
+    const currentSeq = headThroughSeq ?? -1
+    const turnAt = (session, events) => openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
     const currentRoomSeq = Number.isInteger(room.seq) ? room.seq : 0
 
     const collectOpenCounts = (entries) => {
@@ -430,12 +596,12 @@ export function install(rt) {
       }
       return counts
     }
-    const stampPartSession = (items) => {
+    const stampPartSession = (items, sessionId) => {
       for (const item of items) {
         if (!item || typeof item !== 'object') continue
-        if (item.sessionId === undefined) item.sessionId = part.sessionId
+        if (item.sessionId === undefined) item.sessionId = sessionId
         if (typeof item.text === 'string') {
-          const text = rt.redactGroupVault?.(part.sessionId, item.text) ?? item.text
+          const text = rt.redactGroupVault?.(sessionId, item.text) ?? item.text
           if (text !== item.text) {
             item.text = text
             delete item.mentionRefs
@@ -446,7 +612,7 @@ export function install(rt) {
     }
     const makeTip = (openCounts) => ({
       boot,
-      sessionId: part.sessionId,
+      sessionId: headPart.sessionId,
       part: index,
       seq: currentSeq,
       roomSeq: currentRoomSeq,
@@ -468,7 +634,7 @@ export function install(rt) {
       && body.steps !== true
       && index === parts.length - 1
       && after.boot === boot
-      && after.sessionId === part.sessionId
+      && after.sessionId === headPart.sessionId
       && after.part === index
       && Number.isInteger(after.seq)
       && after.seq >= 0
@@ -506,11 +672,11 @@ export function install(rt) {
         const seqGap = currentSeq - after.seq
         if (seqGap <= ROOM_PAGE) {
           const deltaPage = await ctx.sessionController.page({
-            address: { kind: 'session', sessionId: part.sessionId },
-            ...(agent ? { throughSeq: currentSeq } : {}),
+            address: { kind: 'session', sessionId: headPart.sessionId },
+            ...(headThroughSeq !== undefined ? { throughSeq: headThroughSeq } : {}),
             maxMessages: Math.min(ROOM_PAGE, seqGap + 4),
           }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
-          const rawEvents = deltaPage.records.map(record => rt.projectGroupSessionEvent?.(part.sessionId, record.event) ?? record.event)
+          const rawEvents = deltaPage.records.map(record => rt.projectGroupSessionEvent?.(headPart.sessionId, record.event) ?? record.event)
           const covered = !deltaPage.hasMore || (rawEvents.length > 0 && rawEvents[0].seq <= after.seq + 1)
           if (covered) {
             const newEvents = rawEvents.filter(ev => Number.isInteger(ev?.seq) && ev.seq > after.seq)
@@ -518,8 +684,8 @@ export function install(rt) {
             const { items: deltaItems, open: deltaOpen } = roomItems(newEvents, (range) => {
               if (Number.isInteger(range?.from) && range.from < minNewRoundFrom) minNewRoundFrom = range.from
               return rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? []
-            }, turnAt(newEvents), seq => rt.sessionMentionRefs?.(part.sessionId, seq))
-            stampPartSession(deltaItems)
+            }, turnAt(headAgent?.session, newEvents), seq => rt.sessionMentionRefs?.(headPart.sessionId, seq))
+            stampPartSession(deltaItems, headPart.sessionId)
             const splicedCalls = new Set()
             for (const { callId, at } of deltaOpen.reverse()) {
               const round = rt.roomProgress.get(callId)
@@ -527,7 +693,7 @@ export function install(rt) {
               splicedCalls.add(callId)
               if (Number.isInteger(round.from) && round.from < minNewRoundFrom) minNewRoundFrom = round.from
               const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
-              const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean))
+              const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean), headPart.sessionId)
               deltaItems.splice(at, 0, ...live)
             }
             const roomSeqCovered = currentRoomSeq === after.roomSeq || minNewRoundFrom <= after.roomSeq + 1
@@ -548,32 +714,114 @@ export function install(rt) {
       }
     }
 
-    const page = await ctx.sessionController.page({
-      address: { kind: 'session', sessionId: part.sessionId },
-      ...(agent ? { throughSeq: currentSeq } : {}),
-      ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
-      maxMessages: ROOM_PAGE,
-    }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
-    const events = page.records.map(record => rt.projectGroupSessionEvent?.(part.sessionId, record.event) ?? record.event)
-    const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [], turnAt(events), seq => rt.sessionMentionRefs?.(part.sessionId, seq))
-    stampPartSession(items)
-    if (body.steps === true) await rt.applySteps?.(items, events, part.sessionId, { atTip: !Number.isInteger(cursor?.beforeSeq) && index === parts.length - 1 })
-    // The newest page shows what the running round has said so far, where its call sits.
-    if (cursor === undefined) {
-      for (const { callId, at } of open.reverse()) {
-        const round = rt.roomProgress.get(callId)
-        if (round === undefined) continue
-        const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
-        const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean))
-        items.splice(at, 0, ...live)
+    // Walk backward across consecutive empty pages (filtered/invisible records) or freshly
+    // rolled-over empty parts within a bounded scan budget; stop as soon as any display item
+    // is found, or pause with the next cursor so the client can continue loading.
+    const deadline = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+    const settledCallIds = new Set()
+    let curIndex = index
+    let curBeforeSeq = Number.isInteger(cursor?.beforeSeq) ? cursor.beforeSeq : undefined
+    let cachedPartIndex = index
+    let curAgent = headAgent
+    let curLiveThrough = headThroughSeq
+    let items = []
+    let nextCursor = null
+
+    for (let scanned = 0; curIndex >= 0 && scanned < ROOM_EMPTY_SCAN_PAGES; scanned += 1) {
+      const curPart = parts[curIndex]
+      if (curIndex !== cachedPartIndex) {
+        cachedPartIndex = curIndex
+        curAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(curPart.sessionId).catch(() => undefined)
+        curLiveThrough = liveThroughSeqOf(curAgent)
       }
+      const boundThrough = Number.isInteger(curPart.throughSeq) ? curPart.throughSeq : undefined
+      const curThrough = curLiveThrough !== undefined && boundThrough !== undefined
+        ? Math.min(curLiveThrough, boundThrough)
+        : (boundThrough ?? curLiveThrough)
+
+      let events = []
+      let hasMore = false
+      if (curThrough === undefined || curThrough >= 0) {
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: curPart.sessionId },
+            ...(curThrough !== undefined ? { throughSeq: curThrough } : {}),
+            ...(curBeforeSeq !== undefined ? { beforeSeq: curBeforeSeq } : {}),
+            maxMessages: ROOM_PAGE,
+          }, deadline)
+        } catch (error) {
+          // Only skip permanently unreadable parts on explicit backward pagination
+          // (`cursor !== undefined`), where desktop/mobile clients prepend earlier
+          // items (`reduceEarlierRoomView`). On latest-page/refresh requests
+          // (`cursor === undefined`), skipping either the head part or a recently
+          // archived part behind an empty head would return an older part to
+          // `mergeLatestPage`, which can invert order (`[B, A]`) or replace
+          // already-rendered messages.
+          const canSkipUnreadable = cursor !== undefined
+          if (!canSkipUnreadable || !isUnreadableHistoryPartError(error, deadline, curPart.sessionId)) throw error
+          rt.warn?.('ds-bot: skipping unreadable room history part %s of %s: %s', curPart.sessionId, room.id, error?.message ?? error)
+          nextCursor = curIndex > 0 ? { part: curIndex - 1 } : null
+          if (nextCursor === null) break
+          curIndex = nextCursor.part
+          curBeforeSeq = undefined
+          continue
+        }
+        events = page.records
+          .map(record => rt.projectGroupSessionEvent?.(curPart.sessionId, record.event) ?? record.event)
+          .filter(event => boundThrough === undefined || !Number.isInteger(event?.seq) || event.seq <= boundThrough)
+        hasMore = page.hasMore === true
+      }
+
+      const built = roomItems(
+        events,
+        range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [],
+        turnAt(curAgent?.session, events),
+        seq => rt.sessionMentionRefs?.(curPart.sessionId, seq),
+      )
+      const partItems = stampPartSession(built.items, curPart.sessionId)
+      if (body.steps === true) {
+        await rt.applySteps?.(partItems, events, curPart.sessionId, {
+          atTip: curBeforeSeq === undefined && curIndex === parts.length - 1,
+        })
+      }
+      // The newest part shows what the running round has said so far, where its call sits.
+      // Collect settled `tool/result` callIds before splicing so neither same-page unparseable
+      // results nor results from newer empty pages of this scan splice stale live rows.
+      if (cursor === undefined && curIndex === parts.length - 1) {
+        for (const event of events) {
+          if (event?.type !== 'tool/result') continue
+          const callId = event.data?.message?.toolCallId
+          if (typeof callId === 'string') settledCallIds.add(callId)
+        }
+        for (const { callId, at } of built.open.reverse()) {
+          if (settledCallIds.has(callId)) continue
+          const round = rt.roomProgress.get(callId)
+          if (round === undefined) continue
+          const said = Number.isInteger(round.from) ? rt.groupRows?.(room.id, round.from, undefined, round.anchor) ?? [] : round.replies ?? []
+          const live = stampPartSession(said.map((reply, idx) => replyItem(reply, `${callId}:${idx}`, { live: true })).filter(Boolean), curPart.sessionId)
+          partItems.splice(at, 0, ...live)
+        }
+      }
+
+      const firstSeq = events[0]?.seq
+      const more = hasMore && events.length > 0 && Number.isInteger(firstSeq)
+        && (curBeforeSeq === undefined || firstSeq < curBeforeSeq)
+      nextCursor = more ? { part: curIndex, beforeSeq: firstSeq } : curIndex > 0 ? { part: curIndex - 1 } : null
+
+      if (partItems.length > 0 || nextCursor === null) {
+        items = partItems
+        break
+      }
+      curIndex = nextCursor.part
+      curBeforeSeq = nextCursor.beforeSeq
     }
-    const more = page.hasMore && events.length > 0
+
     return {
       roomId: room.id,
       ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)) } : {}),
       items,
-      cursor: more ? { part: index, beforeSeq: events[0].seq } : index > 0 ? { part: index - 1 } : null,
+      cursor: nextCursor,
       running: running.length > 0,
       speaking,
     }
@@ -662,15 +910,25 @@ export function install(rt) {
     return { mime, data: bytes.toString('base64') }
   }
 
-  async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments) {
+  async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments, { skipUnreadable = false } = {}) {
     let beforeSeq
     for (;;) {
-      const page = await ctx.sessionController.page({
-        address,
-        ...(throughSeq !== undefined ? { throughSeq } : {}),
-        ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-        maxMessages: 500,
-      }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      let page
+      try {
+        page = await ctx.sessionController.page({
+          address,
+          ...(throughSeq !== undefined ? { throughSeq } : {}),
+          ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+          maxMessages: 500,
+        }, signal)
+      } catch (error) {
+        if (skipUnreadable && isUnreadableHistoryPartError(error, signal, address?.sessionId)) {
+          rt.warn?.('ds-bot: skipping unreadable history part %s while scanning for image: %s', address?.sessionId, error?.message ?? error)
+          return null
+        }
+        throw error
+      }
       for (const record of page.records) {
         for (const block of eventContentBlocks(record.event)) {
           if (block?.type === 'image' && String(block.attachment?.attachmentId) === String(attachmentId)) {
@@ -783,7 +1041,7 @@ export function install(rt) {
     for (const targetId of sessions) {
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
-      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, body.attachmentId, body.preview === true, attachments)
+      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, body.attachmentId, body.preview === true, attachments, { skipUnreadable: true })
       if (found) return found
     }
     throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
@@ -896,12 +1154,22 @@ export function install(rt) {
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
       for (;;) {
-        const page = await ctx.sessionController.page({
-          address: { kind: 'session', sessionId: targetId },
-          ...(throughSeq !== undefined ? { throughSeq } : {}),
-          ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-          maxMessages: 500,
-        }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: targetId },
+            ...(throughSeq !== undefined ? { throughSeq } : {}),
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+            maxMessages: 500,
+          }, signal)
+        } catch (error) {
+          if (isUnreadableHistoryPartError(error, signal, targetId)) {
+            rt.warn?.('ds-bot: skipping unreadable history part %s while scanning for file: %s', targetId, error?.message ?? error)
+            break
+          }
+          throw error
+        }
         for (const record of page.records) {
           const event = record.event
           if (presentedSeq !== undefined && event?.type === 'deliverables/presented' && Number(event.seq) === presentedSeq) {

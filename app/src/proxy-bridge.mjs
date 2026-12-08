@@ -24,11 +24,13 @@ import {
 } from './proxy-prefs.mjs'
 
 const CONNECT_TIMEOUT_MS = 15_000
+const EXPECT_CONTINUE_TIMEOUT_MS = 500
 const MAX_UPSTREAM_HEADER_BYTES = 16 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
+  'proxy-authenticate',
   'proxy-authorization',
   'proxy-connection',
   'keep-alive',
@@ -36,6 +38,34 @@ const HOP_BY_HOP_HEADERS = new Set([
   'trailer',
   'upgrade',
 ])
+
+// Guards a pre-dialed socket against uncaught 'error' events between connect/handshake
+// resolution and handoff to http.request() or CONNECT piping.
+const preHandoffGuards = new WeakMap()
+
+function attachPreHandoffGuard(socket) {
+  if (preHandoffGuards.has(socket)) return
+  const entry = { error: null, onError: null }
+  entry.onError = (error) => {
+    entry.error ??= error
+    if (!socket.destroyed) socket.destroy()
+  }
+  preHandoffGuards.set(socket, entry)
+  socket.on('error', entry.onError)
+}
+
+function assertPreHandoffHealthy(socket) {
+  const entry = preHandoffGuards.get(socket)
+  if (entry?.error) throw entry.error
+  if (socket.destroyed) throw new Error('Upstream socket closed before handoff')
+}
+
+function detachPreHandoffGuard(socket) {
+  const entry = preHandoffGuards.get(socket)
+  if (!entry) return
+  preHandoffGuards.delete(socket)
+  socket.off('error', entry.onError)
+}
 
 const tlsServername = (host) => {
   const bare = stripBrackets(host)
@@ -173,11 +203,22 @@ function connectSocket(options, timeoutMs, useTls = false) {
     const event = useTls ? 'secureConnect' : 'connect'
     const timer = setTimeout(() => {
       cleanup()
+      socket.on('error', () => {})
       socket.destroy()
       reject(new Error('Connection timed out'))
     }, timeoutMs)
-    const onConnect = () => { cleanup(); socket.setNoDelay(true); resolve(socket) }
-    const onError = (error) => { cleanup(); socket.destroy(); reject(error) }
+    const onConnect = () => {
+      attachPreHandoffGuard(socket)
+      cleanup()
+      socket.setNoDelay(true)
+      resolve(socket)
+    }
+    const onError = (error) => {
+      cleanup()
+      socket.on('error', () => {})
+      socket.destroy()
+      reject(error)
+    }
     function cleanup() {
       clearTimeout(timer)
       socket.off(event, onConnect)
@@ -333,7 +374,7 @@ async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs) {
   throw lastError ?? new Error('No proxy candidate succeeded')
 }
 
-function cleanForwardHeaders(headers, hostHeader) {
+function collectDynamicHopByHop(headers) {
   const dynamicHopByHop = new Set()
   const rawConn = headers?.connection
   const connValues = Array.isArray(rawConn) ? rawConn : (typeof rawConn === 'string' ? [rawConn] : [])
@@ -343,18 +384,144 @@ function cleanForwardHeaders(headers, hostHeader) {
       if (name) dynamicHopByHop.add(name)
     }
   }
+  return dynamicHopByHop
+}
+
+function hasIncomingRequestBody(headers) {
+  if (!headers) return false
+  if (headers['transfer-encoding'] !== undefined) return true
+  const rawCl = headers['content-length']
+  if (rawCl === undefined) return false
+  const parsed = Number(Array.isArray(rawCl) ? rawCl[0] : rawCl)
+  return Number.isFinite(parsed) && parsed > 0
+}
+
+function cleanForwardHeaders(headers, hostHeader, { keepExpect = false, closeUpstream = true } = {}) {
+  const dynamicHopByHop = collectDynamicHopByHop(headers)
   const out = {}
   for (const [key, value] of Object.entries(headers ?? {})) {
     if (value === undefined) continue
     const lower = key.toLowerCase()
     if (HOP_BY_HOP_HEADERS.has(lower) || dynamicHopByHop.has(lower)) continue
+    if (!keepExpect && lower === 'expect') continue
     out[key] = value
   }
   if (hostHeader) out.host = hostHeader
-  // Each forwarded plain HTTP request uses a single-use unpooled socket; force close so the
-  // upstream peer closes cleanly instead of holding the socket open until idle timeout.
-  out.connection = 'close'
+  // Bodyless requests can ask upstream to close right after the response; body-bearing
+  // requests omit `connection: close` so full-duplex HTTP/1.1 servers keep the read side
+  // open for remaining POST bytes even after finishing an early response (`maybeCloseUpstream`
+  // still half-closes our single-use socket as soon as both upload and response complete).
+  if (closeUpstream) out.connection = 'close'
   return out
+}
+
+function splitHeaderList(value) {
+  const entries = Array.isArray(value) ? value : [String(value)]
+  const tokens = []
+  for (const entry of entries) {
+    let start = 0
+    let inQuotes = false
+    let escaped = false
+    for (let i = 0; i < entry.length; i += 1) {
+      const ch = entry[i]
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\' && inQuotes) {
+        escaped = true
+        continue
+      }
+      if (ch === '"') {
+        inQuotes = !inQuotes
+        continue
+      }
+      if (ch === ',' && !inQuotes) {
+        const part = entry.slice(start, i).trim()
+        if (part) tokens.push(part)
+        start = i + 1
+      }
+    }
+    const tail = entry.slice(start).trim()
+    if (tail) tokens.push(tail)
+  }
+  return tokens
+}
+
+function cleanResponseHeaders(headers, { forceClose = false, forceKeepAlive = false, statusCode = 200, method = 'GET' } = {}) {
+  const dynamicHopByHop = collectDynamicHopByHop(headers)
+  const out = {}
+  let nonChunkedCodings = []
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    if (value === undefined) continue
+    const lower = key.toLowerCase()
+    if (lower === 'transfer-encoding') {
+      // Preserve non-chunked codings and their quoted parameters verbatim; only strip
+      // the outer `chunked` token that Node's HTTP parser already decoded.
+      nonChunkedCodings = splitHeaderList(value).filter(token => token.toLowerCase() !== 'chunked')
+      continue
+    }
+    // Strip hop-by-hop headers (especially upstream `connection: close`, which otherwise tears
+    // down the local client keep-alive socket and resets in-flight POST uploads).
+    if (HOP_BY_HOP_HEADERS.has(lower) || dynamicHopByHop.has(lower)) continue
+    out[key] = value
+  }
+  const bodyless = method === 'HEAD' || statusCode === 204 || statusCode === 304 || (statusCode >= 100 && statusCode < 200)
+  if (nonChunkedCodings.length > 0 && !bodyless) {
+    // Node decoded only the outer `chunked` framing; preserve any remaining transfer-codings
+    // (e.g. `gzip`) and re-frame with `chunked` so downstream receives accurate representation metadata.
+    for (const key of Object.keys(out)) {
+      if (key.toLowerCase() === 'content-length') delete out[key]
+    }
+    out['transfer-encoding'] = [...nonChunkedCodings, 'chunked'].join(', ')
+  }
+  if (forceClose) out.connection = 'close'
+  else if (forceKeepAlive) out.connection = 'keep-alive'
+  return out
+}
+
+const ALLOWED_BAD_GATEWAY_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNABORTED',
+  'ERR_SOCKET_CLOSED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'CERT_HAS_EXPIRED',
+  'HPE_INVALID_CONSTANT',
+  'HPE_INVALID_EOF_STATE',
+])
+
+function safeBadGatewayReason(error) {
+  const msg = error instanceof Error ? error.message : ''
+  if (msg === 'Connection timed out'
+    || msg === 'Upstream request timed out'
+    || msg === 'Proxy handshake timed out'
+    || msg === 'Proxy connection closed during handshake'
+    || msg === 'Upstream proxy CONNECT timed out'
+    || msg === 'Upstream proxy closed before CONNECT completed'
+    || msg === 'No proxy candidate succeeded'
+    || msg === 'Upstream proxy response headers too large'
+    || msg === 'Invalid SOCKS5 greeting version'
+    || msg === 'SOCKS5 proxy requires authentication'
+    || msg === 'SOCKS5 authentication failed'
+    || msg === 'Invalid IPv6 address'
+    || msg === 'SOCKS5 credentials exceed 255 bytes'
+    || msg === 'Target hostname exceeds SOCKS5 limit') {
+    return msg
+  }
+  if (/^Upstream proxy rejected CONNECT with HTTP \d{3}$/u.test(msg)) return msg
+  if (/^SOCKS[45] CONNECT failed with code \d+$/u.test(msg)) return msg
+  if (/^(?:SOCKS5 proxy selected unsupported auth method|Unsupported SOCKS5 address type) \d+$/u.test(msg)) return msg
+  return 'upstream connection failed'
 }
 
 /**
@@ -385,7 +552,17 @@ export async function createProxyBridge({
 
   const trackSocket = (socket) => {
     activeSockets.add(socket)
-    socket.once('close', () => { activeSockets.delete(socket) })
+    // Keep a lifecycle fallback error guard on every bridge-owned socket until close:
+    // once ClientRequest detaches its own error listener after response completion, a late
+    // peer RST after FIN would otherwise throw an uncaught ECONNRESET and crash the process.
+    const onLateSocketError = () => {
+      if (socket.listenerCount('error') === 1 && !socket.destroyed) socket.destroy()
+    }
+    socket.on('error', onLateSocketError)
+    socket.once('close', () => {
+      socket.off('error', onLateSocketError)
+      activeSockets.delete(socket)
+    })
     return socket
   }
 
@@ -479,8 +656,15 @@ export async function createProxyBridge({
     return resolved
   }
 
-  const server = http.createServer((req, res) => {
-    if (closed) { res.writeHead(503).end(); return }
+  const warnBadGateway = (method, host, port, error) => {
+    const rawCode = typeof error?.code === 'string' ? error.code : ''
+    const code = ALLOWED_BAD_GATEWAY_CODES.has(rawCode) ? rawCode : 'UPSTREAM_ERROR'
+    const reason = safeBadGatewayReason(error)
+    log?.warn?.(`DS Bot: proxy bridge 502 for ${method} ${formatHost(host)}:${String(port)} (${code}: ${reason})`)
+  }
+
+  const handleHttpRequest = (req, res, { expectContinue = false } = {}) => {
+    if (closed) { res.writeHead(503, { connection: 'close' }).end(); return }
     if (!isAuthorized(req)) {
       res.writeHead(407, { 'proxy-authenticate': 'Basic realm="DS Bot"', connection: 'close' })
       res.end('Proxy authentication required')
@@ -503,20 +687,148 @@ export async function createProxyBridge({
       res.writeHead(403, { connection: 'close' }).end('Loopback target refused')
       return
     }
+
+    // Keep the incoming request body paused across async proxy resolution and TCP dialing so
+    // early body chunks stay buffered under TCP backpressure and are never lost.
+    req.pause()
+
     let aborted = false
+    let responseReceived = false
+    let upstreamResEnded = false
+    let responseFinished = false
+    let uploadStarted = false
+    let uploadFinished = false
+    let uploadFailed = false
+    let clientNeverSentBody = false
+    let continueSent = false
+    let continueTimer
+    let upstreamCloseTimer
     let upstreamReq
     let upstreamSocket
+
+    const clientSocket = req.socket
+    let clientCloseGuarded = false
+    const detachClientCloseGuard = () => {
+      if (!clientCloseGuarded) return
+      clientCloseGuarded = false
+      clientSocket?.off('close', onClientSocketClose)
+    }
+
+    const clearContinueWait = () => {
+      if (continueTimer) {
+        clearTimeout(continueTimer)
+        continueTimer = undefined
+      }
+    }
+
+    const clearUpstreamCloseTimer = () => {
+      if (upstreamCloseTimer) {
+        clearTimeout(upstreamCloseTimer)
+        upstreamCloseTimer = undefined
+      }
+    }
+
+    const maybeCloseUpstream = () => {
+      const uploadDone = uploadFinished || uploadFailed || clientNeverSentBody || !upstreamReq || upstreamReq.destroyed
+      if (uploadDone) detachClientCloseGuard()
+      if (!uploadDone || !responseFinished || !upstreamResEnded) return
+      if (!upstreamSocket || upstreamSocket.destroyed) return
+      if (uploadFailed || clientNeverSentBody) {
+        clearUpstreamCloseTimer()
+        upstreamSocket.destroy()
+        return
+      }
+      // Graceful half-close lets any final uploaded bytes flush to upstream with FIN instead of RST.
+      upstreamSocket.end()
+      if (!upstreamCloseTimer) {
+        const sock = upstreamSocket
+        sock.once('close', clearUpstreamCloseTimer)
+        upstreamCloseTimer = setTimeout(() => {
+          upstreamCloseTimer = undefined
+          if (!sock.destroyed) sock.destroy()
+        }, 1000)
+        upstreamCloseTimer.unref?.()
+      }
+    }
+
+    const onEarlyClientBody = () => {
+      if (req.readableLength > 0) startBodyUpload(false)
+    }
+
+    const startBodyUpload = (sendContinue) => {
+      if (uploadStarted || aborted || responseReceived || closed || res.destroyed || !upstreamReq) return
+      uploadStarted = true
+      clearContinueWait()
+      req.off('readable', onEarlyClientBody)
+      if (sendContinue && !continueSent && !res.headersSent) {
+        continueSent = true
+        res.writeContinue()
+      }
+      req.pipe(upstreamReq)
+    }
+
+    const destroyUpstream = () => {
+      clearContinueWait()
+      clearUpstreamCloseTimer()
+      detachClientCloseGuard()
+      req.off('readable', onEarlyClientBody)
+      if (upstreamReq) req.unpipe(upstreamReq)
+      upstreamReq?.destroy()
+      if (upstreamSocket) {
+        detachPreHandoffGuard(upstreamSocket)
+        upstreamSocket.destroy()
+      }
+    }
+
+    const sendBadGateway = (error) => {
+      if (responseReceived || res.headersSent || res.destroyed) return
+      warnBadGateway(req.method ?? 'HTTP', targetHost, targetPort, error)
+      if (!expectContinue && !req.complete) req.resume()
+      res.writeHead(502, { connection: 'close' }).end('Bad Gateway')
+    }
+
+    const onClientSocketClose = () => {
+      if (!req.complete && !uploadFinished) {
+        uploadFailed = true
+        destroyUpstream()
+      } else {
+        detachClientCloseGuard()
+      }
+    }
+    if (clientSocket && !req.complete) {
+      clientCloseGuarded = true
+      clientSocket.once('close', onClientSocketClose)
+    }
+
+    req.on('error', () => {
+      if (responseFinished) {
+        onClientSocketClose()
+        return
+      }
+      aborted = true
+      destroyUpstream()
+      if (!res.destroyed) res.destroy()
+    })
+    req.once('close', () => {
+      if (!req.complete && !uploadFinished) {
+        uploadFailed = true
+        destroyUpstream()
+      }
+    })
     res.on('close', () => {
       if (!res.writableFinished) {
         aborted = true
-        upstreamReq?.destroy()
-        upstreamSocket?.destroy()
+        destroyUpstream()
       }
     })
+
     void (async () => {
       const candidates = await resolveCandidates(target.href, targetHost, targetPort, target.protocol)
       if (closed || aborted || res.destroyed) return
-      const headers = cleanForwardHeaders(req.headers, target.host)
+      const headers = cleanForwardHeaders(req.headers, target.host, {
+        keepExpect: expectContinue,
+        closeUpstream: !hasIncomingRequestBody(req.headers),
+      })
       const transport = target.protocol === 'https:' ? https : http
 
       let lastError
@@ -525,8 +837,9 @@ export async function createProxyBridge({
         try {
           if (candidate.type === 'direct') {
             const socket = await connectSocket({ host: targetHost, port: targetPort }, timeoutMs)
-            if (closed || aborted || res.destroyed) { socket.destroy(); return }
+            if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
             upstreamSocket = trackSocket(socket)
+            assertPreHandoffHealthy(socket)
             // `agent` must stay unset: with `agent: false` Node constructs a throwaway Agent
             // whose createSocket ignores options.createConnection entirely, silently discarding
             // the pre-dialed socket and opening a second, direct connection (bypassing the
@@ -538,7 +851,7 @@ export async function createProxyBridge({
               method: req.method,
               path: `${target.pathname}${target.search}`,
               headers,
-              createConnection: () => (target.protocol === 'https:' ? tls.connect(tlsTargetOptions(socket, targetHost)) : socket),
+              createConnection: () => (target.protocol === 'https:' ? trackSocket(tls.connect(tlsTargetOptions(socket, targetHost))) : socket),
             })
             break
           }
@@ -550,8 +863,9 @@ export async function createProxyBridge({
               timeoutMs,
               useTls,
             )
-            if (closed || aborted || res.destroyed) { socket.destroy(); return }
+            if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
             upstreamSocket = trackSocket(socket)
+            assertPreHandoffHealthy(socket)
             const proxyTransport = useTls ? https : http
             const proxyAuth = basicAuthHeader(candidate.username, candidate.password)
             upstreamReq = proxyTransport.request({
@@ -565,27 +879,31 @@ export async function createProxyBridge({
             break
           }
           const { socket } = await dialCandidate(candidate, targetHost, targetPort, timeoutMs)
-          if (closed || aborted || res.destroyed) { socket.destroy(); return }
+          if (closed || aborted || res.destroyed) { detachPreHandoffGuard(socket); socket.destroy(); return }
           upstreamSocket = trackSocket(socket)
+          assertPreHandoffHealthy(socket)
           upstreamReq = transport.request({
             host: targetHost,
             port: targetPort,
             method: req.method,
             path: `${target.pathname}${target.search}`,
             headers,
-            createConnection: () => (target.protocol === 'https:' ? tls.connect(tlsTargetOptions(socket, targetHost)) : socket),
+            createConnection: () => (target.protocol === 'https:' ? trackSocket(tls.connect(tlsTargetOptions(socket, targetHost))) : socket),
           })
           break
         } catch (error) {
           // The socket is pre-dialed before the request adopts it, so a throw after the dial
           // (e.g. request construction) must not leak it; the error handler below would only
           // destroy it once every candidate has failed.
-          upstreamSocket?.destroy()
-          upstreamSocket = undefined
+          if (upstreamSocket) {
+            detachPreHandoffGuard(upstreamSocket)
+            upstreamSocket.destroy()
+            upstreamSocket = undefined
+          }
           lastError = error
         }
       }
-      if (closed || aborted || res.destroyed) { upstreamReq?.destroy(); upstreamSocket?.destroy(); return }
+      if (closed || aborted || res.destroyed) { destroyUpstream(); return }
       if (!upstreamReq) {
         invalidateSystemProxyCache(candidates._systemProxyCacheKey)
         throw lastError ?? new Error('No proxy candidate succeeded')
@@ -595,29 +913,145 @@ export async function createProxyBridge({
       // createConnection, so arm the socket timeout explicitly (disarmed on response).
       upstreamReq.setTimeout(timeoutMs)
 
-      upstreamReq.on('response', (upstreamRes) => {
-        upstreamReq.setTimeout(0)
-        if (res.headersSent || res.destroyed) { upstreamRes.resume(); upstreamReq.destroy(); upstreamSocket?.destroy(); return }
-        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
-        res.once('finish', () => { upstreamSocket?.destroy() })
-        upstreamRes.pipe(res)
+      // Keep the single-use socket writable across an early response end when upstream did not
+      // ask to close yet; maybeCloseUpstream() closes the socket once both upload and response end.
+      upstreamReq.shouldKeepAlive = true
+      upstreamReq.once('finish', () => {
+        uploadFinished = true
+        maybeCloseUpstream()
       })
-      upstreamReq.on('error', () => {
-        upstreamSocket?.destroy()
-        if (!res.headersSent && !res.destroyed) res.writeHead(502, { connection: 'close' }).end('Bad Gateway')
-        else if (!res.destroyed) res.destroy()
+      upstreamReq.once('close', () => {
+        if (!uploadFinished) {
+          uploadFailed = true
+          req.unpipe(upstreamReq)
+          if (responseReceived && !clientNeverSentBody && !req.complete) req.resume()
+        }
+        maybeCloseUpstream()
+      })
+
+      upstreamReq.on('response', (upRes) => {
+        responseReceived = true
+        clearContinueWait()
+        req.off('readable', onEarlyClientBody)
+        upstreamReq.setTimeout(0)
+        if (aborted || res.headersSent || res.destroyed) {
+          upRes.resume()
+          destroyUpstream()
+          return
+        }
+        const statusCode = upRes.statusCode ?? 502
+        const clientBodyIncomplete = !req.complete
+        clientNeverSentBody = expectContinue && !uploadStarted && clientBodyIncomplete
+        // Keep the upload stream independent of response status/completion so full-duplex
+        // 2xx and 4xx handlers that reply early while still reading the POST body receive
+        // every byte. Force Connection: close only when the client never started sending a
+        // body (ungranted Expect: 100-continue per RFC 9110 §10.1.1); forcing close while
+        // undici is still writing a large POST makes Node tear down the client socket with EPIPE.
+        const forceClose = clientNeverSentBody
+        // When an impatient Expect: 100-continue client already started streaming its body
+        // without receiving 100 Continue, Node's ServerResponse would otherwise auto-inject
+        // `Connection: close` and tear down the client socket before the upload finishes.
+        const clientAskedClose = splitHeaderList(req.headers.connection ?? '').some(t => t.toLowerCase() === 'close')
+        const forceKeepAlive = !forceClose && expectContinue && uploadStarted && !continueSent && clientBodyIncomplete && !clientAskedClose
+        const responseHeaders = cleanResponseHeaders(upRes.headers, {
+          forceClose,
+          forceKeepAlive,
+          statusCode,
+          method: req.method,
+        })
+        res.writeHead(statusCode, responseHeaders)
+        // Flush response headers immediately so full-duplex clients waiting on headers before
+        // sending the rest of the request body cannot deadlock with an upstream waiting on the body.
+        res.flushHeaders()
+        upRes.once('end', () => {
+          upstreamResEnded = true
+          // Node's ClientRequest detaches its socket `drain` bridge when the response finishes,
+          // which otherwise stalls large POST uploads past the 64 KiB highWaterMark. Re-bridge
+          // socket `drain` to `upstreamReq` while the upload is still actively writing.
+          if (!uploadFinished && !uploadFailed && !clientNeverSentBody && upstreamReq && !upstreamReq.destroyed) {
+            const reqSock = upstreamReq.socket
+            if (reqSock && !reqSock.destroyed && reqSock.writable && reqSock.listenerCount('drain') === 0) {
+              const onDrain = () => {
+                if (!uploadFinished && !uploadFailed && upstreamReq && !upstreamReq.destroyed) {
+                  upstreamReq.emit('drain')
+                }
+              }
+              reqSock.on('drain', onDrain)
+              const detachDrain = () => { reqSock.off('drain', onDrain) }
+              upstreamReq.once('finish', detachDrain)
+              upstreamReq.once('close', detachDrain)
+              upstreamReq.once('error', detachDrain)
+              if (reqSock.writableLength < reqSock.writableHighWaterMark && upstreamReq.writableNeedDrain) {
+                queueMicrotask(onDrain)
+              }
+            }
+          }
+          maybeCloseUpstream()
+        })
+        upRes.on('error', () => {
+          destroyUpstream()
+          if (!res.writableFinished && !res.destroyed) res.destroy()
+        })
+        upRes.on('aborted', () => {
+          destroyUpstream()
+          if (!res.writableFinished && !res.destroyed) res.destroy()
+        })
+        res.once('finish', () => {
+          responseFinished = true
+          maybeCloseUpstream()
+        })
+        upRes.pipe(res)
+      })
+      upstreamReq.on('error', (error) => {
+        clearContinueWait()
+        req.off('readable', onEarlyClientBody)
+        if (aborted) {
+          destroyUpstream()
+          return
+        }
+        if (responseReceived) {
+          // Upstream already delivered response headers; a late upload-side EPIPE/ECONNRESET
+          // (e.g. peer closed after 401 without draining a large POST body) must not discard
+          // or reset the in-flight response.
+          uploadFailed = true
+          req.unpipe(upstreamReq)
+          if (!clientNeverSentBody && !req.complete) req.resume()
+          maybeCloseUpstream()
+          return
+        }
+        destroyUpstream()
+        sendBadGateway(error)
       })
       upstreamReq.on('timeout', () => {
+        clearContinueWait()
         upstreamReq.destroy(new Error('Upstream request timed out'))
         upstreamSocket?.destroy()
       })
-      req.pipe(upstreamReq)
-    })().catch(() => {
-      upstreamSocket?.destroy()
-      if (!res.headersSent && !res.destroyed) res.writeHead(502, { connection: 'close' }).end('Bad Gateway')
-      else if (!res.destroyed) res.destroy()
+      if (upstreamSocket) detachPreHandoffGuard(upstreamSocket)
+
+      if (expectContinue) {
+        upstreamReq.flushHeaders()
+        upstreamReq.once('continue', () => startBodyUpload(true))
+        if (req.readableLength > 0 || req.complete) {
+          startBodyUpload(false)
+        } else {
+          req.on('readable', onEarlyClientBody)
+          const continueWaitMs = Math.min(EXPECT_CONTINUE_TIMEOUT_MS, Math.max(50, Math.floor(timeoutMs / 2)))
+          continueTimer = setTimeout(() => startBodyUpload(true), continueWaitMs)
+          continueTimer.unref?.()
+        }
+      } else {
+        startBodyUpload(false)
+      }
+    })().catch((error) => {
+      destroyUpstream()
+      if (!responseReceived && !res.headersSent && !res.destroyed) sendBadGateway(error)
+      else if (!responseFinished && !res.destroyed) res.destroy()
     })
-  })
+  }
+
+  const server = http.createServer((req, res) => handleHttpRequest(req, res, { expectContinue: false }))
+  server.on('checkContinue', (req, res) => handleHttpRequest(req, res, { expectContinue: true }))
 
   server.on('connect', (req, clientSocket, head) => {
     trackSocket(clientSocket)
@@ -651,12 +1085,21 @@ export async function createProxyBridge({
       }
       trackSocket(upstream)
       if (closed || clientSocket.destroyed) {
+        detachPreHandoffGuard(upstream)
         upstream.destroy()
         return
+      }
+      try {
+        assertPreHandoffHealthy(upstream)
+      } catch (error) {
+        detachPreHandoffGuard(upstream)
+        upstream.destroy()
+        throw error
       }
       clientSocket.setNoDelay(true)
       upstream.setNoDelay(true)
       upstream.on('error', () => { clientSocket.destroy(); upstream.destroy() })
+      detachPreHandoffGuard(upstream)
       clientSocket.on('error', () => { upstream.destroy(); clientSocket.destroy() })
       clientSocket.on('close', () => { upstream.destroy() })
       upstream.on('close', () => { clientSocket.destroy() })
@@ -667,7 +1110,8 @@ export async function createProxyBridge({
       if (head && head.length > 0) upstream.write(head)
       clientSocket.pipe(upstream)
       upstream.pipe(clientSocket)
-    })().catch(() => {
+    })().catch((error) => {
+      warnBadGateway('CONNECT', authority.host, authority.port, error)
       if (!clientSocket.destroyed) {
         clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
       }

@@ -18,9 +18,9 @@ Always pick the simplest extension layer that satisfies the user's requirement:
    - Best when integrating one of the built-in catalog services (OAuth, API key, or keyless) or a user-managed HTTP MCP server routed through DS Bot's loopback connector gateway (`readOnly` policy, OAuth token refresh, per-Bot `offFor`).
 3. **Custom Local Agent CLI (`local-acp-<id>`):**
    - Best when connecting an external ACP-compatible coding CLI (`Settings → Models → Local agents`, validated via `validateCustom`) that should receive DS Bot team tools over `LoopbackMcp` / `mcp-stdio.js`.
-4. **Standalone DSH Plugin (`profiles/<profile>`) or Core `ds-bot` Change — last resort:**
-   - Required only for new DSH kernel/Cordis services, client UI views, HTTP endpoints (`/api/bot`), or IM platform adapters.
-   - Always obtain explicit user confirmation first (requires host stop/restart, profile installs, or client rebuilds/tests in a source checkout).
+4. **DSH Plugins (`plugin_manager`) or Core `ds-bot` Change:**
+   - To list, install, remove (uninstall), or enable/disable DSH plugin bundles live, call DSH's `plugin_manager` (`action: 'list_bundles' | 'install_bundle' | 'remove_bundle' | 'set_bundle'`) — available on both Model Bots and Local-Agent Bots. DS Bot intercepts bundle mutations behind an inline human approval card, enforces kill-list/consent checks, and keeps team slots and state in sync without editing `profiles/` files directly.
+   - Authoring a new standalone DSH plugin or core `ds-bot` change is a last resort (only for new DSH kernel/Cordis services, client UI views, HTTP endpoints, or IM platform adapters) and requires explicit user confirmation.
 
 ## Non-Negotiable Self-Extension Guardrails
 
