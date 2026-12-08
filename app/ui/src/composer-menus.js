@@ -668,7 +668,7 @@ export function ComposerMenu({ items, activeIndex, label, breadcrumb = '', onHov
           : item.icon ? h(item.icon) : null),
       h('span', { className: 'dsb-cmenu-text' },
         h('span', { className: 'dsb-cmenu-title' },
-          item.title,
+          h('span', { className: 'dsb-cmenu-name' }, item.title),
           item.code ? h('span', { className: 'dsb-cmenu-code' }, item.code) : null),
         item.subtitle ? h('span', { className: 'dsb-cmenu-sub' }, item.subtitle) : null)))
   }))
