@@ -15,7 +15,6 @@ import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
-import { appendFileSync as _diagAppend } from 'node:fs'
 import { boundedFetch } from './platforms/media.js'
 import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
@@ -4330,7 +4329,6 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
-      closeTurnTyping(session.id)
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin
