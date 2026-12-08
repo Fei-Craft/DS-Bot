@@ -6534,7 +6534,7 @@ test('stopRoomWork cancels all busy members concurrently instead of waiting seri
 })
 
 for (const stop of ['room', 'round', 'room after turn end']) {
-  test(`group ${stop} Stop preserves input parked by a switch on step 1`, { timeout: 8000 }, async (t) => {
+  test(`group ${stop} Stop drops the stopped switch input and keeps unrelated input`, { timeout: 8000 }, async (t) => {
     const host = await start(t)
     const agent = host.agentOf('gb')
     host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
@@ -6574,6 +6574,8 @@ for (const stop of ['room', 'round', 'room after turn end']) {
     await step()
     assert.equal(rt.isSwitchingPart('gb'), true)
     assert.deepEqual(agent.inbox.nextTurn, [parked])
+    const unrelated = { id: 'later-user', role: 'user', content: [{ type: 'text', text: 'A later user input' }], source: { kind: 'user' } }
+    agent.inbox.nextTurn.push(unrelated)
 
     const allowFinalizer = Promise.withResolvers()
     const stopRoomTurn = rt.stopRoomTurn
@@ -6597,7 +6599,7 @@ for (const stop of ['room', 'round', 'room after turn end']) {
       if (stop === 'round') assert.equal(await rt.stopMemberWork('r1', 'b'), true)
       assert.ok(cancels.length > 0)
       assert.ok(cancels.every(options => options?.keepInbox === true), JSON.stringify(cancels))
-      assert.deepEqual(agent.inbox.nextTurn, [parked])
+      assert.deepEqual(agent.inbox.nextTurn, [unrelated])
       await waitRound(round)
       if (stop === 'room after turn end') {
         host.emit('gb', 'turn/start', { turn: 2 })
@@ -8629,17 +8631,17 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
 
   const round2 = host.round('c2', childRelay)
   await waitRound(round2)
-  await settle(() => true, 500)
+  // Round completion can precede the async settlement of Writer's late reply.
+  let after
+  await settle(() => {
+    after = rt.coordDb.getWork(writerWork.workId)
+    return after === undefined || ['done', 'failed', 'stopped'].includes(after.status)
+      || (after.status !== 'waiting' && rt.coordDb.listWaits({ workId: writerWork.workId, status: 'open' }).length > 0)
+  }, SETTLE_MS, () => `the parent work settles cleanly (status: ${after?.status})`)
 
   assert.equal(host.agentOf('gc').calls.length, 0, 'the departed Tester is never woken')
   assert.equal(rt.coordDb.listWorks({ botId: 'c', roomId: 'r1', activeOnly: true, limit: 100 })
     .filter(work => work.meta?.kind === 'room_call').length, 0, 'no child work opened for the departed target')
-
-  const after = rt.coordDb.getWork(writerWork.workId)
-  assert.notEqual(after?.status, 'waiting', 'the parent must not stay parked on a relay that silently vanished')
-  assert.ok(after === undefined || ['done', 'failed', 'stopped'].includes(after.status)
-    || rt.coordDb.listWaits({ workId: writerWork.workId, status: 'open' }).length > 0,
-  `the parent work settles cleanly (status: ${after?.status})`)
 })
 
 test('#2551: an all-deduplicated relay clearing during the parent late-reply save never strands the parent in running', async (t) => {

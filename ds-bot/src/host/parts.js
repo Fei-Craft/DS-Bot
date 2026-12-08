@@ -4193,6 +4193,7 @@ export function install(rt) {
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
+  const cancelledSwitchTails = new WeakMap()
   const clearAutoSwitchChain = (id) => {
     if (typeof id === 'string' && id !== '') autoSwitchChains.delete(id)
   }
@@ -4209,11 +4210,18 @@ export function install(rt) {
       const source = message?.source
       add(source)
       if (Array.isArray(source?.joined)) for (const item of source.joined) add(item?.info)
+      if (source?.kind === SOURCE_KIND && source.role === 'room' && job.roomId !== undefined && source.roomId === job.roomId
+        && typeof source.exchangeId === 'string' && source.exchangeId !== '') {
+        (job.parkedRoomExchanges ??= new Set()).add(source.exchangeId)
+      }
       // A parked steer has not reached user/message or the turn's joined list.
       // Retain its claim generation without changing which input opened the turn.
-      if (isWakingSource(source) && [source.coordWorkId, source.coordClaimToken, source.coordDeliveryKey]
-        .every(value => typeof value === 'string' && value !== '')) {
-        (job.parkedClaimSources ??= new Map()).set(source.coordDeliveryKey, source)
+      const claimKey = isWakingSource(source) ? parkedClaimKeyOf(source) : undefined
+      if (claimKey !== undefined) {
+        (job.parkedClaimSources ??= new Map()).set(claimKey, source)
+      } else if (isWakingSource(source) && source.kind === SOURCE_KIND && source.role === 'request'
+        && source.coordWorkId === undefined && source.audience !== 'user') {
+        (job.parkedLegacyRequests ??= new Set()).add(source)
       }
     }
   }
@@ -4260,8 +4268,9 @@ export function install(rt) {
           const cleanupError = (action, error) => {
             if (!unloaded(error)) rt.warn('ds-bot: %s for the cancelled switch of %s failed: %s', action, agent.id, error)
           }
+          let orphanPending = false
+          let flushed = false
           try {
-            let orphanPending = false
             if (owner !== undefined && state.switching[agent.id] === owner) {
               owner.cancelled = true
               // Keep the stopped disposition on disk if cleanup needs a later retry.
@@ -4277,7 +4286,6 @@ export function install(rt) {
               try { await rt.deleteSegmentNotes?.([agent.id]) }
               catch (error) { cleanupError('removing the handoff note', error) }
             }
-            let flushed = false
             try {
               restore(agent, job.carry, error => cleanupError('putting back parked input', error))
             } finally {
@@ -4286,7 +4294,6 @@ export function install(rt) {
                 flushed = true
               } catch (error) { cleanupError('flushing parked input', error) }
             }
-            if (flushed && state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
             if (orphanPending) scheduleHeldBackRetry()
           } finally {
             // Stop can widen the cancellation until settlement takes its routing state.
@@ -4296,9 +4303,22 @@ export function install(rt) {
               if (job.preStep && Number.isInteger(job.turn)) await rt.settleCancelledPartSwitch?.(agent.id, job)
             } finally {
               try {
+                if (job.stoppedExchanges !== undefined) {
+                  try {
+                    const stopped = stoppedSwitchInputs(agent, job)
+                    if (job.stoppedExchanges.size > 0 || job.stoppedClaimKeys?.size) {
+                      flushed = false
+                      for (const message of stopped) agent.inbox.remove(message.id)
+                      await ctx.sessions.flush(agent.session)
+                      flushed = true
+                    }
+                  } catch (error) { cleanupError('discarding stopped input', error) }
+                }
+                if (flushed && state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
                 rt.dropImOrigin?.(job.resumeOrigin)
                 await rt.save()
               } finally {
+                retainCancelledTail(agent, job)
                 release()
               }
             }
@@ -5305,10 +5325,10 @@ export function install(rt) {
   // which other listeners read as a failure. Later in a turn an empty batch would run
   // another model step, and a turn carried through a steer cut keeps its reject, since
   // a completed turn reads as answered.
-  const takeOverStep = (agent, payload) => {
+  const takeOverStep = (agent, payload, { rejectOpening = false } = {}) => {
     const entry = rt.live?.get(agent.id)
     if (entry !== undefined) entry.switched = true
-    return payload.step === 1 && entry?.carried !== true
+    return payload.step === 1 && entry?.carried !== true && !rejectOpening
       ? { kind: 'enter', messages: [] }
       : { kind: 'reject' }
   }
@@ -5359,45 +5379,87 @@ export function install(rt) {
     .filter(source => isWakingSource(source) && (source.kind === SOURCE_KIND
       || (source.kind === REPLY_KIND && source.coordDirectContinuation === true)))
 
+  const isCancelledSwitch = job => job.cancelled || job.settlingCancellation
+  function parkedClaimKeyOf(source) {
+    const identity = [source.coordWorkId, source.coordClaimToken, source.coordDeliveryKey]
+    if (identity.every(value => typeof value === 'string' && value !== '')) return JSON.stringify(identity)
+  }
+  const parkedBySwitch = (job, { id, source }) => {
+    if (!isWakingSource(source)) return false
+    const claimKey = parkedClaimKeyOf(source)
+    if (claimKey !== undefined) return job.parkedClaimSources?.has(claimKey) === true
+    return (id !== undefined && (job.carriedIds.has(id) || job.carry?.some(held => held.id === id)))
+      || job.exchangeIds.has(source.exchangeId)
+  }
+  const stoppedParkedInput = (job, { source }) => {
+    if (!isWakingSource(source)) return false
+    if (source.coordWorkId !== undefined) {
+      return job.stoppedClaimKeys?.has(parkedClaimKeyOf(source)) === true
+    }
+    return source.kind === SOURCE_KIND && (source.role === 'room' || (source.role === 'request' && source.audience !== 'user'))
+      && job.stoppedExchanges?.has(source.exchangeId) === true
+  }
+  function stoppedSwitchInputs(agent, job) {
+    if (job.parkedClaimSources?.size) {
+      const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      if (db !== undefined && db !== null && !db.isClosed?.()) {
+        job.stoppedClaimKeys = new Set()
+        for (const [key, source] of job.parkedClaimSources) {
+          if (db.getWork(source.coordWorkId)?.status === 'stopped') job.stoppedClaimKeys.add(key)
+        }
+      }
+    }
+    return [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(message => stoppedParkedInput(job, message))
+  }
+  function retainCancelledTail(agent, job) {
+    if (isAgentIdle(agent) || (job.carriedIds.size === 0 && job.carry.length === 0)) return
+    let tail = cancelledSwitchTails.get(agent)
+    if (tail === undefined) {
+      // Only input identities survive release. The next idle boundary ends
+      // this driver's tail; switch jobs and their message bodies do not stay here.
+      tail = { carriedIds: new Set(), exchangeIds: new Set(), parkedClaimSources: new Set(), stoppedExchanges: new Set(), stoppedClaimKeys: new Set() }
+      cancelledSwitchTails.set(agent, tail)
+      void agent.whenIdle().catch(() => {}).finally(() => cancelledSwitchTails.delete(agent))
+    }
+    for (const id of job.carriedIds) tail.carriedIds.add(id)
+    for (const { id } of job.carry) if (id !== undefined) tail.carriedIds.add(id)
+    for (const id of job.exchangeIds) tail.exchangeIds.add(id)
+    for (const key of job.parkedClaimSources?.keys() ?? []) tail.parkedClaimSources.add(key)
+    for (const id of job.stoppedExchanges ?? []) tail.stoppedExchanges.add(id)
+    for (const key of job.stoppedClaimKeys ?? []) tail.stoppedClaimKeys.add(key)
+  }
+  function separateCancelledInput(agent, payload, jobs) {
+    const isParked = message => jobs.some(job => parkedBySwitch(job, message))
+    const parked = (payload.messages ?? []).filter(isParked)
+    if (parked.length === 0) return
+    const incoming = payload.messages.filter(message => !isParked(message))
+    const restorable = parked.filter(message => !jobs.some(job => stoppedParkedInput(job, message)))
+    if (payload.step > 1 || incoming.some(message => isWakingSource(message.source))) {
+      restore(agent, restorable)
+      payload.messages.splice(0, payload.messages.length, ...incoming)
+      const entry = rt.live?.get(agent.id)
+      if (entry?.claimed?.length) {
+        const exchanges = new Set(parked.map(message => message.source.exchangeId).filter(id => id !== undefined))
+        entry.claimed = entry.claimed.filter(info => !exchanges.has(info.exchangeId))
+      }
+      return
+    }
+    // DSH claims one next-turn message at a time. If the opening batch only
+    // claimed old input, redrive newer input first at the idle boundary.
+    restore(agent, payload.messages.filter(message => !isParked(message) || restorable.includes(message)))
+    void agent.whenIdle().then(() => {
+      const ids = new Set(agent.inbox.nextTurn
+        .filter(message => isWakingSource(message.source) && !isParked(message))
+        .map(message => message.id))
+      if (ids.size > 0 && agent.status === 'idle') wake(agent, ids)
+    }).catch(error => rt.warn('ds-bot: waking new input on %s after a stopped switch failed: %s', agent.id, error))
+    return takeOverStep(agent, payload, { rejectOpening: true })
+  }
+
   // Hands a step's claimed messages to an already-running switch job. If a turn was
   // already past step 1 (or carried through a steer cut), promote the switch to resume
   // with the turn's routing state so in-flight work is never dropped behind HANDOFF_ACK.
-  const joinSwitch = async (agent, job, payload, passThrough) => {
-    if (job.cancelled || job.settlingCancellation) {
-      const parkedBySwitch = ({ id, source }) => {
-        if (!isWakingSource(source)) return false
-        const claim = job.parkedClaimSources?.get(source.coordDeliveryKey)
-        return (id !== undefined && (job.carriedIds.has(id) || job.carry.some(held => held.id === id)))
-          || job.exchangeIds.has(source.exchangeId)
-          || (claim !== undefined && source.coordWorkId === claim.coordWorkId && source.coordClaimToken === claim.coordClaimToken)
-      }
-      const parked = (payload.messages ?? []).filter(parkedBySwitch)
-      if (parked.length === 0) return passThrough()
-      const incoming = payload.messages.filter(message => !parkedBySwitch(message))
-      if (incoming.some(message => isWakingSource(message.source))) {
-        restore(agent, parked)
-        payload.messages.splice(0, payload.messages.length, ...incoming)
-        const entry = rt.live?.get(agent.id)
-        if (entry?.claimed?.length) {
-          const exchanges = new Set(parked.map(message => message.source.exchangeId).filter(id => id !== undefined))
-          entry.claimed = entry.claimed.filter(info => !exchanges.has(info.exchangeId))
-        }
-        return passThrough()
-      }
-      // DSH claims one next-turn message at a time. If a new wake claimed an
-      // old parked message, redrive the newer input first at the idle boundary.
-      restore(agent, payload.messages)
-      const incomingIds = () => new Set(agent.inbox.nextTurn
-        .filter(message => isWakingSource(message.source) && !parkedBySwitch(message))
-        .map(message => message.id))
-      if (incomingIds().size > 0) {
-        void agent.whenIdle().then(() => {
-          const ids = incomingIds()
-          if (ids.size > 0 && agent.status === 'idle') wake(agent, ids)
-        }).catch(error => rt.warn('ds-bot: waking new input on %s after a stopped switch failed: %s', agent.id, error))
-      }
-      return takeOverStep(agent, payload)
-    }
+  const joinSwitch = async (agent, job, payload) => {
     const entry = rt.live?.get(agent.id)
     recordSwitchExchanges(job, entry, payload.messages)
     const midTurn = payload.step > 1 || entry?.carried === true
@@ -5512,7 +5574,15 @@ export function install(rt) {
     if (place === undefined) return passThrough()
     adoptCompaction(agent)
     const job = switches.get(agent.id)
-    if (job !== undefined) return joinSwitch(agent, job, payload, passThrough)
+    const cancelled = cancelledSwitchTails.get(agent)
+    const cleaning = job !== undefined && isCancelledSwitch(job)
+    if (cleaning || cancelled !== undefined) {
+      const owners = cancelled === undefined ? [] : [cancelled]
+      if (cleaning) owners.push(job)
+      const held = separateCancelledInput(agent, payload, owners)
+      if (held !== undefined) return held
+    }
+    if (job !== undefined && !cleaning) return joinSwitch(agent, job, payload)
     const fresh = freshParts.get(agent.id)
     if (fresh !== undefined) {
       freshParts.delete(agent.id)
@@ -5756,7 +5826,10 @@ export function install(rt) {
   async function switchBeforeStep(agent, payload, passThrough, options) {
     // A switch may have started while the checks above awaited.
     const running = switches.get(agent.id)
-    if (running !== undefined) return joinSwitch(agent, running, payload, passThrough)
+    if (running !== undefined) {
+      if (isCancelledSwitch(running)) return separateCancelledInput(agent, payload, [running]) ?? passThrough()
+      return joinSwitch(agent, running, payload)
+    }
     const entry = rt.liveOf(agent.id)
     // A turn carried through a steer cut keeps its trigger and joined work, so
     // its first step is already the middle of a turn for the folder check.

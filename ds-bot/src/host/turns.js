@@ -1188,7 +1188,7 @@ export function install(rt) {
     const stopped = cancelCause?.kind === 'user' || (cancelCause?.kind === 'hook' && cancelCause.reason === 'ds-bot/stopped')
     const opening = job.openingSources ?? []
     const info = job.info ?? opening.find(source => source.coordClaimToken && source.coordDeliveryKey) ?? opening[0]
-    const parkedClaimSources = stopped && job.parkedClaimSources?.size ? [...job.parkedClaimSources.values()] : undefined
+    const parkedClaimSources = job.parkedClaimSources?.size ? [...job.parkedClaimSources.values()] : undefined
     const reportError = error => rt.warn('ds-bot: settling the cancelled turn of %s failed: %s', id, error)
     if (job.resume || info !== undefined || parkedClaimSources !== undefined) {
       try {
@@ -1202,16 +1202,21 @@ export function install(rt) {
     }
     if (!stopped) return
 
+    // A whole-room Stop can resolve its waiters before the switch settles.
+    // The parked member delivery still belongs to that stopped round.
+    const stoppedExchanges = job.stoppedExchanges = new Set(job.parkedRoomExchanges)
     const replied = new Set()
-    for (const source of [job.info, ...opening, ...(joined ?? []).map(request => request.info)]) {
+    for (const source of [job.info, ...opening, ...(joined ?? []).map(request => request.info), ...(job.parkedLegacyRequests ?? [])]) {
       if (source === undefined || source.coordWorkId !== undefined || !expectsReply(source) || answersUser(source)) continue
       try {
         const work = rt.workOf?.(source)
         const asker = (rt.ownsWork?.(rt.selfOf(id), work) ? rt.workAsker?.(work) : undefined) ?? source
-        if (replied.has(asker.exchangeId)) continue
-        replied.add(asker.exchangeId)
-        const name = rt.botOf(rt.selfOf(id))?.name ?? 'The other Bot'
-        tellSender(id, asker, `${name} was stopped before it could answer your message.`, undefined, { aborted: true })
+        if (!replied.has(asker.exchangeId)) {
+          const name = rt.botOf(rt.selfOf(id))?.name ?? 'The other Bot'
+          tellSender(id, asker, `${name} was stopped before it could answer your message.`, undefined, { aborted: true })
+          replied.add(asker.exchangeId)
+        }
+        if (typeof source.exchangeId === 'string' && source.exchangeId !== '') stoppedExchanges.add(source.exchangeId)
       } catch (error) { reportError(error) }
     }
 
@@ -1220,7 +1225,12 @@ export function install(rt) {
     try {
       for (const exchangeId of exchangeIds) {
         const waiter = roomWaiters.get(exchangeId)
+        if (waiter === undefined) {
+          if (stoppedRoomTurns.has(exchangeId)) stoppedExchanges.add(exchangeId)
+          else if (stoppedExchanges.has(exchangeId)) rememberStopped(stoppedRoomTurns, exchangeId)
+        }
         if (waiter?.sessionId !== id) continue
+        stoppedExchanges.add(exchangeId)
         roomWaiters.delete(exchangeId)
         if (!stoppedRoomTurns.has(exchangeId)) stoppedMember = true
         rememberStopped(stoppedRoomTurns, exchangeId)
