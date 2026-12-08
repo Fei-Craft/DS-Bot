@@ -43370,7 +43370,10 @@ function dropSlotKeys(keys, key, target, side2 = "before", anchor = null) {
   if (target !== null && target === anchor) return [key, ...rest];
   const at2 = target === null ? -1 : rest.indexOf(target);
   if (at2 === -1) return [...rest, key];
-  if (side2 === "after") return [...rest.slice(0, at2 + 1), key, ...rest.slice(at2 + 1)];
+  const from = keys.indexOf(key);
+  const onto = keys.indexOf(target);
+  const downwards = from !== -1 && onto !== -1 && from < onto;
+  if (side2 === "after" || downwards) return [...rest.slice(0, at2 + 1), key, ...rest.slice(at2 + 1)];
   return [...rest.slice(0, at2), key, ...rest.slice(at2)];
 }
 function dropPointAt(rows2, y) {

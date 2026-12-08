@@ -255,6 +255,17 @@ test('a row let go over the lower half of the row above it lands there', () => {
   assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2'], 'bot:2', null, 'after'), ['bot:1', 'bot:2'])
 })
 
+test('a row dragged down lands after its target whichever half of it the pointer is on', () => {
+  // A section frame is tall, so a pointer let go on its upper half reads as "before".
+  // For a row that is already above that frame, "before" is where it stood: the drop
+  // came back unchanged and no order was written.
+  assert.deepEqual(dropSlotKeys(['section:A', 'section:B', 'section:C'], 'section:A', 'section:B', 'before'), ['section:B', 'section:A', 'section:C'])
+  assert.deepEqual(dropSlotKeys(['bot:1', 'bot:2', 'bot:3'], 'bot:1', 'bot:3', 'before'), ['bot:2', 'bot:3', 'bot:1'])
+  // Upward drops still follow the pointer, lower half included.
+  assert.deepEqual(dropSlotKeys(['section:A', 'section:B', 'section:C'], 'section:C', 'section:A', 'after'), ['section:A', 'section:C', 'section:B'])
+  assert.deepEqual(dropSlotKeys(['section:A', 'section:B', 'section:C'], 'section:C', 'section:B', 'before'), ['section:A', 'section:C', 'section:B'])
+})
+
 test('the Main Bot tile keeps the top of the column', () => {
   // The tile is drawn above the list, so the pointer on it names the first row and
   // nothing ever stands above it.

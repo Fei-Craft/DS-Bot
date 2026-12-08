@@ -59,7 +59,8 @@ export function cleanSlotOrder(value) {
  * `target` the pointer was on, or at the end when `target` is null.
  *
  * Two rows next to each other used to be a no-op here, because the target's index
- * was read after the dragged key had already been removed from the list.
+ * was read after the dragged key had already been removed from the list. A row that
+ * moves down always lands after its target, whatever side of it the pointer was on.
  *
  * @param {readonly string[]} keys The column as it is drawn now.
  * @param {string} key The dragged slot key.
@@ -75,7 +76,13 @@ export function dropSlotKeys(keys, key, target, side = 'before', anchor = null) 
   if (target !== null && target === anchor) return [key, ...rest]
   const at = target === null ? -1 : rest.indexOf(target)
   if (at === -1) return [...rest, key]
-  if (side === 'after') return [...rest.slice(0, at + 1), key, ...rest.slice(at + 1)]
+  // Moving down always lands after the row the pointer is on. The pointer half alone
+  // is not enough: a tall row (a section frame) let go on its upper half read as
+  // "before", which is where the dragged row already stood, so the drop did nothing.
+  const from = keys.indexOf(key)
+  const onto = keys.indexOf(target)
+  const downwards = from !== -1 && onto !== -1 && from < onto
+  if (side === 'after' || downwards) return [...rest.slice(0, at + 1), key, ...rest.slice(at + 1)]
   return [...rest.slice(0, at), key, ...rest.slice(at)]
 }
 
