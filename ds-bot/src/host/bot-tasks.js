@@ -323,7 +323,11 @@ export function install(rt) {
         if ((await ctx.sessions.flush(session)) !== true) return false
         if (requestId !== undefined) noteLogicalAdmittedRpc(sessionId, requestId, { durable: true })
         return true
-      } catch {
+      } catch (error) {
+        // A throw here means the message could not be shown as flushed; the
+        // caller reports "could not be confirmed saved to disk". Record why, or
+        // the report has nothing to go on (see #3442).
+        rt.warn?.('ds-bot: flush confirmation for Session %s threw: %s', sessionId, error)
         return false
       }
     }
@@ -371,7 +375,10 @@ export function install(rt) {
         }
       }
       return false
-    } catch {
+    } catch (error) {
+      // `flush()` or `snapshotEvents()` threw mid-verification. Same reasoning
+      // as above: without a record of it, a failed send leaves no trace.
+      rt.warn?.('ds-bot: flush verification for Session %s threw: %s', sessionId, error)
       return false
     }
   }
