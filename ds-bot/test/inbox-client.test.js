@@ -11,7 +11,7 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 async function load() {
-  const code = await loadClientBundle("export { InboxPane, InboxEntry } from './src/client/inbox.js'; export { changeNotify } from './src/client/notification-watcher.js'")
+  const code = await loadClientBundle("export { InboxPane, InboxEntry } from './src/client/inbox.js'\nexport { waitsOf } from './src/client/inbox-summary.js'\nexport { changeNotify } from './src/client/notification-watcher.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
@@ -123,6 +123,26 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   const tabBar = all(tree, node => hasClass(node, 'bt-ib-seg'))[0]
   assert.deepEqual(all(tabBar, node => node.type === 'button' && node.props['aria-pressed'] !== undefined).map(textOf), ['Waiting for you9', 'New replies'])
   assert.deepEqual(all(tree, node => hasClass(node, 'bt-ib-pill')).map(textOf), ['All', 'Chief', 'Writer', 'Desk', 'Coder'])
+})
+
+test('group failures open the group and Retry forwards the member Session', async (t) => {
+  const state = team()
+  state.bots.writer.blocked = { code: 'LOCAL_AGENT_ERROR', at: 50, roomId: 'desk', sessionId: 'desk-writer' }
+  delete state.questions.writer
+  delete state.secretRequests.writer
+  const { rt, page, roster, draw, opened } = await openPage(t, state)
+  const delivered = []
+  rt.deliver = async target => { delivered.push([target.toId, target.roomId, target.sessionId]) }
+  const row = rowOf(draw(), 'blocked:writer')
+  assert.ok(row)
+  const snap = roster.getSnapshot()
+  assert.equal(page.waitsOf({ inbox: { items: snap.inbox.items.filter(item => item.kind === 'blocked') } }, { botId: 'writer' }).any, false)
+  assert.equal(page.waitsOf(snap, { roomId: 'desk' }).any, true)
+  button(row, 'Open in chat').props.onClick()
+  assert.deepEqual(opened, ['desk'])
+  button(row, 'Retry').props.onClick()
+  for (let i = 0; i < 100 && delivered.length === 0; i += 1) await sleep(5)
+  assert.deepEqual(delivered, [['writer', 'desk', 'desk-writer']])
 })
 
 test('the private Inbox renders and counts a secret from a group', async (t) => {
@@ -591,7 +611,7 @@ for (const windowCompletions of [true, false]) {
     const restore = withDom()
     const beforeStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
     const storage = new Map()
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } })
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } })
     const { harness, InboxPane, changeNotify } = await load()
     t.after(() => {
       harness.unmount()

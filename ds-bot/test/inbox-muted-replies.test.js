@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import React, { act, createElement as h } from 'react'
 import ReactDOM from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { loadClientBundle } from './stateful-react.js'
 
-const { JSDOM } = createRequire(new URL('../dev/harness/package.json', import.meta.url))('jsdom')
+const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..', 'deepseek-harness'), 'package.json'))('jsdom')
 
 test('mute changes refresh New replies through the real React subscription, without clearing unread', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
