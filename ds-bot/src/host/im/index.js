@@ -1252,7 +1252,7 @@ export function install(rt) {
   // A released session (turn cancelled, bot deleted, conversation reset) will
   // never see its closing send(): drop the accumulator so the entry does not
   // linger until the LRU evicts it.
-  rt.onSessionReleased?.((id) => { closeTurnTyping(id) })
+  rt.onSessionReleased?.((id) => { streamTyping.delete(id) })
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
