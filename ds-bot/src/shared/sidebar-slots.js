@@ -106,8 +106,9 @@ export function dropSlotKeys(keys, key, target, side = 'before', anchor = null) 
  * @param {string | null} target The slot under the pointer, null past the last one.
  * @param {'before' | 'after'} [side] Which side of `target` the pointer was on.
  * @param {string | null} [anchor] A slot that always stays first, the Main Bot tile.
- * @returns {{ key: string, side: 'before' | 'after' } | null} Nothing when the row
- * would not move, so a drop that changes nothing draws no line.
+ * @returns {{ key: string, side: 'before' | 'after' } | null} Nothing when the row is
+ * let go on itself, since it moves nowhere at all. A drop that leaves the column as it
+ * was still names the row's own place, so the line marks where the row will stay.
  */
 export function dropIndicatorBoundary(keys, key, target, side = 'before', anchor = null) {
   // A row let go on itself moves nowhere.

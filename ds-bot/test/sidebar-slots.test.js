@@ -521,6 +521,31 @@ test('a group opens up where it stood, and a member whose key was left behind mo
   assert.deepEqual(expandSectionSlot(['section:A', 'bot:x'], 'section:A', ['bot:b', 'bot:a']), ['bot:b', 'bot:a', 'bot:x'])
 })
 
+test('a group of Agents opens up in its creation order when their use time is not here', async (t) => {
+  // An Agent's Sessions belong to the window, so the host has no last-used time for
+  // one and falls back to its creation time. This test pins that disclosed fallback:
+  // the window may draw the same two Agents the other way round.
+  const { call, stop } = start({
+    ...baseTeam(),
+    agents: {
+      busy: { id: 'busy', name: 'Busy', sessions: [], createdAt: 10, sectionId: 'sec-agents' },
+      idle: { id: 'idle', name: 'Idle', sessions: [], createdAt: 20, sectionId: 'sec-agents' },
+    },
+    sections: [{ id: 'sec-agents', name: 'Agents', items: ['busy', 'idle'] }],
+    sidebarSlots: ['bot:editor', 'section:sec-agents', 'room:r1'],
+  })
+  t.after(stop)
+  await call('section-delete', { id: 'sec-agents' })
+  const after = (await call('state', {})).value
+  // Both Agents come out where the group stood, newest creation first, and both left
+  // the group. No throw and no member dropped is the point of the test.
+  assert.deepEqual(after.sidebarSlots, ['bot:editor', 'agent:idle', 'agent:busy', 'room:r1'])
+  const agent = id => after.agents.find(entry => entry.id === id)
+  assert.equal(agent('idle')?.sectionId ?? null, null)
+  assert.equal(agent('busy')?.sectionId ?? null, null)
+  assert.deepEqual(after.sections, [])
+})
+
 test('a group lets its rows go in the order the column drew them', async (t) => {
   const { call, stop } = start(baseTeam())
   t.after(stop)
