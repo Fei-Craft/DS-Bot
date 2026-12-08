@@ -38,7 +38,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'avatar-library', 'avatar-import', 'avatar-delete',
   'delete-bot', 'private-release', 'set-main', 'create-room', 'update-room', 'room-todo',
   'folders', 'folder-pick', 'folder-list', 'folder-mkdir', 'team-workspace',
-  'add-agent', 'agent-chat', 'agent-session', 'agent-adopt', 'agent-archive', 'agent-rename', 'session-fork', 'remove-agent',
+  'add-agent', 'agent-chat', 'agent-open', 'agent-session', 'agent-adopt', 'agent-archive', 'agent-rename', 'session-fork', 'remove-agent',
   'set-flags', 'section-save', 'section-order', 'section-delete', 'delete-room',
   'approval-answer', 'stop-member-work', 'stop-room-work',
   'goal-draft', 'goal-control', 'task-note', 'task-cancel',
@@ -716,6 +716,8 @@ export function install(rt) {
   // Explicitly registered domain routes declare `readOnly: true` on their own entries.
   const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-detail', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-mentions', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-list', 'workspace-search', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-settings-list', 'engine-account-state', 'engine-account-running-tasks', 'engine-plugins-list', 'engine-plugins-inventory', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
   READS.add('engine-inactive-sessions')
+  // Opening a surviving Agent Session is allowed even when this host cannot change the team.
+  READS.add('agent-open')
   READS.add('chatgpt')
   READS.add('local-agent-quota')
   READS.add('local-agent-quotas')
@@ -1339,6 +1341,9 @@ export function install(rt) {
         case 'agent-chat':
           await rt.load()
           return ok(await rt.agentPage(String(body.agentId ?? ''), body.cursor ?? undefined, body.steps === true))
+        case 'agent-open':
+          await rt.load()
+          return ok(await rt.openAgentSession(String(body.agentId ?? ''), body.sessionId, signal))
         case 'agent-session':
           await rt.load()
           return ok({ sessionId: await rt.createAgentSession(body.agentId, body.workspaceId, body.agentPreset, body.workDir) })

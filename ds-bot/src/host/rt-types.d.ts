@@ -1076,6 +1076,8 @@ export interface HostRuntime {
   onTaskEvent: any
   /** @owner src/host/dsh-adapter.js */
   onWorkSettled: any
+  /** @owner src/host/agents.js */
+  openAgentSession: any
   /** @owner src/host/handoffs.js */
   openCall: any
   /** @owner src/host/groups.js */

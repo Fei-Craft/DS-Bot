@@ -240,6 +240,9 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   const groups = menu.kind === 'agent'
     ? [
         [
+          ...(!roster.readOnly && typeof actions.newAgentSession === 'function' ? [
+            [t('New session'), PlusIcon, () => actions.newAgentSession(agent.id).catch(error => actions.reportError(error, 'agent-session'))],
+          ] : []),
           [agent.pinned ? t('Unpin') : t('Pin'), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })],
         ],
         sectionMoveItems(agent, roster, actions),

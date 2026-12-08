@@ -92027,6 +92027,9 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   if (agent === void 0) return null;
   const groups = menu.kind === "agent" ? [
     [
+      ...!roster.readOnly && typeof actions.newAgentSession === "function" ? [
+        [t("New session"), PlusIcon, () => actions.newAgentSession(agent.id).catch((error) => actions.reportError(error, "agent-session"))]
+      ] : [],
       [agent.pinned ? t("Unpin") : t("Pin"), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })]
     ],
     sectionMoveItems(agent, roster, actions),
@@ -97373,11 +97376,13 @@ function noticeApprovals({ work, roster, shownSession, chatCovered = () => false
 
 // src/client/open-listed.js
 var OPENING_FAIL_MS = 1e4;
+var INITIAL_LIST_FAIL_MS = 3e4;
 function listedOpener({ list, open, refresh, current: current2, begin, done, fail: fail2, gone, waitMs = OPENING_FAIL_MS, schedule = setTimeout, clear = clearTimeout }) {
   let drop = () => {
   };
   let waitingTarget = null;
-  return (target) => {
+  return (target, { waitForInitialList = false, navigation, mayRestore = false } = {}) => {
+    if (navigation?.aborted) return;
     if (waitingTarget === target) return;
     drop();
     drop = () => {
@@ -97388,7 +97393,12 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       open(target);
       return;
     }
-    const from = current2?.();
+    let from = current2?.();
+    const initialListPending = () => {
+      const snapshot = list.getSnapshot();
+      return snapshot.phase === "pending" && snapshot.state !== "error";
+    };
+    let waitingForInitialList = waitForInitialList && initialListPending();
     waitingTarget = target;
     begin?.(target);
     let state = "waiting";
@@ -97415,8 +97425,12 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       };
       clearTimer();
       unsubscribe();
+      navigation?.removeEventListener("abort", onNavigation);
       done?.(target);
       return true;
+    };
+    const onNavigation = () => {
+      settle();
     };
     const failWait = (reason) => {
       if (state !== "waiting") return false;
@@ -97426,31 +97440,59 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       fail2?.(target, reason);
       return true;
     };
+    const armTimeout = (ms) => {
+      clearTimer();
+      timer3 = schedule(() => {
+        if (state !== "waiting" || listed()) return;
+        failWait("timeout");
+      }, ms);
+    };
+    const finishInitialWait = () => {
+      if (state !== "waiting" || !waitingForInitialList) return;
+      waitingForInitialList = false;
+      armTimeout(waitMs);
+    };
     drop = () => {
       settle();
     };
     off = list.subscribe(() => {
+      if (navigation?.aborted) {
+        settle();
+        return;
+      }
       const now3 = current2?.();
       if (now3 === target) {
         settle();
         return;
       }
       if (now3 !== void 0 && now3 !== from) {
-        settle();
+        if (from === void 0 && mayRestore && navigation) from = now3;
+        else {
+          settle();
+          return;
+        }
+      }
+      if (!listed()) {
+        if (waitingForInitialList && !initialListPending()) finishInitialWait();
         return;
       }
-      if (!listed()) return;
       if (settle()) open(target);
     });
+    navigation?.addEventListener("abort", onNavigation, { once: true });
+    if (navigation?.aborted) {
+      settle();
+      return;
+    }
     if (gone?.(target) === true) {
       failWait("missing");
       return;
     }
-    timer3 = schedule(() => {
-      if (state !== "waiting" || listed()) return;
-      failWait("timeout");
-    }, waitMs);
-    refresh?.();
+    armTimeout(waitingForInitialList ? Math.max(waitMs, INITIAL_LIST_FAIL_MS) : waitMs);
+    if (waitingForInitialList && refresh) {
+      void Promise.resolve().then(refresh).then(finishInitialWait, finishInitialWait);
+    } else {
+      refresh?.();
+    }
   };
 }
 
@@ -98067,6 +98109,7 @@ function apply(ctx) {
   }
   const pendingAdopt = /* @__PURE__ */ new Map();
   const pendingAgentSession = /* @__PURE__ */ new Map();
+  const agentOpenInFlight = /* @__PURE__ */ new Map();
   const agentNewInFlight = /* @__PURE__ */ new Map();
   const isAgentSessionId = (id) => isAgentSession(roster.getSnapshot(), agentSessionCache, id) || pendingAdopt.has(id);
   const agentOfSession = (id) => roster.getSnapshot().agentOf[id] ?? pendingAdopt.get(id);
@@ -98558,14 +98601,14 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.
-    openAgentSession: (sessionId) => {
+    openAgentSession: (sessionId, options) => {
       nav.bumpNavSeq();
       cancelMessageJump?.();
       cancelMessageJump = null;
       const fromInbox = ui.getSnapshot().inbox === true;
       ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null }));
       setPlain(true);
-      show2(sessionId);
+      show2(sessionId, { waitForInitialList: true, ...options });
     },
     addAgent: async () => {
       const agent = await after(call("add-agent"));
@@ -98575,10 +98618,27 @@ ${rules.join("\n")}` : rules.join("\n");
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId];
       if (agent === void 0) return;
+      const seq = nav.bumpNavSeq();
       const list = ctx.sessions.list.getSnapshot();
-      const latest = latestAgentSession(agentId, list);
-      if (latest === void 0) return actions.newAgentSession(agentId);
-      actions.openAgentSession(latest);
+      const from = mainView();
+      const navigation = ctx.layout.beginNavigation?.();
+      const mayRestore = navigation !== void 0 && from === void 0 && list.phase === "pending";
+      const stillOpening = () => {
+        if (nav.actions.navSeq() !== seq || navigation?.aborted) return false;
+        const current2 = mainView();
+        return current2 === void 0 || current2 === from || mayRestore;
+      };
+      const request2 = singleFlight(agentOpenInFlight, agentId, () => call("agent-open", {
+        agentId,
+        sessionId: latestAgentSession(agentId, list)
+      }));
+      return after(request2).then(({ sessionId, created }) => {
+        if (created && ctx.sessions.list.getSnapshot().byId[sessionId] === void 0) pendingAgentSession.set(agentId, sessionId);
+        if (stillOpening()) actions.openAgentSession(sessionId, { navigation, mayRestore });
+        return sessionId;
+      }).catch((error) => {
+        if (stillOpening()) actions.reportError(error, "open-session");
+      });
     },
     newAgentSession: async (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId];

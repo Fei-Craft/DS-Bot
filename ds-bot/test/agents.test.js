@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -103,6 +103,86 @@ const TEAM = {
   exchangeTurns: {},
   questions: {},
 }
+
+test('agent-open recovers on disk, preferring a surviving session before creating one', async (t) => {
+  const { call, stop, ctx, home, created } = start({
+    ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['survivor', 'missing'], createdAt: 1 } },
+  })
+  t.after(stop)
+  const survivor = join(home, 'survivor.json')
+  writeFileSync(survivor, JSON.stringify({ header: { id: 'survivor', cwd: home } }))
+  const stat = async (id) => {
+    try {
+      return JSON.parse(readFileSync(join(home, `${id}.json`), 'utf8'))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    }
+  }
+  const get = ctx.get
+  ctx.get = name => name === 'sessionPersistence' ? {
+    stat,
+    open: async (id, access) => {
+      assert.equal(access, 'read')
+      if (await stat(id)) return { close: async () => {} }
+      throw Object.assign(new Error('Stored session not found'), { name: 'SessionPersistenceNotFoundError', sessionId: id })
+    },
+  } : get(name)
+  await call('state', {})
+  const before = created.length
+  const open = sessionId => call('agent-open', { agentId: 'a1', sessionId })
+  assert.deepEqual((await open('missing')).value, { sessionId: 'survivor' })
+  assert.equal(created.length, before)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, ['survivor'])
+
+  unlinkSync(survivor)
+  const result = await Promise.all([open('survivor'), open('survivor')])
+  const next = result[0].value?.sessionId
+  assert.ok(next, JSON.stringify(result[0]))
+  assert.equal(result[1].value?.sessionId, next)
+  assert.equal(created.length, before + 1)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, [next])
+})
+
+test('agent-open preserves session records on header corruption and storage errors', async (t) => {
+  const ids = ['bad-header', 'storage-error']
+  const { call, stop, ctx, home, created } = start({
+    ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ids, createdAt: 1 } },
+  })
+  t.after(stop)
+  const get = ctx.get
+  ctx.get = name => name === 'sessionPersistence' ? {
+    stat: async (id) => {
+      if (id === 'storage-error') throw Object.assign(new Error('disk read failed'), { code: 'EIO' })
+      return undefined
+    },
+    open: async () => { throw Object.assign(new Error('malformed Session header'), { name: 'SessionPersistenceCorruptionError' }) },
+  } : get(name)
+  await call('state', {})
+  const before = created.length
+  for (const id of ids) assert.equal((await call('agent-open', { agentId: 'a1', sessionId: id })).ok, false)
+  assert.equal(created.length, before)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, ids)
+})
+
+test('agent-open can select a healthy session on a read-only host', async (t) => {
+  const { call, stop, ctx, home, created } = start(
+    { ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['on-disk'], createdAt: 1 } } },
+    { lock: { pid: process.ppid, host: hostname(), token: 'other' } },
+  )
+  t.after(stop)
+  const get = ctx.get
+  let available = true
+  ctx.get = name => name === 'sessionPersistence' ? {
+    stat: async id => available ? { header: { id, cwd: home } } : undefined,
+    open: async (id) => { throw Object.assign(new Error('Stored session not found'), { name: 'SessionPersistenceNotFoundError', sessionId: id }) },
+  } : get(name)
+  assert.deepEqual((await call('agent-open', { agentId: 'a1' })).value, { sessionId: 'on-disk' })
+  available = false
+  assert.equal((await call('agent-open', { agentId: 'a1' })).ok, false)
+  assert.equal(created.length, 0)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, ['on-disk'])
+})
 
 test('add-agent creates one record with a first Session in the DS Bot workspace', async (t) => {
   const { call, stop, created } = start(TEAM)

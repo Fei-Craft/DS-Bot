@@ -1761,4 +1761,21 @@ test('ClassicSidebar read-only banner, ClassicHeader panel/browser toggles, Agen
   assert.ok(forkBtn, 'ContextMenu for agent-session must include Fork session')
   forkBtn.props.onClick()
   assert.deepEqual(forkedIds, ['cs-1'])
+
+  // The Agent row's menu remains usable when no session row can be opened.
+  const newSessions = []
+  const agentMenu = readOnly => renderTree(mod.ContextMenu, {
+    menu: { kind: 'agent', id: 'a1', x: 50, y: 50 },
+    roster: { agentsById: { a1: { ...agent, sessions: [] } }, readOnly },
+    useWork: sel => sel({ bots: {}, rooms: {}, agents: {} }),
+    useSessions: sel => sel(sessions),
+    actions: { closeMenu() {}, newAgentSession: async id => newSessions.push(id) },
+  })
+  const newSessionItems = readOnly => findAll(agentMenu(readOnly), n => n.type === 'button'
+    && n.props?.role === 'menuitem' && itemText(n).includes('New session'))
+  const [newSession] = newSessionItems(false)
+  assert.ok(newSession)
+  newSession.props.onClick()
+  assert.deepEqual(newSessions, ['a1'])
+  assert.equal(newSessionItems(true).length, 0)
 })

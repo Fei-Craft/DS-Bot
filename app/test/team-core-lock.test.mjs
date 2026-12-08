@@ -3,6 +3,7 @@
 // Payloads mirror real host `state` (ds-bot/src/host/channel.js) and `feed`
 // (ds-bot/src/host/feed.js) shapes.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
@@ -12,8 +13,6 @@ import { build } from 'esbuild'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '../..')
-const CLIENT_DIR = path.join(REPO_ROOT, 'ds-bot/src/client')
-const APP_UI_DIR = path.join(REPO_ROOT, 'app/ui/src')
 
 const require = createRequire(import.meta.url)
 const realReact = require('react')
@@ -275,8 +274,8 @@ async function bootDesktop({ callHandler, storageData = {}, dshUpdates = null, o
   }
 }
 
-async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ownAppUpdates = null } = {}) {
-  const code = await getPluginBundle()
+async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ownAppUpdates = null, timers, refreshSessions, built = false } = {}) {
+  const code = built ? readFileSync(path.join(REPO_ROOT, 'ds-bot/client.js'), 'utf8') : await getPluginBundle()
   const mod = { exports: {} }
   const kv = new Map(Object.entries(storageData))
   const storage = {
@@ -287,6 +286,7 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
   const winListeners = new Map()
   const calls = []
   const openedSessions = []
+  let navigation = new AbortController()
   let capturedFace = null
   const effectsCleanups = []
 
@@ -323,11 +323,12 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     sessions: {
       list: sessionsList,
       binding: () => undefined,
-      refresh: async () => {},
+      refresh: refreshSessions ?? (async () => {}),
       refreshProjections: async () => {},
     },
     uiWorkspace: {
       openSession: (id) => {
+        navigation.abort()
         openedSessions.push(id)
         sessionsList.set((list) => {
           const nextById = {}
@@ -357,7 +358,15 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
       },
     },
     theme: { overrideTokens: () => () => {} },
-    layout: { selectPanel: () => {}, toggleSidebar: () => {} },
+    layout: {
+      selectPanel: () => { navigation.abort() },
+      toggleSidebar: () => {},
+      beginNavigation: () => {
+        navigation.abort()
+        navigation = new AbortController()
+        return navigation.signal
+      },
+    },
   }
   const fakeWin = {
     innerWidth: 1280,
@@ -423,13 +432,21 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     getComputedStyle: fakeWin.getComputedStyle,
     AbortController,
     console: { log() {}, warn() {}, error() {} },
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    setTimeout: timers?.schedule ?? (() => 0),
+    clearTimeout: timers?.clear ?? (() => {}),
     setInterval: () => 0,
     clearInterval: () => {},
     URL, Map, Set, WeakMap, Promise, Object, Array, Number, String, Boolean, JSON, Math, Date, Error, Intl,
   }
   sandbox.globalThis = sandbox
+  if (built) {
+    fakeWin.__ModuleLoader__ = { load: ({ factory }) => { mod.exports = factory(sandbox.require) } }
+    sandbox.fetch = async (_route, { body, signal }) => {
+      const { endpoint, payload } = JSON.parse(body)
+      const value = await sandbox.__lockCall(endpoint, payload, signal)
+      return { ok: true, json: async () => ({ ok: true, value }) }
+    }
+  }
   runInNewContext(code, sandbox)
   mod.exports.apply(fakeCtx)
   assert.ok(capturedFace, 'plugin must expose captured face')
@@ -439,6 +456,7 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     calls,
     kv,
     openedSessions,
+    openNativeSession: fakeCtx.uiWorkspace.openSession,
     sessionsList,
     storage,
     dispose: () => { for (const stop of effectsCleanups.splice(0).reverse()) { try { stop() } catch {} } },
@@ -447,6 +465,211 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     },
   }
 }
+
+test('DSH Agent row recovers a missing session on desktop and Web', async (t) => {
+  const timers = new Map()
+  const clock = {
+    schedule: (run, ms) => { const id = Symbol(); timers.set(id, { run, ms }); return id },
+    clear: id => timers.delete(id),
+  }
+  let recovered = false
+  const callHandler = async (endpoint, body) => {
+    if (endpoint === 'state') return makeRealHostState({
+      revision: recovered ? 2 : 1,
+      agents: [{ id: 'agent-1', name: 'Classic', sessions: recovered ? ['replacement'] : ['missing'] }],
+    })
+    if (endpoint === 'agent-open') {
+      assert.equal(body.agentId, 'agent-1')
+      recovered = true
+      return { sessionId: 'replacement', created: true }
+    }
+    return {}
+  }
+  const desktop = await bootDesktop({ callHandler })
+  const plugin = await bootPlugin({ callHandler, timers: clock })
+  t.after(desktop.team.start())
+  t.after(plugin.dispose)
+  await tick()
+  const doubleClick = async (actions, calls) => {
+    await Promise.all([actions.openAgent('agent-1'), actions.openAgent('agent-1')])
+    return calls.filter(call => call.endpoint === 'agent-open').length
+  }
+  const desktopRequests = await doubleClick(desktop.team.actions, desktop.calls)
+  const webRequests = await doubleClick(plugin.face.actions, plugin.calls)
+  plugin.sessionsList.set(list => ({
+    ...list,
+    ids: [...list.ids, 'replacement'],
+    byId: { ...list.byId, replacement: { id: 'replacement', updatedAt: 300, retainedBy: {} } },
+  }))
+  for (const { run } of Array.from(timers.values()).filter(timer => timer.ms === 10_000)) run()
+  assert.deepEqual({
+    desktop: desktop.team.snapshots.shown(),
+    web: plugin.openedSessions.at(-1),
+    failed: plugin.face.hooks.ui.getSnapshot().toast?.text,
+    desktopRequests,
+    webRequests,
+  }, { desktop: 'replacement', web: 'replacement', failed: undefined, desktopRequests: 1, webRequests: 1 })
+})
+
+test('DSH Agent row opens the healthy session after a slow initial Web list', async (t) => {
+  const deadlines = new Map()
+  const timers = {
+    schedule: (run, ms) => { const id = Symbol(); deadlines.set(id, { run, ms }); return id },
+    clear: id => deadlines.delete(id),
+  }
+  const callHandler = async (endpoint) => {
+    if (endpoint === 'state') return makeRealHostState({
+      agents: [{ id: 'agent-1', name: 'Classic', sessions: ['on-disk'] }],
+    })
+    if (endpoint === 'agent-open') return { sessionId: 'on-disk' }
+    if (endpoint === 'agent-session') assert.fail('a healthy cold session must not create another session')
+    return {}
+  }
+  const plugin = await bootPlugin({ callHandler, timers, refreshSessions: () => new Promise(() => {}) })
+  t.after(plugin.dispose)
+  await tick()
+  plugin.sessionsList.set(list => ({ ...list, phase: 'pending' }))
+  await plugin.face.actions.openAgent('agent-1')
+  for (const { run } of Array.from(deadlines.values()).filter(timer => timer.ms === 10_000)) run()
+  assert.equal(plugin.face.hooks.ui.getSnapshot().toast, null)
+  plugin.sessionsList.set(list => ({
+    ...list,
+    phase: 'ready',
+    ids: [...list.ids, 'on-disk'],
+    byId: { ...list.byId, 'on-disk': { id: 'on-disk', updatedAt: 300, retainedBy: {} } },
+  }))
+  assert.equal(plugin.openedSessions.at(-1), 'on-disk')
+})
+
+test('DSH Agent row discards a late reply after a native switch from an empty Web main view', async (t) => {
+  for (const phase of ['ready', 'pending']) {
+    let finishRequest
+    const request = new Promise(resolve => { finishRequest = resolve })
+    const plugin = await bootPlugin({
+      built: true,
+      callHandler: async (endpoint) => {
+        if (endpoint === 'state') return makeRealHostState()
+        if (endpoint === 'agent-open') return request
+        return {}
+      },
+    })
+    t.after(plugin.dispose)
+    await tick()
+    plugin.sessionsList.set(list => ({
+      ...list, phase,
+      byId: Object.fromEntries(Object.entries(list.byId).map(([id, row]) => [id, { ...row, retainedBy: {} }])),
+    }))
+    const opening = plugin.face.actions.openAgent('agent-1')
+    await tick()
+    assert.deepEqual(plugin.openedSessions, [], phase)
+    plugin.openNativeSession('bot-b')
+    finishRequest({ sessionId: 'cs-1' })
+    await opening
+    assert.equal(plugin.openedSessions.at(-1), 'bot-b', phase)
+  }
+})
+
+test('DSH Agent row can finish while the cold Web list silently restores its prior view', async (t) => {
+  let finishRequest
+  const request = new Promise(resolve => { finishRequest = resolve })
+  const plugin = await bootPlugin({
+    callHandler: async (endpoint) => {
+      if (endpoint === 'state') return makeRealHostState()
+      if (endpoint === 'agent-open') return request
+      return {}
+    },
+  })
+  t.after(plugin.dispose)
+  await tick()
+  const original = plugin.sessionsList.getSnapshot()
+  plugin.sessionsList.set({ ids: [], byId: {}, phase: 'pending' })
+  const opening = plugin.face.actions.openAgent('agent-1')
+  await tick()
+  assert.equal(plugin.calls.filter(call => call.endpoint === 'agent-open').length, 1)
+  plugin.sessionsList.set({ ...original, phase: 'ready' })
+  finishRequest({ sessionId: 'cs-1' })
+  await opening
+  assert.equal(plugin.openedSessions.at(-1), 'cs-1')
+})
+
+test('DSH Agent row can open a replacement listed after the Web restores its prior view', async (t) => {
+  const plugin = await bootPlugin({
+    built: true,
+    refreshSessions: () => new Promise(() => {}),
+    callHandler: async (endpoint) => {
+      if (endpoint === 'state') return makeRealHostState({
+        agents: [{ id: 'agent-1', name: 'Classic', sessions: ['missing'] }],
+      })
+      if (endpoint === 'agent-open') return { sessionId: 'replacement', created: true }
+      return {}
+    },
+  })
+  t.after(plugin.dispose)
+  await tick()
+  const original = plugin.sessionsList.getSnapshot()
+  plugin.sessionsList.set({ ids: [], byId: {}, phase: 'pending' })
+  assert.equal(await plugin.face.actions.openAgent('agent-1'), 'replacement')
+  plugin.sessionsList.set({ ids: ['bot-a-p2'], byId: { 'bot-a-p2': { id: 'bot-a-p2' } }, phase: 'ready' })
+  plugin.sessionsList.set({ ...original, phase: 'ready' })
+  assert.deepEqual(plugin.openedSessions, [])
+  plugin.sessionsList.set(list => ({
+    ...list,
+    ids: [...list.ids, 'replacement'],
+    byId: { ...list.byId, replacement: { id: 'replacement', retainedBy: {} } },
+  }))
+  assert.deepEqual(plugin.openedSessions, ['replacement'])
+})
+
+test('DSH Agent row discards a late reply after switching to a Bot on desktop', async (t) => {
+  let finishRequest
+  const request = new Promise(resolve => { finishRequest = resolve })
+  const desktop = await bootDesktop({
+    callHandler: async (endpoint) => {
+      if (endpoint === 'state') return makeRealHostState()
+      if (endpoint === 'agent-open') return request
+      return {}
+    },
+  })
+  t.after(desktop.team.start())
+  await tick()
+  const opening = desktop.team.actions.openAgent('agent-1')
+  await tick()
+  assert.equal(desktop.calls.filter(call => call.endpoint === 'agent-open').length, 1)
+  desktop.team.actions.openSession('bot-b')
+  finishRequest({ sessionId: 'cs-1' })
+  await opening
+  assert.equal(desktop.team.snapshots.shown(), 'bot-b')
+})
+
+test('DSH Agent row can be clicked again after switching away during the shared request', async (t) => {
+  for (const kind of ['Web', 'desktop']) {
+    await t.test(kind, async (t) => {
+      let finishRequest
+      const request = new Promise(resolve => { finishRequest = resolve })
+      const callHandler = async (endpoint) => {
+        if (endpoint === 'state') return makeRealHostState()
+        if (endpoint === 'agent-open') return request
+        return {}
+      }
+      const plugin = kind === 'Web' ? await bootPlugin({ built: true, callHandler }) : null
+      const desktop = plugin ? null : await bootDesktop({ callHandler })
+      t.after(plugin ? plugin.dispose : desktop.team.start())
+      const actions = plugin?.face.actions ?? desktop.team.actions
+      const calls = plugin?.calls ?? desktop.calls
+      await tick()
+      const first = actions.openAgent('agent-1')
+      await tick()
+      if (plugin) plugin.openNativeSession('bot-b')
+      else actions.openSession('bot-b')
+      const second = actions.openAgent('agent-1')
+      await tick()
+      finishRequest({ sessionId: 'cs-1' })
+      await Promise.all([first, second])
+      assert.equal(calls.filter(call => call.endpoint === 'agent-open').length, 1)
+      assert.equal(plugin ? plugin.openedSessions.at(-1) : desktop.team.snapshots.shown(), 'cs-1')
+    })
+  }
+})
 
 test('behavior lock: both plugin and desktop faces hydrate roster, memoryNews, unread/visits/reactions, sidebar prefs, and update actions consistently', async () => {
   let stateRev = 1

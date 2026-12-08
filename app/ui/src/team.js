@@ -104,6 +104,7 @@ export function createTeam() {
   let restoreSession = null
   try { restoreSession = globalThis.sessionStorage?.getItem(SHOWN_SESSION_KEY) ?? null } catch { /* storage unavailable */ }
   let terminalNonceSeq = 0
+  const agentOpenInFlight = new Map()
   const agentNewInFlight = new Map()
   const pendingAgentSession = new Map()
   let classicSeq = 0
@@ -853,10 +854,20 @@ export function createTeam() {
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]
       if (agent === undefined) return undefined
-      const latest = latestAgentSession(agentId)
-      if (latest === undefined) return actions.newAgentSession(agentId)
-      actions.openAgentSession(latest)
-      return latest
+      const seq = nav.bumpNavSeq()
+      const request = singleFlight(agentOpenInFlight, agentId, () => call('agent-open', {
+        agentId, sessionId: latestAgentSession(agentId),
+      }))
+      return after(request).then(({ sessionId, created }) => {
+        if (created && sessions.getSnapshot().byId[sessionId] === undefined) {
+          pendingAgentSession.set(agentId, sessionId)
+          editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
+        }
+        if (nav.actions.navSeq() === seq) actions.openAgentSession(sessionId)
+        return sessionId
+      }).catch((error) => {
+        if (nav.actions.navSeq() === seq) actions.reportError(error, 'open-session')
+      })
     },
     newAgentSession: async (agentId, options = {}) => {
       const agent = roster.getSnapshot().agentsById?.[agentId]

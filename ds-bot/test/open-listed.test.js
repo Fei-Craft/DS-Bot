@@ -13,6 +13,7 @@ const store = (ids = []) => {
     subscribe: (fn) => { listeners.add(fn); return () => { listeners.delete(fn) } },
     set: (id) => { put(id); notify() },
     setMain: (id) => { for (const row of Object.values(snapshot.byId)) delete row.retainedBy; put(id, true); notify() },
+    update: (patch) => { Object.assign(snapshot, patch); notify() },
   }
 }
 
@@ -20,7 +21,7 @@ const mainViewOf = list => Object.values(list.getSnapshot().byId).find(row => (r
 
 // Every wait gets a timer the test runs itself, so a wait that would fire after ten
 // seconds never holds the test process open.
-const rig = (list, { gone } = {}) => {
+const rig = (list, { gone, refresh } = {}) => {
   const opened = []
   const began = []
   const finished = []
@@ -29,7 +30,7 @@ const rig = (list, { gone } = {}) => {
   const timers = []
   let refreshes = 0
   const show = listedOpener({
-    list, open: id => opened.push(id), refresh: () => { refreshes += 1 }, current: () => mainViewOf(list),
+    list, open: id => opened.push(id), refresh: () => { refreshes += 1; return refresh?.() }, current: () => mainViewOf(list),
     begin: id => began.push(id), done: id => finished.push(id), fail: (id, reason) => { failed.push(id); failReasons.push(reason) }, gone,
     schedule: (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer },
     clear: () => {},
@@ -87,6 +88,21 @@ test('a navigation elsewhere drops the wait', () => {
   assert.deepEqual(opened, [])
 })
 
+test('native navigation cancels an Agent list wait before its selection is listed', () => {
+  const navigation = new AbortController()
+  const list = store()
+  list.update({ phase: 'pending' })
+  const { show, opened, finished, failed, lastTimer } = rig(list, { refresh: () => new Promise(() => {}) })
+  show('agent-session', { waitForInitialList: true, navigation: navigation.signal, mayRestore: true })
+  const deadline = lastTimer()
+  navigation.abort()
+  assert.deepEqual(finished, ['agent-session'])
+  deadline.fn()
+  list.set('agent-session')
+  assert.deepEqual(opened, [])
+  assert.deepEqual(failed, [])
+})
+
 test('a wait is reported from the moment the Session is missing', () => {
   const list = store(['bot-1'])
   const { show, opened, began, finished } = rig(list)
@@ -127,6 +143,47 @@ test('a Session that never arrives ends as a failure instead of covering forever
   // The failure keeps the caller's card up; the wait is not also reported as done.
   assert.deepEqual(finished, [])
   assert.deepEqual(opened, [])
+})
+
+test('the initial Session list starts the normal deadline on a list error and allows retry', async () => {
+  const list = store()
+  list.update({ phase: 'pending', state: 'loading' })
+  const { show, failed, opened, lastTimer, refreshCount } = rig(list, { refresh: () => new Promise(() => {}) })
+  show('agent-session', { waitForInitialList: true })
+  await Promise.resolve()
+  list.update({ state: 'error' })
+  assert.equal(lastTimer()?.ms, OPENING_FAIL_MS)
+  lastTimer().fn()
+  assert.deepEqual(failed, ['agent-session'])
+
+  show('agent-session', { waitForInitialList: true })
+  assert.equal(refreshCount(), 2)
+  list.update({ phase: 'ready', state: 'idle' })
+  list.set('agent-session')
+  assert.deepEqual(opened, ['agent-session'])
+})
+
+test('the initial Session list has a longer but finite deadline when refresh hangs', () => {
+  const list = store()
+  list.update({ phase: 'pending' })
+  const { show, failed, lastTimer } = rig(list, { refresh: () => new Promise(() => {}) })
+  show('agent-session', { waitForInitialList: true })
+  assert.ok(lastTimer()?.ms > OPENING_FAIL_MS && lastTimer().ms <= 60_000)
+  lastTimer().fn()
+  assert.deepEqual(failed, ['agent-session'])
+})
+
+test('the initial Session list starts the normal deadline when refresh settles without a baseline', async () => {
+  const list = store()
+  list.update({ phase: 'pending' })
+  for (const refresh of [async () => {}, async () => { throw new Error('disconnected') }]) {
+    const { show, failed, lastTimer } = rig(list, { refresh })
+    show('agent-session', { waitForInitialList: true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(lastTimer()?.ms, OPENING_FAIL_MS)
+    lastTimer().fn()
+    assert.deepEqual(failed, ['agent-session'])
+  }
 })
 
 test('a Session that arrives before the deadline opens, and a late timer cannot fail it', () => {

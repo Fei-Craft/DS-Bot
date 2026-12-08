@@ -182,6 +182,7 @@ export function apply(ctx) {
   const pendingAdopt = new Map()
   // A create can finish before the DSH list publishes its Session (#1225).
   const pendingAgentSession = new Map()
+  const agentOpenInFlight = new Map()
   const agentNewInFlight = new Map()
   const isAgentSessionId = id => isAgentSession(roster.getSnapshot(), agentSessionCache, id) || pendingAdopt.has(id)
   const agentOfSession = id => roster.getSnapshot().agentOf[id] ?? pendingAdopt.get(id)
@@ -700,14 +701,14 @@ export function apply(ctx) {
     },
     // The conversation replacements withdraw for a plain Session; set the surface
     // before the navigation so the Bot skin never flashes.
-    openAgentSession: (sessionId) => {
+    openAgentSession: (sessionId, options) => {
       nav.bumpNavSeq()
       cancelMessageJump?.()
       cancelMessageJump = null
       const fromInbox = ui.getSnapshot().inbox === true
       ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
       setPlain(true)
-      show(sessionId)
+      show(sessionId, { waitForInitialList: true, ...options })
     },
     addAgent: async () => {
       const agent = await after(call('add-agent'))
@@ -717,10 +718,28 @@ export function apply(ctx) {
     openAgent: (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId]
       if (agent === undefined) return
+      const seq = nav.bumpNavSeq()
       const list = ctx.sessions.list.getSnapshot()
-      const latest = latestAgentSession(agentId, list)
-      if (latest === undefined) return actions.newAgentSession(agentId)
-      actions.openAgentSession(latest)
+      const from = mainView()
+      const navigation = ctx.layout.beginNavigation?.()
+      // DSH's explicit navigation aborts this signal. Restoring its old view
+      // during the first list pull can change mainView without a new click.
+      const mayRestore = navigation !== undefined && from === undefined && list.phase === 'pending'
+      const stillOpening = () => {
+        if (nav.actions.navSeq() !== seq || navigation?.aborted) return false
+        const current = mainView()
+        return current === undefined || current === from || mayRestore
+      }
+      const request = singleFlight(agentOpenInFlight, agentId, () => call('agent-open', {
+        agentId, sessionId: latestAgentSession(agentId, list),
+      }))
+      return after(request).then(({ sessionId, created }) => {
+        if (created && ctx.sessions.list.getSnapshot().byId[sessionId] === undefined) pendingAgentSession.set(agentId, sessionId)
+        if (stillOpening()) actions.openAgentSession(sessionId, { navigation, mayRestore })
+        return sessionId
+      }).catch((error) => {
+        if (stillOpening()) actions.reportError(error, 'open-session')
+      })
     },
     newAgentSession: async (agentId) => {
       const agent = roster.getSnapshot().agentsById[agentId]
