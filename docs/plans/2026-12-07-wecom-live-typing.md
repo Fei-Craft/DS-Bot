@@ -1,6 +1,6 @@
 # WeCom live typing (real streaming into the chat window)
 
-Date: 2026-12-07 · Status: draft for the PR body · Author area: perrypeng-peng
+Date: 2026-12-07 · Status: implemented on feat/wecom-live-typing · Author area: perrypeng-peng
 
 ## Goal
 

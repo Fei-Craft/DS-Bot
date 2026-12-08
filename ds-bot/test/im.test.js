@@ -71,6 +71,9 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         onReplyStream: (chatKey, text, phase) => {
           adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase }]
         },
+        onReplyStreamEnd: (chatKey, text) => {
+          adapter.streamEnds = [...(adapter.streamEnds ?? []), { chatKey, text }]
+        },
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
@@ -6472,11 +6475,15 @@ test('feed stream events reach the IM adapter through the origin lookup', async 
   await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
   const sessionId = s.prompts.at(-1).sessionId
   s.imTurn(sessionId) // turn start + the origin claim rides the echoed prompt
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'plain reply' }] } })
+  await waitFor(() => s.fake.sent.some(item => item.replyOfSession !== undefined), { label: 'the plain-text reply carried replyOfSession' })
   s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
   s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
   await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the adapter saw the typing frame' })
   assert.equal(s.fake.streams.at(-1).chatKey, 'dm-u1')
   assert.equal(s.fake.streams.at(-1).text, 'streamed reply')
+  // P1-1: the plain-text fast path of sendReply must carry the ownership mark
+  assert.equal(s.fake.sent.find(item => item.replyOfSession !== undefined).replyOfSession, sessionId)
   // A session with no IM origin (desktop/API turn) never reaches the adapter.
   s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', phase: 'start' })
   s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', text: 'desktop text' })

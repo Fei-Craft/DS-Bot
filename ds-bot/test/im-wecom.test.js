@@ -2091,3 +2091,103 @@ test('a card send mid-stream closes the typing stream with the draft, and later 
   const streamFrames = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
   assert.equal(streamFrames.length, 2, 'exactly placeholder and one closure — no resurrected stream')
 })
+
+
+// ---- Pi second round (comment 7481543948): P2-1 / P2-2 / P2-3 / P2-4 ----
+
+// P2-1: a burst of deltas during the first RTT must never send stale
+// content — frames are serialized and each carries the LATEST accumulated
+// text at transmission time (re-read under the lock), so the content is
+// monotonic and the last frame matches the final accumulation.
+test('a delta burst during the first RTT lands as one frame with the latest text', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 200 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'first', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  handle.onReplyStream('u1', 'first ' + 'plus second '.repeat(4), 'chunk')
+  handle.onReplyStream('u1', 'first ' + 'plus second '.repeat(4) + 'plus third and more text here', 'chunk')
+  await new Promise(done => setTimeout(done, 450)) // ack lands mid-window
+  await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream').length >= 2)
+  await new Promise(done => setTimeout(done, 300))
+  const frames = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  const contents = frames.map(packet => packet.body.stream.content)
+  assert.equal(contents[0], 'first', 'the first frame went out immediately')
+  assert.equal(contents.at(-1), 'first ' + 'plus second '.repeat(4) + 'plus third and more text here', 'the last frame carries the latest accumulation')
+  contents.forEach((text, i) => { if (i > 0) assert.ok(text.length >= contents[i - 1].length, 'frame content is monotonic') })
+})
+
+// P2-2: after a tool call the accumulator restarts from zero — the throttle
+// bookkeeping must restart with it or the stream stalls.
+test('an attempt reset restarts the throttle bookkeeping', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  // Long first attempt...
+  handle.onReplyStream('u1', 'A'.repeat(300), 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && (packet.body.stream?.content?.length ?? 0) >= 300))
+  // ...then the attempt resets and short text streams again immediately.
+  handle.onReplyStream('u1', 'B'.repeat(45), 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'B'.repeat(45)), 40)
+  assert.ok('the post-reset short delta was not stalled by the old lastLen')
+})
+
+// P2-3: an over-cap reply closes the open bubble with a safely truncated
+// prefix before the chunked re-send, leaving no dangling bubble.
+test('an over-cap reply closes the bubble with a truncated prefix before the chunks', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'partial streamed answer', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'partial streamed answer'))
+  const big = '很'.repeat(12000) // 36000 UTF-8 bytes > 20480 cap
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: big, replyOfSession: 'sess-a' })
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown'))
+  await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'markdown').length >= 2)
+  const closure = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true)
+  assert.ok(closure, 'the open bubble was closed with a truncated prefix')
+  assert.ok(Buffer.byteLength(closure.body.stream.content, 'utf8') <= 20480, 'the prefix fits the cap')
+  const chunked = fake.packets.filter(packet => packet.body?.msgtype === 'markdown').map(packet => packet.body.markdown.content).join('')
+  assert.equal(chunked, big, 'the full reply follows as chunks')
+})
+
+// P2-4: a transient card failure must not be swallowed by the ledger — the
+// retry re-sends the card instead of short-circuiting.
+test('a transient card failure after the finish is re-sent by the retry', async (t) => {
+  let cardRefusals = 0
+  const fake = await fakeWecom({ respondReply: packet => (packet.body?.template_card !== undefined && cardRefusals++ === 0 ? { errcode: 45011, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }) })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  const message = { text: 'The complete final answer', buttons: [{ data: 'q:q1:0', label: 'A' }], replyOfSession: 'sess-a' }
+  // The transient card refusal propagates out of send() — exactly what the
+  // core's retry loop sees.
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, message), /rate limited/)
+  await new Promise(done => setTimeout(done, 200))
+  // 45011 is transient: the core retries the same message object, and the
+  // card (previously dropped by the ledger short-circuit) must go out now.
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+  assert.ok('the retried card went out instead of being dropped')
+})

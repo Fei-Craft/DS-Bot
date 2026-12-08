@@ -1224,12 +1224,26 @@ export function install(rt) {
       held.text = ''
     }
     held.text += String(data.text ?? '')
+    // Snapshot the origin while it is valid: by turn/end the origins table may
+    // already be cleared, and the closure needs the chat to finish the bubble.
+    held.connId = origin.conn.id
+    held.chatKey = origin.chatKey
     try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk') } catch { /* isolate adapter faults */ }
   })
+  // P1-2: a turn that ends (normally, cancelled, or errored) without a final
+  // reply still owes its typing bubble a finish — ask the adapter to close it
+  // with whatever was generated, using the origin snapshotted while streaming.
+  const closeTurnTyping = (sessionId) => {
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    streamTyping.delete(sessionId)
+    if (held.connId === undefined || held.chatKey === undefined) return
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, held.text) } catch { /* isolate adapter faults */ }
+  }
   // A released session (turn cancelled, bot deleted, conversation reset) will
   // never see its closing send(): drop the accumulator so the entry does not
   // linger until the LRU evicts it.
-  rt.onSessionReleased?.((id) => { streamTyping.delete(id) })
+  rt.onSessionReleased?.((id) => { closeTurnTyping(id) })
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
     const owner = rt.groupOwners.get(sessionId)
@@ -1530,7 +1544,7 @@ export function install(rt) {
       && imageLinks.length > 0
     const maybeFiles = filesPossible && fileLinks.length > 0
     if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
-      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
+      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
       return
     }
     afterStage(conn, chatKey, async () => {
@@ -1539,7 +1553,7 @@ export function install(rt) {
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
-        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
+        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
         return
       }
       const prepared = await prepareOutboundReply(body, {
@@ -4306,6 +4320,7 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
+      closeTurnTyping(session.id)
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin

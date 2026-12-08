@@ -689,7 +689,17 @@ export default {
     }
     const finishTyping = async (chatKey, held, content) => {
       const reqId = passiveReqId(chatKey)
-      if (reqId === undefined || Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) return false
+      if (reqId === undefined) return false
+      if (Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) {
+        // The full reply overflows the stream cap: close the open bubble with
+        // a safely truncated prefix (P2-3) instead of leaving it dangling
+        // next to the chunked re-send of the whole reply.
+        const prefix = byteTruncate(content, STREAM_CONTENT_MAX)
+        const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: prefix } }
+        if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+        await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }))
+        return false
+      }
       const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content } }
       if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
       // The finish frame joins the same per-req_id queue as the typing frames:
@@ -737,6 +747,26 @@ export default {
       if (held?.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
     }
+    // P1-2: turn/end / abort / session-release closure — the core asks the
+    // adapter to finish the bubble with whatever was generated. Bound to the
+    // reqId the stream was opened on: if onCallback has rotated the req_id
+    // (a newer turn started), the stale state is dropped instead of written
+    // over the newer bubble.
+    const onReplyStreamEnd = (chatKey, text) => {
+      const held = typing.get(chatKey)
+      if (held === undefined || held.closed) return
+      held.closed = true
+      if (held.timer !== undefined) clearTimeout(held.timer)
+      typing.delete(chatKey)
+      if (passiveReqId(chatKey) === undefined) return
+      void (async () => {
+        try {
+          const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: String(text ?? '') } }
+          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
+          await serializePassive(passiveReqId(chatKey), () => request('aibot_respond_msg', body, passiveReqId(chatKey), { retireOnAmbiguous: true }))
+        } catch { /* best effort: the bubble just stays partial */ }
+      })()
+    }
     const onReplyStream = (chatKey, text, phase) => {
       if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
       if (typingThrottled.has(chatKey) || passiveReqId(chatKey) === undefined) return
@@ -769,14 +799,15 @@ export default {
           stopTyping(chatKey)
           return
         }
-        const body = { msgtype: 'stream', stream: { id: held.id, finish: false, content: held.text } }
-        if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
         try {
           // The typing frame joins the same per-req_id serialization as the
           // reply chunks, so a finish frame can never overtake a queued
-          // typing frame on the wire. The callback re-checks closed under the
-          // lock: send() may have closed the stream while this frame sat
-          // queued behind an earlier frame's ack.
+          // typing frame on the wire. The frame content is re-read under the
+          // lock: a burst of deltas during the first RTT queues several
+          // evaluations, and each transmits the LATEST accumulated text —
+          // frames are ordered and content-monotonic, never stale.
+          const body = { msgtype: 'stream', stream: { id: held.id, finish: false, content: held.text } }
+          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => {
             if (held.closed || stopped || stopping.signal.aborted) return Promise.resolve()
             return request('aibot_respond_msg', body, reqId)
@@ -949,6 +980,7 @@ export default {
 
     return {
       onReplyStream,
+      onReplyStreamEnd,
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
@@ -994,9 +1026,11 @@ export default {
           }
           typing.delete(chat.key)
           if (finished) {
-            // The finish frame is part of the delivered ledger: a core retry
-            // of this message object must not re-send the reply.
-            delivered.set(message, { text: fullText, count: chunks.length, messageId })
+            // The finish frame is part of the delivered ledger — but the
+            // interactive card is NOT yet (P2-4): a transient card failure
+            // must let the retry re-send the card instead of short-circuiting
+            // and dropping it.
+            delivered.set(message, { text: fullText, count: chunks.length - (buttons?.length > 0 ? 1 : 0), messageId })
             // The stream carried the full text, so the detail markdown that
             // guards long cards would only repeat it: the card is built with
             // detail suppressed, exactly like the chunk loop's own last chunk.
