@@ -104,6 +104,16 @@ const fromJson = (raw) => {
   if (typeof raw !== 'string' || raw === '') return null
   try { return JSON.parse(raw) } catch { return null }
 }
+// Rows written before multi-part snapshots store a single session object.
+export const externalWaitSessions = recorded => Array.isArray(recorded) ? recorded : (recorded == null ? [] : [recorded])
+
+const withoutExternalWaits = (metaJson) => {
+  const meta = fromJson(metaJson)
+  if (meta?.externalWaits === undefined) return metaJson
+  delete meta.externalWaits
+  return Object.keys(meta).length === 0 ? null : toJson(meta)
+}
+
 const nonEmptyString = (value, field) => {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new CoordinationError('coordination/invalid_argument', `${field} must be a non-empty string`)
@@ -1295,11 +1305,11 @@ export function openCoordinationDb({
   }
 
   const hasRecordedExternalActivity = work => {
-    const recorded = fromJson(work.meta_json)?.externalWaits
-    if ((recorded?.jobIds?.length ?? 0) > 0) return true
-    if (!recorded?.subagentIds?.length) return false
+    const recorded = externalWaitSessions(fromJson(work.meta_json)?.externalWaits)
+    if (recorded.some(session => (session.jobIds?.length ?? 0) > 0)) return true
+    if (!recorded.some(session => session.subagentIds?.length)) return false
     const closed = subagentsWithClosedWaits(work.work_id)
-    return recorded.subagentIds.some(childId => !closed.has(childId))
+    return recorded.some(session => session.subagentIds?.some(childId => !closed.has(childId)))
   }
 
   // Relay and API tracking rows have their own recovery paths outside the scheduler sweep.
@@ -2110,9 +2120,9 @@ export function openCoordinationDb({
         && (workRow.origin_kind ?? '') !== 'request_dedup'
       if (workRow && (workRow.status === 'waiting' || workRow.status === 'idle' || workRow.status === 'queued' || canWakeNullClaimRunning)) {
         if (wake === false) {
-          if (allRequiredCleared && workRow.status === 'waiting'
-            && !hasRecordedExternalActivity(workRow) && !waitingOnExternalActivity(workRow)) {
-            db.prepare("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
+          if (allRequiredCleared && workRow.status === 'waiting' && !waitingOnExternalActivity(workRow)) {
+            db.prepare("UPDATE works SET status = 'idle', meta_json = ?, updated_at = ? WHERE work_id = ?")
+              .run(withoutExternalWaits(workRow.meta_json), ts, workRow.work_id)
           }
         } else if ((workRow.kind === 'foreground' && inboxMessage !== undefined) || allRequiredCleared || allBlockingCleared) {
           if (canWakeNullClaimRunning) {
@@ -3114,6 +3124,7 @@ export function openCoordinationDb({
         if (recordExternalWaits) meta.externalWaits = externalWaits
         nextMetaJson = Object.keys(meta).length > 0 ? toJson(meta) : null
       }
+      if (targetStatus === 'idle') nextMetaJson = withoutExternalWaits(nextMetaJson)
 
       db.prepare(`
         UPDATE works
@@ -3910,12 +3921,7 @@ export function openCoordinationDb({
     if (!checkedExternalWaits && waitingOnExternalActivity(work)) {
       return { action: 'untouched', reason: 'external_wait', work: mapWork(work) }
     }
-    let metaJson = work.meta_json
-    const meta = fromJson(metaJson)
-    if (meta?.externalWaits !== undefined) {
-      delete meta.externalWaits
-      metaJson = Object.keys(meta).length === 0 ? null : toJson(meta)
-    }
+    const metaJson = withoutExternalWaits(work.meta_json)
     const unreadWaking = stmt.hasUnreadWakingAfter.get(work.work_id, 0)
     if (unreadWaking !== undefined || work.kind !== 'foreground') {
       db.prepare("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?").run(metaJson, ts, work.work_id)

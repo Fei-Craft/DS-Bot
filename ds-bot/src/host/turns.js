@@ -1948,7 +1948,18 @@ export function install(rt) {
         let jobs = sessionJobs.get(id)
         if (jobs === undefined) sessionJobs.set(id, jobs = new Map())
         jobs.set(jobId, { turn: entry.turn, workId, room: rt.groupOwners.has(id) })
-        if (jobs.size > STOPPED_KEPT) jobs.delete(jobs.keys().next().value)
+        if (jobs.size > STOPPED_KEPT) {
+          const running = rt.runningJobs?.(id)
+          if (running !== undefined) {
+            const runningIds = new Set(running.map(job => job.id))
+            // The registration can reach us before the new job appears in the running list.
+            runningIds.add(jobId)
+            for (const trackedId of jobs.keys()) {
+              if (!runningIds.has(trackedId)) jobs.delete(trackedId)
+            }
+          }
+          if (jobs.size > STOPPED_KEPT) jobs.delete(jobs.keys().next().value)
+        }
         break
       }
       case 'job/settled': {

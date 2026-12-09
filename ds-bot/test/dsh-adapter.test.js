@@ -204,10 +204,11 @@ const eventually = async (check, ms = 1000) => {
   return check()
 }
 
-function delegationWaitRig(t, { home = makeHome(), jobs = [] } = {}) {
+function delegationWaitRig(t, { home = makeHome(), jobs = [], nextJobs = [] } = {}) {
   const caller = makeFakeAgent('sess-caller')
   const callee = makeFakeAgent('sess-callee')
-  const ctx = makeFakeCtx({ agentsMap: new Map([[caller.id, caller], [callee.id, callee]]) })
+  const nextPart = makeFakeAgent('sess-callee-part-2')
+  const ctx = makeFakeCtx({ agentsMap: new Map([[caller.id, caller], [callee.id, callee], [nextPart.id, nextPart]]) })
   t.after(() => ctx.dispose())
   const logs = []
   const rt = {
@@ -220,7 +221,7 @@ function delegationWaitRig(t, { home = makeHome(), jobs = [] } = {}) {
       rooms: {}, works: {},
     },
     groupOwners: new Map(),
-    isBotSession: id => id === caller.id || id === callee.id,
+    isBotSession: id => id === caller.id || id === rt.chatOf('callee'),
     roomOf: () => undefined,
     load: async () => {},
     readOnly: () => undefined,
@@ -229,7 +230,7 @@ function delegationWaitRig(t, { home = makeHome(), jobs = [] } = {}) {
     botOf: id => rt.state.bots[id],
     chatOf: id => rt.state.bots[id]?.sessionId,
     resolveAgent: async id => ctx.get('agents').get(id),
-    runningJobs: id => id === callee.id ? jobs : [],
+    runningJobs: id => id === callee.id ? jobs : (id === nextPart.id ? nextJobs : []),
   }
   installCoordDb(rt)
   installAdapter(rt)
@@ -245,17 +246,24 @@ function delegationWaitRig(t, { home = makeHome(), jobs = [] } = {}) {
     await rt.kickScheduler()
     return work
   }
-  const begin = (turn) => {
-    const source = callee.followups.at(-1).msg.source
-    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: callee.id, turn, source })
-    Object.assign(rt.liveOf(callee.id), { turn, info: source, calls: new Map([['tool-call', { name: 'job-test' }]]) })
+  const begin = (turn, agent = callee) => {
+    const source = agent.followups.at(-1).msg.source
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: agent.id, turn, source })
+    Object.assign(rt.liveOf(agent.id), { turn, info: source, calls: new Map([['tool-call', { name: 'job-test' }]]) })
     return source
   }
-  const end = (turn, text) => {
-    rt.live.delete(callee.id)
-    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: callee.id, turn, reasonKind: 'completed', text })
+  const end = (turn, text, agent = callee) => {
+    rt.live.delete(agent.id)
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: agent.id, turn, reasonKind: 'completed', text })
   }
-  return { rt, ctx, caller, callee, start, begin, end, logs }
+  const registerJob = (jobId, agent = callee) => ctx.emit('session/event', agent.session, {
+    type: 'job/registered', data: { owner: agent.id, jobId, toolCall: { rootCallId: 'tool-call' } },
+  })
+  const switchPart = () => {
+    rt.state.bots.callee.sessionId = nextPart.id
+    rt.resolveLogicalSession = address => address === 'foreground:caller' ? caller.id : nextPart.id
+  }
+  return { rt, ctx, caller, callee, nextPart, start, begin, end, logs, registerJob, switchPart }
 }
 
 afterEach(() => {
@@ -1493,6 +1501,156 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
     assert.equal(caller.followups[0].msg.source.replyTo, work.workId)
     assert.deepEqual(rt.runningJobs(callee.id), jobs)
+  })
+
+  for (const exit of ['ended', 'yielded', 'failed']) {
+    it(`R2-1: a turn ${exit} in a new part retains work-owned jobs from the prior part`, async (t) => {
+      const home = makeHome()
+      const jobs = [{ id: 'previous-job', status: 'running' }]
+      const nextJobs = []
+      const first = delegationWaitRig(t, { home, jobs, nextJobs })
+      const { rt, caller, nextPart, begin, end, registerJob, switchPart } = first
+      const work = await first.start()
+      begin(1)
+      registerJob('previous-job')
+      end(1, 'Waiting in the first part')
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'waiting')
+
+      switchPart()
+      assert.equal(rt.coordDb.receiveMessage({ workId: work.workId, kind: 'revise', bodyPreview: 'Follow up' }).work.status, 'queued')
+      await rt.kickScheduler()
+      assert.equal(begin(2, nextPart).coordWorkId, work.workId)
+      assert.equal(rt.coordDb.getWork(work.workId).sessionId, nextPart.id)
+      let wait
+      if (exit === 'ended') {
+        end(2, 'Still waiting on the first part', nextPart)
+      } else {
+        wait = rt.coordDb.addWait({
+          workId: work.workId, kind: 'user_question', targetId: 'question:next', required: true,
+        }).wait
+        if (exit === 'yielded') {
+          nextJobs.push({ id: 'new-job', status: 'running' })
+          registerJob('new-job', nextPart)
+        }
+        rt.live.delete(nextPart.id)
+        rt.notifyTurnLifecycle({
+          type: `turn/${exit}`, sessionId: nextPart.id, turn: 2, toolCount: 0,
+          failure: { code: 'RATE_LIMIT', message: 'Try again later' },
+        })
+      }
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'waiting')
+      assert.equal(caller.followups.length, 0)
+      first.ctx.dispose()
+
+      const reopened = delegationWaitRig(t, { home, jobs, nextJobs })
+      reopened.switchPart()
+      if (nextJobs.length > 0) {
+        const nextJob = nextJobs.pop()
+        assert.equal(reopened.rt.hasWorkExternalWaits(reopened.rt.coordDb.getWork(work.workId)), true)
+        nextJobs.push(nextJob)
+      }
+      if (wait !== undefined) reopened.rt.coordDb.resolveWait({ waitId: wait.waitId })
+      reopened.rt.reconcileScheduler({ kick: false })
+      assert.equal(reopened.rt.coordDb.getWork(work.workId).status, 'waiting')
+      jobs.pop()
+      if (nextJobs.length > 0) {
+        reopened.rt.reconcileScheduler({ kick: false })
+        assert.equal(reopened.rt.coordDb.getWork(work.workId).status, 'waiting')
+        nextJobs.pop()
+      }
+      reopened.rt.reconcileScheduler({ kick: false })
+      assert.equal(reopened.rt.coordDb.getWork(work.workId).status, 'queued')
+      await reopened.rt.kickScheduler()
+      assert.equal(reopened.begin(3, reopened.nextPart).coordWorkId, work.workId)
+      reopened.end(3, 'Both parts are finished', reopened.nextPart)
+      await reopened.rt.kickScheduler()
+      assert.equal(reopened.caller.followups[0].msg.source.replyTo, work.workId)
+    })
+  }
+
+  it('R2-2: silent approval resolution idles a work whose recorded job already finished', async (t) => {
+    const jobs = [{ id: 'finished-job', status: 'running' }]
+    const { rt, start, begin, end, registerJob } = delegationWaitRig(t, { jobs })
+    const work = await start()
+    begin(1)
+    registerJob('finished-job')
+    const { wait } = rt.coordDb.addWait({ workId: work.workId, kind: 'approval', targetId: 'approval:needed', required: true })
+    end(1, 'Waiting for the job and approval')
+    jobs.pop()
+    const result = rt.coordDb.resolveWait({ waitId: wait.waitId, wake: false })
+    assert.equal(result.work.status, 'idle')
+    assert.equal(result.workWoken, false)
+    assert.equal(result.work.meta?.externalWaits, undefined)
+  })
+
+  it('R2-2: an idle work ignores unrelated jobs left in its previous part', async (t) => {
+    const jobs = [{ id: 'finished-job', status: 'running' }]
+    const { rt, nextPart, start, begin, end, registerJob, switchPart } = delegationWaitRig(t, { jobs })
+    const work = await start()
+    begin(1)
+    registerJob('finished-job')
+    const { wait } = rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:needed', required: true })
+    end(1, 'Waiting in the first part')
+    switchPart()
+    jobs.pop()
+    assert.equal(rt.coordDb.resolveWait({ waitId: wait.waitId }).workWoken, true)
+    await rt.kickScheduler()
+    begin(2, nextPart)
+    jobs.push({ id: 'unrelated-job', status: 'running' })
+    rt.live.delete(nextPart.id)
+    rt.notifyTurnLifecycle({ type: 'turn/yielded', sessionId: nextPart.id, turn: 2 })
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'idle')
+    rt.coordDb.receiveMessage({ workId: work.workId, kind: 'answer', bodyPreview: 'Resume the work', wake: false })
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'queued')
+    assert.equal(rt.coordDb.getWork(work.workId).meta?.externalWaits, undefined)
+  })
+
+  for (const cancel of ['same part', 'new part', 'cascade after rebinding']) {
+    it(`R2-3: cancel after restart stops the owned native subagent in ${cancel}`, async (t) => {
+      const home = makeHome()
+      const first = delegationWaitRig(t, { home })
+      const work = await first.start()
+      first.begin(1)
+      first.ctx.emit('session/event', first.callee.session, { type: 'subagent/catalog', data: { childId: 'owned-child' } })
+      first.end(1, 'Waiting for the native helper')
+      assert.equal(first.rt.coordDb.getWork(work.workId).status, 'waiting')
+      first.ctx.dispose()
+
+      const { ctx, rt, callee, nextPart } = delegationWaitRig(t, { home })
+      const interrupted = []
+      const get = ctx.get
+      ctx.get = service => service === 'subagents'
+        ? { interrupt: (childId, { parentSessionId }) => interrupted.push([childId, parentSessionId]) }
+        : get(service)
+      for (const childId of ['owned-child', 'unrelated-child']) {
+        ctx.emit('session/event', callee.session, { type: 'subagent/catalog', data: { childId } })
+      }
+      if (cancel !== 'same part') rt.coordDb.rebindSession(work.workId, nextPart.id)
+      assert.deepEqual(rt.subagentsForWork(callee.id, work.workId), [])
+      if (cancel === 'cascade after rebinding') {
+        await rt.abortWorkExecution(work.parentWorkId, { cascadeChildren: true })
+      } else {
+        await rt.abortWorkExecution(work.workId)
+      }
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+      assert.deepEqual(interrupted, [['owned-child', callee.id]])
+      assert.equal(rt.hasSubagents(callee.id), true)
+    })
+  }
+
+  it('R2-4: job registration keeps a live older job when stale registrations reach the limit', async (t) => {
+    const jobs = [{ id: 'older-live', status: 'running' }]
+    const { rt, start, begin, end, registerJob } = delegationWaitRig(t, { jobs })
+    const work = await start()
+    begin(1)
+    registerJob('older-live')
+    for (let i = 0; i < 199; i++) registerJob(`stale-${i}`)
+    jobs.push({ id: 'new-live', status: 'running' })
+    registerJob('new-live')
+    jobs.pop()
+    end(1, 'The older job is still running')
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'waiting')
   })
 
   it('W2-A cross-module guards: bot.private privacyScoped, universal session mutex, runningJobs yield, and rich resultMeta', async () => {

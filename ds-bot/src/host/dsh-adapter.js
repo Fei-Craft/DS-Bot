@@ -5,7 +5,7 @@ import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, REPLY_KIND, SOURCE_KIND, TEXT_KEPT } from './constants.js'
-import { TERMINAL_WORK_STATUSES } from './coordination-db.js'
+import { externalWaitSessions, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { isContextOnlySource } from './context-messages.js'
 import { headOf, textOf } from './text.js'
 import { serviceOf } from './services.js'
@@ -2321,8 +2321,7 @@ export function install(rt) {
   }
 
   const workExternalActivity = (work, sessionId, turn, excludedSubagents = closedSubagentsFor(work, sessionId)) => {
-    const recorded = work.meta?.externalWaits
-    const saved = recorded?.sessionId === sessionId ? recorded : undefined
+    const saved = externalWaitSessions(work.meta?.externalWaits).find(record => record.sessionId === sessionId)
     return {
       jobIds: rt.jobsForWork?.(sessionId, work.workId, { turn, savedIds: Array.isArray(saved?.jobIds) ? saved.jobIds : [] }) ?? [],
       subagentIds: rt.subagentsForWork?.(sessionId, work.workId, {
@@ -2330,6 +2329,16 @@ export function install(rt) {
         savedIds: Array.isArray(saved?.subagentIds) ? saved.subagentIds : [],
         excludedIds: excludedSubagents,
       }) ?? [],
+    }
+  }
+
+  const snapshotExternalWaits = (work, sessionId, turn) => {
+    const active = [...candidateSessionsForWork(work, sessionId)]
+      .map(sid => ({ sessionId: sid, ...workExternalActivity(work, sid, sid === sessionId ? turn : undefined) }))
+      .filter(({ jobIds, subagentIds }) => jobIds.length > 0 || subagentIds.length > 0)
+    return {
+      active,
+      snapshot: active.length > 1 ? active : (active[0] ?? { sessionId, jobIds: [], subagentIds: [] }),
     }
   }
 
@@ -2375,7 +2384,8 @@ export function install(rt) {
 
   const candidateSessionsForWork = (work, claimSid) => {
     const resolvedSid = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
-    return new Set([work?.sessionId, resolvedSid, claimSid, work?.meta?.externalWaits?.sessionId]
+    const recordedSids = externalWaitSessions(work?.meta?.externalWaits).map(record => record.sessionId)
+    return new Set([work?.sessionId, resolvedSid, claimSid, ...recordedSids]
       .filter(s => typeof s === 'string' && s !== ''))
   }
 
@@ -3563,13 +3573,15 @@ export function install(rt) {
             })
           }
         } else if (activeAuth) {
+          const { active: externalActivity, snapshot } = snapshotExternalWaits(work, sessionId, event.turn)
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
+            ...(externalActivity.length > 0 ? { nextStatus: 'waiting' } : {}),
             expectedRevision: active.claimedRevision,
             expectedInboxSeq: deliveryCommitted ? active.claimedInboxSeq : (work.lastConsumedSeq ?? 0),
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-            externalWaits: { sessionId, ...workExternalActivity(work, sessionId, event.turn) },
+            externalWaits: snapshot,
           })
         }
         if (event.type === 'turn/failed' && BLOCKING_CODES.has(event.failure?.code) && work.botId) {
@@ -3618,7 +3630,7 @@ export function install(rt) {
                   expectedRevision: active.claimedRevision,
                   expectedInboxSeq: active.claimedInboxSeq,
                   ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-                  externalWaits: { sessionId, ...workExternalActivity(work, sessionId, event.turn) },
+                  externalWaits: snapshotExternalWaits(work, sessionId, event.turn).snapshot,
                 })
                 // A revision/new revise inbox legitimately requeues the work; that is a handled
                 // outcome, not a failure to force-settle.
@@ -3711,8 +3723,8 @@ export function install(rt) {
         if (res.settled) emitWorkSettled({ outcome: 'stopped', ...res })
       } else {
         const openReqWaits = coordDb.listWaits({ workId: active.workId, status: 'open' }).filter(w => w.required)
-        const { jobIds, subagentIds } = workExternalActivity(work, sessionId, event.turn)
-        if (openReqWaits.length > 0 || jobIds.length > 0 || subagentIds.length > 0) {
+        const { active: externalActivity, snapshot } = snapshotExternalWaits(work, sessionId, event.turn)
+        if (openReqWaits.length > 0 || externalActivity.length > 0) {
           if (activeAuth) {
             const { yielded } = coordDb.yieldWork({
               workId: active.workId,
@@ -3721,12 +3733,12 @@ export function install(rt) {
               expectedRevision: active.claimedRevision,
               expectedInboxSeq: active.claimedInboxSeq,
               ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-              externalWaits: { sessionId, jobIds, subagentIds },
+              externalWaits: snapshot,
             })
             if (yielded) {
               const reasons = [...new Set(openReqWaits.map(wait => wait.kind))]
-              if (jobIds.length > 0) reasons.push('job')
-              if (subagentIds.length > 0) reasons.push('subagent')
+              if (externalActivity.some(({ jobIds }) => jobIds.length > 0)) reasons.push('job')
+              if (externalActivity.some(({ subagentIds }) => subagentIds.length > 0)) reasons.push('subagent')
               rt.noteFailure?.({
                 level: 'info',
                 code: 'work/external-wait',
@@ -4202,6 +4214,7 @@ export function install(rt) {
     let legacyDirectCancel = false
     let claimSnapshot
     let directDeliveryKey
+    let recordedWaits = externalWaitSessions(executionSnapshot?.meta?.externalWaits)
     const ownedSubagentChildIds = new Set()
     const collectCoordSubagentChildren = (targetWorkId) => {
       if (!targetWorkId || !coordDb || coordDb.isClosed?.()) return
@@ -4225,6 +4238,7 @@ export function install(rt) {
         if (existing) {
           const execution = existing.status === 'stopped' ? executionSnapshot ?? existing : existing
           sessionId ??= execution.sessionId ?? rt.resolveLogicalSession?.(execution.logicalAddress)
+          recordedWaits = externalWaitSessions(execution.meta?.externalWaits)
           collectCoordSubagentChildren(workId)
           let memoryClaim = sessionId ? activeClaims.get(sessionId) : undefined
           const memoryOwnsTurn = memoryClaim?.workId === workId
@@ -4274,6 +4288,14 @@ export function install(rt) {
         }
       }
 
+      for (const recorded of recordedWaits) {
+        if (recorded.sessionId === sessionId || !Array.isArray(recorded.subagentIds) || recorded.subagentIds.length === 0) continue
+        const childIds = rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds: recorded.subagentIds }) ?? []
+        if (childIds.length === 0) continue
+        for (const childId of childIds) ownedSubagentChildIds.delete(childId)
+        await rt.stopSubagents?.(recorded.sessionId, { workId, childIds }).catch(() => {})
+      }
+
       if (typeof sessionId === 'string' && sessionId !== '') {
         // An open turn must prove the exact delivery; a durable row only records the attempt.
         const directAuthority = workId === undefined || legacyDirectCancel
@@ -4292,7 +4314,9 @@ export function install(rt) {
         if (preAuthorized) {
           await rt.stopSubagents?.(sessionId).catch(() => {})
         } else if (workId) {
-          for (const childId of rt.subagentsForWork?.(sessionId, workId) ?? []) {
+          const saved = recordedWaits.find(record => record.sessionId === sessionId)?.subagentIds
+          const savedIds = Array.isArray(saved) ? saved : []
+          for (const childId of rt.subagentsForWork?.(sessionId, workId, { savedIds }) ?? []) {
             ownedSubagentChildIds.add(childId)
           }
           if (ownedSubagentChildIds.size > 0) {
