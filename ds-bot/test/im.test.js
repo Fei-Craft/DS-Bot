@@ -74,6 +74,12 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         onReplyStreamEnd: (chatKey, text) => {
           adapter.streamEnds = [...(adapter.streamEnds ?? []), { chatKey, text }]
         },
+        onQueueLimitReached: (chatKey, message) => {
+          adapter.queueRefusals = [...(adapter.queueRefusals ?? []), { chatKey, message }]
+        },
+        onTokenBudgetExceeded: (chatKey, used, budget, message) => {
+          adapter.tokenRefusals = [...(adapter.tokenRefusals ?? []), { chatKey, used, budget, message }]
+        },
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
@@ -100,7 +106,7 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'telegram', adapter, seed, home, services = {} } = {}) {
+async function start({ platform = 'telegram', adapter, seed, home, services = {}, config = {} } = {}) {
   if (home === undefined) {
     home = mkdtempSync(join(tmpdir(), 'dsb-im-'))
     seed ??= TEAM()
@@ -162,7 +168,7 @@ async function start({ platform = 'telegram', adapter, seed, home, services = {}
   const fake = adapter ?? fakeAdapter()
   const real = adapters[platform]
   adapters[platform] = fake
-  const rt = createRuntime(ctx, { home })
+  const rt = createRuntime(ctx, { home, ...config })
   const emitEvent = (sessionId, type, data) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
       if (listener.length >= 2) listener({ id: sessionId }, { type, data, time: Date.now() })
@@ -6539,4 +6545,50 @@ test('with autoApprovePairs off an unpaired user still goes through the requeste
   assert.equal((one.paired ?? []).some(p => p.id === 'uNew2'), false, 'the user was not paired')
   await s.flush()
   assert.ok(s.fake.sent.length > 0, 'the requested notice went out')
+})
+
+// W62 zero-queue admission (opt-in): the upstream default keeps the
+// queue-by-design behavior; with im.queueLimitPerChat the busy chat refuses the
+// next message on the active channel before any side effect, and admits again
+// once the turn ends.
+test('zero-queue admission is opt-in and recovers at turn end', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'the first message is admitted')
+  await dm(s, 'u1', 'the second message queues by design')
+  assert.equal(s.prompts.length, 2, 'default off: the busy chat still queues the message')
+  // Opt in while the second message's turn is being processed: the same
+  // situation now refuses the next message before a turn is created.
+  s.imTurn('a')
+  s.rt.config.im = { queueLimitPerChat: 1 }
+  await dm(s, 'u1', 'refused while the turn is live')
+  assert.equal(s.prompts.length, 2, 'opted in: the busy chat refuses the follow-up')
+  assert.deepEqual(s.fake.queueRefusals, [
+    { chatKey: 'dm-u1', message: 'A message is still being processed; please wait before sending another one.' },
+  ])
+  // The turn ends: admission re-opens at once.
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'admitted after the turn ends')
+  assert.equal(s.prompts.length, 3, 'turn end re-opens admission')
+})
+
+// W61 token budget: the estimate is charged at admission on a rolling 1h
+// window; a message whose estimate pushes the window over the budget creates
+// no turn and the localized refusal reaches the adapter hook. 0 = unlimited is
+// the upstream default every other test runs under.
+test('token budget refuses an over-budget message with a notice', async (t) => {
+  const s = await start({ config: { im: { userTokenBudgetPerHour: 8000 } } })
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'User u1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hello')
+  assert.equal(s.prompts.length, 1, 'within budget: the message is admitted')
+  await dm(s, 'u1', 'x')
+  assert.equal(s.prompts.length, 1, 'over budget: no turn is created')
+  assert.equal(s.fake.tokenRefusals.length, 1, 'the budget refusal reaches the adapter hook')
+  assert.match(s.fake.tokenRefusals[0].message, /Hourly token budget reached \(\d+\/8000\)/)
 })

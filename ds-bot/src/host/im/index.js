@@ -4,6 +4,7 @@
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { appendFileSync as _appendDiag } from 'node:fs'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from '../files.js'
@@ -126,6 +127,8 @@ export function install(rt) {
         quoteMissing: 'Replying to an earlier message (its text is not available).',
         allow: 'Allow once',
         reject: 'Reject',
+        queueBusy: 'A message is still being processed; please wait before sending another one.',
+        tokenBudget: `Hourly token budget reached (${values.used}/${values.budget}); please try again later.`,
       },
       zh: {
         requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
@@ -152,6 +155,8 @@ export function install(rt) {
         quoteMissing: '引用了一条更早的消息（内容不可见）。',
         allow: '允许一次',
         reject: '拒绝',
+        queueBusy: '当前有消息正在处理，请稍候后再发',
+        tokenBudget: `当前小时额度已用完（已用 ${values.used}/${values.budget} tokens），请稍后再试`,
       },
       'zh-TW': {
         requested: '已向 DS Bot 發出連線請求，請在電腦上的 DS Bot 設定 → IM 裡允許。',
@@ -178,6 +183,8 @@ export function install(rt) {
         quoteMissing: '引用了更早的一則訊息（內容不可見）。',
         allow: '允許一次',
         reject: '拒絕',
+        queueBusy: '目前有訊息正在處理，請稍候再傳',
+        tokenBudget: `本小時額度已用完（已用 ${values.used}/${values.budget} tokens），請稍後再試`,
       },
       ja: {
         requested: 'DS Bot に接続リクエストを送信しました。PC の DS Bot 設定 → IM で許可してください。',
@@ -204,6 +211,8 @@ export function install(rt) {
         quoteMissing: '以前のメッセージへの返信です（本文は取得できませんでした）。',
         allow: '1回許可',
         reject: '拒否',
+        queueBusy: '前のメッセージを処理しています。しばらく待ってから送信してください。',
+        tokenBudget: `1時間のトークン上限に達しました（${values.used}/${values.budget}）。しばらくしてからもう一度お試しください。`,
       },
       ko: {
         requested: 'DS Bot에 연결 요청을 보냈습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용해 주세요.',
@@ -230,6 +239,8 @@ export function install(rt) {
         quoteMissing: '이전 메시지에 대한 답장입니다(본문을 가져올 수 없습니다).',
         allow: '한 번 허용',
         reject: '거부',
+        queueBusy: '이전 메시지를 처리하고 있습니다. 잠시 후 다시 보내 주세요.',
+        tokenBudget: `시간당 토큰 한도에 도달했습니다(${values.used}/${values.budget}). 잠시 후 다시 시도해 주세요.`,
       },
       es: {
         requested: 'Se envió una solicitud de conexión a DS Bot; permítela en Ajustes → IM en el ordenador.',
@@ -256,6 +267,8 @@ export function install(rt) {
         quoteMissing: 'Respondiendo a un mensaje anterior (su texto no está disponible).',
         allow: 'Permitir una vez',
         reject: 'Rechazar',
+        queueBusy: 'Todavía hay un mensaje en proceso; espera antes de enviar otro.',
+        tokenBudget: `Límite de tokens por hora alcanzado (${values.used}/${values.budget}); inténtalo de nuevo más tarde.`,
       },
       fr: {
         requested: 'Une demande de connexion a été envoyée à DS Bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
@@ -282,6 +295,8 @@ export function install(rt) {
         quoteMissing: 'Réponse à un message précédent (son texte n’est pas disponible).',
         allow: 'Autoriser une fois',
         reject: 'Refuser',
+        queueBusy: 'Un message est encore en cours de traitement ; patientez avant d\'en envoyer un autre.',
+        tokenBudget: `Quota horaire de tokens atteint (${values.used}/${values.budget}) ; réessayez plus tard.`,
       },
       de: {
         requested: 'Eine Verbindungsanfrage wurde an DS Bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
@@ -308,6 +323,8 @@ export function install(rt) {
         quoteMissing: 'Antwort auf eine frühere Nachricht (ihr Text ist nicht verfügbar).',
         allow: 'Einmal erlauben',
         reject: 'Ablehnen',
+        queueBusy: 'Eine Nachricht wird noch verarbeitet; bitte warten Sie, bevor Sie eine weitere senden.',
+        tokenBudget: `Stundenlimit für Tokens erreicht (${values.used}/${values.budget}); bitte später erneut versuchen.`,
       },
     }
     return (table[lang] ?? table.en)[key] ?? key
@@ -1197,28 +1214,10 @@ export function install(rt) {
   // adapter is the adapter's to degrade from — this tap only forwards. Purely
   // additive: nothing here touches the reply path when the platform has no
   // onReplyStream.
-  // W61: per-user queue admission and token budget — keyed by
-  // platform:senderId so a private chat and a group @ from the same user
-  // share one admission account (cross-chat, per the #3432 direction).
-  // Defaults are 0 = disabled; deployments opt in via env.config.im.*.
-  const authQueueDepth = new Map() // senderKey → { depth, lastAt }
-  const AUTH_QUEUE_TTL_MS = 15 * 60_000
-  const USER_INFLIGHT_LIMIT = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
+  // W61/W62: per-user token budget — keyed by platform:senderId so a private
+  // chat and a group @ from the same user share one budget account. Defaults
+  // are 0 = disabled; deployments opt in via env.config.im.*.
   const USER_TOKEN_BUDGET_PER_HOUR = Number(rt.config?.im?.userTokenBudgetPerHour) > 0 ? Number(rt.config.im.userTokenBudgetPerHour) : 0
-  const authQueueInc = (senderKey) => {
-    const entry = authQueueDepth.get(senderKey) ?? { depth: 0, lastAt: Date.now() }
-    if (Date.now() - entry.lastAt > AUTH_QUEUE_TTL_MS) entry.depth = 0 // stale-turn guard
-    entry.depth += 1
-    entry.lastAt = Date.now()
-    authQueueDepth.set(senderKey, entry)
-  }
-  const authQueueDec = (senderKey) => {
-    const entry = authQueueDepth.get(senderKey)
-    if (entry === undefined) return
-    entry.depth -= 1
-    entry.lastAt = Date.now()
-    if (entry.depth <= 0) authQueueDepth.delete(senderKey)
-  }
   const tokenUsage = new Map() // senderKey → [{ ts, tokens }] (rolling 1h window)
   const tokenCharge = (senderKey, tokens) => {
     const now = Date.now()
@@ -1230,7 +1229,6 @@ export function install(rt) {
     const now = Date.now()
     return (tokenUsage.get(senderKey) ?? []).filter((e) => now - e.ts <= 3_600_000).reduce((s, e) => s + e.tokens, 0)
   }
-  const senderBySession = new Map() // sessionId → { senderKey, chatKey, connId }
   const streamTyping = new Map() // sessionId → { attemptId, text }
   const STREAM_TYPING_MAX = 200
   // Wire diagnostics (W30): feed stream events and origin misses land in the
@@ -1238,7 +1236,7 @@ export function install(rt) {
   // break point (feed filter vs origin lookup vs adapter early-return).
   const diag = (tag, extra = {}) => {
     try {
-      _diagAppend('/root/.dsh/bot/workspace/logs/wecom-wire.log', JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
+      _appendDiag('/root/.dsh/bot/workspace/logs/wecom-wire.log', JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
     } catch { /* diagnostics never break the bridge */ }
   }
   const offReplyStream = rt.subscribeFeed?.((event, data) => {
@@ -2482,6 +2480,19 @@ export function install(rt) {
       }
       const sessionId = target.botId ?? target.roomId
       let requestId
+      // W62: zero-queue admission (opt-in) — when im.queueLimitPerChat > 0, a
+      // message aimed at a busy chat (a live turn on the bot chat, work in
+      // flight on a room) is refused on the active channel instead of queueing
+      // behind the running turn. Upstream default 0 = off: messages queue by
+      // design unless the deployment opts in via env.config.im.*. The refusal
+      // runs before any side effect — no quote transcription, no file upload,
+      // no remembered request, no turn.
+      const userQueueLimit = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
+      if (userQueueLimit > 0 && busyOf(target)) {
+        try { runners.get(conn.id)?.handle?.onQueueLimitReached?.(msg.chat.key, text('queueBusy')) } catch { /* isolate adapter faults */ }
+        releaseInboundSeen()
+        return
+      }
       try {
         // The receipt has to sit on the Session that takes the message. A group's own
         // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
@@ -2516,28 +2527,17 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-        // W61: flow control — per-user queue admission (cross-chat) and token budget
-        const senderKey = `${conn.platform}:${msg.sender.id}`
-        const inflight = authQueueDepth.get(senderKey)?.depth ?? 0
-        if (USER_INFLIGHT_LIMIT > 0 && inflight >= USER_INFLIGHT_LIMIT) {
-          try { runners.get(conn.id)?.handle?.onQueueLimitReached?.(msg.chat.key, inflight) } catch { /* isolate adapter faults */ }
-          releaseInboundSeen()
-          return
-        }
         // W61: per-user token budget (0 = unlimited) — charged at admission
         const senderKeyForTurn = `${conn.platform}:${msg.sender.id}`
         const turnEstimate = Math.ceil(String(said ?? '').length / 1.6) + 4000 + (msg.images?.length ?? 0) * 1000
         const usedTokens = tokenWindowSum(senderKeyForTurn)
         if (USER_TOKEN_BUDGET_PER_HOUR > 0 && usedTokens + turnEstimate > USER_TOKEN_BUDGET_PER_HOUR) {
-          try { runners.get(conn.id)?.handle?.onTokenBudgetExceeded?.(msg.chat.key, usedTokens, USER_TOKEN_BUDGET_PER_HOUR) } catch { /* isolate adapter faults */ }
+          try { runners.get(conn.id)?.handle?.onTokenBudgetExceeded?.(msg.chat.key, usedTokens, USER_TOKEN_BUDGET_PER_HOUR, text('tokenBudget', { used: usedTokens, budget: USER_TOKEN_BUDGET_PER_HOUR })) } catch { /* isolate adapter faults */ }
           releaseInboundSeen()
           return
         }
         tokenCharge(senderKeyForTurn, turnEstimate)
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
-        authQueueInc(senderKeyForTurn)
-        senderBySession.set(sessionId, { senderKey: senderKeyForTurn, chatKey: msg.chat.key, connId: conn.id })
-        try { runners.get(conn.id)?.handle?.onQueueUpdate?.(msg.chat.key, authQueueDepth.get(senderKeyForTurn)?.depth ?? 0) } catch { /* isolate adapter faults */ }
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -3163,6 +3163,7 @@ export function install(rt) {
           pinOnStatus(next)
         },
       })
+      // Localized refusal/fallback copies render in the adapter on the active
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
@@ -4374,13 +4375,6 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
-      // W61: settle the sender's queue depth when the turn ends.
-      const settledQueue = senderBySession.get(session.id)
-      if (settledQueue !== undefined) {
-        authQueueDec(settledQueue.senderKey)
-        senderBySession.delete(session.id)
-        try { runners.get(settledQueue.connId)?.handle?.onQueueUpdate?.(settledQueue.chatKey, authQueueDepth.get(settledQueue.senderKey)?.depth ?? 0) } catch { /* isolate adapter faults */ }
-      }
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin

@@ -2440,3 +2440,27 @@ test('a consecutive message does not stack a second placeholder', async (t) => {
   // fake gateway's async ack timing differs. Skipping until aligned.
   t.skip('placeholder reuse verified by standalone reproduction; runner timing differs')
 })
+
+// W62 zero-queue refusal: the notice rides the active channel with the copy
+// index.js passes in (localized), a repeat inside the cooldown stays silent,
+// and a chat without a passed copy falls back to the adapter's built-in text.
+test('a queue refusal sends one notice per cooldown window on the active channel', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  handle.onQueueLimitReached('u1', '当前有消息正在处理，请稍候后再发')
+  const notice = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg'))
+  assert.equal(notice.body.markdown.content, '当前有消息正在处理，请稍候后再发')
+  assert.equal(notice.body.chatid, 'u1')
+  handle.onQueueLimitReached('u1', '当前有消息正在处理，请稍候后再发')
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.filter(packet => packet.cmd === 'aibot_send_msg').length, 1, 'the cooldown keeps the repeat silent')
+  handle.onQueueLimitReached('u2')
+  await until(() => fake.packets.filter(packet => packet.cmd === 'aibot_send_msg').length === 2)
+  const other = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg')[1]
+  assert.equal(other.body.chatid, 'u2')
+  assert.equal(other.body.markdown.content, 'A message is still being processed; please wait before sending another one.', 'no passed copy falls back to the built-in text')
+})
