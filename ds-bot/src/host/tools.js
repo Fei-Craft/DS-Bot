@@ -1869,6 +1869,7 @@ export function install(rt) {
       message: { type: 'string', required: true, description: 'What to say; write "@Name" to choose who answers, and a name without "@" to only mention a member' },
       intent: { type: 'string', enum: ['notice', 'request'], description: 'A notice is visible but never calls members, even if the body contains @names. A request invites answers. Without named members, explicitly use request to open a discussion.' },
       report_back: { type: 'boolean', description: 'Send the group\'s final replies back to you as a new message once its work finishes (default true when your post calls members; set false for a one-way notice)' },
+      must_reach: { type: 'boolean', description: 'Explicit declaration that this post must wake at least one member. Whether a post must wake anyone is decided by this flag alone — the wording is never interpreted to guess intent. It is still refused when it cannot wake anyone: it would be delivered as a notice, or you are a member who named nobody. Naming members with "@Name" still decides who is called.' },
     },
     output,
     async execute(args, exec) {
@@ -1893,6 +1894,22 @@ export function install(rt) {
       const receipt = info?.role === 'report' && info.roomId === room.id
       const notice = args.intent === 'notice' || (args.intent !== 'request'
         && (receipt || (args.report_back !== true && named.length === 0 && !(mentions.all && !member))))
+      if (args.must_reach === true && (notice || (member && named.length === 0))) {
+        // Naming a member cannot cure these two: an explicit "notice" and a post made while
+        // reporting stay notices whatever the body says, so only a different intent helps.
+        if (args.intent === 'notice' || receipt) {
+          // A member that named nobody needs both cures: changing the intent alone would walk
+          // straight into the member refusal below and be rejected a second time.
+          const alsoName = member && named.length === 0
+            ? ' As a member you must also name who should answer with "@Name" — intent "request" with no name calls nobody.'
+            : ''
+          return `Refused: nothing was posted. Naming a member cannot help here: intent "notice" and posting as a report both make this a notice, which wakes nobody. Set intent to "request" instead, replacing "notice" if you set it; while reporting in this group, writing the result in your reply also works.${alsoName}`
+        }
+        if (member && named.length === 0) {
+          return 'Refused: nothing was posted. A member wakes only the members it names with "@Name": intent "request" with no name calls nobody, and "@all" calls nobody when a member posts it. Write "@Name" for each member who should answer, or ask a Main Bot or this group\'s admin to post it.'
+        }
+        return 'Refused: nothing was posted. This post would be delivered as a notice, which wakes nobody. Write "@Name" for each member who should answer, or set intent to "request".'
+      }
       if (notice && args.report_back === true) return 'A notice calls nobody and cannot report back. Use intent "request" to ask for work.'
       if (!notice && member && named.length === 0 && args.report_back === true) {
         return 'Nobody would answer: your post only calls the members you name. Write "@Name" for each member who should answer, or post with report_back: false.'
