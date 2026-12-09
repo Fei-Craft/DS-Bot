@@ -1216,19 +1216,15 @@ export function install(rt) {
       // (or killed between them) self-heals here instead of deadlocking silently forever.
       try {
         const busySessionIds = new Set()
+        const busyWorkIds = new Set()
         const agents = rt.ctx?.get?.('agents')
         for (const work of coordDb.listWorks({ statuses: ['running', 'waiting', 'idle'], limit: null })) {
           const sid = work.sessionId
-          if (!sid || busySessionIds.has(sid)) continue
-          const agentStatus = agents?.get?.(sid)?.status
-          if ((agentStatus !== undefined && agentStatus !== 'idle')
-            || (rt.runningJobs?.(sid)?.length ?? 0) > 0
-            || rt.hasSubagents?.(sid) === true
-            || rt.waitsForApproval?.(sid) === true) {
-            busySessionIds.add(sid)
-          }
+          const agentStatus = sid ? agents?.get?.(sid)?.status : undefined
+          if (agentStatus !== undefined && agentStatus !== 'idle') busySessionIds.add(sid)
+          if (rt.hasWorkExternalWaits?.(work)) busyWorkIds.add(work.workId)
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds })
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, busyWorkIds })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }

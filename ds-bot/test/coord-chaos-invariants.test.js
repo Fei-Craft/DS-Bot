@@ -63,8 +63,8 @@ function createMockRuntime(db, { reconcileIntervalMs = 0, asyncQueueChance = 0, 
   const sessions = new Map()
   const logicalToSession = new Map()
   const deliveredPairs = []
-  const runningJobsBySession = new Map()
-  const subagentsBySession = new Set()
+  const jobsByWork = new Map()
+  const subagentsByWork = new Map()
   let adoptingLiveWork = false
   let seqCounter = 0
 
@@ -236,8 +236,8 @@ function createMockRuntime(db, { reconcileIntervalMs = 0, asyncQueueChance = 0, 
     readOnly: () => undefined,
     warn: () => {},
     botOf: id => ({ id, name: id }),
-    runningJobs: sid => runningJobsBySession.get(sid) ?? [],
-    hasSubagents: sid => subagentsBySession.has(sid),
+    jobsForWork: (_sid, workId) => jobsByWork.get(workId) ?? [],
+    subagentsForWork: (_sid, workId) => subagentsByWork.get(workId) ?? [],
     isAdoptingLiveWork: () => adoptingLiveWork,
     resolveLogicalSession: addr => logicalToSession.get(addr),
     async resolveAgent(sessionId) {
@@ -269,8 +269,8 @@ function createMockRuntime(db, { reconcileIntervalMs = 0, asyncQueueChance = 0, 
     startParkedMessage,
     completeTurn,
     deliveredPairs,
-    runningJobsBySession,
-    subagentsBySession,
+    jobsByWork,
+    subagentsByWork,
     setAdoptingLiveWork: (v) => { adoptingLiveWork = Boolean(v) },
     dispose,
   }
@@ -524,7 +524,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
     assert.notEqual(db.getWork(child.workId).status, 'failed')
   })
 
-  it('reconcileScheduler does not spin waiting non-foreground works that have active DSH runningJobs or subagents', async () => {
+  it('reconcileScheduler waits for work-owned jobs and subagents on a shared Session', async () => {
     const home = makeHome('external-wait-skip')
     const db = openCoordinationDb({ home })
     openDbs.push(db)
@@ -542,25 +542,32 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
       sessionId: 'sess-bg-job',
     })
 
-    // Active DSH background shell job on sess-bg-job: reconciler must NOT unstarve into "(continue work)" loop.
-    env.runningJobsBySession.set('sess-bg-job', [{ id: 'job-1' }])
+    env.jobsByWork.set('task:bg-job', ['job-1'])
     const whileJob = env.rt.reconcileScheduler({ reason: 'periodic_reconcile' })
     assert.equal(whileJob.swept, 0)
     assert.equal(db.getWork('task:bg-job').status, 'waiting')
     assert.equal(env.sessions.get('sess-bg-job').dispatches.length, 0)
 
-    // Active subagent on sess-bg-job: still skipped.
-    env.runningJobsBySession.delete('sess-bg-job')
-    env.subagentsBySession.add('sess-bg-job')
+    env.jobsByWork.delete('task:bg-job')
+    env.subagentsByWork.set('task:bg-job', ['helper-1'])
     const whileSub = env.rt.reconcileScheduler({ reason: 'periodic_reconcile' })
     assert.equal(whileSub.swept, 0)
     assert.equal(db.getWork('task:bg-job').status, 'waiting')
 
-    // Once both jobs and subagents finish, if the work is genuinely stranded in `waiting`, reconciler heals it.
-    env.subagentsBySession.delete('sess-bg-job')
+    db.createWork({
+      workId: 'task:other-job',
+      botId: 'worker-1',
+      kind: 'task',
+      logicalAddress: 'task:other-job',
+      status: 'waiting',
+      sessionId: 'sess-bg-job',
+    })
+    env.jobsByWork.set('task:other-job', ['job-2'])
+    env.subagentsByWork.delete('task:bg-job')
     const afterDone = env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false })
     assert.equal(afterDone.swept, 1)
     assert.equal(db.getWork('task:bg-job').status, 'queued')
+    assert.equal(db.getWork('task:other-job').status, 'waiting')
   })
 
   it('reconcileRuntimeInvariants cancels stale required call waits on idle foreground works and wakes unread results', () => {

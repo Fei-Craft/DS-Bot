@@ -1167,7 +1167,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
     assert.equal(rt.coordDb.listWorksBySessionId('sess-many', { activeOnly: true, limit: null }).length, 205)
 
     // 5) Runtime orphan sweep must NOT close an idle work that still has an open child call (even if wait row is missing)
-    //    or an idle work whose session has an active background job.
+    //    or an idle work that owns an active background job.
     const wMid = rt.coordDb.createWork({ workId: 'w-mid-parent', botId: 'worker', kind: 'task', parentWorkId: fgMain.workId, sessionId: 'sess-mid' }).work
     rt.coordDb.createCall({ parentWorkId: fgMain.workId, childWorkId: wMid.workId, callerBotId: 'main', calleeBotId: 'worker', initialMessage: { bodyPreview: 'Mid' } })
     const cMid = rt.coordDb.claimReady({ workId: wMid.workId, owner: 'test' })
@@ -1178,8 +1178,8 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
     rt.coordDb.yieldWork({ workId: wLeaf.workId, claimToken: cLeaf.claimToken, nextStatus: 'idle', ackThroughSeq: cLeaf.claimedInboxSeq })
     const raw = new DatabaseSync(rt.coordDb.path)
     try { raw.prepare('DELETE FROM waits WHERE wait_id = ?').run(leafWait.waitId) } finally { raw.close() }
-    // Protect leaf via runningJobs on `sess-leaf` across BOTH runtime reconcile AND startup adoptLiveWork!
-    rt.runningJobs = sid => (sid === 'sess-leaf' ? [{ id: 'bg-1' }] : [])
+    // Protect the leaf's own job across runtime reconciliation and startup adoption.
+    rt.jobsForWork = (sid, workId) => sid === 'sess-leaf' && workId === wLeaf.workId ? ['bg-1'] : []
     rt.reconcileScheduler({ reason: 'test_r2_protect', kick: false })
     assert.equal(rt.coordDb.getWork(wLeaf.workId).status, 'idle', 'idle child with active background job must not be force-stopped by runtime reconcile')
     assert.equal(rt.coordDb.getWork(wMid.workId).status, 'idle', 'idle parent with open child call must not be swept before its child')
@@ -1187,7 +1187,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
     assert.equal(rt.coordDb.getWork(wLeaf.workId).status, 'idle', 'idle child with active background job must not be force-stopped by adoptLiveWork')
     assert.equal(rt.coordDb.getWork(wMid.workId).status, 'idle', 'idle parent with open child call must stay idle during adoptLiveWork')
     // Once leaf job stops and leaf is swept, wMid receives leaf's result (waking wMid) instead of archiving it!
-    rt.runningJobs = () => []
+    rt.jobsForWork = () => []
     rt.reconcileScheduler({ reason: 'test_r2_sweep_leaf', kick: false })
     assert.equal(rt.coordDb.getWork(wLeaf.workId).status, 'stopped')
     assert.equal(rt.coordDb.getWork(wMid.workId).status, 'queued', 'parent stays alive to receive leaf result rather than archiving it')

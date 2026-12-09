@@ -455,6 +455,7 @@ export function openCoordinationDb({
   idGenerator = randomUUID,
   onWarn,
   onWorkSettled,
+  hasWorkExternalWaits,
   writeFence,
   lstat = lstatSync,
 } = {}) {
@@ -1293,12 +1294,26 @@ export function openCoordinationDb({
     return stmt.countBlockingRequiredWaits.get(workRow.work_id).n
   }
 
+  const hasRecordedExternalActivity = work => {
+    const recorded = fromJson(work.meta_json)?.externalWaits
+    if ((recorded?.jobIds?.length ?? 0) > 0) return true
+    if (!recorded?.subagentIds?.length) return false
+    const closed = subagentsWithClosedWaits(work.work_id)
+    return recorded.subagentIds.some(childId => !closed.has(childId))
+  }
+
+  // Relay and API tracking rows have their own recovery paths outside the scheduler sweep.
+  const waitingOnExternalActivity = work => work.status === 'waiting' && !isGroupRelayWork(work)
+    && work.api_run_id === null && work.origin_kind !== 'request_dedup'
+    && (hasWorkExternalWaits?.(mapWork(work)) ?? hasRecordedExternalActivity(work))
+
   // Wakes a schedulable work (`waiting`, `idle`, or already `queued` whose `ready` row may
   // be missing or at lower priority) inside an active write transaction. Returns `'woken'`
   // when enqueued to `ready`, `'running'` when an in-flight turn will see the unread inbox
   // on yield, or `undefined` when held/terminal.
   function wakeWorkIfSchedulable(workRow, { priority, reason, ts }) {
     if (!workRow || TERMINAL_WORK_STATUSES.has(workRow.status)) return undefined
+    if (waitingOnExternalActivity(workRow)) return undefined
     if (workRow.status === 'waiting' || workRow.status === 'idle' || workRow.status === 'queued') {
       if (workRow.status !== 'queued') {
         db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
@@ -1754,6 +1769,7 @@ export function openCoordinationDb({
         }
       }
 
+      if ((kind === 'answer' || kind === 'result') && shouldWake && waitingOnExternalActivity(refreshed)) shouldWake = false
       if (shouldWake && (refreshed.status === 'idle' || refreshed.status === 'queued' || refreshed.status === 'waiting')) {
         let readyPriority = priority
         if (!readyPriority) {
@@ -2094,7 +2110,8 @@ export function openCoordinationDb({
         && (workRow.origin_kind ?? '') !== 'request_dedup'
       if (workRow && (workRow.status === 'waiting' || workRow.status === 'idle' || workRow.status === 'queued' || canWakeNullClaimRunning)) {
         if (wake === false) {
-          if (allRequiredCleared && workRow.status === 'waiting') {
+          if (allRequiredCleared && workRow.status === 'waiting'
+            && !hasRecordedExternalActivity(workRow) && !waitingOnExternalActivity(workRow)) {
             db.prepare("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
           }
         } else if ((workRow.kind === 'foreground' && inboxMessage !== undefined) || allRequiredCleared || allBlockingCleared) {
@@ -2963,6 +2980,7 @@ export function openCoordinationDb({
     respectConflictOnHold = false,
     pauseReason,
     pauseDetail,
+    externalWaits,
   }) {
     nonEmptyString(workId, 'workId')
     const hasRequeuedClaim = requeuedClaim && typeof requeuedClaim === 'object'
@@ -3088,13 +3106,14 @@ export function openCoordinationDb({
         targetStatus = 'waiting'
       }
 
-      const nextMetaJson = hasRequeuedClaim && existingMeta?.requeuedClaim !== undefined
-        ? (() => {
-            const cleaned = { ...existingMeta }
-            delete cleaned.requeuedClaim
-            return Object.keys(cleaned).length > 0 ? toJson(cleaned) : null
-          })()
-        : work.meta_json
+      let nextMetaJson = work.meta_json
+      const recordExternalWaits = targetStatus === 'waiting' && externalWaits !== undefined
+      if (recordExternalWaits || (hasRequeuedClaim && existingMeta?.requeuedClaim !== undefined)) {
+        const meta = existingMeta ?? fromJson(work.meta_json) ?? {}
+        if (hasRequeuedClaim) delete meta.requeuedClaim
+        if (recordExternalWaits) meta.externalWaits = externalWaits
+        nextMetaJson = Object.keys(meta).length > 0 ? toJson(meta) : null
+      }
 
       db.prepare(`
         UPDATE works
@@ -3785,6 +3804,9 @@ export function openCoordinationDb({
       if (TERMINAL_WORK_STATUSES.has(work.status)) {
         return { requeued: false, reason: 'work_terminal', work: mapWork(work) }
       }
+      if (waitingOnExternalActivity(work)) {
+        return { requeued: false, reason: 'external_wait', work: mapWork(work) }
+      }
       const ts = now()
       clearPendingSessionBindMeta(work, ts)
       const currentForRequeue = stmt.getWork.get(workId)
@@ -3865,7 +3887,7 @@ export function openCoordinationDb({
   // the startup invariant sweep and the atomic silent-shell drop all derive the waiter
   // the same way inside whatever transaction the caller already opened. Must only be
   // called with a live write transaction active.
-  function unstarveWaitingWorkInternal(work, { reason, ts }) {
+  function unstarveWaitingWorkInternal(work, { reason, ts, checkedExternalWaits = false }) {
     if (TERMINAL_WORK_STATUSES.has(work.status)) {
       return { action: 'untouched', reason: 'work_terminal', work: mapWork(work) }
     }
@@ -3885,14 +3907,23 @@ export function openCoordinationDb({
     if (openRequired > 0) {
       return { action: 'untouched', reason: 'still_waiting', work: mapWork(work) }
     }
+    if (!checkedExternalWaits && waitingOnExternalActivity(work)) {
+      return { action: 'untouched', reason: 'external_wait', work: mapWork(work) }
+    }
+    let metaJson = work.meta_json
+    const meta = fromJson(metaJson)
+    if (meta?.externalWaits !== undefined) {
+      delete meta.externalWaits
+      metaJson = Object.keys(meta).length === 0 ? null : toJson(meta)
+    }
     const unreadWaking = stmt.hasUnreadWakingAfter.get(work.work_id, 0)
     if (unreadWaking !== undefined || work.kind !== 'foreground') {
-      db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
+      db.prepare("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?").run(metaJson, ts, work.work_id)
       const refreshed = stmt.getWork.get(work.work_id)
       enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
       return { action: 'requeued', reason: unreadWaking !== undefined ? 'unread_inbox' : 'finish_unstarved', work: mapWork(refreshed) }
     }
-    db.prepare("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
+    db.prepare("UPDATE works SET status = 'idle', meta_json = ?, updated_at = ? WHERE work_id = ?").run(metaJson, ts, work.work_id)
     return { action: 'idled', reason: 'nothing_pending', work: mapWork(stmt.getWork.get(work.work_id)) }
   }
 
@@ -3911,10 +3942,12 @@ export function openCoordinationDb({
   // the repair for every starved waiter it finds instead of trusting that earlier repairs
   // always committed. One transaction covers the whole sweep, so the database is either
   // fully healed or untouched.
-  function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds } = {}) {
+  function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds, busyWorkIds } = {}) {
     const busySessions = busySessionIds instanceof Set
       ? busySessionIds
       : (Array.isArray(busySessionIds) && busySessionIds.length > 0 ? new Set(busySessionIds) : undefined)
+    const unstarveBlocked = work => busyWorkIds?.has(work.work_id) === true
+      || (work.session_id !== null && busySessions?.has(work.session_id) === true)
     const pendingBindClause = includeStrandedIdleChildren
       ? ''
       : "AND COALESCE(json_extract(w.meta_json, '$.pendingSessionBind'), 0) <> 1"
@@ -3994,7 +4027,7 @@ export function openCoordinationDb({
           AND NOT EXISTS (SELECT 1 FROM ready r WHERE r.work_id = w.work_id)
       `).all()
       for (const child of strandedChildren) {
-        if (busySessions !== undefined && child.session_id && busySessions.has(child.session_id)) continue
+        if (unstarveBlocked(child)) continue
         const current = stmt.getWork.get(child.work_id)
         if (!current || current.status !== 'idle') continue
         const openChildCall = db.prepare("SELECT 1 FROM calls WHERE parent_work_id = ? AND status = 'open' LIMIT 1").get(child.work_id)
@@ -4045,8 +4078,7 @@ export function openCoordinationDb({
       }
 
       // Unstarve non-group scheduler works left in `waiting` with zero open required waits,
-      // skipping works whose session currently has active DSH background jobs, subagents, or
-      // approvals (`busySessionIds`) so live runtime reconciliation never spins them.
+      // skipping works with their own external activity, or whose Session is occupied.
       const starved = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'waiting'
@@ -4057,8 +4089,8 @@ export function openCoordinationDb({
           AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
       `).all()
       for (const work of starved) {
-        if (busySessions !== undefined && work.session_id && busySessions.has(work.session_id)) continue
-        results.push({ workId: work.work_id, ...unstarveWaitingWorkInternal(work, { reason, ts }) })
+        if (unstarveBlocked(work)) continue
+        results.push({ workId: work.work_id, ...unstarveWaitingWorkInternal(work, { reason, ts, checkedExternalWaits: busyWorkIds !== undefined }) })
       }
 
       // Also wake any non-group `idle`/`waiting` scheduler work that has unread waking inbox
@@ -4084,6 +4116,8 @@ export function openCoordinationDb({
           )
       `).all()
       for (const work of unblockedUnread) {
+        if (busyWorkIds?.has(work.work_id) === true) continue
+        if (busyWorkIds === undefined && waitingOnExternalActivity(work)) continue
         if (blockingRequiredWaitsFor(work) > 0) continue
         db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
         const refreshed = stmt.getWork.get(work.work_id)
@@ -4095,8 +4129,8 @@ export function openCoordinationDb({
     })
   }
 
-  function reconcileRuntimeInvariants({ reason = 'runtime_reconcile', busySessionIds } = {}) {
-    return sweepStarvedWaitingWorks({ reason, includeStrandedIdleChildren: false, busySessionIds })
+  function reconcileRuntimeInvariants({ reason = 'runtime_reconcile', busySessionIds, busyWorkIds } = {}) {
+    return sweepStarvedWaitingWorks({ reason, includeStrandedIdleChildren: false, busySessionIds, busyWorkIds })
   }
 
   // Idempotent migration of legacy state.json / inflight.json / api-runs.json into SQLite.
@@ -4912,6 +4946,21 @@ export function openCoordinationDb({
     return prepareCached(sql).all(...args).map(mapWait)
   }
 
+  // A native subagent session can have several runs. A closed call releases its wait
+  // only when no other call for the same parent work still waits on that session.
+  function subagentsWithClosedWaits(workId) {
+    const rows = prepareCached(`
+      SELECT json_extract(child.meta_json, '$.child') AS child_id
+      FROM waits AS wait
+      JOIN works AS child ON child.work_id = wait.target_work_id
+      WHERE wait.work_id = ? AND wait.kind = 'call'
+        AND json_type(child.meta_json, '$.child') = 'text'
+      GROUP BY child_id
+      HAVING SUM(wait.status = 'open') = 0
+    `).all(workId)
+    return new Set(rows.map(row => row.child_id))
+  }
+
   // Finds card waits by identity in SQLite itself. Closed waits can be arbitrarily far back in
   // history, so callers recovering a late card answer must never scan a capped ascending page.
   function findUserQuestionWaitsByCard({ cardKind, cardId, callId, includeClosed = false, exactCardOnly = false } = {}) {
@@ -5064,6 +5113,7 @@ export function openCoordinationDb({
     listInbox,
     replaceInboxDeliveryKey,
     listWaits,
+    subagentsWithClosedWaits,
     findUserQuestionWaitsByCard,
     getSnapshot,
   }
@@ -5133,6 +5183,7 @@ export function install(rt) {
         readonly: access.readonly,
         onWarn: rt.warn,
         onWorkSettled: payload => rt.emitWorkSettled?.(payload),
+        hasWorkExternalWaits: work => rt.hasWorkExternalWaits?.(work),
         writeFence: !access.readonly && lease !== undefined && typeof assertLease === 'function'
           ? () => assertLease(lease)
           : undefined,
