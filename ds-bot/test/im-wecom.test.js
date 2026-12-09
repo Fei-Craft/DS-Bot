@@ -2464,3 +2464,22 @@ test('a queue refusal sends one notice per cooldown window on the active channel
   assert.equal(other.body.chatid, 'u2')
   assert.equal(other.body.markdown.content, 'A message is still being processed; please wait before sending another one.', 'no passed copy falls back to the built-in text')
 })
+
+// W62: a finish frame must never carry empty content — WeCom replaces the
+// bubble wholesale, so an empty finish would blank it out. An empty reply
+// closes the stream with the fallback copy instead.
+test('an empty reply finishes the stream with non-empty fallback content', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-empty' }, body: { msgid: 'm-empty', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+  handle.onReplyStream('u1', 'Working on it', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '' })
+  const finish = await until(() => fake.packets.find(packet => packet.body?.stream?.finish === true))
+  assert.ok(String(finish.body.stream.content).length > 0, 'the finish frame is never empty')
+})

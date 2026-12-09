@@ -704,6 +704,9 @@ export default {
       enabled: env.config?.streamTypingEnabled !== false,
       throttleMs: Number(env.config?.streamThrottleMs) > 0 ? Number(env.config.streamThrottleMs) : STREAM_THROTTLE_MS,
     }
+    // The copy a finish frame carries when the reply produced no text — the
+    // bubble must never go blank. Localized via setCopy from the core.
+    let streamEmptyCopy = 'Done.'
     const finishTyping = async (chatKey, held, content) => {
       // The stream is bound to the reqId it was opened on (a card submission's
       // event req_id): the passive-window lookup alone cannot see it.
@@ -719,7 +722,11 @@ export default {
         await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }))
         return false
       }
-      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content } }
+      // A finish frame replaces the bubble wholesale: an empty content would
+      // blank it out, so a reply that produced no text closes with the
+      // fallback copy instead.
+      const finalContent = String(content ?? '').trim() === '' ? streamEmptyCopy : content
+      const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: finalContent } }
       if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
       // The finish frame joins the same per-req_id queue as the typing frames:
       // sent directly it would overtake a queued typing frame (WeCom stream
@@ -774,7 +781,8 @@ export default {
       if (passiveReqId(chatKey) === undefined) return
       void (async () => {
         try {
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: String(text ?? '') } }
+          const tail = String(text ?? '').trim() === '' ? streamEmptyCopy : String(text ?? '')
+          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: tail } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(passiveReqId(chatKey), () => request('aibot_respond_msg', body, passiveReqId(chatKey), { retireOnAmbiguous: true }))
         } catch { /* best effort: the bubble just stays partial */ }
@@ -1044,7 +1052,12 @@ export default {
       lastRefusal.set(chatKey, now)
       void sendActiveNotice(chatKey, message ?? `Hourly token budget reached (${used}/${budget}); please try again later.`)
     }
+    // The core hands over localized copies once per connection (see index.js).
+    const setCopy = (copy) => {
+      if (copy?.streamEmpty !== undefined) streamEmptyCopy = copy.streamEmpty
+    }
     return {
+      setCopy,
       onReplyStream,
       onQueueLimitReached,
       onTokenBudgetExceeded,
