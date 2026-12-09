@@ -332,10 +332,10 @@ async function savePresentedFile(target) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-// The files a Bot presented in a group, as cards like the files the user sends (#975).
+// The files a Bot presented, as cards like the files the user sends.
 // A card opens its file in the side panel when an opener is available; on web or when
 // opening fails and a presented locator exists, it falls back to downloading the bytes.
-export function PresentedFiles({ files, openFile, actions }) {
+export function PresentedFiles({ files, openFile, actions, onOpened }) {
   if (!files?.length) return null
   return h('div', { className: 'bt-pfiles' }, files.map((file) => {
     const name = file.name || presentedFileName(file.path)
@@ -353,7 +353,8 @@ export function PresentedFiles({ files, openFile, actions }) {
       ? { sessionId: file.sessionId, seq: file.seq, index: file.index }
       : null
     const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
-    if (!canOpen && target === null) return h('span', { key: file.path, className: 'bt-ufile', title: file.path }, body)
+    const key = target === null ? file.path : JSON.stringify([file.sessionId, file.seq, file.index])
+    if (!canOpen && target === null) return h('span', { key, className: 'bt-ufile', title: file.path }, body)
     const open = () => {
       const fallback = target !== null ? () => savePresentedFile(target) : undefined
       const attempt = typeof openFile === 'function'
@@ -364,10 +365,11 @@ export function PresentedFiles({ files, openFile, actions }) {
             : (fallback ? { path: file.path, onUnavailable: fallback } : file.path)))
           : savePresentedFile(target)
       void attempt
+        .then(() => { if (canOpen) onOpened?.() })
         .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
         .catch(() => { actions?.notice?.(t('Could not save this file')) })
     }
-    return h('button', { key: file.path, type: 'button', className: 'bt-ufile bt-pfile', title: file.path, 'aria-label': t('Open {name}', { name }), onClick: open }, body)
+    return h('button', { key, type: 'button', className: 'bt-ufile bt-pfile', title: file.path, 'aria-label': t('Open {name}', { name }), onClick: open }, body)
   }))
 }
 

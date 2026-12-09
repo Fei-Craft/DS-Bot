@@ -79,7 +79,7 @@ function CleanPartHistory({ sessionId, roster, actions, useUi }) {
         h('div', { 'data-bt-history': '' },
           h('div', { className: 'bt-dialog-log' },
             h(EarlierParts, {
-              sessionId, roster, actions, useUi,
+              sessionId, roster, actions, useUi, onOpenDeliverable: close,
               renderUserAttachments: row => h(EarlierUserAttachments, { row, sessionId }),
             })),
           h('div', { 'data-bt-history-popups': '' })))))

@@ -59348,7 +59348,7 @@ async function savePresentedFile(target) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
-function PresentedFiles({ files, openFile, actions }) {
+function PresentedFiles({ files, openFile, actions, onOpened }) {
   if (!files?.length) return null;
   return (0, import_react53.createElement)("div", { className: "bt-pfiles" }, files.map((file) => {
     const name = file.name || presentedFileName(file.path);
@@ -59365,15 +59365,18 @@ function PresentedFiles({ files, openFile, actions }) {
     ];
     const target = typeof file.sessionId === "string" && file.sessionId !== "" && Number.isInteger(file.seq) && Number.isInteger(file.index) ? { sessionId: file.sessionId, seq: file.seq, index: file.index } : null;
     const canOpen = typeof openFile === "function" || typeof actions?.openFile === "function";
-    if (!canOpen && target === null) return (0, import_react53.createElement)("span", { key: file.path, className: "bt-ufile", title: file.path }, body);
+    const key = target === null ? file.path : JSON.stringify([file.sessionId, file.seq, file.index]);
+    if (!canOpen && target === null) return (0, import_react53.createElement)("span", { key, className: "bt-ufile", title: file.path }, body);
     const open = () => {
       const fallback = target !== null ? () => savePresentedFile(target) : void 0;
       const attempt = typeof openFile === "function" ? Promise.resolve().then(() => openFile(file.path)) : typeof actions?.openFile === "function" ? Promise.resolve().then(() => actions.openFile(file.sessionId ? { path: file.path, sessionId: file.sessionId, ...fallback ? { onUnavailable: fallback } : {} } : fallback ? { path: file.path, onUnavailable: fallback } : file.path)) : savePresentedFile(target);
-      void attempt.catch(() => canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())).catch(() => {
+      void attempt.then(() => {
+        if (canOpen) onOpened?.();
+      }).catch(() => canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())).catch(() => {
         actions?.notice?.(t("Could not save this file"));
       });
     };
-    return (0, import_react53.createElement)("button", { key: file.path, type: "button", className: "bt-ufile bt-pfile", title: file.path, "aria-label": t("Open {name}", { name }), onClick: open }, body);
+    return (0, import_react53.createElement)("button", { key, type: "button", className: "bt-ufile bt-pfile", title: file.path, "aria-label": t("Open {name}", { name }), onClick: open }, body);
   }));
 }
 function CopyButton({ text }) {
@@ -60467,12 +60470,19 @@ function earlierCursorKey(cursor) {
     return null;
   }
 }
-function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
-  const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
+function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, onOpenDeliverable }) {
+  const bot = roster.byId[sessionId];
+  const room2 = roster.roomsById[sessionId];
+  const closedEarlier = earlierClosedKey(bot?.parts, sessionId, roster.closedCards);
+  const ownerId = bot?.id ?? room2?.id ?? null;
+  const renderFiles = renderDeliverables ?? (bot !== void 0 && room2 === void 0 ? (row) => (0, import_react54.createElement)(PresentedFiles, {
+    actions,
+    onOpened: onOpenDeliverable,
+    files: row.files.map((file) => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq }))
+  }) : void 0);
+  const includeDeliverables = typeof renderFiles === "function";
   const partIndexFor = (cursor) => {
-    const room2 = roster.roomsById[sessionId];
-    const owner = roster.byId[sessionId] ?? (room2 === void 0 ? void 0 : { parts: room2.ownParts, sessionId: room2.sessionId });
+    const owner = bot ?? (room2 === void 0 ? void 0 : { parts: room2.ownParts, sessionId: room2.sessionId });
     return partIndexOf(owner, sessionId, cursor);
   };
   const initialPrimed = (0, import_react54.useRef)(void 0);
@@ -60505,7 +60515,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserA
     if (!auto) autoScan.current = { empty: 0, tried: /* @__PURE__ */ new Set() };
     busy.current = true;
     if (!silent) setView((current2) => ({ ...current2, loading: true, failed: false }));
-    actions.earlier(sessionId, cursor, typeof renderDeliverables === "function").then((page) => {
+    actions.earlier(sessionId, cursor, includeDeliverables).then((page) => {
       if (mine !== generation.current) return;
       busy.current = false;
       const hasVisible = Array.isArray(page?.items) && page.items.some((item) => item?.kind !== "divider") || Array.isArray(page?.btw) && page.btw.length > 0;
@@ -60566,7 +60576,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserA
     return () => {
       generation.current += 1;
     };
-  }, [sessionId, closedEarlier]);
+  }, [sessionId, closedEarlier, includeDeliverables]);
   (0, import_react54.useLayoutEffect)(() => {
     const pending = restore.current;
     restore.current = null;
@@ -60600,7 +60610,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserA
       { ref: top, className: "bt-earlier-top" },
       view.loading ? (0, import_react54.createElement)(Shimmer, null, t("Loading earlier messages…")) : view.failed ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Couldn’t load earlier messages · Retry")) : view.cursor ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(view.cursor) }, t("Load earlier")) : null
     ),
-    (0, import_react54.createElement)(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }),
+    (0, import_react54.createElement)(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables: renderFiles, wrapBotReply }),
     hasContent ? (0, import_react54.createElement)(PartLine, { time: view.startedAt }) : null
   );
 }
@@ -87058,6 +87068,7 @@ function CleanPartHistory({ sessionId, roster, actions, useUi }) {
               roster,
               actions,
               useUi,
+              onOpenDeliverable: close,
               renderUserAttachments: (row) => (0, import_react102.createElement)(EarlierUserAttachments, { row, sessionId })
             })
           ),
