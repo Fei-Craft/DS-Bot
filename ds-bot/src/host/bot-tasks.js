@@ -1329,6 +1329,10 @@ export function install(rt) {
     isSupersededPart,
     isDurableProofStillValid,
     isAdmittedOn,
+    // Match the scope used by findAdmittedForSend, including past part aliases.
+    sendAdmissionKey: (sessionId, requestId) => JSON.stringify([
+      ownerKeyOf(logicalOwnerOf(sessionId)) ?? `session:${sessionId}`, requestId,
+    ]),
     findAdmittedForSend,
     isAdmittedForSend,
     confirmSessionFlushed,
