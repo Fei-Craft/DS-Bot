@@ -1,6 +1,34 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.8",
+    "date": "2026-12-09",
+    "notes": {
+      "zh": {
+        "items": [
+          "新增 DS Bot 账号登录，官方远控需登录使用，支持 Tailscale 与 SSH 隧道直连",
+          "模型与本地 CLI 工具合并为统一切换入口，支持自动查询各工具额度",
+          "右侧新增应用工作台，可并排打开画布与阅读器，鼠标侧键支持前进后退切聊",
+          "群聊支持 /new-part 换段与定时消息，Bot 可经你确认后装卸插件",
+          "待办与目标统一收进灵动岛，设置新增稳定版与 Alpha 更新通道",
+          "修复输入框上浮、切聊空白、关右侧栏白屏与安卓频繁断连，缓存命中更高"
+        ],
+        "intro": "模型与本地工具统一切换，远控新增多种直连，整体更稳更快。"
+      },
+      "en": {
+        "items": [
+          "Added DS Bot account sign-in (required for the official relay), plus Tailscale, SSH tunnel, and custom relays",
+          "Unified model and local CLI agent switching in one picker, with automatic quota checks",
+          "Added Side App workbench (Canvas & Reader) beside chat and mouse side-button navigation",
+          "Group chats now support /new-part and schedules, and Bots can manage plugins with your approval",
+          "Moved todos and goals into the Dynamic Island and added Stable and Alpha update channels",
+          "Fixed floating composer, blank chat views, panel glitches, and Android disconnects with better caching"
+        ],
+        "intro": "Unified model and CLI switching, flexible remote access, account sign-in, and stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.7",
     "date": "2026-12-04",
     "notes": {

@@ -211,9 +211,9 @@ test('roster polls do not read mention history and transcript lookups return onl
     rt.pastOwners.set(`part-${part}`, { botId: 'a' })
     rt.ledger.append(`mentions-part-${part}`, { seq: 1, lines: refs })
   }
-  for (let seq = 1; seq <= 10000; seq += 1) {
-    rt.ledger.append('mentions-a', { seq: seq + 100, lines: refs })
-  }
+  // Seed the 10k-record mention book via one flushed prepend instead of 10k sequential
+  // per-record fsyncs (which exceed the 120s timeout on Windows NTFS CI runners).
+  rt.ledger.prepend('mentions-a', Array.from({ length: 10000 }, (_, i) => ({ seq: i + 101, lines: refs })))
   await rt.ledger.flush()
   const read = t.mock.method(rt.ledger, 'records')
   const open = t.mock.method(rt.ledger, 'record')
@@ -8357,7 +8357,11 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
   const childRelay = host.takePost()
   host.emit('gb', 'tool/result', { callId: 'w-slow-leave' })
   host.finish('gb', '核对安排出去了。')
-  await settle(() => true, 500)
+  await settle(
+    () => activeCallWorks('r1').some(work => work.botId === 'b' && work.status === 'waiting'),
+    SETTLE_MS,
+    "Writer's call work parks on the queued relay",
+  )
 
   const writerWork = activeCallWorks('r1').find(work => work.botId === 'b')
   assert.ok(writerWork !== undefined, "Writer's call work is parked on the queued relay")
@@ -8369,7 +8373,10 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
 
   const round2 = host.round('c2', childRelay)
   await waitRound(round2)
-  await settle(() => true, 500)
+  await settle(() => {
+    const current = rt.coordDb.getWork(writerWork.workId)
+    return current === undefined || ['done', 'failed', 'stopped'].includes(current.status)
+  }, SETTLE_MS, () => `the parent work settles cleanly (status: ${rt.coordDb.getWork(writerWork.workId)?.status})`)
 
   assert.equal(host.agentOf('gc').calls.length, 0, 'the departed Tester is never woken')
   assert.equal(rt.coordDb.listWorks({ botId: 'c', roomId: 'r1', activeOnly: true, limit: 100 })
