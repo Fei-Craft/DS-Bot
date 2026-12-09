@@ -1,7 +1,8 @@
-import { createElement as h, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronRightIcon, PeopleIcon } from '../../../ds-bot/src/client/icons.js'
+import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { SelectMenu } from '../../../ds-bot/src/client/ui/controls.js'
 import { canViewSubagent, subagentPath } from './classic-session-data.js'
 
@@ -223,6 +224,20 @@ const renderPromptBlocks = blocks => blocks?.map((block, i) => h('pre', { key: i
 
 export function ClassicStatsFooter({ data }) {
   const stats = useSyncExternalStore(data.stats.subscribe, data.stats.getSnapshot)
+  const [open, setOpen] = useState(false)
+  const footerRef = useRef(null)
+  const close = useCallback(() => setOpen(false), [])
+  useEscape(close, open, { priority: 25 })
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return undefined
+    const onDown = (event) => {
+      if (footerRef.current && event.target && footerRef.current.contains(event.target)) return
+      close()
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open, close])
+
   const { tokenUsage, contextPressure, sessionStats } = stats?.values ?? {}
   const number = (n, digits = 0) => Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: digits }) : '—'
   const duration = ms => Number.isFinite(ms) ? `${number(ms / 1000, 2)} s` : '—'
@@ -250,16 +265,20 @@ export function ClassicStatsFooter({ data }) {
     if (Number.isFinite(sessionStats?.llmMs)) summaryBits.push([t('Model time'), duration(sessionStats.llmMs)])
   }
 
-  return h('footer', { className: 'dsb-classic-stats', 'aria-label': t('Session statistics') },
-    h('details', { className: 'dsb-classic-stats-details' },
-      h('summary', { className: 'dsb-classic-stats-summary' },
-        summaryBits.length > 0
-          ? summaryBits.map(([label, value], index) => h('span', { key: label, className: 'dsb-classic-stats-bit' },
-            index > 0 ? h('span', { className: 'dsb-classic-stats-sep', 'aria-hidden': true }, '·') : null,
-            h('span', { className: 'dsb-classic-stats-k' }, label),
-            h('span', { className: 'dsb-classic-stats-v' }, value)))
-          : h('span', { className: 'dsb-classic-stats-empty' }, t('Session statistics')),
-        h('span', { className: 'dsb-classic-stats-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-      h('dl', { className: 'dsb-classic-stats-grid' },
-        metrics.map(([label, value]) => h('div', { key: label }, h('dt', null, t(label)), h('dd', null, value))))))
+  return h('footer', { ref: footerRef, className: 'dsb-classic-stats', 'aria-label': t('Session statistics'), 'data-open': open ? '' : undefined },
+    h('button', {
+      type: 'button',
+      className: 'dsb-classic-stats-summary',
+      'aria-expanded': open,
+      onClick: () => setOpen(v => !v),
+    },
+    summaryBits.length > 0
+      ? summaryBits.map(([label, value], index) => h('span', { key: label, className: 'dsb-classic-stats-bit' },
+        index > 0 ? h('span', { className: 'dsb-classic-stats-sep', 'aria-hidden': true }, '·') : null,
+        h('span', { className: 'dsb-classic-stats-k' }, label),
+        h('span', { className: 'dsb-classic-stats-v' }, value)))
+      : h('span', { className: 'dsb-classic-stats-empty' }, t('Session statistics')),
+    h('span', { className: 'dsb-classic-stats-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
+    h('dl', { className: 'dsb-classic-stats-grid', 'aria-hidden': !open || undefined },
+      metrics.map(([label, value]) => h('div', { key: label }, h('dt', null, t(label)), h('dd', null, value)))))
 }

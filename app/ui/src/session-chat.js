@@ -1130,21 +1130,58 @@ const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
     body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
 })
 
+// Locks the clicked disclosure header's viewport Y position across the layout pass
+// and the following animation frame so opening/closing a process bar or context row
+// never gets yanked vertically by the transcript tail-follow ResizeObserver.
+function captureAnchorScroll(anchor) {
+  if (!anchor || typeof anchor.getBoundingClientRect !== 'function' || typeof anchor.closest !== 'function') return null
+  const scroller = anchor.closest('.dsb-scroll')
+  if (!scroller) return null
+  return { anchor, scroller, top: anchor.getBoundingClientRect().top }
+}
+
+function restoreAnchorScroll(saved) {
+  if (!saved) return
+  const adjust = () => {
+    if (!saved.anchor.isConnected || !saved.scroller.isConnected) return
+    const drift = saved.anchor.getBoundingClientRect().top - saved.top
+    if (Math.abs(drift) > 0.5) saved.scroller.scrollTop += drift
+  }
+  adjust()
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      adjust()
+      requestAnimationFrame(adjust)
+    })
+  }
+}
+
 const ContextInjectionRow = memo(function ContextInjectionRow({ row, grouped = false }) {
   const role = row.producer?.role === 'recall' ? 'recall' : 'inject'
   const label = row.producer?.label || row.source?.kind || ''
   const title = role === 'recall' ? t('Recalled context') : t('Injected context')
   const body = typeof row.text === 'string' ? row.text.trim() : ''
+  const headRef = useRef(null)
+  const pendingAnchorRef = useRef(null)
   return h('details', {
     className: grouped ? 'dsb-ctx-row is-grouped' : 'dsb-ctx-row',
     'data-context-role': role,
     'data-context-source': label || undefined,
+    onToggle: () => {
+      const saved = pendingAnchorRef.current
+      pendingAnchorRef.current = null
+      restoreAnchorScroll(saved)
+    },
   },
-  h('summary', { className: 'dsb-ctx-head' },
-    !grouped ? h('span', { className: 'dsb-ctx-ico', 'aria-hidden': true }, h(LayersIcon)) : null,
-    h('span', { className: 'dsb-ctx-title' }, title),
-    label ? h('span', { className: 'dsb-ctx-source' }, label) : null,
-    h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
+  h('summary', {
+    ref: headRef,
+    className: 'dsb-ctx-head',
+    onClick: () => { pendingAnchorRef.current = captureAnchorScroll(headRef.current) },
+  },
+  !grouped ? h('span', { className: 'dsb-ctx-ico', 'aria-hidden': true }, h(LayersIcon)) : null,
+  h('span', { className: 'dsb-ctx-title' }, title),
+  label ? h('span', { className: 'dsb-ctx-source' }, label) : null,
+  h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
   body !== '' ? h('div', { className: 'dsb-ctx-body' }, body) : null)
 })
 
@@ -1158,19 +1195,30 @@ const ContextInjectionGroup = memo(function ContextInjectionGroup({ rows, lang }
     .filter(Boolean)
   const shownLabels = labels.slice(0, CONTEXT_PREVIEW_LIMIT)
   const extraCount = Math.max(0, labels.length - shownLabels.length)
+  const headRef = useRef(null)
+  const pendingAnchorRef = useRef(null)
 
   return h('details', {
     className: 'dsb-ctx-group',
     'data-context-group': String(rows.length),
+    onToggle: () => {
+      const saved = pendingAnchorRef.current
+      pendingAnchorRef.current = null
+      restoreAnchorScroll(saved)
+    },
   },
-  h('summary', { className: 'dsb-ctx-group-head' },
-    h('span', { className: 'dsb-ctx-ico', 'aria-hidden': true }, h(LayersIcon)),
-    h('span', { className: 'dsb-ctx-title' }, title),
-    h('span', { className: 'dsb-ctx-count' }, String(rows.length)),
-    shownLabels.length > 0 ? h('span', { className: 'dsb-ctx-chips' },
-      shownLabels.map((label, idx) => h('span', { key: `${label}:${idx}`, className: 'dsb-ctx-chip' }, label)),
-      extraCount > 0 ? h('span', { className: 'dsb-ctx-chip is-more' }, `+${extraCount}`) : null) : null,
-    h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
+  h('summary', {
+    ref: headRef,
+    className: 'dsb-ctx-group-head',
+    onClick: () => { pendingAnchorRef.current = captureAnchorScroll(headRef.current) },
+  },
+  h('span', { className: 'dsb-ctx-ico', 'aria-hidden': true }, h(LayersIcon)),
+  h('span', { className: 'dsb-ctx-title' }, title),
+  h('span', { className: 'dsb-ctx-count' }, String(rows.length)),
+  shownLabels.length > 0 ? h('span', { className: 'dsb-ctx-chips' },
+    shownLabels.map((label, idx) => h('span', { key: `${label}:${idx}`, className: 'dsb-ctx-chip' }, label)),
+    extraCount > 0 ? h('span', { className: 'dsb-ctx-chip is-more' }, `+${extraCount}`) : null) : null,
+  h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
   h('div', { className: 'dsb-ctx-group-list' },
     rows.map(row => h(ContextInjectionRow, { key: row.key, row, grouped: true, lang }))))
 })
@@ -1755,7 +1803,18 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   const autoOpen = Boolean(group.running || group.errored)
   const [override, setOverride] = useState(null)
   const open = override !== null ? override : autoOpen
-  const toggle = () => setOverride(prev => !(prev !== null ? prev : autoOpen))
+  const headRef = useRef(null)
+  const pendingAnchorRef = useRef(null)
+  const toggle = () => {
+    pendingAnchorRef.current = captureAnchorScroll(headRef.current)
+    setOverride(prev => !(prev !== null ? prev : autoOpen))
+  }
+  useLayoutEffect(() => {
+    const saved = pendingAnchorRef.current
+    if (!saved) return
+    pendingAnchorRef.current = null
+    restoreAnchorScroll(saved)
+  }, [open])
   const duration = Number.isFinite(group.durationMs) && group.durationMs >= 1000
     ? elapsedLabel(group.durationMs)
     : ''
@@ -1774,6 +1833,7 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
     'data-errored': group.errored ? '' : undefined,
   },
   h('button', {
+    ref: headRef,
     type: 'button',
     className: 'dsb-turn-proc-head',
     'aria-expanded': open,
