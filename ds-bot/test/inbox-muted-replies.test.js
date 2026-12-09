@@ -31,7 +31,13 @@ test('mute changes refresh New replies through the real React subscription, with
     const { InboxPane, changeNotify } = module.exports
     const bot = { id: 'chief', sessionId: 'chief-part', name: 'Chief' }
     const room = { id: 'ops', sessionId: 'ops-part', name: 'Ops', members: ['chief'] }
-    const roster = { bots: [bot], rooms: [room], byId: { chief: bot }, roomsById: { ops: room }, inbox: { count: 0, items: [] } }
+    const roster = {
+      bots: [bot], rooms: [room], byId: { chief: bot }, roomsById: { ops: room },
+      inbox: { count: 2, items: [
+        { id: 'blocked:chief', kind: 'blocked', group: 'fix', ref: 'chief', botId: 'chief', sessionId: 'chief-part', text: 'Needs repair', at: 1 },
+        { id: 'room-paused:ops', kind: 'room-paused', group: 'fix', ref: 'ops', roomId: 'ops', sessionId: 'ops-part', text: 'Paused group', at: 2 },
+      ] },
+    }
     const statuses = new Map([['chief-part', { completionUnread: true }], ['ops-part', { completionUnread: true }]])
     await act(async () => root.render(h(InboxPane, {
       paneLeft: 280, roster, actions: { closeInbox() {}, openSession() {} },
@@ -55,6 +61,18 @@ test('mute changes refresh New replies through the real React subscription, with
     assert.deepEqual(replyIds(), ['reply:chief', 'reply:ops'], 'another window changing prefs refreshes the list')
     assert.equal(tab().textContent, 'New replies2')
     assert.ok([...statuses.values()].every(status => status.completionUnread), 'shared sidebar status remains unread')
+    const waitTab = () => [...win.document.querySelectorAll('button')].find(node => node.textContent.startsWith('Waiting for you'))
+    await act(async () => waitTab().click())
+    const chiefFilter = () => [...win.document.querySelectorAll('.bt-ib-pill')].find(node => node.textContent === 'Chief')
+    await act(async () => chiefFilter().click())
+    await act(async () => changeNotify({ mute: { id: 'chief', on: true } }))
+    assert.equal(chiefFilter().getAttribute('aria-pressed'), 'true', 'mute changes preserve the waiting-source filter')
+    assert.equal(waitTab().textContent, 'Waiting for you2', 'muting does not reduce the waiting count')
+    assert.ok(win.document.querySelector('[data-item-id="blocked:chief"]'), 'the muted Bot still has its waiting card')
+    await act(async () => tab().click())
+    assert.deepEqual(replyIds(), ['reply:ops'], 'waiting-source filter does not override mute filtering in New replies')
+    await act(async () => waitTab().click())
+    assert.equal(chiefFilter().getAttribute('aria-pressed'), 'true', 'switching tabs keeps the upstream waiting filter')
   } finally {
     await act(async () => root.unmount())
     for (const [key, descriptor] of saved) {
