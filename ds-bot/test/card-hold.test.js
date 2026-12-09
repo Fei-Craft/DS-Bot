@@ -420,10 +420,11 @@ test('letter keys answer a card only while it is the sole open card with keys', 
   assert.equal(all(firstView.render(), node => node.props.className === 'bt-key').length, 3)
   secondView.render()
   assert.equal(keys.size, 2)
-  // With two cards open neither shows letters for keys it will not answer.
-  assert.equal(all(firstView.render(), node => node.props.className === 'bt-key').length, 0)
+  // Option identifiers are stable even where global shortcuts are ambiguous.
+  const letters = tree => all(tree, node => node.props.className === 'bt-key').map(node => node.props.children.join(''))
+  assert.deepEqual(letters(firstView.render()), ['A', 'B', 'C'])
   const both = secondView.render()
-  assert.equal(all(both, node => node.props.className === 'bt-key').length, 0)
+  assert.deepEqual(letters(both), ['A', 'B', 'C'])
   assert.ok(options(both).every(option => option.props['aria-keyshortcuts'] === undefined))
   assert.equal(field(both).props['aria-keyshortcuts'], undefined)
   const key = () => ({ key: 'a', target: null, preventDefault() { this.defaultPrevented = true } })
@@ -434,7 +435,7 @@ test('letter keys answer a card only while it is the sole open card with keys', 
   assert.equal(answers.length, 0)
   firstView.unmount()
   assert.equal(keys.size, 1)
-  // Alone again, the surviving card brings its letters back.
+  // Alone again, the surviving card accepts its shortcut again.
   const alone = secondView.render()
   assert.equal(all(alone, node => node.props.className === 'bt-key').length, 3)
   assert.ok(options(alone).every(option => option.props['aria-keyshortcuts'] !== undefined))

@@ -1419,7 +1419,9 @@ test('user message releases held foreground work safely without replaying unveri
     return origExisting()
   }
   try {
-    emit('a', 'user/message', { content: textBlock('answer'), source: { kind: 'user' } })
+    // A free-form message leaves the card open. Its explicit option must still
+    // resolve it when the unrelated coordination reset throws.
+    emit('a', 'user/message', { content: textBlock('Yes'), source: { kind: 'user' } })
     assert.equal(threwOnce, true, 'resetBotLoops should have invoked existingCoordDb and caught its error')
     assert.equal(rt.state.questions.a, undefined, 'pending question card must still close when coordDb throws in resetBotLoops')
   } finally {

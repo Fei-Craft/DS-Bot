@@ -11,6 +11,7 @@
 // Inside a group the item that has waited longest comes first.
 
 import { groupBlockSession } from './store.js'
+import { pendingCards } from './pending-cards.js'
 
 export const INBOX_GROUPS = ['decide', 'fix', 'suggest']
 const GROUP_OF = {
@@ -88,15 +89,16 @@ export function install(rt) {
     }
 
     // Question and view cards, by the Session they were asked in.
-    for (const [sessionId, card] of Object.entries(state.questions ?? {})) {
-      if (card?.id === undefined || archived(sessionId)) continue
-      const owner = ownerOf(sessionId)
-      add('question', card.id, card.askedAt, { ...owner, sessionId }, { text: clip(card.question), ...task(owner) })
-    }
-    for (const [sessionId, card] of Object.entries(state.views ?? {})) {
-      if (card?.id === undefined || archived(sessionId)) continue
-      const owner = ownerOf(sessionId)
-      add('view', card.id, card.askedAt, { ...owner, sessionId }, { text: clip(card.title), ...task(owner) })
+    for (const kind of ['question', 'view']) {
+      const bySession = kind === 'question' ? state.questions : state.views
+      for (const sessionId of Object.keys(bySession ?? {})) {
+        if (archived(sessionId)) continue
+        const owner = ownerOf(sessionId)
+        for (const card of pendingCards(state, kind, sessionId)) {
+          if (card?.id === undefined) continue
+          add(kind, card.id, card.askedAt, { ...owner, sessionId }, { text: clip(card.question ?? card.title), ...task(owner) })
+        }
+      }
     }
 
     // Requests a Bot made through a card: a secret, a connector, an email to send.

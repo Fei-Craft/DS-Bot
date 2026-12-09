@@ -1382,6 +1382,7 @@ export const JA = {
   "This question wasn't sent to {platform}; answer it here.": 'この質問は {platform} に送信されませんでした。ここで回答してください。',
   "Dismiss question": "質問を閉じる",
   "Dismiss": "閉じる",
+  'No longer needed': '選択不要',
   "Dismissed": "閉じました",
   "Answered by message": "メッセージで回答済み",
   "Your answer": "あなたの回答",

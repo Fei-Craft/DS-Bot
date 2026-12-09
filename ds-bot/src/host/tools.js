@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { pendingCards, putCard, removeCard } from './pending-cards.js'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
@@ -1977,6 +1978,7 @@ export function install(rt) {
     name: 'ask_user',
     description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
     parameters: {
+      revises: { type: 'string', description: 'ID of your pending decision to update. Give the reason in detail and all new options, or [] to withdraw.' },
       question: { type: 'string', required: true, description: 'One short question' },
       options: {
         type: 'array',
@@ -2013,14 +2015,31 @@ export function install(rt) {
         }))
         .filter(option => option.label !== '')
         .slice(0, 6)
-      if (options.length === 0) return 'Give at least one option.'
-      const prevQuestion = rt.own(state.questions, id)
-      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
-        rt.closeCard(id, prevQuestion, 'dismissed')
+      const work = writableCoordDb() ? rt.resolveWorkForSession?.(id) : undefined
+      let previous
+      let reason
+      if (args.revises !== undefined) {
+        if (owner !== undefined || !work) return 'Review a question from its originating work in your own chat.'
+        previous = pendingCards(state, 'question', id).find(card => card.id === args.revises && card.workId === work.workId)
+        if (!previous || rt.apiHasPendingCard?.(previous.id)) return 'That decision is unavailable for review in this work.'
+        const waits = rt.coordDb.findUserQuestionWaitsByCard({ cardKind: 'question', cardId: previous.id, exactCardOnly: true })
+        if (!waits.some(wait => wait.workId === work.workId)) return 'That decision is no longer waiting for this work.'
+        reason = typeof args.detail === 'string' ? args.detail.trim() : ''
+        if (!reason) return 'Explain which later answer or finding changed the decision in detail.'
+        if (!Array.isArray(args.options) || options.length !== args.options.length) return 'Provide the complete replacement options, or an empty array to withdraw.'
+        if (options.length === 0) {
+          rt.closeCard(id, previous, { kind: 'withdrawn', reason })
+          removeCard(state, 'question', id, previous)
+          await rt.save()
+          return 'The earlier question was withdrawn. The reason is visible in the chat.'
+        }
       }
+      if (options.length === 0) return 'Give at least one option.'
+      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(Number.isInteger(callSeq) ? { callSeq } : {}),
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -2029,36 +2048,17 @@ export function install(rt) {
         ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId) }),
         askedAt: Date.now(),
       }
-      state.questions[id] = card
-      if (owner !== undefined) {
-        rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, questionId: card.id, text: `Asked: ${card.question}\n${options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')}` })
+      const pending = putCard(rt, 'question', id, card, work)
+      if (previous && pending.id !== previous.id) {
+        rt.closeCard(id, previous, { kind: 'revised', reason })
+        removeCard(state, 'question', id, previous)
       }
-      if (writableCoordDb()) {
-        const work = rt.resolveWorkForSession?.(id)
-        if (work !== undefined) {
-          rt.coordDb.transaction(() => {
-            if (prevQuestion?.id) {
-              rt.coordDb.resolveWait({
-                workId: work.workId,
-                kind: 'user_question',
-                targetId: `question:${prevQuestion.id}`,
-                status: 'cancelled',
-                resolution: { reason: 'dismissed' },
-              })
-            }
-            rt.coordDb.addWait({
-              workId: work.workId,
-              kind: 'user_question',
-              targetId: `question:${card.id}`,
-              required: true,
-              meta: { cardKind: 'question', sessionId: id, questionId: card.id, callId: exec.callId ?? null, question: card.question },
-            })
-          })
-        }
+      if (owner !== undefined && pending === card) {
+        rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, questionId: card.id, text: `Asked: ${card.question}\n${options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')}` })
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_question')
-      return 'The card is on screen; the user\'s answer arrives as their next message.'
+      return `The card is on screen; the user's answer arrives as their next message. Card ID: ${pending.id}`
     },
   }))
 
@@ -2096,10 +2096,7 @@ export function install(rt) {
         return 'The view is on screen.'
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
-      const prevView = rt.own(state.views, id)
-      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
-        rt.closeCard(id, prevView, 'dismissed')
-      }
+      const work = writableCoordDb() ? rt.resolveWorkForSession?.(id) : undefined
       const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
       const card = {
         id: randomUUID(),
@@ -2111,32 +2108,9 @@ export function install(rt) {
         ...(imOrigin === undefined ? {} : { imOrigin }),
         askedAt: Date.now(),
       }
-      state.views[id] = card
-      if (owner !== undefined) {
+      const pending = putCard(rt, 'view', id, card, work)
+      if (owner !== undefined && pending === card) {
         rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, viewId: card.id, text: viewCardText({ title, view }) || title })
-      }
-      if (writableCoordDb()) {
-        const work = rt.resolveWorkForSession?.(id)
-        if (work !== undefined) {
-          rt.coordDb.transaction(() => {
-            if (prevView?.id) {
-              rt.coordDb.resolveWait({
-                workId: work.workId,
-                kind: 'user_question',
-                targetId: `view:${prevView.id}`,
-                status: 'cancelled',
-                resolution: { reason: 'dismissed' },
-              })
-            }
-            rt.coordDb.addWait({
-              workId: work.workId,
-              kind: 'user_question',
-              targetId: `view:${card.id}`,
-              required: true,
-              meta: { cardKind: 'view', sessionId: id, viewId: card.id, callId: exec.callId ?? null, title },
-            })
-          })
-        }
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_view')

@@ -1569,7 +1569,9 @@ export function install(rt) {
     const sessionStateMaps = () => [
       state.switching,
       state.questions,
+      state.questionBacklog,
       state.views,
+      state.viewBacklog,
       state.closedCards,
       state.closedCardSeqs,
       state.exchangeTurns,
@@ -1887,6 +1889,8 @@ export function install(rt) {
         if (orphanCleanup !== undefined) noteCleanups.push(orphanCleanup)
         for (const part of parts) {
           delete state.questions[part]
+          if (state.questionBacklog) delete state.questionBacklog[part]
+          if (state.viewBacklog) delete state.viewBacklog[part]
           if (state.views !== undefined) delete state.views[part]
           if (state.closedCards !== undefined) delete state.closedCards[part]
           if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[part]

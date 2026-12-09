@@ -24,9 +24,9 @@ const TEAM = {
   revision: 0,
 }
 
-async function start() {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-questions-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+async function start(existingHome) {
+  const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-questions-'))
+  if (!existingHome) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const ctx = fakeContext()
   const followups = []
   Object.assign(ctx, {
@@ -58,7 +58,7 @@ async function start() {
   const questions = async () => (await call('state', {})).value.questions
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
-  return { emit, ask, call, questions, followups, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
+  return { home, close: () => ctx.dispose(), emit, ask, call, questions, followups, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
 }
 
 const text = value => [{ type: 'text', text: value }]
@@ -72,21 +72,21 @@ test('a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it
   const asked = (await questions()).writer
   assert.equal(asked.question, 'Which name?')
   assert.equal(asked.callId, 'call-1')
-  emit('writer', 'user/message', { content: text('Call it Scout'), source: { kind: 'user' } })
+  emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' } })
   assert.equal((await questions()).writer, undefined)
   assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
 })
 
 // The user's message already answered the card, so a later click on it is refused
 // rather than sent as a second, contradicting answer (#2357).
-test('answering a card after the user wrote in the chat is refused as stale and sends nothing', async (t) => {
+test('answering a card after the user typed its only matching choice is refused as stale and sends nothing', async (t) => {
   const { emit, ask, call, questions, followups, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
   emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' } })
   await ask('writer', 'call-1')
   const { id } = (await questions()).writer
-  emit('writer', 'user/message', { content: text('Call it Scout'), source: { kind: 'user' } })
+  emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' } })
   const late = await call('answer-question', { sessionId: 'writer', questionId: id, answer: { selected: ['Lookout'] } })
   assert.equal(late.ok, false)
   assert.equal(late.error.code, 'bot/stale')
@@ -94,7 +94,7 @@ test('answering a card after the user wrote in the chat is refused as stale and 
   assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
 })
 
-test('a card asked over one still open closes the earlier card instead of dropping it (#2172)', async (t) => {
+test('a later question keeps the first set of options answerable (#2172)', async (t) => {
   const { emit, ask, questions, stop } = await start()
   t.after(stop)
   emit('writer', 'turn/start', { turn: 1 })
@@ -105,8 +105,10 @@ test('a card asked over one still open closes the earlier card instead of droppi
   emit('writer', 'turn/start', { turn: 2 })
   emit('writer', 'user/message', { content: text('[Message from Chief]\nCheck the draft'), source: { kind: 'bot', role: 'request', senderSessionId: 'chief', senderName: 'Chief', exchangeId: 'x1', hop: 0 } })
   await ask('writer', 'call-2')
-  assert.equal((await questions()).writer.callId, 'call-2')
-  assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'dismissed' } })
+  const open = (await questions()).writer
+  assert.equal(open.callId, 'call-1')
+  assert.equal(open.queued[0].callId, 'call-2')
+  assert.deepEqual(rt.state.closedCards, {})
 })
 
 test('a card asked in a visible turn stays at its call', async (t) => {
@@ -122,10 +124,10 @@ test('a card asked in a visible turn stays at its call', async (t) => {
   emit('writer', 'turn/start', { turn: 2 })
   emit('writer', 'user/message', { content: text('[Message from Chief · the user sees your reply here]\nIntroduce yourself'), source: { kind: 'bot', role: 'request', audience: 'user', senderSessionId: 'chief', senderName: 'Chief', exchangeId: 'x2', hop: 0 } })
   await ask('writer', 'call-3')
-  assert.equal((await questions()).writer.callId, 'call-3')
+  assert.equal((await questions()).writer.queued[0].callId, 'call-3')
 })
 
-test('a card carried from an earlier segment closes as dismissed even when the new card reuses the same callId', async (t) => {
+test('an earlier segment retains its question when the new segment reuses the call id', async (t) => {
   const { ask, questions, stop } = await start()
   t.after(stop)
   // Simulate an open question carried over from an earlier segment (`writer-old`) onto `writer`.
@@ -139,10 +141,166 @@ test('a card carried from an earlier segment closes as dismissed even when the n
   }
   await ask('writer', 'call-dup')
   assert.equal((await questions()).writer.callId, 'call-dup')
-  assert.equal((await questions()).writer.callSessionId, undefined)
-  assert.deepEqual(rt.state.closedCards, { 'writer-old': { 'call-dup': 'dismissed' } })
+  const head = (await questions()).writer
+  assert.equal(head.callSessionId, 'writer-old')
+  assert.equal(head.queued[0].callSessionId, undefined)
+  assert.deepEqual(rt.state.closedCards, {})
 
   // Same-segment same-callId re-entry must NOT mark itself dismissed.
   await ask('writer', 'call-dup')
+  assert.deepEqual((await questions()).writer.queued.map(q => q.id), [head.queued[0].id])
   assert.equal(rt.state.closedCards.writer, undefined)
+})
+
+test('two works asking in one chat keep both questions and receive only their own answers (#2186)', async (t) => {
+  const { emit, ask, call, questions, followups, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Start work A'), source: { kind: 'user' } })
+  await ask('writer', 'call-A')
+  const a = (await questions()).writer
+  const db = rt.coordDb
+  const workA = db.listWaits({ targetId: 'question:' + a.id })[0].workId
+  emit('writer', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const { work: bWork } = db.createWork({ botId: 'writer', sessionId: 'writer', kind: 'task', logicalAddress: 'task:second', status: 'waiting' })
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', { content: text('[Message from Chief]\nStart work B'), source: { kind: 'bot', role: 'request', senderSessionId: 'chief', senderName: 'Chief', exchangeId: bWork.workId, coordWorkId: bWork.workId, hop: 0 } })
+  assert.equal(rt.resolveWorkForSession('writer').workId, bWork.workId)
+  await ask('writer', 'call-B')
+  const waitFor = workId => db.listWaits({ workId, kind: 'user_question' })[0]
+  assert.equal((await questions()).writer.id, a.id)
+  assert.equal(waitFor(workA).status, 'open')
+  assert.equal(waitFor(bWork.workId).status, 'open')
+  const b = waitFor(bWork.workId).meta.questionId
+  assert.deepEqual((await questions()).writer.queued.map(q => q.id), [b])
+  assert.deepEqual(new Set(rt.inboxView().items.filter(item => item.kind === 'question').map(item => item.ref)), new Set([a.id, b]))
+  const reply = (id, label) => call('answer-question', { sessionId: 'writer', questionId: id, answer: { selected: [label] } })
+  assert.equal((await reply(a.id, 'Scout')).ok, true)
+  assert.equal((await questions()).writer.id, b)
+  assert.equal(followups[0].source.coordWorkId, workA)
+  assert.deepEqual(JSON.parse(followups[0].content[0].text).answers, [{ id: a.id, selected: ['Scout'] }])
+  emit('writer', 'user/message', { content: followups[0].content, source: followups[0].source })
+  assert.equal((await questions()).writer.id, b)
+  assert.equal(waitFor(bWork.workId).status, 'open')
+  assert.equal((await reply(a.id, 'Lookout')).error.code, 'bot/stale')
+  const resumed = []
+  rt.sendDirectContinuation = async request => { resumed.push(request) }
+  assert.equal((await reply(b, 'Lookout')).ok, true)
+  assert.equal(resumed.length, 1)
+  assert.equal(resumed[0].workId, bWork.workId)
+  assert.deepEqual(JSON.parse(resumed[0].content[0].text).answers, [{ id: b, selected: ['Lookout'] }])
+  assert.equal((await questions()).writer, undefined)
+  assert.equal(waitFor(workA).status, 'resolved')
+  assert.equal(waitFor(bWork.workId).status, 'resolved')
+})
+
+test('queued forms survive a host restart and can be answered first without settling the foreground form', async (t) => {
+  const first = await start()
+  let host = first
+  t.after(() => host.stop())
+  const sessionId = 'writer'
+  const form = (title, callId) => rt.teamTools.find(d => d.name === 'show_view').execute({
+    title, view: { type: 'options', id: 'pick', options: [{ label: 'One' }, { label: 'Two' }] },
+  }, { agent: { id: sessionId }, callId, concludeTurn() {} })
+  await form('Foreground', 'view-A')
+  const a = rt.state.views.writer.id
+  const { work } = rt.coordDb.createWork({ botId: 'writer', sessionId, kind: 'task', logicalAddress: 'task:form', status: 'waiting' })
+  first.emit(sessionId, 'turn/start', { turn: 1 })
+  first.emit(sessionId, 'user/message', { content: text('Show form B'), source: { kind: 'bot', role: 'request', senderSessionId: 'chief', senderName: 'Chief', exchangeId: work.workId, coordWorkId: work.workId } })
+  await form('Delegated', 'view-B')
+  const b = rt.state.viewBacklog.writer[0].id
+  // The host can restart after saving both cards, before either answer.
+  await rt.save({ required: true })
+  await first.close()
+  host = await start(first.home)
+  const views = async () => (await host.call('state', {})).value.views.writer
+  const before = await views()
+  assert.equal(before.id, a)
+  assert.deepEqual(before.queued.map(card => card.id), [b])
+  assert.equal(Object.hasOwn(before.queued[0], 'imOrigin'), false)
+  let attempts = 0
+  rt.sendDirectContinuation = async request => {
+    attempts++
+    assert.equal(request.workId, work.workId)
+    if (attempts === 1) throw new Error('test delivery interrupted')
+  }
+  const answer = () => host.call('view-reply', { sessionId, viewId: b, action: 'pick', values: { selected: ['Two'] } })
+  assert.equal((await answer()).ok, false)
+  assert.equal((await views()).id, a)
+  assert.deepEqual((await views()).queued.map(card => card.id), [b])
+  assert.equal((await answer()).ok, true)
+  assert.equal(attempts, 2)
+  assert.equal((await views()).id, a)
+  assert.equal((await host.call('dismiss-view', { sessionId, viewId: b })).error.code, 'bot/stale')
+  assert.equal((await views()).id, a)
+  assert.equal((await host.call('dismiss-view', { sessionId, viewId: a })).ok, true)
+  assert.equal(await views(), undefined)
+})
+
+test('answer the newer question first, then choose an original option after unrelated chat (#2172)', async (t) => {
+  const { ask, emit, call, followups, questions, stop } = await start()
+  t.after(stop)
+  const sessionId = 'writer'
+  await ask(sessionId, 'old')
+  const a = (await questions()).writer
+  emit(sessionId, 'user/message', { content: text('I also have another question.'), source: { kind: 'user' } })
+  await ask(sessionId, 'new')
+  const b = (await questions()).writer.queued[0]
+  assert.deepEqual(a.options, b.options)
+  // The same listed response is valid for both; plain text cannot identify its card.
+  emit(sessionId, 'user/message', { content: text('Scout'), source: { kind: 'user' } })
+  assert.equal((await questions()).writer.id, a.id)
+  assert.equal((await questions()).writer.queued[0].id, b.id)
+  const reply = (id, label) => call('answer-question', { sessionId, questionId: id, answer: { selected: [label] } })
+  assert.equal((await reply(b.id, 'Scout')).ok, true)
+  emit(sessionId, 'user/message', { source: followups[0].source, content: followups[0].content })
+  assert.deepEqual((await questions()).writer.options, a.options)
+  assert.equal((await reply(a.id, 'Lookout')).ok, true)
+  assert.deepEqual(followups.map(m => JSON.parse(m.content[0].text).answers[0]), [
+    { id: b.id, selected: ['Scout'] }, { id: a.id, selected: ['Lookout'] },
+  ])
+  assert.equal((await questions()).writer, undefined)
+})
+
+test('only the asking work can explicitly revise or withdraw its still-pending decision', async t => {
+  const { ask, emit, call, followups, questions, stop } = await start()
+  t.after(stop)
+  const tool = rt.teamTools.find(d => d.name === 'ask_user')
+  const review = (card, options, detail, callId) => tool.execute({
+    revises: card.id, question: card.question, options, detail,
+  }, { agent: { id: 'writer' }, callId, concludeTurn() {} })
+  await ask('writer', 'original')
+  const first = (await questions()).writer
+  await ask('writer', 'unrelated')
+  const other = (await questions()).writer.queued[0]
+  await review(first, [], '', 'no-evidence')
+  assert.equal((await questions()).writer.id, first.id)
+  const choices = labels => labels.map(label => ({ label }))
+  await review(first, choices(['Scout']), 'Only Scout is available.', 'narrow')
+  let head = (await questions()).writer
+  assert.equal(head.id, other.id)
+  const narrowed = head.queued[0]
+  assert.deepEqual(narrowed.options, choices(['Scout']))
+  assert.notEqual(narrowed.id, first.id)
+  const answer = card => call('answer-question', { sessionId: 'writer', questionId: card.id, answer: { selected: ['Scout'] } })
+  assert.equal((await answer(first)).error.code, 'bot/stale')
+  await review(narrowed, choices(['Local', 'Remote']), 'The plan now requires a location.', 'replace')
+  const replacement = (await questions()).writer.queued[0]
+  assert.deepEqual(replacement.options, choices(['Local', 'Remote']))
+  assert.equal((await answer(narrowed)).error.code, 'bot/stale')
+  const db = rt.coordDb
+  const { work } = db.createWork({ botId: 'writer', sessionId: 'writer', kind: 'task', logicalAddress: 'task:peer', status: 'waiting' })
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Review'), source: { kind: 'bot', role: 'request', senderSessionId: 'chief', senderName: 'Chief', exchangeId: work.workId, coordWorkId: work.workId } })
+  await review(replacement, [], 'Peer suggestion.', 'wrong-owner')
+  assert.equal((await questions()).writer.queued[0].id, replacement.id)
+  await ask('writer', 'peer-question')
+  head = (await questions()).writer
+  const peer = head.queued[1]
+  await review(peer, [], 'The later answer covers this question.', 'withdraw')
+  assert.equal((await answer(peer)).error.code, 'bot/stale')
+  assert.deepEqual(rt.state.closedCards.writer['peer-question'], { kind: 'withdrawn', reason: 'The later answer covers this question.' })
+  assert.equal(db.listWaits({ targetId: 'question:' + peer.id })[0].status, 'cancelled')
+  assert.deepEqual([head.id, replacement.id], [(await questions()).writer.id, (await questions()).writer.queued[0].id])
+  assert.deepEqual(followups, [])
 })

@@ -320,7 +320,7 @@ test('issue report redaction preserves the destination of a failed rename', asyn
 })
 
 test('show_view permits display, choice and typed views in IM-origin groups', async (t) => {
-  const { emit, show, team, stop } = await start()
+  const { emit, show, call, team, stop } = await start()
   t.after(stop)
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
 
@@ -338,7 +338,11 @@ test('show_view permits display, choice and typed views in IM-origin groups', as
   const multiGroup = await show('writer-group', { title: 'Several', view: { ...CHOICES, multi: true } })
   assert.match(multiGroup.text, /user's answer arrives/)
   assert.equal(multiGroup.concluded, true)
-  delete rt.state.views['writer-group']
+  const groupHead = (await team()).views['writer-group']
+  assert.deepEqual(groupHead.queued.map(card => card.title), ['Details', 'Several'])
+  for (const card of [groupHead, ...groupHead.queued]) {
+    assert.equal((await call('dismiss-view', { sessionId: 'writer-group', viewId: card.id })).ok, true)
+  }
   const displayGroup = await show('writer-group', { title: 'Meter', view: METER })
   assert.equal(displayGroup.text, 'The view is on screen.')
   assert.equal(displayGroup.concluded, false)
@@ -394,8 +398,9 @@ test('show_view permits display, choice and typed views in IM-origin groups', as
   emit('writer-now', 'user/message', { content: text('[Message from Chief]\nAsk them'), source: { kind: 'bot', role: 'request', senderSessionId: 'chief', senderName: 'Chief', exchangeId: 'x1', hop: 0 } })
   const hidden = await show('writer-now', { title: 'Pick', view: CHOICES }, 'call-hidden')
   assert.equal(hidden.concluded, true)
-  assert.equal((await team()).views['writer-now'].callId, 'call-hidden')
-  assert.equal((await team()).views['writer-now'].title, 'Pick')
+  const pending = (await team()).views['writer-now']
+  assert.equal(pending.id, open.views['writer-now'].id)
+  assert.deepEqual(pending.queued.map(card => [card.callId, card.title]), [['call-hidden', 'Pick']])
 
   const body = JSON.stringify(METER)
   const room = VIEW_BYTE_LIMIT - viewBytes('', METER)
@@ -483,15 +488,16 @@ test('dismiss-view drops the open view, keeps it as a closed card, and leaves a 
   assert.deepEqual((await team()).closedCards, { 'writer-now': { 'call-1': 'dismissed', 'q-call': 'dismissed' } })
 })
 
-test('a view shown over one still open closes the earlier view instead of dropping it (#2172)', async (t) => {
+test('a second interactive view leaves both sets of controls open (#2172)', async (t) => {
   const { show, team, stop } = await start()
   t.after(stop)
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
   await show('writer-now', { title: 'Pick', view: CHOICES }, 'v-first')
   await show('writer-now', { title: 'Pick again', view: CHOICES }, 'v-second')
   const open = await team()
-  assert.equal(open.views['writer-now'].callId, 'v-second')
-  assert.deepEqual(open.closedCards, { 'writer-now': { 'v-first': 'dismissed' } })
+  assert.equal(open.views['writer-now'].callId, 'v-first')
+  assert.equal(open.views['writer-now'].queued[0].callId, 'v-second')
+  assert.deepEqual(open.closedCards, {})
 })
 
 test('an answered view is not kept as a closed card: its reply message carries it', async (t) => {
@@ -504,7 +510,7 @@ test('an answered view is not kept as a closed card: its reply message carries i
   assert.deepEqual((await team()).closedCards, {})
 })
 
-test('a user message drops the open question and the open view together', async (t) => {
+test('an unrelated user message leaves the open question and form actionable', async (t) => {
   const { emit, show, team, stop } = await start()
   t.after(stop)
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
@@ -517,10 +523,9 @@ test('a user message drops the open question and the open view together', async 
   assert.equal((await team()).views['writer-now'].title, 'Pick')
   emit('writer-now', 'user/message', { content: text('never mind'), source: { kind: 'user' } })
   const open = await team()
-  assert.equal(open.questions['writer-now'], undefined)
-  assert.equal(open.views['writer-now'], undefined)
-  // Both cards stay in the chat as answered by that message; nothing stays in a dock store.
-  assert.deepEqual(open.closedCards, { 'writer-now': { 'q-call': 'replied', 'call-1': 'replied' } })
+  assert.equal(open.questions['writer-now'].callId, 'q-call')
+  assert.equal(open.views['writer-now'].callId, 'call-1')
+  assert.deepEqual(open.closedCards, {})
   assert.equal(open.closedViews, undefined)
 })
 
@@ -535,11 +540,12 @@ test('a hidden-turn card closes into closedCards at its call, never into a dock 
     { agent: { id: 'writer-now' }, callId: 'q-hidden', concludeTurn() {} },
   )
   await show('writer-now', { title: 'Pick', view: CHOICES }, 'v-hidden')
-  emit('writer-now', 'user/message', { content: text('never mind'), source: { kind: 'user' } })
+  await call('dismiss-question', { sessionId: 'writer-now' })
+  await call('dismiss-view', { sessionId: 'writer-now' })
   let open = await team()
   assert.equal(open.questions['writer-now'], undefined)
   assert.equal(open.views['writer-now'], undefined)
-  assert.deepEqual(open.closedCards, { 'writer-now': { 'q-hidden': 'replied', 'v-hidden': 'replied' } })
+  assert.deepEqual(open.closedCards, { 'writer-now': { 'q-hidden': 'dismissed', 'v-hidden': 'dismissed' } })
   assert.equal(open.closedViews, undefined)
 
   await show('writer-now', { title: 'Next', view: CHOICES }, 'v-hidden-2')
@@ -588,16 +594,15 @@ test('a card carried from an earlier part records its close on the part that ask
   let open = (await call('state')).value
   assert.equal(open.closedViews, undefined)
   assert.equal('closedViews' in host.state, false)
-  for (const listener of ctx.listeners.get('session/event') ?? []) {
-    if (listener.length >= 2) listener({ id: 'writer-now' }, { type: 'user/message', seq: 1, data: { content: text('never mind'), source: { kind: 'user' } } })
-  }
+  await call('dismiss-question', { sessionId: 'writer-now' })
+  await call('dismiss-view', { sessionId: 'writer-now' })
   open = (await call('state')).value
   assert.equal(open.questions['writer-now'], undefined)
   assert.equal(open.views['writer-now'], undefined)
-  assert.deepEqual(open.closedCards, { 'writer-old': { 'q-old': 'replied', 'v-old': 'replied' } })
+  assert.deepEqual(open.closedCards, { 'writer-old': { 'q-old': 'dismissed', 'v-old': 'dismissed' } })
 })
 
-test('show_view closes an earlier-segment card as dismissed even when the new card reuses the same callId', async (t) => {
+test('show_view keeps same-call-id forms from different segments independent', async (t) => {
   const { show, team, stop } = await start()
   t.after(stop)
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
@@ -611,8 +616,9 @@ test('show_view closes an earlier-segment card as dismissed even when the new ca
   }
   await show('writer-now', { title: 'New View', view: CHOICES }, 'v-dup')
   const open = await team()
-  assert.equal(open.views['writer-now'].title, 'New View')
-  assert.deepEqual(open.closedCards, { 'writer-old': { 'v-dup': 'dismissed' } })
+  assert.equal(open.views['writer-now'].callSessionId, 'writer-old')
+  assert.equal(open.views['writer-now'].queued[0].title, 'New View')
+  assert.deepEqual(open.closedCards, {})
 
   // Same-segment same-callId re-entry must NOT dismiss itself.
   await show('writer-now', { title: 'New View Again', view: CHOICES }, 'v-dup')
@@ -741,7 +747,8 @@ test('displayItems emits a pending show_view inline for visible turns, and omits
     { title: 'Pick again', view: CHOICES },
     { agent: { id: 'writer-now' }, callId: 'call_0', concludeTurn() {} },
   )
-  assert.equal(host.state.views['writer-now']?.callSeq, 14)
+  const liveView = host.state.viewBacklog['writer-now'].find(view => view.callId === 'call_0')
+  assert.equal(liveView.callSeq, 14)
   const reused = (await call('chat', { botId: 'writer' })).value.items.filter(item => item.kind === 'view')
   assert.equal(reused.length, 2)
   assert.equal(reused[0].title, 'Metric')
@@ -751,7 +758,7 @@ test('displayItems emits a pending show_view inline for visible turns, and omits
   assert.equal(reused[1].seq, 14)
 
   // Legacy persisted pending view without callSeq: never hijacks historical rows (falls back to Dock).
-  delete host.state.views['writer-now'].callSeq
+  delete liveView.callSeq
   const legacy = (await call('chat', { botId: 'writer' })).value.items.filter(item => item.kind === 'view')
   assert.equal(legacy.length, 1)
   assert.equal(legacy[0].title, 'Metric')
@@ -759,8 +766,8 @@ test('displayItems emits a pending show_view inline for visible turns, and omits
 
   // Dismissing a sequenced call_0 records closedCardSeqs under call_0@14 so a subsequent
   // reused call_0 at seq 16 (even a legacy pending record without callSeq) is never rendered as closed.
-  host.state.views['writer-now'].callSeq = 14
-  await call('dismiss-view', { sessionId: 'writer-now' })
+  liveView.callSeq = 14
+  await call('dismiss-view', { sessionId: 'writer-now', viewId: liveView.id })
   assert.equal(host.state.closedCardSeqs['writer-now']?.['call_0@14'], 'dismissed')
   eventsByPart['writer-now'].push(
     { seq: 15, time: 6000, type: 'turn/start', data: { turn: 5 } },

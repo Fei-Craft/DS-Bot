@@ -1732,6 +1732,8 @@ export function install(rt) {
     if (sessionId === undefined) return cleanup()
     delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
+    if (state.questionBacklog) delete state.questionBacklog[sessionId]
+    if (state.viewBacklog) delete state.viewBacklog[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]

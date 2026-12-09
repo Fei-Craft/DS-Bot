@@ -1396,6 +1396,7 @@ export const KO = {
   "This question wasn't sent to {platform}; answer it here.": '이 질문은 {platform}(으)로 전송되지 않았습니다. 여기에서 답변하세요.',
   'Dismiss question': '질문 닫기',
   Dismiss: '닫기',
+  'No longer needed': '선택할 필요 없음',
   Dismissed: '닫힘',
   'Answered by message': '메시지로 답변함',
   'Your answer': '내 답변',

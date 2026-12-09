@@ -1396,6 +1396,7 @@ export const ES = {
   "This question wasn't sent to {platform}; answer it here.": 'Esta pregunta no se envió a {platform}; respóndela aquí.',
   'Dismiss question': 'Descartar pregunta',
   Dismiss: 'Descartar',
+  'No longer needed': 'Ya no se necesita',
   Dismissed: 'Descartado',
   'Answered by message': 'Respondido por mensaje',
   'Your answer': 'Tu respuesta',

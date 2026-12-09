@@ -385,9 +385,10 @@ test('Inbox suppresses bare option letter shortcuts across mixed question/view c
   const missingRow = rowOf(tree, 'approval:missing')
   assert.equal(all(missingRow, node => node.type === 'button' && textOf(node) === 'Open in chat').length, 1)
 
-  // Re-render after OptionKeyGuard effects settle: no card displays misleading A/B letter hints while Inbox is open.
+  // Re-render after OptionKeyGuard effects settle: no card advertises active shortcuts while Inbox is open.
   const settledTree = draw(true)
-  assert.equal(all(settledTree, node => hasClass(node, 'bt-key') || hasClass(node, 'dv-key')).length, 0)
+  assert.ok(all(settledTree, node => hasClass(node, 'bt-key')).length >= 2)
+  assert.equal(all(settledTree, node => Boolean(node.props?.['aria-keyshortcuts'])).length, 0)
 
   // While Inbox is open with mixed question + view + covered chat card, pressing bare 'a' answers none and does not preventDefault.
   const letterA = { key: 'a', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, target: null, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }

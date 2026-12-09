@@ -1546,3 +1546,26 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
+
+test('each pending task question draws its own choices at the matching tool call', () => {
+  const make = key => ({ id: key, callId: 'call-' + key, question: 'Choose ' + key, options: [{ label: 'Option ' + key }] })
+  const a = make('A')
+  const b = make('B')
+  const roster = team({ questions: { [chief.id]: { ...a, queued: [b] } } })
+  for (const card of [a, b]) {
+    const cell = show(call('ask_user', card.callId, { args: card }), { roster })
+    assert.match(text(cell), new RegExp(card.question))
+    assert.ok(findAll(cell, node => node.type === 'button').some(button => text(button).includes(card.options[0].label)))
+  }
+})
+
+test('two pending questions whose calls are hidden both keep selectable options in the dock', () => {
+  const first = { id: 'a', callId: 'ca', question: 'First decision', options: [{ label: 'Keep A' }] }
+  const second = { id: 'b', callId: 'cb', question: 'Second decision', options: [{ label: 'Keep B' }] }
+  const roster = team({ questions: { [chief.id]: { ...first, queued: [second] } } })
+  const store = cardStore()
+  const dock = expand(QuestionDock(dockProps(store, roster)))
+  const buttons = findAll(dock, node => node.type === 'button').map(text)
+  assert.ok(buttons.some(label => label.includes('Keep A')))
+  assert.ok(buttons.some(label => label.includes('Keep B')))
+})

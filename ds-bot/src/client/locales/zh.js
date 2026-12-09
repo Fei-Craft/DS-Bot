@@ -1461,6 +1461,7 @@ export const ZH = {
   "This question wasn't sent to {platform}; answer it here.": '这个问题未发送到 {platform}，请在这里回答。',
   'Dismiss question': '关闭问题',
   Dismiss: '关闭',
+  'No longer needed': '无需再选',
   Dismissed: '已关闭',
   'Answered by message': '已用消息回答',
   'Your answer': '你的回答',

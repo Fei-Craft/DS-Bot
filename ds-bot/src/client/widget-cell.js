@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { t } from './i18n.js'
 import { reducedMotion, useMorph } from './motion.js'
-import { AnsweredCell, clearJustAnswered, closedLabel, keyLetter, noteJustAnswered, useAnswerMorph, useFoldCard } from './questions.js'
+import { AnsweredCell, clearJustAnswered, closedLabel, keyLetter, noteJustAnswered, pendingCardAtCall, useCardDockItems, useAnswerMorph, useFoldCard } from './questions.js'
 import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
@@ -191,15 +191,15 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
       onFail: () => clearJustAnswered('view', view.id),
     })
   }
-  const onDismiss = () => run(() => actions.dismissView(sessionId))
+  const onDismiss = () => run(() => actions.dismissView(sessionId, view.id))
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : (inline ? 'bt-q-inline' : 'bt-q-dock'), onFocusCapture: hold, onPointerDownCapture: hold },
     h(Card, { key: view.id, title: view.title ?? '', view: view.view, onSubmit, onDismiss, busy, raised: !inline }))
 }
 
 // The show_view call in the transcript.
 export function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, heldCards }) {
-  const record = roster.views?.[sessionId]
-  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
+  const record = pendingCardAtCall(roster.views?.[sessionId], sessionId, callId)
+  const isPending = record !== undefined
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   // Display-only and closed interactive cards draw from the recorded call arguments,
@@ -238,12 +238,16 @@ export function ClosedView({ title, view, closed }) {
 
 // Views asked by a call the transcript does not draw wait above the composer,
 // mirroring the question dock.
-export function WidgetDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
-  const view = useRoster(value => value.views?.[sessionId])
+export function WidgetDock(props) {
+  const head = props.useRoster(value => value.views?.[props.sessionId])
+  return useCardDockItems(head, WidgetDockItem, props)
+}
+
+function WidgetDockItem({ card: view, duplicateCall, sessionId, useCards, useHeldCards, actions }) {
   const drawn = useCards?.(state => state[sessionId]?.[view?.callId] > 0) === true
   const held = useHeldCards?.(state => state[sessionId]?.[heldCardKey('view', view?.id)] > 0) === true
   const inPart = (view?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inPart && Boolean(view?.callId) && drawn && !held
+  const handedOff = !duplicateCall && inPart && Boolean(view?.callId) && drawn && !held
   const visible = view !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, view: undefined, handedOff: false })
@@ -372,6 +376,11 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check)::before{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt .dv-q-label{color:var(--bt-ink-2)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
+/* deep-view omits its keyboard badge when shortcuts are ambiguous. Keep the
+   option's letter and column, including on disabled choices during submission. */
+.dv-q-list:has(>button.dv-q-opt){counter-reset:bt-live-option}
+.dv-q-list>button.dv-q-opt{counter-increment:bt-live-option}
+.dv-q-list>button.dv-q-opt:not(:has(>.dv-key))::after{content:counter(bt-live-option,upper-alpha);content:counter(bt-live-option,upper-alpha) / "";order:-1;flex:none;box-sizing:border-box;width:var(--dv-key,24px);height:var(--dv-key,24px);border-radius:8px;background:var(--dv-hover);color:var(--dv-ink-2);font-size:12px;line-height:var(--dv-key,24px);font-weight:500;text-align:center;font-variant-numeric:tabular-nums}
 /* A row of segmented options is only as wide as its labels; at phone widths a
    few longer ones would spill past the card. Let them wrap and let a label wrap
    inside its own button instead. */

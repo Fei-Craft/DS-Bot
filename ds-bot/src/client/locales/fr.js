@@ -1382,6 +1382,7 @@ export const FR = {
   "This question wasn't sent to {platform}; answer it here.": 'Cette question n’a pas été envoyée sur {platform} ; répondez-y ici.',
   "Dismiss question": "Fermer la question",
   "Dismiss": "Fermer",
+  'No longer needed': 'Choix devenu inutile',
   "Dismissed": "Fermé",
   "Answered by message": "Répondu par message",
   "Your answer": "Votre réponse",
