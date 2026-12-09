@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -487,6 +487,50 @@ test('read_document reads an uploaded image through attachments.readImage, still
   assert.equal(file.type, 'image/png')
   // An image id that is not in the session is still refused.
   await assert.rejects(() => readTool(rt).execute({ attachment_id: 'sha256:stranger' }, exec(sessionWithImage('sha256:img1'))), /not in this conversation/)
+})
+
+test('#3542 OCR can read the local path of a document uploaded to this session', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-ocr-upload-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'attachments', 'v1', 'objects', 'document')
+  const ref = { attachmentId: 'sha256:doc', name: 'scan.pdf' }
+  const doc = Buffer.from('%PDF-1.7')
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, doc)
+  const attachments = {
+    fileHostPath: item => item === ref ? path : undefined,
+    async* readFileStream(item) {
+      assert.equal(item, ref)
+      yield doc
+    },
+  }
+  const fs = {
+    resolve: async displayPath => ({ displayPath }),
+    stat: async () => ({ type: 'file' }),
+    readBytes: async () => assert.fail('an uploaded file is read through the attachment service'),
+  }
+  const { rt } = setup({
+    keys: { DEEPSEEK_API_KEY: 'sk-1' }, fs, attachments, sessions: { bot1: 'bot1' },
+    bots: { bot1: { id: 'bot1' } }, prefs: { deepseekServices: { ocr: true } },
+  })
+  rt.dshHome = root
+  rt.inData = async target => target === path
+  const session = {
+    id: 'bot1',
+    surface: { nodes: [0] },
+    eventAt: () => ({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }),
+  }
+  const calls = stubFetch(t, () => json({
+    id: 'ocr-file', object: 'ocr.result', created: 1, purpose: 'text_recognition', page_count: 1,
+    pages: [{ index: 0, text: 'text in the document', finish_reason: 'stop' }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  }))
+  await assert.rejects(() => readTool(rt).execute({ path }, exec(sessionWithFile('elsewhere'))), /cannot read/)
+  assert.equal(calls.length, 0)
+  const out = await readTool(rt).execute({ path }, exec(session))
+  assert.match(out, /text in the document/)
+  assert.equal(calls[0].init.body.get('file').type, 'application/pdf')
+  assert.equal(calls[0].init.body.get('file').name, 'scan.pdf')
 })
 
 test('read_document refuses an attachment_id that is not in the calling session', async (t) => {

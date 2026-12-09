@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { formatOffloadedImageBlock } from '../src/host/images.js'
 import { referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
@@ -1137,6 +1139,124 @@ test('deleting a private Bot keeps its folder and archived memory closed', async
   await assert.rejects(rt.createBot({ name: 'Third', workDir: diary }), CLOSED)
   const third = await rt.createBot({ name: 'Third', workDir: project })
   await assert.rejects(rt.updateBot(third.id, { workDir: diary, private: true }), CLOSED)
+})
+
+async function receivedImage(t, options = {}) {
+  const paths = new Map()
+  const env = await start({ ...options, services: { attachments: { imageHostPath: ref => paths.get(ref.attachmentId) } } })
+  t.after(env.stop)
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lY8AAAAASUVORK5CYII=', 'base64')
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const attachments = join(env.dsh, 'attachments', 'v1', 'objects')
+  const path = join(attachments, digest.slice(0, 2), digest)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, bytes)
+  const block = {
+    type: 'image',
+    offloaded: true,
+    attachment: { attachmentId: `sha256:${digest}`, mediaType: 'image/png', bytes: bytes.length, width: 1, height: 1 },
+  }
+  paths.set(block.attachment.attachmentId, path)
+  const upload = { seq: 1, type: 'user/message', data: { content: [block], source: { kind: 'user' } } }
+  const visible = (id, event = upload) => Object.assign(env.agentOf(id).session, {
+    surface: { nodes: [event.seq] },
+    eventAt: seq => seq === event.seq ? event : undefined,
+  })
+  return { ...env, attachments, path, block, upload, visible }
+}
+
+for (const deleted of [false, true]) {
+  test(`#3542: Writer can inspect its own uploaded image with ${deleted ? 'an archived' : 'a live'} private Bot`, async (t) => {
+    const { rt, run, diary, state, attachments, path, block, visible } = await receivedImage(t)
+    visible('b')
+    const copy = formatOffloadedImageBlock(block, { deliveredEarlier: true, readonlyPath: path })
+    assert.ok(copy.text.includes(JSON.stringify(path)))
+    assert.match(copy.text, /read that copy with read_image/)
+
+    if (deleted) {
+      await rt.deleteBot(P)
+      assert.equal(state().bots[P], undefined)
+      assert.equal(state().privateArchives[0]?.id, P)
+    }
+    assert.match((await run('read', { file_path: join(diary, 'notes.txt') }, 'b')).error, CLOSED)
+    assert.match((await run('glob', { path: attachments, pattern: '**/*' }, 'b')).error, CLOSED)
+    assert.deepEqual(await run('read_image', { file_path: path }, 'b'), { ran: true },
+      'the advertised read-only copy of the image uploaded to this conversation should reach read_image')
+  })
+}
+
+test('#3542: a group member can inspect an image delivered as a room relay', async (t) => {
+  const { rt, run, agentOf, path, block, visible } = await receivedImage(t)
+  agentOf('gb').followup = (message) => {
+    const { kind, form, role, userOriginated } = message.source
+    assert.deepEqual({ kind, form, role, userOriginated }, { kind: 'bot', form: 'relay', role: 'room', userOriginated: true })
+    visible('gb', { seq: 1, type: 'user/message', data: message })
+  }
+  await rt.deliver({
+    toId: 'b', sessionId: 'gb', roomId: 'r1', role: 'room', userOriginated: true,
+    text: 'Inspect this image', images: [block.attachment],
+  })
+  const file = { file_path: path }
+  assert.match((await run('read_image', file, 'b')).error, CLOSED)
+  assert.deepEqual(await run('read_image', file, 'gb'), { ran: true },
+    'the group session that received the relay should be able to read the image')
+})
+
+test('a shared attachment is read-only in each session that received it', async (t) => {
+  const { run, dsh, attachments, path, upload, visible, team } = await receivedImage(t, {
+    archives: [{ id: 'old-private-bot', name: 'Archived', sessionIds: [] }],
+  })
+  const file = { file_path: path }
+  visible('b')
+  visible(P)
+  assert.deepEqual(await run('read_image', file, P), { ran: true })
+  assert.deepEqual(await run('read', file, 'b'), { ran: true })
+  assert.match((await run('read_image', file, 'a')).error, CLOSED)
+  assert.match((await run('read_image', file, 'gb')).error, CLOSED)
+  visible('a', { ...upload, type: 'tool/result' })
+  assert.match((await run('read_image', file, 'a')).error, CLOSED)
+  for (const id of ['b', P]) {
+    assert.match((await run('write', { ...file, content: 'updated' }, id)).error, CLOSED)
+    assert.match((await run('edit', { ...file, old_string: 'old', new_string: 'new' }, id)).error, CLOSED)
+    assert.match((await run('glob', { path: dsh, pattern: '**/*' }, id)).error, CLOSED)
+    assert.match((await run('grep', { path: attachments, pattern: 'text' }, id)).error, CLOSED)
+  }
+  const cmd = `cp "${path}" "${join(team, 'copy.png')}"`
+  assert.match((await run('bash', { command: cmd }, 'b')).error, CLOSED)
+})
+
+test('a prior part authorizes its own upload through history', async (t) => {
+  const { rt, ctx, run, agentOf, path, upload, visible } = await receivedImage(t)
+  agentOf('b').session.eventAt = () => undefined
+  const bot = rt.botOf('b')
+  bot.segments = [{ sessionId: 'writer-earlier-part', endedAt: 1 }]
+  const inherited = { sessionId: 'writer-earlier-part', throughSeq: 0 }
+  bot.tasks = [{
+    id: 'writer-task', sessionId: 'writer-task-session', status: 'running',
+    inheritedSegments: [inherited],
+  }]
+  agentOf('writer-task-session').session.eventAt = () => undefined
+  await rt.save()
+  const lookups = []
+  ctx.sessionController.page = async ({ address }) => {
+    lookups.push(address.sessionId)
+    return { records: [{ event: upload }], hasMore: false }
+  }
+  const file = { file_path: path }
+  assert.deepEqual(await run('read_image', file, 'b'), { ran: true })
+  assert.deepEqual(lookups, ['writer-earlier-part'])
+  assert.match((await run('read_image', file, 'gb')).error, CLOSED)
+  assert.match((await run('read_image', file, 'a')).error, CLOSED)
+  const child = agentOf('writer-child').session
+  child.header.parentSession = 'b'
+  child.eventAt = () => undefined
+  assert.match((await run('read_image', file, 'writer-child')).error, CLOSED)
+  assert.deepEqual(lookups, ['writer-earlier-part'])
+  visible('writer-child')
+  assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
+  assert.match((await run('read_image', file, 'writer-task-session')).error, CLOSED)
+  inherited.throughSeq = upload.seq
+  assert.deepEqual(await run('read_image', file, 'writer-task-session'), { ran: true })
 })
 
 test('the user lifts what a deleted private Bot left closed, one Bot at a time', async (t) => {

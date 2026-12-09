@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
+import { receivedAttachmentAtPath } from './received-attachments.js'
 import { unquote } from './text.js'
 import { openSessions, retiredTaskSessionIds } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
@@ -19,6 +20,7 @@ const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
 
 const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path', read_document: 'path', open_canvas: 'path', open_reader: 'path' }
+const ATTACHMENT_READ_TOOLS = new Set(['read', 'read_image', 'read_document'])
 const WRITE_TOOLS = ['write', 'edit', 'str_replace_editor']
 const SEARCH_TOOLS = ['glob', 'grep']
 const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', VAULT_SHELL_TOOL]
@@ -4947,7 +4949,7 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map() } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), readAttachment } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
@@ -4984,6 +4986,7 @@ export function install(rt) {
         for (const root of roots) {
           if (within(key, root)) {
             if (!search && !globDir && matchesOwnIdUnderRoot(key, root, ownIds)) continue
+            if (!search && !globDir && await readAttachment?.()) return undefined
             return other
           }
           if (search && within(root, key)) return other
@@ -5629,7 +5632,10 @@ export function install(rt) {
     if (name in FILE_TOOLS) {
       const path = args[FILE_TOOLS[name]]
       if (typeof path !== 'string' || path === '') return
-      const bot = await ownerOfPath(path, { self, base: folder(), memo })
+      const readAttachment = ATTACHMENT_READ_TOOLS.has(name) && self !== undefined
+        ? () => receivedAttachmentAtPath(rt, exec, path, self)
+        : undefined
+      const bot = await ownerOfPath(path, { self, base: folder(), memo, readAttachment })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
       if (isPrivate(self) && WRITE_TOOLS.includes(name)) {

@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { receivedAttachmentAtPath } from './received-attachments.js'
 import { serviceOf } from './services.js'
 import { own } from './store.js'
 
@@ -484,6 +485,25 @@ export function install(rt) {
     throw invalid('That attachment is not in this conversation; upload the file or image to the chat, or give a path in your working folder')
   }
 
+  async function attachmentBytes(attachments, { kind, ref }, signal) {
+    if (kind === 'image') {
+      if (typeof attachments.readImage !== 'function') throw unavailable('This DSH cannot read uploaded images')
+      const { data, ref: image } = await attachments.readImage(ref, signal)
+      if (data.byteLength > OCR_MAX_BYTES) throw invalid('The image is larger than 100 MiB')
+      const mediaType = typeof image.mediaType === 'string' && image.mediaType !== '' ? image.mediaType : 'image/png'
+      const ext = mediaType.split('/')[1]?.replace(/[^a-z]+/g, '') ?? 'png'
+      return { bytes: data, name: nameOfPath(image.name ?? `image.${ext}`), mediaType }
+    }
+    const chunks = []
+    let size = 0
+    for await (const chunk of attachments.readFileStream(ref, signal)) {
+      size += chunk.byteLength
+      if (size > OCR_MAX_BYTES) throw invalid('The file is larger than 100 MiB')
+      chunks.push(chunk)
+    }
+    return { bytes: concat(chunks), name: nameOfPath(ref.name ?? 'document'), mediaType: mimeOfName(ref.name ?? '') }
+  }
+
   async function inputBytes(exec, args) {
     const attachments = ctx.get?.('attachments')
     const path = typeof args.path === 'string' && args.path.trim() !== '' ? args.path : undefined
@@ -493,24 +513,7 @@ export function install(rt) {
     }
     if (attachmentId !== undefined) {
       if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
-      const found = await attachmentOf(exec, attachmentId)
-      if (found.kind === 'image') {
-        if (typeof attachments.readImage !== 'function') throw unavailable('This DSH cannot read uploaded images')
-        const { data, ref } = await attachments.readImage(found.ref, exec.signal)
-        if (data.byteLength > OCR_MAX_BYTES) throw invalid('The image is larger than 100 MiB')
-        const mediaType = typeof ref.mediaType === 'string' && ref.mediaType !== '' ? ref.mediaType : 'image/png'
-        const ext = mediaType.split('/')[1]?.replace(/[^a-z]+/g, '') ?? 'png'
-        return { bytes: data, name: nameOfPath(ref.name ?? `image.${ext}`), mediaType }
-      }
-      const ref = found.ref
-      const chunks = []
-      let size = 0
-      for await (const chunk of attachments.readFileStream(ref, exec.signal)) {
-        size += chunk.byteLength
-        if (size > OCR_MAX_BYTES) throw invalid('The file is larger than 100 MiB')
-        chunks.push(chunk)
-      }
-      return { bytes: concat(chunks), name: nameOfPath(ref.name ?? 'document'), mediaType: mimeOfName(ref.name ?? '') }
+      return attachmentBytes(attachments, await attachmentOf(exec, attachmentId), exec.signal)
     }
     const fs = ctx.get?.('fs')
     if (fs === undefined) throw unavailable('This DSH cannot read workspace files here')
@@ -523,6 +526,8 @@ export function install(rt) {
     if (info.type !== 'file') throw invalid(`${path} is not a file`)
     const processPath = typeof fs.processPath === 'function' ? fs.processPath(target) : target.displayPath
     if (typeof rt.inData === 'function' && await rt.inData(processPath)) {
+      const received = await receivedAttachmentAtPath(rt, exec, path, rt.selfOf(exec.agent?.id))
+      if (received !== undefined) return attachmentBytes(attachments, received, exec.signal)
       throw invalid(`${path} is inside DeepSeek Harness or team data, which Bots cannot read`)
     }
     const bytes = await fs.readBytes(target, exec.signal, OCR_MAX_BYTES)
@@ -645,7 +650,7 @@ export function install(rt) {
     description: 'Read the text of a document or scanned file — PDF, Word, PowerPoint, or an image of a page — with DeepSeek\'s document recognition (a paid call on your DeepSeek API key, enabled in DS Bot settings). Give exactly one of path or attachment_id. The text comes back page by page; a long result is also written to a file you can read.',
     parameters: {
       path: { type: 'string', description: 'Path of a file in your working folder; a relative path starts in that folder. For an uploaded file or image, use attachment_id' },
-      attachment_id: { type: 'string', description: 'attachmentId of a file or image uploaded to this conversation; the only way to read an upload with this tool' },
+      attachment_id: { type: 'string', description: 'attachmentId of a file or image uploaded to this conversation' },
       purpose: { type: 'string', enum: PURPOSES, description: '"text_recognition" (default): direct text extraction for text documents, page recognition otherwise. "rich_layout_recognition": every page recognized with layout and figure locations' },
     },
     output,
