@@ -26749,7 +26749,7 @@ function createSource(initial) {
     }
   };
 }
-var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
+var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, brand: null, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
 var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
 var sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
 function deepEqual(a, b2) {
@@ -43358,9 +43358,12 @@ function brandLook(look, brand, base = globalThis.document?.baseURI) {
   if (brand?.icon !== true || !base) return look;
   return { ...look, image: new URL("./ds-bot/icon-512.png", base).href };
 }
+var HOST_TITLE = "DeepSeek Harness";
 function installTitle(document2, Observer = globalThis.MutationObserver, source = null) {
   const update = () => {
-    const name = brandNameOf(source?.getSnapshot().brand);
+    const snapshot = source?.getSnapshot();
+    if (snapshot?.ready === false && document2.title !== "" && document2.title !== HOST_TITLE) return;
+    const name = brandNameOf(snapshot?.brand);
     if (document2.title !== name) document2.title = name;
   };
   update();

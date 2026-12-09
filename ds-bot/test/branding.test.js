@@ -3,9 +3,10 @@ import test from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brandHtml, install, readIcon, resolveBrand } from '../src/host/branding.js'
+import { brandHtml, install, readIcon, resolveBrand, svgProblem } from '../src/host/branding.js'
 import { brandLook, brandNameOf, installTitle } from '../src/client/branding.js'
 import { noticeText } from '../src/client/notify.js'
+import { EMPTY_ROSTER } from '../src/client/sources.js'
 
 test('the browser title stays DS Bot after the host script updates it', () => {
   let callback
@@ -309,4 +310,82 @@ test('the browser title follows the roster brand when it arrives', () => {
   assert.equal(document.title, 'Acme Desk')
   dispose()
   assert.equal(listener, undefined)
+})
+
+test('a PNG cut short, or with a damaged header, is refused instead of crashing the start', () => {
+  const full = png(512)
+  const files = { 'wrong-length.png': Buffer.concat([full.subarray(0, 8), Buffer.from([0, 0, 0, 7]), full.subarray(12)]) }
+  for (let length = 8; length < 33; length += 1) files[`cut-${length}.png`] = full.subarray(0, length)
+  withFiles(files, (dir) => {
+    const log = collect()
+    for (const name of Object.keys(files)) assert.doesNotThrow(() => assert.equal(readIcon(join(dir, name), log.warn), null, name), name)
+    assert.equal(log.lines.length, Object.keys(files).length)
+    assert.ok(log.lines.some(line => line.includes('missing or damaged header')))
+  })
+})
+
+const GOOD_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><defs><linearGradient id="a"><stop offset="0"/></linearGradient><style>.x{fill:url(#a)}</style></defs><use href="#a"/><rect class="x" width="8" height="8"/></svg>'
+
+test('plain drawing markup is accepted as an SVG icon, with or without a plain DOCTYPE', () => {
+  assert.equal(svgProblem(GOOD_SVG), null)
+  assert.equal(svgProblem(SVG), null)
+  assert.equal(svgProblem('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n' + GOOD_SVG), null)
+  withFiles({ 'doctype.svg': '<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n' + GOOD_SVG }, (dir) => {
+    assert.equal(readIcon(join(dir, 'doctype.svg'), () => {}).type, 'image/svg+xml')
+  })
+})
+
+test('an SVG that could run script is refused however the markup hides it', () => {
+  const refused = {
+    'script behind a prefix': GOOD_SVG.replace('<rect', '<s:script>x</s:script><rect'),
+    'script behind the xhtml prefix': GOOD_SVG.replace('<rect', '<xhtml:script>x</xhtml:script><rect'),
+    'foreignObject behind a prefix': GOOD_SVG.replace('<rect', '<s:foreignObject/><rect'),
+    'link written with character references': GOOD_SVG.replace('<use href="#a"', '<use href="&#x6a;avascript:alert(1)"'),
+    'link to a data URL': GOOD_SVG.replace('href="#a"', 'xlink:href="data:text/html,x"'),
+    'link to another file': GOOD_SVG.replace('href="#a"', 'href="other.svg#a"'),
+    'embedded image': GOOD_SVG.replace('<rect', '<image href="data:image/png;base64,AA"/><rect'),
+    'SMIL set': GOOD_SVG.replace('<rect', '<set attributeName="onload" to="x()"/><rect'),
+    'SMIL animate': GOOD_SVG.replace('<rect', '<animate attributeName="href" to="x"/><rect'),
+    'event attribute': GOOD_SVG.replace('<rect', '<rect onload="x()"'),
+    'event attribute behind a prefix': GOOD_SVG.replace('<rect', '<rect s:onclick="x()"'),
+    'style with a remote URL': GOOD_SVG.replace('url(#a)', 'url(http://example.test/x)'),
+    'style attribute with a script URL': GOOD_SVG.replace('<rect', '<rect style="fill:url(javascript:x)"'),
+    'style import': GOOD_SVG.replace('.x{', '@import url(x.css);.x{'),
+    'entity declaration': '<!DOCTYPE svg [<!ENTITY a "b">]>' + GOOD_SVG,
+    'CDATA': GOOD_SVG.replace('.x{fill:url(#a)}', '<![CDATA[.x{}]]>'),
+    'attribute without quotes': GOOD_SVG.replace('width="8"', 'width=8'),
+    'an element that is not drawing': GOOD_SVG.replace('<rect', '<iframe src="x"/><rect'),
+  }
+  for (const [what, text] of Object.entries(refused)) assert.notEqual(svgProblem(text), null, what)
+  withFiles({ 'bad.svg': refused['script behind a prefix'] }, (dir) => {
+    const log = collect()
+    assert.equal(readIcon(join(dir, 'bad.svg'), log.warn), null)
+    assert.match(log.lines[0], /keeping the default icon/)
+  })
+})
+
+test('a brand written as a list is refused like any other wrong shape', () => {
+  const log = collect()
+  assert.equal(resolveBrand([{ name: 'Acme Desk' }], log.warn).custom, false)
+  assert.equal(log.lines.length, 1)
+})
+
+test('the title a branded page was served with stays until the first state answer', () => {
+  let snapshot = { ...EMPTY_ROSTER }
+  let listener
+  const source = { getSnapshot: () => snapshot, subscribe(fn) { listener = fn; return () => {} } }
+  class Observer { observe() {} disconnect() {} }
+  const document = { title: 'Acme Desk', head: { querySelector: () => null } }
+  installTitle(document, Observer, source)
+  assert.equal(document.title, 'Acme Desk')
+  assert.equal(EMPTY_ROSTER.brand, null)
+  snapshot = { ...snapshot, ready: true, brand: { name: 'Acme Desk', icon: false } }
+  listener()
+  assert.equal(document.title, 'Acme Desk')
+  snapshot = { ...snapshot, brand: null }
+  listener()
+  assert.equal(document.title, 'DS Bot')
+  const host = { title: 'DeepSeek Harness', head: { querySelector: () => null } }
+  installTitle(host, Observer, { getSnapshot: () => ({ ...EMPTY_ROSTER }), subscribe: () => () => {} })
+  assert.equal(host.title, 'DS Bot')
 })

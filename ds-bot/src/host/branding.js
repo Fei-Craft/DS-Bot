@@ -8,8 +8,49 @@ const NAME_MAX = 40
 const ICON_MAX_BYTES = 512 * 1024
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 // An SVG shown by an <img> or <link> runs no script, but the file is also served as its own
-// page: refuse the markup that could run one, and send a CSP that forbids it anyway.
-const SVG_ACTIVE = /<script|<foreignobject|\son[a-z]+\s*=|javascript:/i
+// page, so only plain drawing markup is accepted: a short list of elements, no event
+// attributes, and links only to a part of the same file. The response also carries a CSP.
+const SVG_ELEMENTS = new Set(['svg', 'g', 'defs', 'title', 'desc', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'text', 'tspan', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'pattern', 'symbol', 'use', 'style', 'filter', 'marker'])
+const SVG_FILTER = /^fe[a-z]+$/
+const SVG_TAG = /<(\/?)([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)([^>]*?)(\/?)>/g
+const SVG_ATTR = /\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/y
+const SVG_CSS_ACTIVE = /@import|expression\s*\(|javascript:|url\(\s*(?!['"]?#)/i
+
+// The reason an SVG is refused, or null. A prefix such as `s:script` is dropped before the
+// name is looked up, so it cannot hide an element; a link must start with `#`, which also
+// rules out `javascript:` written as character references.
+export function svgProblem(text) {
+  const body = text
+    .replace(/^﻿/, '')
+    .replace(/<\?xml[^>]*\?>/i, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!DOCTYPE svg [^>[]*>/i, '')
+  if (body.includes('<!')) return 'has a declaration other than a plain DOCTYPE or a comment'
+  let bad = false
+  let tags = 0
+  const styles = []
+  const rest = body.replace(SVG_TAG, (whole, closing, name, attributes) => {
+    tags += 1
+    const local = name.slice(name.indexOf(':') + 1).toLowerCase()
+    if (!SVG_ELEMENTS.has(local) && !SVG_FILTER.test(local)) bad = true
+    if (closing === '/') return local === 'style' ? '</style>' : ''
+    let from = 0
+    for (;;) {
+      SVG_ATTR.lastIndex = from
+      const match = SVG_ATTR.exec(attributes)
+      if (match === null) break
+      from = SVG_ATTR.lastIndex
+      const key = match[1].slice(match[1].indexOf(':') + 1).toLowerCase()
+      const value = match[2] ?? match[3] ?? ''
+      if (key.startsWith('on') || (key === 'href' && !value.startsWith('#')) || (key === 'style' && SVG_CSS_ACTIVE.test(value))) bad = true
+    }
+    if (attributes.slice(from).trim() !== '') bad = true
+    return local === 'style' ? '<style>' : ''
+  }).replace(/<style>([\s\S]*?)<\/style>/gi, (whole, css) => { styles.push(css); return '' })
+  if (bad || tags === 0 || styles.some(css => SVG_CSS_ACTIVE.test(css)) || rest.includes('<')) return 'has an element, attribute or link that is not plain drawing markup'
+  return null
+}
 
 const nameOf = (value, label, warn) => {
   if (value === undefined) return null
@@ -39,15 +80,18 @@ export function readIcon(path, warn) {
   } catch (error) {
     return fail(error?.code === 'ENOENT' ? 'does not exist' : `cannot be read (${error?.code ?? 'error'})`)
   }
+  if (bytes.length > ICON_MAX_BYTES) return fail(`is larger than ${ICON_MAX_BYTES / 1024} KB`)
   if (bytes.subarray(0, 8).equals(PNG_SIGNATURE) && bytes.subarray(12, 16).toString('latin1') === 'IHDR') {
+    if (bytes.length < 33 || bytes.readUInt32BE(8) !== 13) return fail('is a PNG with a missing or damaged header')
     const width = bytes.readUInt32BE(16)
     const height = bytes.readUInt32BE(20)
     if (width !== height || width < 192 || width > 4096) return fail(`is ${width}x${height}; a PNG icon must be square, 192 to 4096 pixels (512x512 recommended)`)
     return { type: 'image/png', sizes: `${width}x${height}`, bytes }
   }
   const text = bytes.toString('utf8')
-  if (/^(?:\uFEFF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
-    if (SVG_ACTIVE.test(text)) return fail('is an SVG with scripts or event handlers')
+  if (/^(?:\uFEFF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg [^>[]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
+    const problem = svgProblem(text)
+    if (problem !== null) return fail(`is an SVG that ${problem}`)
     return { type: 'image/svg+xml', sizes: 'any', bytes }
   }
   return fail('is neither a PNG nor an SVG image')
@@ -60,7 +104,7 @@ export function readIcon(path, warn) {
  * @param {(template: string, ...args: unknown[]) => void} [warn]
  */
 export function resolveBrand(config, warn = () => {}) {
-  const set = config !== null && typeof config === 'object' ? config : {}
+  const set = config !== null && typeof config === 'object' && !Array.isArray(config) ? config : {}
   if (config !== undefined && set !== config) warn('ds-bot: brand must be a map of name, shortName and icon; keeping the defaults')
   const name = nameOf(set.name, 'name', warn) ?? DEFAULT_NAME
   const shortName = nameOf(set.shortName, 'shortName', warn) ?? name
