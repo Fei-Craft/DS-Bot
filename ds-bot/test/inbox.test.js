@@ -229,10 +229,10 @@ test('the inbox lists what waits on the user, by group, the longest wait first',
   const inbox = rt.inboxView()
   assert.deepEqual(inbox.items.map(item => item.id), [
     'connector:con-1', 'secret:sec-1', 'question:q-own', 'question:q-group', 'goal:goal-1', 'mail:mail-1',
-    'room-paused:desk', 'paused:work-1', 'blocked:coder',
+    'room-paused:desk', 'blocked:coder',
   ])
-  assert.deepEqual(inbox.counts, { decide: 6, fix: 3, suggest: 0 })
-  assert.equal(inbox.count, 9)
+  assert.deepEqual(inbox.counts, { decide: 6, fix: 2, suggest: 0 })
+  assert.equal(inbox.count, 8)
   const byId = Object.fromEntries(inbox.items.map(item => [item.id, item]))
   // A card asked in a group belongs to that group and the member who asked it.
   assert.deepEqual(
@@ -249,7 +249,8 @@ test('the inbox lists what waits on the user, by group, the longest wait first',
   assert.equal(byId['goal:goal-1'].text, 'Ship the release')
   assert.equal(byId['goal:goal-1'].botId, 'chief')
   assert.deepEqual([byId['room-paused:desk'].roomId, byId['room-paused:desk'].limit], ['desk', 40])
-  assert.deepEqual([byId['paused:work-1'].botId, byId['paused:work-1'].to, byId['paused:work-1'].reason, byId['paused:work-1'].text], ['chief', 'writer', 'ask_back', 'Which version is this for?'])
+  // Paused / needs_verification works are no longer surfaced as inbox pause cards.
+  assert.equal(byId['paused:work-1'], undefined)
   assert.deepEqual([byId['blocked:coder'].text, byId['blocked:coder'].status], ['RATE_LIMIT', 429])
   // Every window reads the same list with the live state.
   const state = await call('state', {})

@@ -4,10 +4,11 @@
 // cloud-auth.json holds only non-sensitive profile metadata and issuer URL.
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
+import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer } from '../shared/cloud-auth-issuer.js'
 
 export { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer }
@@ -96,9 +97,32 @@ export function install(rt, { env = process.env, fetchFn } = {}) {
 
   const write = () => {
     mkdirSync(rt.home, { recursive: true })
-    const temp = `${path}.${process.pid}.tmp`
-    writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-    renameSync(temp, path)
+    // Unique random suffix: a leftover temp from a dead process is never
+    // truncated/reused, so the 0600 create-mode always applies to a freshly
+    // created file.
+    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    try {
+      // Flushed before the rename publishes it: after a crash or power loss, a
+      // renamed cloud-auth.json whose bytes never reached the disk can come back
+      // empty (#2238). The temp write carries mode 0o600, and rename(2) preserves
+      // it, so the published file keeps its private permissions.
+      writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+      chmodSync(temp, 0o600)
+      replaceFileSync(temp, path)
+    } catch (error) {
+      try { rmSync(temp, { force: true }) } catch {}
+      throw error
+    }
+    // The rename is already published atomically, so a directory-fsync failure
+    // cannot un-publish it and the sign-in/out must still report success: it only
+    // means the change may roll back after a power loss before the next write
+    // flushes the directory. Warn instead of failing an operation that already
+    // landed as the truth on disk.
+    try {
+      syncDirSync(rt.home)
+    } catch (error) {
+      rt.warn?.('ds-bot: cloud-auth.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+    }
   }
 
   const readRefreshToken = async () => {

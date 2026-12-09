@@ -211,9 +211,9 @@ test('roster polls do not read mention history and transcript lookups return onl
     rt.pastOwners.set(`part-${part}`, { botId: 'a' })
     rt.ledger.append(`mentions-part-${part}`, { seq: 1, lines: refs })
   }
-  for (let seq = 1; seq <= 10000; seq += 1) {
-    rt.ledger.append('mentions-a', { seq: seq + 100, lines: refs })
-  }
+  // Seed the 10k-record mention book via one flushed prepend instead of 10k sequential
+  // per-record fsyncs (which exceed the 120s timeout on Windows NTFS CI runners).
+  rt.ledger.prepend('mentions-a', Array.from({ length: 10000 }, (_, i) => ({ seq: i + 101, lines: refs })))
   await rt.ledger.flush()
   const read = t.mock.method(rt.ledger, 'records')
   const open = t.mock.method(rt.ledger, 'record')

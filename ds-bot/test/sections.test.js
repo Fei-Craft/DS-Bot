@@ -12,7 +12,7 @@ import { fakeContext } from './fake-ctx.js'
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { ContextMenu } from './src/client/context-menu.js'\nexport { SIDEBAR_CSS, TeamSidebar } from './src/client/sidebar.js'",
+    contents: "export { ContextMenu } from './src/client/context-menu.js'\nexport { SIDEBAR_CSS, TeamSidebar } from './src/client/sidebar.js'\nexport { SHELL_CSS } from './src/client/styles.js'\nexport { SPRING_SLIDE } from './src/client/motion.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -40,7 +40,7 @@ runInNewContext(outputFiles[0].text, {
   window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
   document: { body: {}, documentElement: { hasAttribute: () => false }, addEventListener() {}, removeEventListener() {} },
 })
-const { ContextMenu, SIDEBAR_CSS, TeamSidebar } = mod.exports
+const { ContextMenu, SHELL_CSS, SIDEBAR_CSS, SPRING_SLIDE, TeamSidebar } = mod.exports
 
 function start(saved) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-sections-'))
@@ -356,4 +356,263 @@ test('expanded section hover guide rail sits strictly inside the left gutter out
     railLeft + railWidth + 2 <= paddingLeft,
     `hover guide rail (${railLeft}px + ${railWidth}px) must stay clear of row backgrounds starting at ${paddingLeft}px`,
   )
+})
+
+test('section header avoids accidental double-click rename, supports F2, and guards Escape+blur', () => {
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+  const writer = { id: 'writer', name: 'Writer', sectionId: 'sec-1', createdAt: 2 }
+  const roster = {
+    mainBotId: 'chief',
+    mainBotIds: ['chief'],
+    bots: [chief, writer],
+    rooms: [],
+    agents: [],
+    sections: [{ id: 'sec-1', name: 'RealAPIPricing', collapsed: true }],
+    byId: { chief, writer },
+    roomsById: {},
+    agentsById: {},
+    exchangeTurns: {},
+    ready: true,
+  }
+  const renamed = []
+  const saved = []
+  let ended = 0
+  const actions = {
+    openSession: id => id,
+    openAgent: id => id,
+    openAgentSession: id => id,
+    newAgentSession: id => id,
+    openMenu() {},
+    beginSectionRename: id => renamed.push(id),
+    endSectionRename: () => { ended += 1 },
+    saveSection: payload => { saved.push(payload); return Promise.resolve(payload) },
+    reportError() {},
+  }
+  const render = (uiState) => TeamSidebar({
+    wide: true,
+    actions,
+    useRoster: pick => pick(roster),
+    useUi: pick => pick({ unread: {}, ...uiState }),
+    useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }),
+    useSessionStatus: pick => pick(new Map()),
+    useSessionRetainInfo: (_id, pick) => pick({}),
+    useActivity: pick => pick({}),
+    useWork: pick => pick({}),
+    useUpdate: () => ({}),
+  })
+  const findAll = (tree, pred) => {
+    const out = []
+    const walk = (node) => {
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (!node || typeof node !== 'object') return
+      if (typeof node.type === 'function' && node.type !== react.Fragment) {
+        walk(node.type(node.props ?? {}))
+        return
+      }
+      if (pred(node)) out.push(node)
+      walk(node.props?.children)
+    }
+    walk(tree)
+    return out
+  }
+
+  // Collapsed header: no double-click rename handler, F2 still starts rename.
+  const head = findAll(render({}), n => n.type === 'button' && n.props?.className === 'bt-sec-head')[0]
+  assert.ok(head)
+  assert.equal(head.props.onDoubleClick, undefined, 'section header must not bind onDoubleClick to rename')
+  let prevented = false
+  let stopped = false
+  head.props.onKeyDown({ key: 'F2', preventDefault: () => { prevented = true }, stopPropagation: () => { stopped = true } })
+  assert.equal(prevented, true)
+  assert.equal(stopped, true)
+  assert.deepEqual(renamed, ['sec-1'])
+
+  // Escape followed by a trailing blur before unmount must not save the edited text.
+  const input = findAll(render({ renameSection: 'sec-1' }), n => n.type === 'input')[0]
+  assert.ok(input)
+  input.props.ref.current = { value: 'Accidental Rename' }
+  input.props.onKeyDown({ key: 'Escape', nativeEvent: { isComposing: false }, preventDefault() {} })
+  input.props.onBlur()
+  assert.equal(ended, 1)
+  assert.deepEqual(saved, [])
+
+  // Rail mode renders exactly one [data-sec-id] node per section whether collapsed or expanded.
+  for (const collapsed of [true, false]) {
+    const railRoster = { ...roster, sections: [{ id: 'sec-1', name: 'RealAPIPricing', collapsed }] }
+    const railTree = TeamSidebar({
+      wide: false,
+      actions,
+      useRoster: pick => pick(railRoster),
+      useUi: pick => pick({ unread: {} }),
+      useRegistry: pick => pick({}),
+      useFrame: pick => pick({ viewport: 1280, sidebarWidth: 280, collapsedWidth: 0 }),
+      useSidebarPref: pick => pick('rail'),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useSessionStatus: pick => pick(new Map()),
+      useSessionRetainInfo: (_id, pick) => pick({}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({}),
+      useUpdate: () => ({}),
+    })
+    const secNodes = findAll(railTree, n => n.props?.['data-sec-id'] === 'sec-1')
+    assert.equal(secNodes.length, 1, `rail mode collapsed=${collapsed} must emit exactly one data-sec-id`)
+  }
+})
+
+test('section expand/collapse CSS avoids overshoot, padding jumps, and sticky mouse focus actions', () => {
+  const slideRule = `grid-template-rows ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`
+  assert.ok(SIDEBAR_CSS.includes(`.bt-sec-body{display:grid;grid-template-rows:1fr;transition:${slideRule}}`))
+  assert.ok(SIDEBAR_CSS.includes(`.bt-agent-sub{display:grid;grid-template-rows:0fr;transition:${slideRule}}`))
+  assert.equal(SIDEBAR_CSS.includes('.bt-sec[data-collapsed=false] .bt-sec-body-in{padding-top:'), false)
+  assert.equal(SIDEBAR_CSS.includes('.bt-agent-sub[data-open] .bt-agent-sub-in{padding-top:'), false)
+  assert.ok(SIDEBAR_CSS.includes('.bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-acts'))
+  assert.ok(SIDEBAR_CSS.includes('.bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail'))
+  assert.equal(SIDEBAR_CSS.includes(':focus-within'), false)
+  assert.equal(SIDEBAR_CSS.includes('bt-sec-count-hide'), false)
+  assert.ok(SHELL_CSS.includes('.bt-list{position:relative;') && SHELL_CSS.includes('overscroll-behavior:contain'))
+})
+
+test('wide-mode section toggle does not run stale useListGlide WAAPI jumps, while reorders glide cleanly', async () => {
+  let layoutEffects = []
+  let refs = []
+  let refCursor = 0
+  let resizeCallback = null
+  const statefulReact = {
+    ...react,
+    useRef: (initial) => {
+      const idx = refCursor++
+      if (idx >= refs.length) refs.push({ current: initial })
+      return refs[idx]
+    },
+    useLayoutEffect: (fn, deps) => { layoutEffects.push({ fn, deps }) },
+  }
+  const mod2 = { exports: {} }
+  const makeNode = (dataset, offsetTop, parent = null) => {
+    const animations = []
+    return {
+      dataset,
+      offsetTop,
+      offsetParent: parent,
+      closest: sel => (sel === '[data-sec-id]' && parent?.dataset?.secId ? parent : null),
+      getAnimations: () => animations,
+      animate: (frames, opts) => {
+        const anim = { id: opts?.id, frames, opts, cancelled: false, cancel() { this.cancelled = true } }
+        animations.push(anim)
+        return anim
+      },
+      _animations: animations,
+    }
+  }
+  const listNode = {
+    children: [],
+    _rows: [],
+    querySelectorAll: () => listNode._rows,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const secA = makeNode({ secId: 'sec-a' }, 400, listNode)
+  const botA = makeNode({ botId: 'b1' }, 32, secA)
+  const secB = makeNode({ secId: 'sec-b' }, 490, listNode)
+  listNode._rows = [secA, botA, secB]
+  listNode.children = [secA, secB]
+
+  const fakeStyle = () => ({ id: '', dataset: {}, textContent: '', sheet: { cssRules: [{ style: { setProperty() {}, removeProperty() {} } }] }, setAttribute() {}, remove() {} })
+  runInNewContext(outputFiles[0].text, {
+    module: mod2,
+    exports: mod2.exports,
+    require: name => (name === 'react' ? statefulReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+    document: {
+      body: {},
+      head: { appendChild() {}, querySelector: () => null },
+      documentElement: { hasAttribute: () => false, setAttribute() {}, removeAttribute() {} },
+      createElement: () => fakeStyle(),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    ResizeObserver: class {
+      constructor(cb) { resizeCallback = cb }
+      observe() {}
+      disconnect() {}
+    },
+  })
+
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+  const b1 = { id: 'b1', name: 'Bot 1', sectionId: 'sec-a', createdAt: 2 }
+  const b2 = { id: 'b2', name: 'Bot 2', sectionId: 'sec-b', createdAt: 3 }
+  const actions = {
+    openSession: id => id, openAgent: id => id, openAgentSession: id => id, newAgentSession: id => id,
+    openMenu() {}, reportError() {},
+  }
+  const prevDeps = new Map()
+  const cleanups = new Map()
+  const renderSidebar = (sections) => {
+    refCursor = 0
+    layoutEffects = []
+    const roster = {
+      mainBotId: 'chief', mainBotIds: ['chief'],
+      bots: [chief, b1, b2], rooms: [], agents: [], sections,
+      byId: { chief, b1, b2 }, roomsById: {}, agentsById: {}, exchangeTurns: {}, ready: true,
+    }
+    const tree = mod2.exports.TeamSidebar({
+      wide: true, actions,
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: {} }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useSessionStatus: pick => pick(new Map()),
+      useSessionRetainInfo: (_id, pick) => pick({}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({}),
+      useUpdate: () => ({}),
+    })
+    // Bind listRef on the rendered .bt-list div
+    const bindList = (node) => {
+      if (Array.isArray(node)) { node.forEach(bindList); return }
+      if (!node || typeof node !== 'object') return
+      if (typeof node.type === 'function' && node.type !== react.Fragment) { bindList(node.type(node.props ?? {})); return }
+      if (node.props?.className === 'bt-list' && node.props.ref) node.props.ref.current = listNode
+      bindList(node.props?.children)
+    }
+    bindList(tree)
+    layoutEffects.forEach((eff, i) => {
+      const prev = prevDeps.get(i)
+      const changed = !prev || !eff.deps || prev.length !== eff.deps.length || eff.deps.some((d, j) => !Object.is(d, prev[j]))
+      if (changed) {
+        cleanups.get(i)?.()
+        const cleanup = eff.fn()
+        if (typeof cleanup === 'function') cleanups.set(i, cleanup)
+        prevDeps.set(i, eff.deps)
+      }
+    })
+  }
+
+  // 1. Initial mount captures baseline without animating
+  renderSidebar([{ id: 'sec-a', name: 'A', collapsed: false }, { id: 'sec-b', name: 'B', collapsed: true }])
+  assert.equal(secA._animations.length, 0)
+  assert.equal(secB._animations.length, 0)
+
+  // 2. Simulate DSH Agent expanding above (+140px) — ResizeObserver updates baseline
+  secA.offsetTop = 540
+  secB.offsetTop = 630
+  resizeCallback?.()
+
+  // 3. Toggling sec-b collapsed -> expanded in wide mode must NOT trigger useListGlide
+  renderSidebar([{ id: 'sec-a', name: 'A', collapsed: false }, { id: 'sec-b', name: 'B', collapsed: false }])
+  assert.equal(secA._animations.length, 0, 'section fold toggle must not trigger WAAPI jump on secA')
+  assert.equal(secB._animations.length, 0, 'section fold toggle must not trigger WAAPI jump on secB')
+  assert.equal(botA._animations.length, 0, 'section fold toggle must not trigger WAAPI jump on child bot')
+
+  // 4. Reordering sections (sec-b moves above sec-a) glides sec-a and sec-b once without double-translating botA
+  secB.offsetTop = 540
+  secA.offsetTop = 630
+  renderSidebar([{ id: 'sec-b', name: 'B', collapsed: false }, { id: 'sec-a', name: 'A', collapsed: false }])
+  assert.equal(secA._animations.length, 1)
+  assert.equal(secA._animations[0].frames[0].transform, 'translateY(-90px)')
+  assert.equal(secB._animations.length, 1)
+  assert.equal(secB._animations[0].frames[0].transform, 'translateY(90px)')
+  assert.equal(botA._animations.length, 0, 'child row inside a gliding section must not double-translate')
 })

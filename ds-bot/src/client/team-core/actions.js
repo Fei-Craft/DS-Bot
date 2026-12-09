@@ -469,7 +469,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           }
         }
       }
-      return after(send())
+      return send().then((value) => {
+        // Refresh team state in the background once the host confirms durability so a slow
+        // `state` pull never keeps the composer locked on an already-accepted draft.
+        void Promise.resolve(after(Promise.resolve(value))).catch(() => {})
+        return value
+      })
     },
     stageImage: (mediaType, data, name, signal) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }, signal),
     stageFile: (name, data, mediaType, signal) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }, signal),

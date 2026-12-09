@@ -77,6 +77,166 @@ const PREVIEWS_KEPT = 200
 const NOTICE_TEXT_MAX = 300
 const ROOM_PAGE = 60
 export const ROOM_EMPTY_SCAN_PAGES = 8
+const ABORT_OR_TIMEOUT_CODES = new Set(['ABORT_ERR', 'SESSION_QUERY_ABORTED', 'gateway/cancelled', 'ETIMEDOUT'])
+const UNREADABLE_HISTORY_CODES = new Set([
+  'session/not-found',
+  'SESSION_QUERY_SESSION_NOT_FOUND',
+  'SESSION_QUERY_CORRUPT_SESSION',
+  'SESSION_QUERY_INVALID_SURFACE',
+  'SESSION_QUERY_SOURCE_CONFLICT',
+  'session/log_unreadable',
+])
+const UNREADABLE_HISTORY_NAMES = new Set([
+  'SessionPersistenceNotFoundError',
+  'SessionPersistenceCorruptionError',
+  'SessionFormatError',
+  'SessionFormatUnsupportedError',
+])
+// Permanent on-disk header/identity corruption messages that DSH 0.2.2-rc.5
+// `dsh-session-persistence-jsonl` throws as plain `Error` (no errno/code),
+// which `dsh-session-query` wraps in `SESSION_QUERY_PERSISTENCE_FAILED`.
+const PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields)/i
+const DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/
+const LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/
+const ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/
+const RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i
+const GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i
+const UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i
+const CORRUPT_LOG_PATH_RE = /^corrupt session log "([\s\S]+?)": /
+const RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/
+const GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/
+const SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY)/
+
+function isHistoricalRawLog(rawPath) {
+  const match = GEN_VERSION_SUFFIX_RE.exec(rawPath)
+  if (match === null) return /\.jsonl(?:\.zstd)?$/.test(rawPath)
+  return Number(match[1]) < 4
+}
+
+function collectErrorChain(error) {
+  const nodes = []
+  const seen = new Set()
+  const stack = [error]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (current === undefined || current === null || typeof current !== 'object') continue
+    if (seen.has(current)) continue
+    seen.add(current)
+    nodes.push(current)
+    if (Array.isArray(current.errors)) {
+      for (let i = current.errors.length - 1; i >= 0; i -= 1) stack.push(current.errors[i])
+    }
+    if (current.cause !== undefined && current.cause !== null) stack.push(current.cause)
+  }
+  return nodes
+}
+
+function isCompressionDecodeError(node) {
+  return typeof node?.code === 'string' && (
+    node.code.startsWith('ZSTD_')
+    || node.code.startsWith('ERR_ZSTD')
+    || node.code.startsWith('Z_')
+  )
+}
+
+function isAbortOrTimeoutNode(node) {
+  if (node?.name === 'AbortError' || node?.name === 'TimeoutError') return true
+  return typeof node?.code === 'string' && ABORT_OR_TIMEOUT_CODES.has(node.code)
+}
+
+function isSystemOrSqliteError(node) {
+  if (node === undefined || node === null || typeof node !== 'object') return false
+  if (isCompressionDecodeError(node)) return false
+  if (typeof node.syscall === 'string') return true
+  if (typeof node.errcode === 'number') return true
+  if (typeof node.code === 'string') {
+    if (node.code === 'ERR_SQLITE_ERROR' || SQLITE_TRANSIENT_OR_IO_CODE_RE.test(node.code)) return true
+    if (/^E(?!RR_)[A-Z0-9_]+$/.test(node.code)) return true
+  }
+  return typeof node.errno === 'number'
+}
+
+// Distinguishes permanently unreadable/missing persisted session logs for the
+// target `sessionId` from transient, timeout/abort, OS/SQLite I/O, whole-root
+// misconfiguration (encoding mismatch / flat-file layout), or cross-session
+// migration scan failures against DSH 0.2.2-rc.5's `sessionController.page()` contract.
+export function isUnreadableHistoryPartError(error, signal, sessionId) {
+  if (signal?.aborted === true) return false
+  if (error === undefined || error === null || typeof error !== 'object') return false
+
+  const chain = collectErrorChain(error)
+  // 1. Transient / abort / OS / SQLite failures anywhere in the cause chain ALWAYS win.
+  for (const node of chain) {
+    if (isAbortOrTimeoutNode(node) || isSystemOrSqliteError(node)) return false
+  }
+
+  // 2. Reject whole-root misconfiguration or cross-session corpus-scan failures
+  //    (e.g. flat-file root layout, compression mismatch, foreign duplicate id, or
+  //    DSH rc.5 v3->v4 migration failing in `listArtifacts()` on an unrelated sibling).
+  let historicalRawLogPath
+  for (const node of chain) {
+    const msg = String(node.message ?? '')
+    const rawMatch = RAW_LOG_CAPTURE_RE.exec(msg)
+    if (ENCODING_MISMATCH_RE.test(msg) || LEGACY_FLAT_LAYOUT_RE.test(msg)) return false
+    if (node.name === 'SessionFormatUnsupportedError' || node.name === 'SessionFormatUnsupportedMigrationError') {
+      const msgWithoutRawLog = rawMatch !== null ? msg.slice(0, rawMatch.index).trimEnd() : msg
+      if (UNSUPPORTED_MIGRATION_RE.test(msgWithoutRawLog)) return false
+      if (rawMatch !== null && isHistoricalRawLog(rawMatch[1])) return false
+    }
+    const dupMatch = DUPLICATE_SESSION_ID_RE.exec(msg)
+    if (dupMatch !== null && typeof sessionId === 'string' && sessionId !== '' && dupMatch[1] !== sessionId) {
+      return false
+    }
+    if (node.name === 'SessionPersistenceCorruptionError' && rawMatch !== null && isHistoricalRawLog(rawMatch[1])) {
+      historicalRawLogPath = rawMatch[1]
+    }
+  }
+  if (historicalRawLogPath !== undefined) {
+    // Before v3->v4 migration calls `listArtifacts()` across sibling sessions, DSH rc.5
+    // already validated the target v3 session's own header via `readGenerationHeader`.
+    // Therefore, inside a historical non-v4 `SessionPersistenceCorruptionError`:
+    //   - `retired policy baseline fields` or `generation filename identifies vX...`
+    //     came from an unrelated sibling header, not the target v3 session;
+    //   - `corrupt session log "<path>": ...` naming a path other than `historicalRawLogPath`
+    //     came from an unrelated sibling's identity validation.
+    // Meanwhile, target v3 body corruption (e.g. torn JSONL record inside a Zstd frame)
+    // stays classified as permanently unreadable so earlier intact history stays reachable.
+    for (let i = 1; i < chain.length; i += 1) {
+      const msg = String(chain[i].message ?? '')
+      if (RETIRED_POLICY_BASELINE_RE.test(msg) || GENERATION_VERSION_MISMATCH_RE.test(msg)) {
+        return false
+      }
+      const pathMatch = CORRUPT_LOG_PATH_RE.exec(msg)
+      if (pathMatch !== null && pathMatch[1] !== historicalRawLogPath) {
+        return false
+      }
+    }
+  }
+
+  const code = typeof error.code === 'string' ? error.code : undefined
+  if (code !== undefined) {
+    if (UNREADABLE_HISTORY_CODES.has(code)) return true
+    if (code === 'SESSION_QUERY_PERSISTENCE_FAILED') {
+      const cause = error.cause
+      if (cause === undefined || cause === null || typeof cause !== 'object') return false
+      if (typeof cause.name === 'string' && UNREADABLE_HISTORY_NAMES.has(cause.name)) return true
+      if (typeof cause.code === 'string' && UNREADABLE_HISTORY_CODES.has(cause.code)) return true
+      if (cause.code === undefined) {
+        const causeMsg = String(cause.message ?? '')
+        if (PERMANENT_PERSISTENCE_CAUSE_RE.test(causeMsg)) return true
+        const dupMatch = DUPLICATE_SESSION_ID_RE.exec(causeMsg)
+        if (dupMatch !== null && (typeof sessionId !== 'string' || sessionId === '' || dupMatch[1] === sessionId)) {
+          return true
+        }
+      }
+      return false
+    }
+    return false
+  }
+
+  return typeof error.name === 'string' && UNREADABLE_HISTORY_NAMES.has(error.name)
+}
+
 const liveThroughSeqOf = (agent) => {
   const raw = agent?.session?.seq
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw - 1 : undefined
@@ -582,12 +742,31 @@ export function install(rt) {
       let events = []
       let hasMore = false
       if (curThrough === undefined || curThrough >= 0) {
-        const page = await ctx.sessionController.page({
-          address: { kind: 'session', sessionId: curPart.sessionId },
-          ...(curThrough !== undefined ? { throughSeq: curThrough } : {}),
-          ...(curBeforeSeq !== undefined ? { beforeSeq: curBeforeSeq } : {}),
-          maxMessages: ROOM_PAGE,
-        }, deadline)
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: curPart.sessionId },
+            ...(curThrough !== undefined ? { throughSeq: curThrough } : {}),
+            ...(curBeforeSeq !== undefined ? { beforeSeq: curBeforeSeq } : {}),
+            maxMessages: ROOM_PAGE,
+          }, deadline)
+        } catch (error) {
+          // Only skip permanently unreadable parts on explicit backward pagination
+          // (`cursor !== undefined`), where desktop/mobile clients prepend earlier
+          // items (`reduceEarlierRoomView`). On latest-page/refresh requests
+          // (`cursor === undefined`), skipping either the head part or a recently
+          // archived part behind an empty head would return an older part to
+          // `mergeLatestPage`, which can invert order (`[B, A]`) or replace
+          // already-rendered messages.
+          const canSkipUnreadable = cursor !== undefined
+          if (!canSkipUnreadable || !isUnreadableHistoryPartError(error, deadline, curPart.sessionId)) throw error
+          rt.warn?.('ds-bot: skipping unreadable room history part %s of %s: %s', curPart.sessionId, room.id, error?.message ?? error)
+          nextCursor = curIndex > 0 ? { part: curIndex - 1 } : null
+          if (nextCursor === null) break
+          curIndex = nextCursor.part
+          curBeforeSeq = undefined
+          continue
+        }
         events = page.records
           .map(record => rt.projectGroupSessionEvent?.(curPart.sessionId, record.event) ?? record.event)
           .filter(event => boundThrough === undefined || !Number.isInteger(event?.seq) || event.seq <= boundThrough)
@@ -731,15 +910,25 @@ export function install(rt) {
     return { mime, data: bytes.toString('base64') }
   }
 
-  async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments) {
+  async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments, { skipUnreadable = false } = {}) {
     let beforeSeq
     for (;;) {
-      const page = await ctx.sessionController.page({
-        address,
-        ...(throughSeq !== undefined ? { throughSeq } : {}),
-        ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-        maxMessages: 500,
-      }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+      const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+      let page
+      try {
+        page = await ctx.sessionController.page({
+          address,
+          ...(throughSeq !== undefined ? { throughSeq } : {}),
+          ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+          maxMessages: 500,
+        }, signal)
+      } catch (error) {
+        if (skipUnreadable && isUnreadableHistoryPartError(error, signal, address?.sessionId)) {
+          rt.warn?.('ds-bot: skipping unreadable history part %s while scanning for image: %s', address?.sessionId, error?.message ?? error)
+          return null
+        }
+        throw error
+      }
       for (const record of page.records) {
         for (const block of eventContentBlocks(record.event)) {
           if (block?.type === 'image' && String(block.attachment?.attachmentId) === String(attachmentId)) {
@@ -852,7 +1041,7 @@ export function install(rt) {
     for (const targetId of sessions) {
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
-      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, body.attachmentId, body.preview === true, attachments)
+      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, body.attachmentId, body.preview === true, attachments, { skipUnreadable: true })
       if (found) return found
     }
     throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
@@ -965,12 +1154,22 @@ export function install(rt) {
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
       for (;;) {
-        const page = await ctx.sessionController.page({
-          address: { kind: 'session', sessionId: targetId },
-          ...(throughSeq !== undefined ? { throughSeq } : {}),
-          ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-          maxMessages: 500,
-        }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+        const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: targetId },
+            ...(throughSeq !== undefined ? { throughSeq } : {}),
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+            maxMessages: 500,
+          }, signal)
+        } catch (error) {
+          if (isUnreadableHistoryPartError(error, signal, targetId)) {
+            rt.warn?.('ds-bot: skipping unreadable history part %s while scanning for file: %s', targetId, error?.message ?? error)
+            break
+          }
+          throw error
+        }
         for (const record of page.records) {
           const event = record.event
           if (presentedSeq !== undefined && event?.type === 'deliverables/presented' && Number(event.seq) === presentedSeq) {
