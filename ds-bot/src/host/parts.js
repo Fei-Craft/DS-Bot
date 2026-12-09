@@ -28,7 +28,16 @@ import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolA
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
 import { isImageUrlRejection } from './overload.js'
-import { markPrefixReusableCompaction, unmarkPrefixReusableCompaction } from './cache-prefix.js'
+import {
+  assessPruneCacheImpact,
+  calibratedRetainTokens,
+  isSessionPrefixWarm,
+  lastSessionUsage,
+  markPrefixReusableCompaction,
+  observeCacheRetention,
+  shouldPruneForCache,
+  unmarkPrefixReusableCompaction,
+} from './cache-prefix.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
@@ -39,7 +48,7 @@ import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
-import { findMalformedToolHistory } from './session-log-repair.js'
+import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
 import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, viewReplyText } from 'deep-view/core'
 
 export { findMalformedToolHistory }
@@ -860,6 +869,11 @@ export function install(rt) {
     adoptedEngines.clear()
   }, 'ds-bot: Bot compaction')
   ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
+  // Every written answer feeds the per-route prefix-retention evidence that decides
+  // when a wakeup counts as cold (see isSessionPrefixWarm).
+  ctx.on('session/event', (session, event) => {
+    if (event?.type === 'assistant/message') observeCacheRetention(session)
+  })
 
   // A Bot's own chat, or its Session in one group, or the group's own Session
   // (`botId === undefined`), as numbered parts, oldest first; the last one is
@@ -2177,29 +2191,34 @@ export function install(rt) {
     return undefined
   }
 
-  // Read-only dry-run of how many tokens tool-result pruning would reclaim without
-  // mutating the Session or breaking the provider's KV prefix cache.
+  // Read-only dry-run of how many tokens tool-result pruning would reclaim and
+  // how much trailing cached suffix mutating the earliest prunable node would bust.
   function estimatePrunableSavings(session, pruner, { beforeSeq } = {}) {
-    if (typeof pruner?.pruneContent !== 'function' || typeof session?.eventAt !== 'function') return undefined
-    const nodes = session?.surface?.nodes
-    if (!Array.isArray(nodes)) return undefined
-    const meter = ctx.get?.('tokenMeter')
-    let count = 0
-    let saved = 0
-    for (const seq of nodes) {
-      if (beforeSeq !== undefined && seq >= beforeSeq) continue
-      const event = session.eventAt(seq)
-      if (event?.type !== 'tool/result') continue
-      const original = typeof session.deriveEventMessage === 'function' ? session.deriveEventMessage(event) : event.data?.message
-      if (!Array.isArray(original?.content)) continue
-      const pruned = pruner.pruneContent(original.content)
-      if (pruned === null) continue
-      count += 1
-      const before = meter?.estimateMessage?.(original) ?? fallbackMessageTokens(original)
-      const after = meter?.estimateMessage?.({ ...original, content: pruned }) ?? fallbackMessageTokens({ ...original, content: pruned })
-      saved += Math.max(0, before - after)
-    }
-    return { count, saved }
+    return assessPruneCacheImpact(session, pruner, {
+      beforeSeq,
+      meter: ctx.get?.('tokenMeter'),
+      fallbackMessageTokens,
+    })
+  }
+
+  // Returns true only when model-free tool-result pruning is net-positive for
+  // prompt cache (always allowed on cold caches; gated on warm caches so we
+  // never wipe 150k+ cached tokens to reclaim a tiny tool output before condense).
+  function allowCacheAwarePrune(session, pruner, { tokens, target, usable, beforeSeq } = {}) {
+    if (pruner === undefined) return false
+    const warm = isSessionPrefixWarm(session)
+    if (!warm) return true
+    const impact = estimatePrunableSavings(session, pruner, { beforeSeq })
+    if (impact === undefined) return false
+    return shouldPruneForCache({
+      warm,
+      tokens,
+      target,
+      usable,
+      saved: impact.saved,
+      invalidatedSuffix: impact.invalidatedSuffix,
+      count: impact.count,
+    })
   }
 
   // Prunes only tool results older than `beforeSeq`, matching ToolResultPruner's
@@ -2326,8 +2345,8 @@ export function install(rt) {
   }
 
   // Condenses the part through its own backend. `inTurn`: before a step of a running
-  // turn past the hard line, retains a balanced recent verbatim tail (~16% of the usable
-  // window, capped below the check line) via compactRegion and only falls back to
+  // turn past the hard line, retains a recent verbatim tail (~16% of the usable window,
+  // capped below the check line, calibrated to real provider token density) via compactRegion and only falls back to
   // context-overflow when still at or above the hard line; otherwise runs as an idle
   // maintenance pass targeting below the check line, whose checkpoint carries recent
   // verbatim exchanges and tool activity. True when the part ended up below its target
@@ -2345,7 +2364,13 @@ export function install(rt) {
       // service gives the engine its own context, with the services it injects.
       let result = null
       if (inTurn) {
-        const retainTokens = Math.min(Math.floor(lines.usable * 0.16), Math.floor(lines.check * 0.35))
+        const retainTokens = calibratedRetainTokens({
+          usable: lines.usable,
+          check: lines.check,
+          session: agent.session,
+          meter: ctx.get?.('tokenMeter'),
+          fallbackMessageTokens,
+        })
         const range = typeof engine.compactRegion === 'function'
           ? selectRetainedRange(agent.session, measureOf(agent.session), retainTokens)
           : null
@@ -3721,6 +3746,30 @@ export function install(rt) {
     let insertionIndex = 0
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
       if (unit?.key !== undefined && heldBackKeyOf(sessionId, owner) !== unit.key) continue
+      if (owner?.archiveOnly === true) {
+        if (switches.has(sessionId) || activeHeldSources.has(sessionId)) {
+          if (activeHeldSources.has(sessionId)) retryNeeded = true
+          continue
+        }
+        activeHeldSources.add(sessionId)
+        try {
+          try {
+            await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+          } catch (archiveError) {
+            if (!isSessionArchiveTerminal(sessionId, archiveError)) throw archiveError
+          }
+          rt.forgetLocalAgentSession?.(sessionId)
+          rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
+          delete state.switching[sessionId]
+          await rt.save()
+        } catch (error) {
+          retryNeeded = true
+          rt.warn('ds-bot: retired group part %s was not archived yet: %s', sessionId, error)
+        } finally {
+          activeHeldSources.delete(sessionId)
+        }
+        continue
+      }
       const target = threadTargetOf(sessionId, owner)
       if (unit?.kind === 'same' && sessionId !== unit.sessionId) continue
       if (unit?.kind === 'target' && (target === sessionId || target !== unit.target)) continue
@@ -4138,8 +4187,9 @@ export function install(rt) {
     if (idle && !isAgentIdle(agent)) return false
     if (idle && (!hard || manualClean)) {
       const liveSignals = activeWorkSignals(agent)
-      if (liveSignals.hasLiveActivity) {
-        ctx.logger.info('ds-bot: deferring idle part switch for %s while live activity is active (%s)', agent.id, liveSignals.reasons.join(', '))
+      const roomActive = manualClean && place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, place.botId) === true
+      if (liveSignals.hasLiveActivity || roomActive) {
+        ctx.logger.info('ds-bot: deferring idle part switch for %s while live activity is active (%s)', agent.id, [...liveSignals.reasons, ...(roomActive ? ['room-active'] : [])].join(', '))
         return false
       }
     }
@@ -4587,7 +4637,9 @@ export function install(rt) {
         ? (rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) === true)
         : rt.botOf(bot.id) === undefined || (effectiveRoom !== undefined
           && (rt.roomOf(effectiveRoom.id) !== effectiveRoom || rt.deletingRooms?.has(effectiveRoom.id) === true || !effectiveRoom.members.includes(bot.id)))
-      return gone || current !== agent.id
+      const manualRoomBusy = job.manualClean === true && room !== undefined && bot !== undefined
+        && rt.isRoomMemberActive?.(room.id, bot.id) === true
+      return gone || current !== agent.id || manualRoomBusy
     }
     const archiveUnusedFresh = async () => {
       try {
@@ -4668,6 +4720,14 @@ export function install(rt) {
         ...(job.resumeOrigin !== undefined ? { resumeOrigin: job.resumeOrigin } : {}),
       }
     }
+    // Reconcile the group ledger before freezing the clean-part cursor so cold starts
+    // where disk ledger lines lead `room.seq` never leak pre-reset messages into the new part.
+    if (job.manualClean === true && room !== undefined) rt.ensureRoomLog?.(room)
+    // Freeze the group cursor anchor once before stage/commit so both phases write the exact
+    // same `room.seen[bot.id]` and `room.cleanFloor[bot.id]` even if a line were appended concurrently.
+    const manualCleanAnchorSeq = job.manualClean === true && room !== undefined && Number.isSafeInteger(room.seq)
+      ? room.seq
+      : undefined
     const publishMove = () => {
       if (bot === undefined) {
         ;(room.parts ??= []).push(segment)
@@ -4676,12 +4736,22 @@ export function install(rt) {
         room.segments ??= {}
         ;(room.segments[bot.id] ??= []).push(segment)
         room.sessions[bot.id] = freshId
-        if (job.contentBlocked === true && Number.isSafeInteger(room.seq)) {
-          // The provider did not identify which earlier group line it rejected.
-          const anchorSeq = Number.isSafeInteger(job.blockedRoomSeq) ? Math.min(room.seq, job.blockedRoomSeq) : room.seq
+        if ((job.contentBlocked === true || job.manualClean === true) && Number.isSafeInteger(room.seq)) {
+          // Anchor the member's read cursor so a clean part (after a content block or
+          // manual /new-part) does not immediately re-ingest earlier group lines.
+          const anchorSeq = job.contentBlocked === true && Number.isSafeInteger(job.blockedRoomSeq)
+            ? Math.min(room.seq, job.blockedRoomSeq)
+            : job.manualClean === true && Number.isSafeInteger(manualCleanAnchorSeq)
+              ? manualCleanAnchorSeq
+              : room.seq
           room.seen ??= {}
           room.seen[bot.id] = Math.max(room.seen[bot.id] ?? 0, anchorSeq)
+          if (job.manualClean === true) {
+            room.cleanFloor ??= {}
+            room.cleanFloor[bot.id] = Math.max(room.cleanFloor[bot.id] ?? 0, anchorSeq)
+          }
         }
+        if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === agent.id) delete bot.blocked
       } else if (!foregroundRecovery) {
         pushThreadPart(bot, agent.id, freshId, segment)
         // Read the thread again: a part the user opened meanwhile turned this one into a
@@ -4732,10 +4802,15 @@ export function install(rt) {
         snap(room, 'segments')
         snap(room.sessions, bot.id)
         snap(room, 'sessions')
-        if (job.contentBlocked === true) {
+        if (job.contentBlocked === true || job.manualClean === true) {
           snap(room.seen, bot.id)
           snap(room, 'seen')
+          if (job.manualClean === true) {
+            snap(room.cleanFloor, bot.id)
+            snap(room, 'cleanFloor')
+          }
         }
+        if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === agent.id) snap(bot, 'blocked')
       } else if (!foregroundRecovery) {
         // Re-resolve live thread here: an earlier await may have moved foreground
         // to a background task or shifted task indexes since `moveOn` started.
@@ -5249,22 +5324,69 @@ export function install(rt) {
     const lines = await contextLines(agent.session, { route: payload.modelSelection }).catch(() => undefined)
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
+    // Cold-cache opportunistic cleanup: when a session wakes up after its KV
+    // cache has already expired, reclaiming old oversized tool outputs and
+    // earlier-turn images incurs zero extra cache-invalidation penalty and
+    // directly shrinks the cold reload.
+    if (
+      !readOnly()
+      && payload.step === 1
+      && lines !== undefined
+      && tokens !== undefined
+      && !localPart(agent.session)
+      && tokens >= Math.floor(lines.check * 0.5)
+      && lastSessionUsage(agent.session) !== undefined
+      && !isSessionPrefixWarm(agent.session)
+    ) {
+      try {
+        const cutoff = protectedPruneCutoff(agent.session)
+        if (cutoff !== undefined) {
+          const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
+          if (Number.isFinite(offloaded) && offloaded > 0) {
+            const afterImages = tokensOf(agent.session)
+            if (afterImages !== undefined) {
+              tokens = afterImages
+              lowerPartBase(agent.id, afterImages)
+            }
+          }
+        }
+        const pruner = prunerOf(agent)
+        const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
+        if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
+          const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
+          if (reclaimed.pruned > 0) {
+            const afterCold = tokensOf(agent.session)
+            if (afterCold !== undefined) {
+              tokens = afterCold
+              lowerPartBase(agent.id, afterCold)
+            }
+          }
+        }
+      } catch (error) {
+        if (payload.signal?.aborted) throw error
+      }
+    }
     if (deferredPrune.has(agent.id)) {
       if (lines !== undefined && tokens !== undefined && tokens < lines.check) {
         deferredPrune.delete(agent.id)
       } else if (!readOnly() && lines !== undefined && tokens !== undefined && tokens >= lines.check) {
         deferredPrune.delete(agent.id)
-        const deferred = await pruneToolResults(agent, { inTurn: true, target: lines.check, signal: payload.signal })
-        if (deferred.pruned > 0) {
-          const afterDeferred = tokensOf(agent.session)
-          if (afterDeferred !== undefined) {
-            tokens = afterDeferred
-            if (afterDeferred < lines.check) partBase.set(agent.id, afterDeferred)
-            else lowerPartBase(agent.id, afterDeferred)
+        const pruner = prunerOf(agent)
+        const canCompact = engineOf(agent) !== undefined
+        if (!canCompact || allowCacheAwarePrune(agent.session, pruner, { tokens, target: lines.check, usable: lines.usable })) {
+          const deferred = await pruneToolResults(agent, { inTurn: true, target: lines.check, signal: payload.signal })
+          if (deferred.pruned > 0) {
+            const afterDeferred = tokensOf(agent.session)
+            if (afterDeferred !== undefined) {
+              tokens = afterDeferred
+              if (afterDeferred < lines.check) partBase.set(agent.id, afterDeferred)
+              else lowerPartBase(agent.id, afterDeferred)
+            }
           }
         }
-        // If deferred pruning still leaves the part at/above check, ensure turn-end
-        // checkContext runs instead of being blocked by the C/4 growth gate.
+        // If deferred pruning was skipped to preserve warm cache or still leaves
+        // the part at/above check, ensure turn-end checkContext runs instead of
+        // being blocked by the C/4 growth gate.
         if (tokens >= lines.check) midTurnCondensed.add(agent.id)
       }
     }
@@ -5278,15 +5400,33 @@ export function install(rt) {
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
-      const pruned = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
-      const afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
+      const pruner = prunerOf(agent)
+      const canCompact = engineOf(agent) !== undefined
+      const skipPruneForWarmCache = canCompact
+        && pruner !== undefined
+        && !allowCacheAwarePrune(agent.session, pruner, { tokens, target: midTurnSoft, usable: lines.usable })
+      const pruned = skipPruneForWarmCache
+        ? { pruned: 0 }
+        : await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
+      let afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
         else lowerPartBase(agent.id, afterPrune)
         return next()
       }
-      const condensed = engineOf(agent) !== undefined
+      const condensed = canCompact
         && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+      if (!condensed && skipPruneForWarmCache) {
+        const fallback = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
+        if (fallback.pruned > 0) {
+          afterPrune = tokensOf(agent.session)
+          if (afterPrune !== undefined && afterPrune < midTurnSoft) {
+            if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
+            else lowerPartBase(agent.id, afterPrune)
+            return next()
+          }
+        }
+      }
       if (!condensed) {
         partBase.set(agent.id, afterPrune ?? tokens)
         // Throttle further mid-turn retries below hard without suppressing the idle
@@ -5295,7 +5435,14 @@ export function install(rt) {
       }
       return next()
     }
-    const pruned = await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
+    const hardPruner = prunerOf(agent)
+    const hardCanCompact = engineOf(agent) !== undefined && !hardPreStepBackoff.has(agent.id)
+    const skipHardPruneForWarmCache = hardCanCompact
+      && hardPruner !== undefined
+      && !allowCacheAwarePrune(agent.session, hardPruner, { tokens, target: lines.hard, usable: lines.usable })
+    const pruned = skipHardPruneForWarmCache
+      ? { pruned: 0 }
+      : await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
     if (pruned.pruned > 0) {
       const afterPrune = tokensOf(agent.session)
       if (afterPrune !== undefined && afterPrune < lines.hard) {
@@ -5315,6 +5462,20 @@ export function install(rt) {
     }
     const outcome = { overflow: false }
     if (await decide(agent, { midTurn: payload.step > 1 }) === 'compact' && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome })) return next()
+    // Safety valve: if warm-cache gating skipped pruning expecting condense to run
+    // on the hot prefix, but condense declined or failed, fall back to pruning before
+    // forcing a part switch or risking a provider overflow.
+    if (skipHardPruneForWarmCache) {
+      const fallback = await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
+      if (fallback.pruned > 0) {
+        const afterFallback = tokensOf(agent.session)
+        if (afterFallback !== undefined && afterFallback < lines.hard) {
+          if (afterFallback < lines.check) partBase.set(agent.id, afterFallback)
+          else lowerPartBase(agent.id, afterFallback)
+          return next()
+        }
+      }
+    }
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
     if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
       autoSwitchChains.delete(agent.id)
@@ -5714,11 +5875,24 @@ export function install(rt) {
       // dry-run predicts pruning alone will drop below lines.check; otherwise keep the
       // prefix cache intact so writeNote / writeCheckpoint run on the hot KV prefix.
       const pruner = prunerOf(agent)
-      const dry = pruner === undefined ? { count: 0, saved: 0 } : estimatePrunableSavings(agent.session, pruner)
-      // Defer only when the dry run positively says pruning alone would land below the line:
-      // an unknown saving is not that promise, and treating it as one would skip every idle
-      // maintenance pass for a part this check cannot measure.
-      const prunableOnly = pruner !== undefined && dry !== undefined && dry.count > 0 && tokens - dry.saved < lines.check
+      const dry = pruner === undefined ? { count: 0, saved: 0, invalidatedSuffix: 0 } : estimatePrunableSavings(agent.session, pruner)
+      // Defer only when the dry run positively says pruning alone would land below the
+      // check line AND is cache-positive (or no compaction engine exists to make room,
+      // in which case deferred pruning avoids an unnecessary context switch).
+      const canCompact = engineOf(agent) !== undefined
+      const prunableOnly = pruner !== undefined
+        && dry !== undefined
+        && dry.count > 0
+        && tokens - dry.saved < lines.check
+        && (!canCompact || shouldPruneForCache({
+          warm: isSessionPrefixWarm(agent.session),
+          tokens,
+          target: lines.check,
+          usable: lines.usable,
+          saved: dry.saved,
+          invalidatedSuffix: dry.invalidatedSuffix,
+          count: dry.count,
+        }))
       if (prunableOnly) {
         // Pruning alone may land below the line, but its replacement records may only be
         // written inside an open turn (see turnIsOpen): leave the history alone here and let
@@ -5835,6 +6009,7 @@ export function install(rt) {
     // non-blocking here as the LOCAL_AGENT_BUSY turnFailure already yields (#2555).
     const failError = end?.data?.reason?.error ?? end?.data?.reason?.failure
     const failCode = failError === undefined || failError === null ? undefined : normalizeFailureCode(failError)
+    if (failCode === 'UNSUPPORTED_REASONING_EFFORT') return
     if ((failCode !== undefined && (BLOCKING_CODES.has(failCode) || PAUSED_CODES.has(failCode) || failCode === 'LOCAL_AGENT_SESSION_LOST' || failCode === OVERFLOW || failCode === REQUEST_TOO_LARGE || failCode === TOOL_HISTORY_INVALID || failCode === INPUT_CONTENT_BLOCKED)) || isOrphanToolUseError(failError)) return
     const id = agent.id
     if (!rt.isBotSession(id) || switches.has(id) || rt.live.get(id)?.lastSwitched || rt.isHandingOff?.(id)) return
@@ -6878,10 +7053,15 @@ export function install(rt) {
       || isOrphanToolUseError(recorded)
       || (!localPart(agent.session) && typeof agent.session?.deriveMessages === 'function' && findMalformedToolHistory(agent.session.deriveMessages()) !== undefined)
     )
-    const manualAllowed = manual === true
-      && place.roomId === undefined
-      && threadOfPart(bot, targetId)?.thread === 'current'
-      && targetId === rt.chatOf(bot.id)
+    const room = place.roomId === undefined ? undefined : rt.roomOf(place.roomId)
+    const manualAllowed = manual === true && (
+      (place.roomId === undefined
+        && threadOfPart(bot, targetId)?.thread === 'current'
+        && targetId === rt.chatOf(bot.id))
+      || (room !== undefined
+        && room.members.includes(bot.id)
+        && room.sessions?.[bot.id] === targetId)
+    )
     const repeatedFailure = !contentBlocked && !overflow && !toolHistoryBroken
       && canUseRecorded
       && (recorded?.consecutive ?? 0) >= 2
@@ -6895,7 +7075,13 @@ export function install(rt) {
         (repeatedFailure && !overflow && !toolHistoryBroken)
         || (manualAllowed && !overflow && !toolHistoryBroken)
       ))
-    if (manualClean && activeWorkSignals(agent).hasLiveActivity) {
+    const hasQueuedGroupInput = place.roomId !== undefined
+      && ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0)
+    if (manualClean && (
+      activeWorkSignals(agent).hasLiveActivity
+      || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
+      || hasQueuedGroupInput
+    )) {
       throw new Error('Wait for the current turn to finish before starting a new part')
     }
     const moved = manualClean
@@ -6911,6 +7097,431 @@ export function install(rt) {
     }
     const nextId = place.roomId === undefined ? (threadCurrentOfPart(bot, targetId) ?? rt.chatOf(bot.id)) : rt.roomOf(place.roomId)?.sessions?.[bot.id]
     return { sessionId: nextId }
+  }
+
+  // Starts clean parts for idle members in a group chat (`/new-part` or `/new-part @Bot`),
+  // anchoring `room.seen[botId]` to `room.seq` so rotated or never-spoken members do not
+  // re-ingest pre-reset group messages while keeping `room.log`, notice, todos, and memory intact.
+  const groupNewPartLocks = new Map()
+  const isGroupNewPartActive = (roomId, botId) => groupNewPartLocks.has(`${roomId}:${botId}`)
+  const waitForGroupNewPart = async (roomId, botId) => {
+    const lockKey = `${roomId}:${botId}`
+    while (groupNewPartLocks.has(lockKey)) {
+      await groupNewPartLocks.get(lockKey)
+    }
+  }
+  const isLostGroupSessionError = error => isMissingSessionError(error)
+    || error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+    || isCorruptSessionError(error)
+    || rt.isCorruptSessionError?.(error) === true
+
+  async function persistGroupNewPartMutation({ isStale, snapshot, apply }) {
+    if (isStale()) return { committed: false, stale: true }
+    let commitCalled = false
+    let staleOnCommit = false
+    const commit = () => {
+      if (commitCalled) return
+      commitCalled = true
+      if (isStale()) {
+        staleOnCommit = true
+        return
+      }
+      apply()
+    }
+    try {
+      // Always use `syncRename: true` so no async yield separates the final staleness check,
+      // atomic rename on disk, and in-memory commit.
+      await rt.save({
+        required: true,
+        syncRename: true,
+        beforeCommit() {
+          if (isStale()) throw Object.assign(new Error('Group member state changed before save'), { code: 'bot/stale' })
+        },
+        stage() {
+          if (isStale()) throw Object.assign(new Error('Group member state changed before save'), { code: 'bot/stale' })
+          const undo = snapshot()
+          try {
+            apply()
+          } catch (error) {
+            undo()
+            throw error
+          }
+          return undo
+        },
+        commit,
+      })
+    } catch (error) {
+      if (error?.code === 'bot/stale') return { committed: false, stale: true }
+      throw error
+    }
+    if (!commitCalled) commit()
+    if (staleOnCommit) {
+      // Never swallow a failed corrective overwrite: disk already received the staged snapshot.
+      await rt.save({ required: true, syncRename: true })
+      return { committed: false, stale: true }
+    }
+    return { committed: true, stale: false }
+  }
+
+  async function recoverGroupNewPart(roomId, { botIds } = {}) {
+    await rt.load()
+    if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
+    const room = rt.roomOf(roomId)
+    if (room === undefined || rt.deletingRooms?.has(room.id)) {
+      throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
+    }
+    rt.ensureRoomLog?.(room)
+    const explicit = botIds !== undefined
+    let targets
+    if (explicit) {
+      if (!Array.isArray(botIds) || botIds.length === 0) {
+        throw Object.assign(new Error('Choose at least one group member'), { code: 'bot/invalid' })
+      }
+      const unique = []
+      const seenIds = new Set()
+      for (const raw of botIds) {
+        const id = typeof raw === 'string' ? raw.trim() : ''
+        if (id === '' || !room.members.includes(id) || rt.botOf(id) === undefined) {
+          throw Object.assign(new Error('Unknown group member'), { code: 'bot/invalid' })
+        }
+        if (!seenIds.has(id)) {
+          seenIds.add(id)
+          unique.push(id)
+        }
+      }
+      targets = unique
+    } else {
+      targets = room.members.filter(id => rt.botOf(id) !== undefined)
+    }
+    if (targets.length === 0) {
+      throw Object.assign(new Error('This group has no members'), { code: 'bot/invalid' })
+    }
+
+    const targetNames = new Map(targets.map(id => [id, rt.botOf(id)?.name ?? id]))
+    const switched = []
+    const alreadyClean = []
+    const skipped = []
+
+    const memberGone = (botId) => rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) === true || !room.members.includes(botId) || rt.botOf(botId) === undefined
+
+    for (const botId of targets) {
+      const botName = rt.botOf(botId)?.name ?? targetNames.get(botId) ?? botId
+      if (memberGone(botId)) {
+        skipped.push({ botId, name: botName, reason: 'failed' })
+        continue
+      }
+      const bot = rt.botOf(botId)
+      const lockKey = `${room.id}:${botId}`
+      if (groupNewPartLocks.has(lockKey)) {
+        skipped.push({ botId, name: bot.name, reason: 'switching' })
+        continue
+      }
+      let releaseLock
+      const lockPromise = new Promise((resolve) => { releaseLock = resolve })
+      groupNewPartLocks.set(lockKey, lockPromise)
+      try {
+        if (readOnly()) {
+          if (switched.length === 0 && alreadyClean.length === 0 && skipped.length === 0) {
+            throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
+          }
+          skipped.push({ botId, name: bot.name, reason: 'failed' })
+          continue
+        }
+        const targetSid = room.sessions?.[botId]
+        if (targetSid !== undefined && switches.has(targetSid)) {
+          skipped.push({ botId, name: bot.name, reason: 'switching' })
+          continue
+        }
+        if (rt.isRoomMemberActive?.(room.id, botId) === true) {
+          skipped.push({ botId, name: bot.name, reason: 'busy' })
+          continue
+        }
+        if (targetSid === undefined) {
+          rt.ensureRoomLog?.(room)
+          const roomSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
+          const hadSeen = room.seen != null && Object.hasOwn(room.seen, botId) && Number.isInteger(room.seen[botId])
+          const hadFloor = room.cleanFloor != null && Object.hasOwn(room.cleanFloor, botId) && Number.isInteger(room.cleanFloor[botId])
+          const currentAnchor = Math.max(hadSeen ? room.seen[botId] : -1, hadFloor ? room.cleanFloor[botId] : -1)
+          const needsAdvance = roomSeq > 0 && currentAnchor < roomSeq
+          if (needsAdvance || !hadSeen || !hadFloor) {
+            const anchorSeq = roomSeq
+            const outcome = await persistGroupNewPartMutation({
+              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || rt.isRoomMemberActive?.(room.id, botId) === true,
+              snapshot: () => {
+                const hadSeenObj = Object.hasOwn(room, 'seen')
+                const prevSeenObj = room.seen
+                const hadBotSeen = prevSeenObj != null && Object.hasOwn(prevSeenObj, botId)
+                const prevBotSeen = prevSeenObj?.[botId]
+                const hadFloorObj = Object.hasOwn(room, 'cleanFloor')
+                const prevFloorObj = room.cleanFloor
+                const hadBotFloor = prevFloorObj != null && Object.hasOwn(prevFloorObj, botId)
+                const prevBotFloor = prevFloorObj?.[botId]
+                return () => {
+                  if (!hadSeenObj) delete room.seen
+                  else {
+                    room.seen = prevSeenObj
+                    if (prevSeenObj != null) {
+                      if (hadBotSeen) prevSeenObj[botId] = prevBotSeen
+                      else delete prevSeenObj[botId]
+                    }
+                  }
+                  if (!hadFloorObj) delete room.cleanFloor
+                  else {
+                    room.cleanFloor = prevFloorObj
+                    if (prevFloorObj != null) {
+                      if (hadBotFloor) prevFloorObj[botId] = prevBotFloor
+                      else delete prevFloorObj[botId]
+                    }
+                  }
+                }
+              },
+              apply: () => {
+                room.seen ??= {}
+                const liveSeen = Number.isInteger(room.seen[botId]) ? room.seen[botId] : 0
+                room.seen[botId] = Math.max(liveSeen, anchorSeq)
+                room.cleanFloor ??= {}
+                const liveFloor = Number.isInteger(room.cleanFloor[botId]) ? room.cleanFloor[botId] : 0
+                room.cleanFloor[botId] = Math.max(liveFloor, anchorSeq)
+              },
+            })
+            if (!outcome.committed) {
+              if (!memberGone(botId) && (rt.isRoomMemberActive?.(room.id, botId) === true || room.sessions?.[botId] !== undefined)) {
+                skipped.push({ botId, name: bot.name, reason: 'busy' })
+              } else {
+                skipped.push({ botId, name: bot.name, reason: 'failed' })
+              }
+              continue
+            }
+            if (needsAdvance) {
+              switched.push({ botId, name: bot.name, sessionId: null, anchored: true })
+            } else {
+              alreadyClean.push({ botId, name: bot.name })
+            }
+          } else {
+            alreadyClean.push({ botId, name: bot.name })
+          }
+          continue
+        }
+        let agent
+        try {
+          agent = await rt.resolveAgent(targetSid)
+        } catch (error) {
+          if (!isLostGroupSessionError(error)) throw error
+          if (memberGone(botId) || room.sessions?.[botId] !== targetSid) {
+            skipped.push({ botId, name: bot.name, reason: 'failed' })
+            continue
+          }
+          if (switches.has(targetSid)) {
+            skipped.push({ botId, name: bot.name, reason: 'switching' })
+            continue
+          }
+          if (rt.isRoomMemberActive?.(room.id, botId) === true) {
+            skipped.push({ botId, name: bot.name, reason: 'busy' })
+            continue
+          }
+          rt.ensureRoomLog?.(room)
+          const anchorSeq = Number.isSafeInteger(room.seq) ? room.seq : 0
+          const isCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+            || isCorruptSessionError(error)
+            || rt.isCorruptSessionError?.(error) === true
+          const retiredSegment = {
+            sessionId: targetSid,
+            endedAt: Date.now(),
+            cleanPart: true,
+            ...(isCorrupt ? { corrupt: true } : { missing: true }),
+          }
+          const outcome = await persistGroupNewPartMutation({
+            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || rt.isRoomMemberActive?.(room.id, botId) === true,
+            snapshot: () => {
+              const hadSessionsObj = Object.hasOwn(room, 'sessions')
+              const prevSessionsObj = room.sessions
+              const hadBotSession = prevSessionsObj != null && Object.hasOwn(prevSessionsObj, botId)
+              const prevBotSession = prevSessionsObj?.[botId]
+              const hadSegmentsObj = Object.hasOwn(room, 'segments')
+              const prevSegmentsObj = room.segments
+              const hadBotSegments = prevSegmentsObj != null && Object.hasOwn(prevSegmentsObj, botId)
+              const prevBotSegments = prevSegmentsObj?.[botId]
+              const prevBotSegmentsCopy = Array.isArray(prevBotSegments) ? [...prevBotSegments] : undefined
+              const hadSeenObj = Object.hasOwn(room, 'seen')
+              const prevSeenObj = room.seen
+              const hadBotSeen = prevSeenObj != null && Object.hasOwn(prevSeenObj, botId)
+              const prevBotSeen = prevSeenObj?.[botId]
+              const hadFloorObj = Object.hasOwn(room, 'cleanFloor')
+              const prevFloorObj = room.cleanFloor
+              const hadBotFloor = prevFloorObj != null && Object.hasOwn(prevFloorObj, botId)
+              const prevBotFloor = prevFloorObj?.[botId]
+              const hadFailuresObj = Object.hasOwn(bot, 'failures')
+              const prevFailuresObj = bot.failures
+              const hadSidFailure = prevFailuresObj != null && Object.hasOwn(prevFailuresObj, targetSid)
+              const prevSidFailure = prevFailuresObj?.[targetSid]
+              const hadBlocked = Object.hasOwn(bot, 'blocked')
+              const prevBlocked = bot.blocked
+              const hadSwitching = Object.hasOwn(state.switching, targetSid)
+              const prevSwitching = state.switching[targetSid]
+              return () => {
+                if (!hadSessionsObj) delete room.sessions
+                else {
+                  room.sessions = prevSessionsObj
+                  if (prevSessionsObj != null) {
+                    if (hadBotSession) prevSessionsObj[botId] = prevBotSession
+                    else delete prevSessionsObj[botId]
+                  }
+                }
+                if (!hadSegmentsObj) delete room.segments
+                else {
+                  room.segments = prevSegmentsObj
+                  if (prevSegmentsObj != null) {
+                    if (hadBotSegments) {
+                      prevSegmentsObj[botId] = prevBotSegments
+                      if (prevBotSegmentsCopy !== undefined && Array.isArray(prevBotSegments)) {
+                        prevBotSegments.length = 0
+                        prevBotSegments.push(...prevBotSegmentsCopy)
+                      }
+                    } else delete prevSegmentsObj[botId]
+                  }
+                }
+                if (!hadSeenObj) delete room.seen
+                else {
+                  room.seen = prevSeenObj
+                  if (prevSeenObj != null) {
+                    if (hadBotSeen) prevSeenObj[botId] = prevBotSeen
+                    else delete prevSeenObj[botId]
+                  }
+                }
+                if (!hadFloorObj) delete room.cleanFloor
+                else {
+                  room.cleanFloor = prevFloorObj
+                  if (prevFloorObj != null) {
+                    if (hadBotFloor) prevFloorObj[botId] = prevBotFloor
+                    else delete prevFloorObj[botId]
+                  }
+                }
+                if (!hadFailuresObj) delete bot.failures
+                else {
+                  bot.failures = prevFailuresObj
+                  if (prevFailuresObj != null) {
+                    if (hadSidFailure) prevFailuresObj[targetSid] = prevSidFailure
+                    else delete prevFailuresObj[targetSid]
+                  }
+                }
+                if (hadBlocked) bot.blocked = prevBlocked
+                else delete bot.blocked
+                if (hadSwitching) state.switching[targetSid] = prevSwitching
+                else delete state.switching[targetSid]
+              }
+            },
+            apply: () => {
+              // Keep team & group vault ownership durable by recording the retired session in
+              // `room.segments[botId]` and retaining a retryable archive record in `state.switching`.
+              room.segments ??= {}
+              const list = (room.segments[botId] ??= [])
+              if (!list.some(item => item?.sessionId === targetSid)) list.push(retiredSegment)
+              if (room.sessions) delete room.sessions[botId]
+              room.seen ??= {}
+              const liveSeen = Number.isInteger(room.seen[botId]) ? room.seen[botId] : 0
+              room.seen[botId] = Math.max(liveSeen, anchorSeq)
+              room.cleanFloor ??= {}
+              const liveFloor = Number.isInteger(room.cleanFloor[botId]) ? room.cleanFloor[botId] : 0
+              room.cleanFloor[botId] = Math.max(liveFloor, anchorSeq)
+              if (bot.failures?.[targetSid] !== undefined) {
+                delete bot.failures[targetSid]
+                if (Object.keys(bot.failures).length === 0) delete bot.failures
+              }
+              if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === targetSid) {
+                delete bot.blocked
+              }
+              state.switching[targetSid] = {
+                botId: bot.id,
+                roomId: room.id,
+                archiveOnly: true,
+                ...(isCorrupt ? { sourceCorrupt: true } : { missing: true }),
+              }
+            },
+          })
+          if (!outcome.committed) {
+            const reason = memberGone(botId)
+              ? 'failed'
+              : switches.has(targetSid)
+                ? 'switching'
+                : rt.isRoomMemberActive?.(room.id, botId) === true
+                  ? 'busy'
+                  : 'failed'
+            skipped.push({ botId, name: bot.name, reason })
+            continue
+          }
+          // Move ownership to `pastOwners` BEFORE dropping `groupOwners` so `isTeamSession`
+          // and `groupVaultMask` never experience an unowned gap.
+          rt.pastOwners?.set(targetSid, { botId: bot.id, roomId: room.id })
+          rt.groupOwners?.delete(targetSid)
+          rt.cancelGroupSecretRequests?.(room.id, botId, [targetSid, ...(room.segments?.[botId] ?? []).map(part => part.sessionId)])
+          rt.cancelApprovals?.(targetSid)
+          rt.renewMemory?.(targetSid)
+          await rt.closeLocalAgentSession?.(targetSid)?.catch(closeError => rt.warn('ds-bot: the local agent of retired group part %s did not stop: %s', targetSid, closeError))
+          rt.forgetLocalAgentSession?.(targetSid)
+          forgetSessionParts(targetSid)
+          rt.forgetSessionTurn?.(targetSid)
+          rt.forgetSessionModel?.(targetSid)
+          rt.forgetSessionChanges?.(targetSid)
+          try {
+            await ctx.workspaceRegistry.archiveSession(targetSid, { stopActivity: true })
+            rt.releaseSession?.(targetSid, { reason: 'group-new-part' })
+            delete state.switching[targetSid]
+            await rt.save().catch(saveError => rt.warn('ds-bot: clearing archived switching record for %s failed: %s', targetSid, saveError))
+          } catch (archiveError) {
+            if (isSessionArchiveTerminal(targetSid, archiveError)) {
+              rt.releaseSession?.(targetSid, { reason: 'group-new-part' })
+              delete state.switching[targetSid]
+              await rt.save().catch(saveError => rt.warn('ds-bot: clearing archived switching record for %s failed: %s', targetSid, saveError))
+            } else {
+              rt.warn('ds-bot: retired group part %s could not be archived yet: %s', targetSid, archiveError)
+              scheduleHeldBackRetry()
+            }
+          }
+          switched.push({ botId, name: bot.name, previousSessionId: targetSid, sessionId: null, recovered: true })
+          continue
+        }
+        if (memberGone(botId) || room.sessions?.[botId] !== targetSid) {
+          skipped.push({ botId, name: bot.name, reason: 'failed' })
+          continue
+        }
+        if (switches.has(targetSid)) {
+          skipped.push({ botId, name: bot.name, reason: 'switching' })
+          continue
+        }
+        const hasQueuedInput = (agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0
+        if (!isAgentIdle(agent) || rt.isRoomMemberActive?.(room.id, botId) === true || activeWorkSignals(agent).hasLiveActivity || hasQueuedInput) {
+          skipped.push({ botId, name: bot.name, reason: 'busy' })
+          continue
+        }
+        const moved = await startSwitch(agent, { hard: true, idle: true, manualClean: true, bare: true, resume: false })
+        if (moved !== true) {
+          const reason = switches.has(targetSid)
+            ? 'switching'
+            : (!isAgentIdle(agent) || rt.isRoomMemberActive?.(room.id, botId) === true || activeWorkSignals(agent).hasLiveActivity)
+                ? 'busy'
+                : 'failed'
+          skipped.push({ botId, name: bot.name, reason })
+          continue
+        }
+        if (bot.failures?.[targetSid] !== undefined) {
+          delete bot.failures[targetSid]
+          if (Object.keys(bot.failures).length === 0) delete bot.failures
+          await rt.save().catch(saveError => rt.warn('ds-bot: clearing failure record for %s failed: %s', targetSid, saveError))
+        }
+        const nextId = rt.roomOf(room.id)?.sessions?.[botId] ?? null
+        switched.push({ botId, name: bot.name, previousSessionId: targetSid, sessionId: nextId })
+      } catch (error) {
+        if (error?.code === 'bot/read-only') throw error
+        rt.warn('ds-bot: group /new-part for %s in %s failed: %s', bot.name, room.name, error)
+        skipped.push({ botId, name: bot.name, reason: 'failed' })
+      } finally {
+        if (groupNewPartLocks.get(lockKey) === lockPromise) groupNewPartLocks.delete(lockKey)
+        releaseLock()
+      }
+    }
+
+    if (switched.length > 0) rt.notifyLive?.()
+    return { roomId: room.id, explicit, switched, alreadyClean, skipped }
   }
 
   // Replaces a Bot's foreground Session when it is gone from the Session library (#1929).
@@ -7029,5 +7640,28 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverMissingSession, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+}
+
+export function partsRoutes(rt) {
+  return {
+    'group-new-part': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const roomId = typeof body?.roomId === 'string' ? body.roomId.trim() : ''
+        if (roomId === '') throw Object.assign(new Error('Unknown group chat'), { code: 'bot/invalid' })
+        let botIds
+        if (body?.botIds !== undefined) {
+          if (!Array.isArray(body.botIds) || body.botIds.length === 0) {
+            throw Object.assign(new Error('Choose at least one group member'), { code: 'bot/invalid' })
+          }
+          botIds = body.botIds.map(id => (typeof id === 'string' ? id.trim() : ''))
+          if (botIds.some(id => id === '')) {
+            throw Object.assign(new Error('Unknown group member'), { code: 'bot/invalid' })
+          }
+        }
+        return rt.recoverGroupNewPart(roomId, botIds === undefined ? {} : { botIds })
+      },
+    },
+  }
 }

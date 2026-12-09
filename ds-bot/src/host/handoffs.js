@@ -4,13 +4,13 @@
 // All coordination state lives in SQLite (`rt.coordDb`): works, calls, inbox, waits, ready.
 // No state.works / closedWorks / pairLoops / abandonedWorks / imReplyOrigins / workSeq,
 // and no hardcoded WORK_ASK_BACK_LIMIT or WORK_REWORK_CHECKPOINT counters.
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
-import { replaceFileSync } from './files.js'
+import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
@@ -284,7 +284,25 @@ export function install(rt) {
   }
 
   // --- Large result files (`<home>/handoff-results/`) ---
-  const resultsDir = join(rt.home, 'handoff-results')
+  const homeDir = resolve(rt.home)
+  const resultsDir = join(homeDir, 'handoff-results')
+  // Directories of the handoff-results chain whose entry flush genuinely ran
+  // in THIS process. The set starts empty on every startup — a process cannot
+  // know whether its predecessor crashed between mkdir and fsync, so the first
+  // write of a process re-proves the chain. Entries are added only after the
+  // flush actually succeeded, so an interrupted (EIO), permission-blocked
+  // (EACCES), or impossible flush is retried by the next write instead of being
+  // lost forever.
+  const syncedDirs = new Set()
+  // Directories whose entry flush is still OWED. Every write flushes each of
+  // them again, and a directory only leaves this set behind the fsync that
+  // genuinely ran — never behind a mere attempt or a heuristic exemption. This
+  // is what keeps a failed flush retryable at all: without it, a recursive
+  // mkdir that fails to flush an intermediate ancestor on its first write never
+  // retries it, because the second write's mkdir creates nothing new and the
+  // candidate chain shrinks to homeDir alone.
+  const pendingSyncDirs = new Set()
+  let ancestorChainSeeded = false
   const resultPath = name => join(resultsDir, name)
   const resultName = (id) => {
     const text = String(id)
@@ -309,18 +327,115 @@ export function install(rt) {
     whole.set(id, body)
     const name = resultName(id)
     const path = resultPath(name)
-    const temp = `${path}.${process.pid}.tmp`
+    // Unique random suffix: a leftover temp from a dead process can never be
+    // truncated/reused by a later write, so the 0600 create-mode always applies
+    // to a freshly created file and no stale bytes survive inside the window.
+    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    // Detect the deepest already-existing ancestor BEFORE calling recursive
+    // mkdirSync so that even if mkdirSync creates partial levels and throws
+    // partway through, every ancestor from homeDir up to that existing base is
+    // already recorded as owed in pendingSyncDirs for the next retry.
+    let deepestExisting = resultsDir
+    while (!existsSync(deepestExisting)) {
+      const parent = dirname(deepestExisting)
+      if (parent === deepestExisting) break
+      deepestExisting = parent
+    }
+    if (deepestExisting !== resultsDir) {
+      for (let dir = homeDir; ;) {
+        syncedDirs.delete(dir)
+        pendingSyncDirs.add(dir)
+        if (dir === deepestExisting) break
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    let createdDir
     try {
-      mkdirSync(resultsDir, { recursive: true })
-      writeFileSync(temp, body, 'utf8')
+      // mkdirSync recursive resolves to the first (outermost) directory it
+      // actually created — undefined when every level already existed.
+      createdDir = mkdirSync(resultsDir, { recursive: true })
+    } catch (error) {
+      rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      return undefined
+    }
+    // Every directory that gained an entry from this mkdir must be flushed
+    // BEFORE the result file publishes durably inside it: the entry for
+    // handoff-results/ lives in homeDir, the entry for a newly created homeDir
+    // lives in its own parent, and so on up to the parent of the outermost
+    // created directory. On a fresh host instance / restart, `ancestorChainSeeded`
+    // starts false, so the first write also seeds every ancestor from homeDir up
+    // to the filesystem root — re-proving any intermediate ancestor whose flush
+    // failed in a previous process before restart.
+    if (createdDir !== undefined) {
+      const stop = dirname(resolve(createdDir))
+      for (let dir = homeDir; ;) {
+        syncedDirs.delete(dir)
+        pendingSyncDirs.add(dir)
+        if (dir === stop) break
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    if (!ancestorChainSeeded) {
+      ancestorChainSeeded = true
+      for (let dir = homeDir; ;) {
+        if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    } else if (!syncedDirs.has(homeDir)) {
+      pendingSyncDirs.add(homeDir)
+    }
+    // Direct iteration is safe: the loop body is fully synchronous and the
+    // only mutations are this loop's own delete() calls, which a live Set
+    // iterator tolerates by contract.
+    for (const dir of pendingSyncDirs) {
+      try {
+        const proven = syncDirSync(dir)
+        // Windows flushes nothing (documented no-op), so there is no debt to
+        // retry; on POSIX a directory the filesystem cannot fsync stays owed
+        // and warns explicitly instead of silently pretending it is durable.
+        if (proven === true || process.platform === 'win32') {
+          pendingSyncDirs.delete(dir)
+          syncedDirs.add(dir)
+        } else {
+          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+      }
+    }
+    try {
+      // Flushed before the rename publishes it: after a crash or power loss, a
+      // renamed result file whose bytes never reached the disk can come back
+      // empty, and the coordination row pointing at it would read as a lost
+      // result instead of the whole text (#2238). The temp file carries mode
+      // 0o600 — result bodies are user content and never world-readable.
+      writeFileFlushedSync(temp, body, { encoding: 'utf8', mode: 0o600 })
       replaceFileSync(temp, path)
-      if (!startupSweepDone) uncommittedStartupResults.add(name)
-      return name
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
       return undefined
     }
+    // The rename is already published atomically, so a directory-fsync failure
+    // can never un-publish it: the file is already what a reader finds, and the
+    // owed flush only decides whether the entry survives a power loss before the
+    // next write flushes this directory. Warn and keep the result counted as kept.
+    try {
+      const resultsProven = syncDirSync(resultsDir)
+      if (resultsProven !== true && process.platform !== 'win32') {
+        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
+    }
+    if (!startupSweepDone) uncommittedStartupResults.add(name)
+    return name
   }
 
   function readResultFile(refOrName) {

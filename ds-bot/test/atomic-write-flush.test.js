@@ -349,8 +349,8 @@ test('files.js syncFile and syncDir flush handles, tolerate unsupported dir fsyn
     assert.ok(spy.events.some(e => e.op === 'open' && e.path === dir && e.flags === 'r'))
     assert.ok(spy.events.some(e => e.op === 'sync:done' && e.path === dir))
 
-    // syncDir ignores genuine unsupported-fsync codes on POSIX, but propagates permission and I/O errors.
-    for (const code of ['EINVAL', 'EBADF', 'EROFS', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
+    // syncDir ignores genuine unsupported-fsync codes on POSIX, but propagates real errors (including EROFS/EBADF).
+    for (const code of ['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']) {
       spy.setOnSync(({ path }) => {
         if (path === dir) throw Object.assign(new Error(`unsupported ${code}`), { code })
       })
@@ -358,7 +358,7 @@ test('files.js syncFile and syncDir flush handles, tolerate unsupported dir fsyn
     }
     spy.setOnSync(null)
 
-    for (const code of ['EACCES', 'EPERM', 'EIO']) {
+    for (const code of ['EACCES', 'EPERM', 'EIO', 'EROFS', 'EBADF']) {
       spy.setOnSync(({ path }) => {
         if (path === dir) throw Object.assign(new Error(`sync error ${code}`), { code })
       })
@@ -1115,13 +1115,21 @@ test('learning.js completes FileHandle.sync for both learning/state.json and AGE
   const answer = await call('learning-answer', { id: proposal.id, approve: true })
   assert.equal(answer.value.applied, true)
 
-  const agentsPath = join(folder, 'AGENTS.md')
+  // learning.js keys and writes AGENTS.md by the folder canonicalized through
+  // rt.real — the promises realpath, which on Windows goes through the native
+  // binding (GetFinalPathNameByHandleW) and expands 8.3 aliases such as
+  // `RUNNER~1` in os.tmpdir(), while fs.realpathSync uses the purely lexical JS
+  // resolver and keeps them. Any path both sides derive the same way on POSIX
+  // therefore still compares unequal on Windows when the test uses realpathSync.
+  // Canonicalize the expectation through the same rt.real the host uses, so the
+  // spy events match the exact byte string of the path that was written.
+  const agentsPath = join(await rt.real(folder), 'AGENTS.md')
   const agentsWriteIdx = spy.events.findIndex(e => e.op === 'writeFile' && e.path.startsWith(`${agentsPath}.`) && e.path.endsWith('.tmp'))
   const agentsSyncDoneIdx = findIndexAfter(spy.events, agentsWriteIdx, e => e.op === 'sync:done')
   const agentsRenameIdx = spy.events.findIndex(e => e.op === 'rename' && e.dst === agentsPath)
   assert.ok(agentsWriteIdx >= 0 && agentsSyncDoneIdx > agentsWriteIdx && agentsRenameIdx > agentsSyncDoneIdx, 'AGENTS.md FileHandle.sync() must complete before rename')
   assert.equal(spy.events[agentsWriteIdx].flush, true)
-  assert.equal(readFileSync(agentsPath, 'utf8'), '# Project\n- Flush before rename.\n')
+  assert.equal(readFileSync(join(folder, 'AGENTS.md'), 'utf8'), '# Project\n- Flush before rename.\n')
 })
 
 test('secret-refs.js publishes .salt via flushed temp + exclusive link + syncDir, and flushes ref handles and sync shell files', async (t) => {
