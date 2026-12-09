@@ -2430,7 +2430,7 @@ export function install(rt) {
       case 'agent/inbox/spliced': {
         if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
         const insertedList = event.data?.inserted ?? []
-        if (insertedList.some(message => isWakingWorkSource(message?.source))) {
+        if (insertedList.some(message => !rt.isMovingInboxMessage?.(message?.id) && isWakingWorkSource(message?.source))) {
           stoppedSubagentParents.delete(id)
           clearToolJobSuppression(id)
         }

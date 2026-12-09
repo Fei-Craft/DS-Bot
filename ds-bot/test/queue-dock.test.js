@@ -121,3 +121,40 @@ test('the session dock only draws host-projected group rows, never native rows o
   assert.deepEqual(render('private', {}, { ...roster, byId: { private: { id: 'private' } } }).texts, [raw.content[0].text])
   assert.equal(nativeReads, 1)
 })
+
+test('queue reorder helpers isolate contiguous reorderable segments and reconcile concurrent updates', () => {
+  const { reorderableBounds, reconcileQueueOrder, moveQueueRow } = module.exports
+  const plain = value => JSON.parse(JSON.stringify(value))
+  const rows = [
+    row('u1', 'user', 'first'),
+    row('s1', 'schedule', 'second'),
+    row('qr', 'user-question-reply', 'answer'),
+    row('u2', 'user', 'third'),
+    row('u3', 'user', 'fourth'),
+  ]
+  const bounds = reorderableBounds(rows)
+  assert.deepEqual(plain(bounds.get('u1')), { start: 0, end: 1 })
+  assert.deepEqual(plain(bounds.get('s1')), { start: 0, end: 1 })
+  assert.equal(bounds.has('qr'), false, 'question replies are never reorderable')
+  assert.deepEqual(plain(bounds.get('u2')), { start: 3, end: 4 })
+  assert.deepEqual(plain(bounds.get('u3')), { start: 3, end: 4 })
+
+  // Valid move within segment.
+  assert.deepEqual(plain(moveQueueRow(rows, 's1', 0)), ['s1', 'u1', 'u2', 'u3'])
+  assert.deepEqual(plain(moveQueueRow(rows, 'u3', 3)), ['u1', 's1', 'u3', 'u2'])
+  // Crossing a pinned question reply is refused cleanly.
+  assert.equal(moveQueueRow(rows, 's1', 3), null)
+  assert.equal(moveQueueRow(rows, 'u2', 1), null)
+  // No-op / out-of-range moves return null.
+  assert.equal(moveQueueRow(rows, 'u1', 0), null)
+  assert.equal(moveQueueRow(rows, 'u1', -1), null)
+
+  // Reconcile keeps pinned rows fixed and appends newly arrived rows in original relative order.
+  const withNew = [...rows, row('u4', 'user', 'fifth')]
+  const reconciled = reconcileQueueOrder(withNew, ['s1', 'u1', 'u3', 'u2'])
+  assert.deepEqual(plain(reconciled.map(item => item.id)), ['s1', 'u1', 'qr', 'u3', 'u2', 'u4'])
+
+  // Single reorderable item has empty bounds.
+  assert.equal(reorderableBounds([row('u1', 'user', 'solo')]).size, 0)
+  assert.equal(reorderableBounds([row('u1', 'user', 'a'), row('qr', 'user-question-reply', 'b'), row('u2', 'user', 'c')]).size, 0)
+})

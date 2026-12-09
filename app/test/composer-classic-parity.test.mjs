@@ -1280,3 +1280,110 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
   mod.pruneFailedSends(['b2'])
   assert.equal(revokedUrls.includes(b2Url), true, 'pruneFailedSends revokes held preview URLs when a chat is deleted')
 })
+
+test('DesktopQueueDock shows reorder grips for 2+ reorderable rows, supports keyboard ArrowUp/ArrowDown reorder with optimistic order & rollback, and hides grips in readOnly/edit/single-item modes', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  const reorderCalls = []
+  const errors = []
+  let resolveReorder
+  let nextResult = { accepted: true }
+
+  const team = makeTeam({
+    running: true,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'first task' }], source: { kind: 'user' } },
+        { id: 'q2', content: [{ type: 'text', text: 'second task' }], source: { kind: 'user' } },
+        { id: 'q3', content: [{ type: 'text', text: 'third task' }], source: { kind: 'schedule' } },
+      ],
+    },
+    actions: {
+      reportError: (err, where) => errors.push({ err, where }),
+      reorderSessionQueue: async (sid, order) => {
+        reorderCalls.push({ sid, order })
+        return await new Promise((resolve) => {
+          resolveReorder = () => resolve(nextResult)
+        })
+      },
+    },
+  })
+
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    let tree = inst.render()
+    const head = all(tree, n => n.type === 'button' && n.props?.className === 'bt-queue-head')[0]
+    head.props.onClick()
+    tree = inst.render()
+
+    const rowIds = t => all(t, n => n.type === 'li' && typeof n.props?.['data-queue-id'] === 'string').map(n => n.props['data-queue-id'])
+    const grips = t => all(t, n => n.type === 'button' && n.props?.className === 'bt-queue-drag')
+
+    assert.deepEqual(rowIds(tree), ['q1', 'q2', 'q3'])
+    assert.equal(grips(tree).length, 3, 'all 3 reorderable rows render drag grips')
+
+    // 1. ArrowUp on q2 moves it ahead of q1 optimistically and sends exact order RPC.
+    grips(tree)[1].props.onKeyDown({ key: 'ArrowUp', preventDefault() {} })
+    tree = inst.render()
+    assert.deepEqual(rowIds(tree), ['q2', 'q1', 'q3'], 'optimistic order reflects move immediately while RPC is in flight')
+    assert.deepEqual(plain(reorderCalls), [{ sid: 'b1', order: ['q2', 'q1', 'q3'] }])
+
+    // Host accepts and updates live queue snapshot.
+    team.queues.b1 = [team.queues.b1[1], team.queues.b1[0], team.queues.b1[2]]
+    resolveReorder()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(rowIds(tree), ['q2', 'q1', 'q3'])
+    assert.equal(errors.length, 0)
+
+    // 2. ArrowDown on q2 when RPC rejects rolls back to authoritative queue order and reports error.
+    nextResult = { accepted: false, code: 'session/queue-reorder-blocked' }
+    grips(tree)[0].props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+    tree = inst.render()
+    assert.deepEqual(rowIds(tree), ['q1', 'q2', 'q3'], 'optimistic order applies before failure')
+    resolveReorder()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(rowIds(tree), ['q2', 'q1', 'q3'], 'failed reorder rolls back to live queue order')
+    assert.equal(errors.length, 1)
+
+    // 3. Entering inline edit hides grips cleanly.
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Edit queued message')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(grips(tree).length, 0, 'grips hide while inline editing')
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Cancel editing')[0].props.onClick()
+    tree = inst.render()
+    assert.equal(grips(tree).length, 3)
+
+    // 4. Single item shows no grip (shows QueueIcon lead instead).
+    team.queues.b1 = [team.queues.b1[0]]
+    tree = inst.render()
+    assert.equal(grips(tree).length, 0, 'single queued row renders no drag grip')
+  } finally {
+    inst.unmount()
+  }
+
+  // 5. Read-only mode hides grips even with 2+ queued rows.
+  const roTeam = makeTeam({
+    roster: { readOnly: { pid: 1 } },
+    running: true,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } },
+        { id: 'q2', content: [{ type: 'text', text: 'second' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: { reorderSessionQueue: async () => ({ accepted: true }) },
+  })
+  const roInst = mount(mod.Chat, { sessionId: 'b1', team: roTeam })
+  try {
+    let tree = roInst.render()
+    all(tree, n => n.type === 'button' && n.props?.className === 'bt-queue-head')[0].props.onClick()
+    tree = roInst.render()
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-queue-drag').length, 0)
+  } finally {
+    roInst.unmount()
+  }
+})

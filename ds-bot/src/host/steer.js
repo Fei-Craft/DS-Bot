@@ -103,6 +103,12 @@ export function install(rt) {
     const seconds = rt.state?.prefs?.backgroundAfterSec
     return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : BACKGROUND_WAIT_MS
   }
+  rt.steerCutAnchorId = (id) => {
+    const track = state.get(id)
+    return track?.cutting && typeof track.cutAnchorId === 'string' && track.cutAnchorId !== ''
+      ? track.cutAnchorId
+      : undefined
+  }
   // Background jobs still running for a Session. A reply that announces work while
   // this is empty and no subagent runs is marked in the group view (#977).
   rt.runningJobs = (sessionId) => {
@@ -766,7 +772,7 @@ export function install(rt) {
 
   ctx.on('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
-    if (id === undefined || !isActiveForeground(id, agent) || rt.isLocalCliSession?.(id) || message?.source?.kind !== 'user') return
+    if (id === undefined || rt.isMovingInboxMessage?.(message?.id) || !isActiveForeground(id, agent) || rt.isLocalCliSession?.(id) || message?.source?.kind !== 'user') return
     const botId = rt.chatOwners.get(id)
     const entry = rt.live.get(id)
     const activeInfo = entry?.info ?? entry?.claimed?.find(item => item?.silent !== true)

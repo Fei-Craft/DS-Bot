@@ -44,6 +44,17 @@ export function DesktopQueueDock({
     return { ok: true, accepted: res?.accepted !== false }
   }, [actions, sessionId])
 
+  const reorderQueue = useCallback(async (order) => {
+    if (typeof actions?.reorderSessionQueue !== 'function') {
+      return { ok: false, error: { code: 'session/queue-reorder-unavailable' } }
+    }
+    const res = await actions.reorderSessionQueue(sessionId, order)
+    if (res?.accepted === false) {
+      return { ok: false, error: { code: res.code ?? 'session/queue-reorder-failed' } }
+    }
+    return { ok: true, accepted: res?.accepted !== false, changed: res?.changed !== false }
+  }, [actions, sessionId])
+
   const loadImage = useCallback(async (attachment) => {
     const id = attachment?.attachmentId
     if (!sessionId || !id) return null
@@ -68,6 +79,7 @@ export function DesktopQueueDock({
     running,
     queueMutable: !readOnly,
     updateQueue,
+    onReorder: typeof actions?.reorderSessionQueue === 'function' ? reorderQueue : null,
     loadImage,
     renderFactorySlot,
     actions,

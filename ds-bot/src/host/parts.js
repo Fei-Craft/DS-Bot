@@ -3052,14 +3052,24 @@ export function install(rt) {
   // Track message ids DS Bot itself removes from an inbox in order to wake or forward
   // them during a part switch so `agent/inbox/discarded` never mistakes a move for a cancel.
   const movingInboxMessages = new Set()
-  const removeMessageForMove = (agent, message) => {
-    if (message.id !== undefined) movingInboxMessages.add(message.id)
+  const withMovingInboxMessages = (ids, fn) => {
+    const added = []
+    for (const id of ids ?? []) {
+      if (id !== undefined && !movingInboxMessages.has(id)) {
+        movingInboxMessages.add(id)
+        added.push(id)
+      }
+    }
     try {
-      return agent.inbox.remove(message.id)
+      return fn()
     } finally {
-      if (message.id !== undefined) movingInboxMessages.delete(message.id)
+      for (const id of added) movingInboxMessages.delete(id)
     }
   }
+  const removeMessageForMove = (agent, message) => withMovingInboxMessages(
+    message?.id === undefined ? [] : [message.id],
+    () => agent.inbox.remove(message.id),
+  )
   const removeForMove = (agent, messages) => {
     for (const message of messages) removeMessageForMove(agent, message)
   }
@@ -7645,7 +7655,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), withMovingInboxMessages, applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

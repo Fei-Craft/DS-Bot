@@ -1604,6 +1604,8 @@ export interface HostRuntime {
   statePath: any
   /** @owner src/host/handoffs.js */
   statusOf: any
+  /** @owner src/host/steer.js */
+  steerCutAnchorId: any
   /** @owner src/host/turns.js */
   steeredView: any
   /** @owner src/host/steer.js */
@@ -1790,6 +1792,8 @@ export interface HostRuntime {
   wasReplyDelivered: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
+  /** @owner src/host/parts.js */
+  withMovingInboxMessages: any
   /** @owner src/host/groups.js */
   withoutLocalRoomRetryEchoes: any
   /** @owner src/host/groups.js */

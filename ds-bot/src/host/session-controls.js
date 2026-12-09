@@ -1330,6 +1330,102 @@ export function install(rt) {
       return { accepted: steered > 0, steered }
     }
 
+    if (action.kind === 'reorder') {
+      if (!Array.isArray(action.order)) throw invalid('A queued item order array is required')
+      const seen = new Set()
+      const order = []
+      for (const rawId of action.order) {
+        const id = typeof rawId === 'string' ? rawId.trim() : ''
+        if (id === '' || seen.has(id)) continue
+        seen.add(id)
+        order.push(id)
+      }
+      if (order.length < 2) throw invalid('At least two queued item ids are required to reorder')
+      let liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      if (liveAgent === undefined) {
+        const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
+        const projections = serviceOf(ctx, 'sessionProjections')
+        const pendingNextTurn = retained && typeof projections?.snapshot === 'function'
+          ? (() => { try { return projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn'] } catch { return undefined } })()
+          : undefined
+        if (!Array.isArray(pendingNextTurn) || pendingNextTurn.length < 2) {
+          return { accepted: true, changed: false }
+        }
+        if (typeof rt.resolveAgent === 'function') {
+          try { liveAgent = await rt.resolveAgent(sessionId) } catch { liveAgent = undefined }
+        }
+      }
+      if (liveAgent === undefined) return { accepted: true, changed: false }
+      if (liveAgent.session?.header?.origin === 'subagent') {
+        const identity = serviceOf(ctx, 'sessionProjections')?.snapshot?.(liveAgent.session, ['subagent'])?.values?.subagent
+        if (identity?.mode !== 'continuable'
+          || (typeof liveAgent.session.isOwnSeq === 'function' && !liveAgent.session.isOwnSeq(identity.seq))) {
+          throw refused(`Session "${sessionId}" is owned by subagent routing`)
+        }
+      }
+      if (typeof liveAgent.inbox?.splice !== 'function') {
+        throw refused('Queue reordering is unavailable on this host')
+      }
+      const current = Array.isArray(liveAgent.inbox.nextTurn) ? [...liveAgent.inbox.nextTurn] : []
+      const cutAnchorId = rt.steerCutAnchorId?.(sessionId)
+      const rank = new Map(order.map((id, index) => [id, index]))
+      // Only reorder user/schedule queued messages; keep team relays (`bot`), question
+      // replies (`user-question-reply`), and an active steer cut anchor pinned.
+      const movableSlots = []
+      const movableMessages = []
+      for (let i = 0; i < current.length; i += 1) {
+        const message = current[i]
+        const kind = message?.source?.kind
+        if ((kind === 'user' || kind === 'schedule')
+          && typeof message?.id === 'string'
+          && message.id !== cutAnchorId
+          && rank.has(message.id)) {
+          movableSlots.push(i)
+          movableMessages.push(message)
+        }
+      }
+      if (movableMessages.length < 2) return { accepted: true, changed: false }
+      const sorted = [...movableMessages].sort((a, b) => rank.get(a.id) - rank.get(b.id))
+      const next = [...current]
+      for (let i = 0; i < movableSlots.length; i += 1) {
+        next[movableSlots[i]] = sorted[i]
+      }
+      let firstChanged = -1
+      let lastChanged = -1
+      for (let i = 0; i < current.length; i += 1) {
+        if (next[i] !== current[i]) {
+          if (firstChanged === -1) firstChanged = i
+          lastChanged = i
+        }
+      }
+      if (firstChanged === -1) return { accepted: true, changed: false }
+      // Never splice across a queued `user-question-reply` (whose DSH service listens on
+      // `agent/inbox/discarded`) or an active steer cut anchor.
+      const sliceCurrent = current.slice(firstChanged, lastChanged + 1)
+      if (sliceCurrent.some(message =>
+        message?.source?.kind === 'user-question-reply'
+        || (cutAnchorId !== undefined && message?.id === cutAnchorId))) {
+        return { accepted: false, code: 'session/queue-reorder-blocked' }
+      }
+      const sliceNext = next.slice(firstChanged, lastChanged + 1)
+      const sliceIds = sliceCurrent.map(message => message?.id).filter(id => typeof id === 'string' && id !== '')
+      const applySplice = () => liveAgent.inbox.splice('next-turn', firstChanged, sliceCurrent.length, sliceNext)
+      if (typeof rt.withMovingInboxMessages === 'function') {
+        rt.withMovingInboxMessages(sliceIds, applySplice)
+      } else {
+        applySplice()
+      }
+      try {
+        if (liveAgent.session !== undefined) await serviceOf(ctx, 'sessions')?.flush?.(liveAgent.session)
+      } catch { /* best effort flush; durable append already committed */ }
+      notify()
+      return {
+        accepted: true,
+        changed: true,
+        order: next.filter(message => OWN_QUEUE_KINDS.has(message?.source?.kind)).map(message => message.id),
+      }
+    }
+
     const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : ''
     if (itemId === '') throw invalid('A queued item id is required')
 

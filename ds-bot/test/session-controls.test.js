@@ -1504,3 +1504,128 @@ test('session-question-hold pauses timed question expiry on the host, enforces o
     answers: [{ id: 'q1', selected: [], custom: 'yes, thanks' }],
   })
 })
+
+test('session-queue-update reorder permutes user/schedule rows atomically while keeping bot relays, question replies, and moving guards intact', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      m1: [
+        { id: 'u1', content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } },
+        { id: 'b1', content: [{ type: 'text', text: 'relay' }], source: { kind: 'bot' } },
+        { id: 's1', content: [{ type: 'text', text: 'scheduled' }], source: { kind: 'schedule' } },
+        { id: 'u2', content: [{ type: 'text', text: 'third' }], source: { kind: 'user' } },
+      ],
+    },
+  })
+  t.after(h.stop)
+
+  const botAgent = h.liveAgents.get('m1')
+  const movingDuringDiscard = []
+  const movingDuringInsert = []
+  const origSplice = botAgent.inbox.splice.bind(botAgent.inbox)
+  botAgent.inbox.splice = (bucket, start, deleteCount, items = []) => {
+    const removed = botAgent.inbox.nextTurn.slice(start, start + deleteCount)
+    origSplice(bucket, start, deleteCount, items)
+    for (const msg of removed) {
+      movingDuringDiscard.push({ id: msg.id, moving: h.rt.isMovingInboxMessage(msg.id) })
+      h.ctx.emit('agent/inbox/discarded', { agent: botAgent, message: msg })
+    }
+    for (const msg of items) {
+      movingDuringInsert.push({ id: msg.id, moving: h.rt.isMovingInboxMessage(msg.id) })
+      h.ctx.emit('agent/inbox/inserted', { agent: botAgent, message: msg })
+    }
+    return removed
+  }
+
+  // 1. Reorder [u2, u1, s1] — keeps bot relay `b1` pinned at slot 1 and marks all spliced ids as moving.
+  const reordered = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    action: { kind: 'reorder', order: ['u2', 'u1', 's1'] },
+  })
+  assert.equal(reordered.body.ok, true)
+  assert.deepEqual(reordered.body.value, { accepted: true, changed: true, order: ['u2', 'u1', 's1'] })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['u2', 'b1', 'u1', 's1'])
+  assert.ok(movingDuringDiscard.length === 4 && movingDuringDiscard.every(e => e.moving === true))
+  assert.ok(movingDuringInsert.length === 4 && movingDuringInsert.every(e => e.moving === true))
+  assert.equal(h.rt.isMovingInboxMessage('u1'), false)
+  assert.equal(h.rt.isMovingInboxMessage('b1'), false)
+
+  // 2. Identical order is a clean no-op.
+  const noop = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    action: { kind: 'reorder', order: ['u2', 'u1', 's1'] },
+  })
+  assert.equal(noop.body.ok, true)
+  assert.deepEqual(noop.body.value, { accepted: true, changed: false })
+
+  // 3. Stale/claimed id in order is ignored while remaining known items reorder cleanly.
+  const partial = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    action: { kind: 'reorder', order: ['already-claimed', 's1', 'u2', 'u1'] },
+  })
+  assert.equal(partial.body.ok, true)
+  assert.deepEqual(partial.body.value, { accepted: true, changed: true, order: ['s1', 'u2', 'u1'] })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['s1', 'b1', 'u2', 'u1'])
+
+  // 4. Splicing across a queued `user-question-reply` is explicitly refused with `session/queue-reorder-blocked`.
+  botAgent.inbox.nextTurn.splice(0, botAgent.inbox.nextTurn.length,
+    { id: 'uA', content: [{ type: 'text', text: 'A' }], source: { kind: 'user' } },
+    { id: 'qr1', content: [{ type: 'text', text: 'reply' }], source: { kind: 'user-question-reply' } },
+    { id: 'uB', content: [{ type: 'text', text: 'B' }], source: { kind: 'user' } },
+  )
+  const blocked = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    action: { kind: 'reorder', order: ['uB', 'uA'] },
+  })
+  assert.equal(blocked.body.ok, true)
+  assert.deepEqual(blocked.body.value, { accepted: false, code: 'session/queue-reorder-blocked' })
+  assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['uA', 'qr1', 'uB'])
+
+  // 5. Validation errors: fewer than 2 ids or duplicate ids -> bot/invalid.
+  const tooShort = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    action: { kind: 'reorder', order: ['uA'] },
+  })
+  assert.equal(tooShort.body.ok, false)
+  assert.equal(tooShort.body.error.code, 'bot/invalid')
+
+  const dupes = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    action: { kind: 'reorder', order: ['uA', 'uA'] },
+  })
+  assert.equal(dupes.body.ok, false)
+  assert.equal(dupes.body.error.code, 'bot/invalid')
+
+  // 6. Active steer cut anchor stays pinned (neither moved nor spliced across).
+  botAgent.inbox.nextTurn.splice(0, botAgent.inbox.nextTurn.length,
+    { id: 'cut-anchor', content: [{ type: 'text', text: 'steered' }], source: { kind: 'user' } },
+    { id: 'uX', content: [{ type: 'text', text: 'X' }], source: { kind: 'user' } },
+    { id: 'uY', content: [{ type: 'text', text: 'Y' }], source: { kind: 'user' } },
+  )
+  const origCutAnchor = h.rt.steerCutAnchorId
+  h.rt.steerCutAnchorId = id => (id === 'm1' ? 'cut-anchor' : undefined)
+  try {
+    const pinnedRes = await h.call('session-queue-update', {
+      sessionId: 'm1',
+      action: { kind: 'reorder', order: ['uY', 'cut-anchor', 'uX'] },
+    })
+    assert.equal(pinnedRes.body.ok, true)
+    assert.deepEqual(pinnedRes.body.value, { accepted: true, changed: true, order: ['cut-anchor', 'uY', 'uX'] })
+    assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['cut-anchor', 'uY', 'uX'])
+  } finally {
+    h.rt.steerCutAnchorId = origCutAnchor
+  }
+
+  // 7. Non-continuable subagent sessions refuse queue reorder server-side.
+  const origHeader = botAgent.session.header
+  botAgent.session.header = { origin: 'subagent' }
+  try {
+    const subagentRefused = await h.call('session-queue-update', {
+      sessionId: 'm1',
+      action: { kind: 'reorder', order: ['uX', 'uY'] },
+    })
+    assert.equal(subagentRefused.body.ok, false)
+    assert.equal(subagentRefused.body.error.code, 'bot/refused')
+  } finally {
+    botAgent.session.header = origHeader
+  }
+})

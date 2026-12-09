@@ -611,10 +611,12 @@ var init_zh = __esm({
       "Cancel editing": "取消编辑",
       "Delete queued message": "删除排队消息",
       "Steer queued message": "插话发送",
+      "Reorder queued message": "调整排队消息顺序",
       "Only while a turn is running": "仅运行中可插话发送",
       "Couldn’t edit the queued message — it may have started already.": "编辑失败：这条消息可能已经开始发送。",
       "Couldn’t delete the queued message — it may have started already.": "删除失败：这条消息可能已经开始发送。",
       "Couldn’t steer the queued message. Try again.": "插话发送失败，请重试。",
+      "Couldn’t reorder the queued messages. Try again.": "调整队列顺序失败，请重试。",
       "View conversation details": "查看对话详情",
       "1 new message": "1 条新消息",
       "{count} new messages": "{count} 条新消息",
@@ -4694,10 +4696,12 @@ var init_ja = __esm({
       "Cancel editing": "編集をキャンセル",
       "Delete queued message": "待機中のメッセージを削除",
       "Steer queued message": "割り込み送信",
+      "Reorder queued message": "待機中のメッセージを並べ替え",
       "Only while a turn is running": "ターンの実行中のみ割り込み送信できます",
       "Couldn’t edit the queued message — it may have started already.": "待機中のメッセージを編集できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t delete the queued message — it may have started already.": "待機中のメッセージを削除できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t steer the queued message. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
+      "Couldn’t reorder the queued messages. Try again.": "待機中のメッセージを並べ替えできませんでした。再試行してください。",
       "View conversation details": "会話の詳細を表示",
       "1 new message": "新着メッセージ 1 件",
       "{count} new messages": "新着メッセージ {count} 件",
@@ -9087,10 +9091,12 @@ var init_ko = __esm({
       "Cancel editing": "편집 취소",
       "Delete queued message": "대기 중인 메시지 삭제",
       "Steer queued message": "즉시 끼어들어 전송",
+      "Reorder queued message": "대기 중인 메시지 순서 변경",
       "Only while a turn is running": "실행 중에만 끼어들어 전송 가능",
       "Couldn’t edit the queued message — it may have started already.": "편집 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t delete the queued message — it may have started already.": "삭제 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t steer the queued message. Try again.": "즉시 전송에 실패했습니다. 다시 시도하세요.",
+      "Couldn’t reorder the queued messages. Try again.": "대기 중인 메시지 순서를 변경하지 못했습니다. 다시 시도하세요.",
       "View conversation details": "대화 상세 정보 보기",
       "1 new message": "새 메시지 1개",
       "{count} new messages": "새 메시지 {count}개",
@@ -13518,10 +13524,12 @@ var init_es = __esm({
       "Cancel editing": "Cancelar edición",
       "Delete queued message": "Eliminar mensaje en cola",
       "Steer queued message": "Enviar ahora",
+      "Reorder queued message": "Reordenar mensaje en cola",
       "Only while a turn is running": "Solo mientras hay un turno en curso",
       "Couldn’t edit the queued message — it may have started already.": "No se pudo editar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t delete the queued message — it may have started already.": "No se pudo eliminar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t steer the queued message. Try again.": "No se pudo adelantar el mensaje en cola. Inténtalo de nuevo.",
+      "Couldn’t reorder the queued messages. Try again.": "No se pudieron reordenar los mensajes en cola. Inténtalo de nuevo.",
       "View conversation details": "Ver detalles de la conversación",
       "1 new message": "1 mensaje nuevo",
       "{count} new messages": "{count} mensajes nuevos",
@@ -17942,10 +17950,12 @@ var init_fr = __esm({
       "Cancel editing": "Annuler la modification",
       "Delete queued message": "Supprimer le message en file d’attente",
       "Steer queued message": "Envoyer maintenant",
+      "Reorder queued message": "Réordonner le message en file d’attente",
       "Only while a turn is running": "Uniquement lorsqu’un tour est en cours",
       "Couldn’t edit the queued message — it may have started already.": "Impossible de modifier ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t delete the queued message — it may have started already.": "Impossible de supprimer ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t steer the queued message. Try again.": "Impossible d’envoyer ce message immédiatement. Réessayez.",
+      "Couldn’t reorder the queued messages. Try again.": "Impossible de réordonner les messages en file d’attente. Réessayez.",
       "View conversation details": "Voir les détails de la discussion",
       "1 new message": "1 nouveau message",
       "{count} new messages": "{count} nouveaux messages",
@@ -22335,10 +22345,12 @@ var init_de = __esm({
       "Cancel editing": "Bearbeitung abbrechen",
       "Delete queued message": "Eingereihte Nachricht löschen",
       "Steer queued message": "Sofort einschieben",
+      "Reorder queued message": "Eingereihte Nachricht neu anordnen",
       "Only while a turn is running": "Nur während eines laufenden Durchgangs möglich",
       "Couldn’t edit the queued message — it may have started already.": "Bearbeiten fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t delete the queued message — it may have started already.": "Löschen fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t steer the queued message. Try again.": "Nachricht konnte nicht eingeschoben werden. Bitte erneut versuchen.",
+      "Couldn’t reorder the queued messages. Try again.": "Eingereihte Nachrichten konnten nicht neu angeordnet werden. Bitte erneut versuchen.",
       "View conversation details": "Chat-Details anzeigen",
       "1 new message": "1 neue Nachricht",
       "{count} new messages": "{count} neue Nachrichten",
@@ -36028,6 +36040,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       operationId: typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `bg-${Date.now()}-${Math.random().toString(36).slice(2)}`
     })),
     steerQueueBatch: (sessionId, ids) => call2("bot-steer-queue", { sessionId, ids }),
+    reorderSessionQueue: (sessionId, order) => after(call2("session-queue-update", {
+      sessionId,
+      action: { kind: "reorder", order }
+    })),
     // A side chat on the panel's own view, opened from the strip, the `···`
     // menus or `/side`. Closing the panel keeps the chats; only a tab's × deletes.
     openSideChat,
@@ -97235,8 +97251,66 @@ function installBotMentionRule(userText, roster) {
 var import_react126 = require("react");
 init_i18n();
 var OWN_QUEUE_KINDS = /* @__PURE__ */ new Set(["user", "schedule", "user-question-reply"]);
+var REORDERABLE_QUEUE_KINDS = /* @__PURE__ */ new Set(["user", "schedule"]);
 var EMPTY_QUEUE = [];
 var QUEUE_TEXT_FACTS = { collapseWhitespace: true, trimWhitespace: true };
+var isReorderableQueueRow = (row) => typeof row?.id === "string" && row.id !== "" && REORDERABLE_QUEUE_KINDS.has(row?.source?.kind);
+function reorderableBounds(rows2) {
+  const map = /* @__PURE__ */ new Map();
+  if (!Array.isArray(rows2) || rows2.length < 2) return map;
+  let index = 0;
+  while (index < rows2.length) {
+    if (!isReorderableQueueRow(rows2[index])) {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index < rows2.length && isReorderableQueueRow(rows2[index])) index += 1;
+    const end = index - 1;
+    if (end - start >= 1) {
+      const range = { start, end };
+      for (let i = start; i <= end; i += 1) map.set(rows2[i].id, range);
+    }
+  }
+  return map;
+}
+function reconcileQueueOrder(rows2, order) {
+  if (!Array.isArray(rows2) || rows2.length < 2 || !Array.isArray(order) || order.length < 2) return rows2;
+  const rank = new Map(order.map((id, idx) => [id, idx]));
+  const next = [...rows2];
+  let changed = false;
+  let index = 0;
+  while (index < rows2.length) {
+    if (!isReorderableQueueRow(rows2[index])) {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index < rows2.length && isReorderableQueueRow(rows2[index])) index += 1;
+    const end = index - 1;
+    if (end - start < 1) continue;
+    const slice = rows2.slice(start, end + 1);
+    const sorted = slice.map((item, pos) => ({ item, pos, rank: rank.has(item.id) ? rank.get(item.id) : Number.MAX_SAFE_INTEGER })).sort((a, b2) => a.rank - b2.rank || a.pos - b2.pos).map((entry) => entry.item);
+    for (let i = 0; i < sorted.length; i += 1) {
+      if (sorted[i] !== rows2[start + i]) changed = true;
+      next[start + i] = sorted[i];
+    }
+  }
+  return changed ? next : rows2;
+}
+function moveQueueRow(rows2, fromId, toIndex) {
+  if (!Array.isArray(rows2) || typeof fromId !== "string" || !Number.isInteger(toIndex)) return null;
+  const bounds = reorderableBounds(rows2);
+  const range = bounds.get(fromId);
+  if (!range || toIndex < range.start || toIndex > range.end) return null;
+  const fromIndex = rows2.findIndex((item) => item?.id === fromId);
+  if (fromIndex < range.start || fromIndex > range.end || fromIndex === toIndex) return null;
+  const next = [...rows2];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next.filter(isReorderableQueueRow).map((item) => item.id);
+}
+var sameIdOrder = (a, b2) => Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((id, index) => id === b2[index]);
 var queueRowText = (content) => Array.isArray(content) ? content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => block.text).join("") : "";
 var textOf2 = (content) => Array.isArray(content) && content.length > 0 && content.every((block) => block?.type === "text") ? content.map((block) => block.text).join("") : null;
 function queueAttachments(content) {
@@ -97321,6 +97395,7 @@ function QueueDockPresenter({
   running = false,
   queueMutable = true,
   updateQueue,
+  onReorder = null,
   loadImage: loadImage2,
   renderFactorySlot,
   actions,
@@ -97332,13 +97407,119 @@ function QueueDockPresenter({
   const [editing, setEditing] = (0, import_react126.useState)(null);
   const [busy, setBusy] = (0, import_react126.useState)(null);
   const [collapsed, setCollapsed] = (0, import_react126.useState)(true);
+  const [draggingId, setDraggingId] = (0, import_react126.useState)(null);
+  const [draftOrder, setDraftOrder] = (0, import_react126.useState)(null);
+  const [optimisticOrder, setOptimisticOrder] = (0, import_react126.useState)(null);
   const listId = (0, import_react126.useId)();
+  const listRef = (0, import_react126.useRef)(null);
+  const dragRef = (0, import_react126.useRef)(void 0);
+  const dragCleanupRef = (0, import_react126.useRef)(void 0);
+  const optimisticTimerRef = (0, import_react126.useRef)(void 0);
+  const rowTopsRef = (0, import_react126.useRef)(void 0);
+  const reorderSeqRef = (0, import_react126.useRef)(0);
+  const pendingFocusIdRef = (0, import_react126.useRef)(void 0);
+  const moveDragRef = (0, import_react126.useRef)(void 0);
+  const endDragRef = (0, import_react126.useRef)(void 0);
+  const cancelDragRef = (0, import_react126.useRef)(void 0);
+  const activeOrder = draftOrder ?? optimisticOrder;
+  const displayedQueue = (0, import_react126.useMemo)(
+    () => activeOrder ? reconcileQueueOrder(queue2, activeOrder) : queue2,
+    [queue2, activeOrder]
+  );
+  const bounds = (0, import_react126.useMemo)(() => reorderableBounds(displayedQueue), [displayedQueue]);
+  const canReorder = queueMutable && typeof onReorder === "function" && bounds.size >= 2;
+  const showGrips = canReorder && editing === null;
+  const orderKey = displayedQueue.map((row) => row.id).join("\0");
+  const displayedQueueRef = (0, import_react126.useRef)(displayedQueue);
+  displayedQueueRef.current = displayedQueue;
+  const boundsRef = (0, import_react126.useRef)(bounds);
+  boundsRef.current = bounds;
+  const detachDragListeners = () => {
+    const cleanup = dragCleanupRef.current;
+    dragCleanupRef.current = void 0;
+    if (typeof cleanup === "function") cleanup();
+  };
+  const clearOptimisticTimer = () => {
+    if (optimisticTimerRef.current !== void 0) {
+      clearTimeout(optimisticTimerRef.current);
+      optimisticTimerRef.current = void 0;
+    }
+  };
+  const cancelDrag = () => {
+    const state = dragRef.current;
+    detachDragListeners();
+    if (!state) return;
+    dragRef.current = void 0;
+    try {
+      state.handle?.releasePointerCapture?.(state.pointerId);
+    } catch {
+    }
+    if (state.node) state.node.style.translate = "";
+    setDraggingId(null);
+    setDraftOrder(null);
+  };
+  useEscape(cancelDrag, draggingId !== null, { priority: 25 });
+  (0, import_react126.useEffect)(() => () => {
+    detachDragListeners();
+    clearOptimisticTimer();
+  }, []);
   (0, import_react126.useEffect)(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true);
     if (editing !== null && (!queueMutable || !queue2.some((row) => row.id === editing.id))) setEditing(null);
-  }, [collapsed, editing, queue2, queueMutable, rowCount]);
+    if (draggingId !== null && (!canReorder || editing !== null || !queue2.some((row) => row.id === draggingId))) {
+      cancelDrag();
+    }
+  }, [canReorder, collapsed, draggingId, editing, queue2, queueMutable, rowCount]);
+  (0, import_react126.useEffect)(() => {
+    if (optimisticOrder === null) return;
+    const liveIds = queue2.filter(isReorderableQueueRow).map((row) => row.id);
+    const reconciledIds = reconcileQueueOrder(queue2, optimisticOrder).filter(isReorderableQueueRow).map((row) => row.id);
+    if (liveIds.length < 2 || sameIdOrder(liveIds, reconciledIds)) {
+      clearOptimisticTimer();
+      setOptimisticOrder(null);
+    }
+  }, [optimisticOrder, queue2]);
+  const positionDragged = () => {
+    const state = dragRef.current;
+    if (!state?.node) return;
+    state.node.style.translate = `0 ${state.startTop + state.dy - state.node.offsetTop}px`;
+  };
+  (0, import_react126.useLayoutEffect)(() => {
+    positionDragged();
+    const container = listRef.current;
+    if (!container || typeof container.querySelectorAll !== "function") {
+      rowTopsRef.current = void 0;
+      return;
+    }
+    const nextTops = /* @__PURE__ */ new Map();
+    const animateSiblings = rowTopsRef.current !== void 0 && !reducedMotion();
+    for (const node of container.querySelectorAll("[data-queue-id]")) {
+      const id = node.dataset.queueId;
+      const top = node.offsetTop;
+      nextTops.set(id, top);
+      if (!animateSiblings || node === dragRef.current?.node) continue;
+      const before = rowTopsRef.current.get(id);
+      if (before !== void 0 && Math.abs(before - top) > 0.5 && typeof node.animate === "function") {
+        node.animate(
+          [{ transform: `translateY(${before - top}px)` }, { transform: "none" }],
+          { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing }
+        );
+      }
+    }
+    rowTopsRef.current = nextTops;
+    const focusId = pendingFocusIdRef.current;
+    if (focusId !== void 0) {
+      pendingFocusIdRef.current = void 0;
+      for (const node of container.querySelectorAll("[data-queue-id]")) {
+        if (node.dataset.queueId === focusId) {
+          node.querySelector(".bt-queue-drag")?.focus?.();
+          break;
+        }
+      }
+    }
+  }, [orderKey, draggingId, rowCount]);
   if (rowCount === 0) return null;
-  const interactionActive = queueMutable && (editing !== null || busy !== null);
+  const interactionActive = queueMutable && (editing !== null || busy !== null || draggingId !== null);
   const expanded = !collapsed || interactionActive;
   const listVisible = rowCount === 1 || expanded;
   const applyAction = async (itemId, action, failure) => {
@@ -97358,6 +97539,159 @@ function QueueDockPresenter({
     } finally {
       setBusy((current2) => current2 === itemId ? null : current2);
     }
+  };
+  const commitReorder = async (nextOrder) => {
+    if (typeof onReorder !== "function" || !Array.isArray(nextOrder) || nextOrder.length < 2) return;
+    const seq = ++reorderSeqRef.current;
+    clearOptimisticTimer();
+    setOptimisticOrder(nextOrder);
+    setDraftOrder(null);
+    setBusy("reorder");
+    const failure = t("Couldn’t reorder the queued messages. Try again.");
+    let applied = false;
+    try {
+      const result = await onReorder(nextOrder);
+      if (result && (result.ok === false || result.accepted === false)) {
+        const code = result.error?.code ?? result.code;
+        if (code !== "session/queue-item-not-found") {
+          actions?.reportError?.(new Error(failure), "queue");
+        }
+      } else if (result?.changed !== false) {
+        applied = true;
+      }
+    } catch {
+      actions?.reportError?.(new Error(failure), "queue");
+    } finally {
+      if (reorderSeqRef.current === seq) {
+        if (!applied) {
+          setOptimisticOrder(null);
+        } else {
+          optimisticTimerRef.current = setTimeout(() => {
+            optimisticTimerRef.current = void 0;
+            if (reorderSeqRef.current === seq) setOptimisticOrder(null);
+          }, 4e3);
+        }
+      }
+      setBusy((current2) => current2 === "reorder" ? null : current2);
+    }
+  };
+  const startDrag = (event, row) => {
+    if (!showGrips || busy !== null || event.button !== 0) return;
+    if (!boundsRef.current.has(row.id)) return;
+    const node = event.currentTarget.closest("[data-queue-id]");
+    const list = listRef.current;
+    if (!node || !list) return;
+    event.preventDefault();
+    detachDragListeners();
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+    }
+    const initialIds = displayedQueueRef.current.filter(isReorderableQueueRow).map((item) => item.id);
+    dragRef.current = {
+      id: row.id,
+      handle: event.currentTarget,
+      pointerId: event.pointerId,
+      node,
+      startY: event.clientY,
+      startTop: node.offsetTop,
+      startScrollTop: list.scrollTop,
+      dy: 0,
+      initialIds,
+      currentIds: initialIds
+    };
+    const doc = event.currentTarget.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const target = doc ?? (typeof window !== "undefined" ? window : null);
+    if (target && typeof target.addEventListener === "function") {
+      const onPointerMove = (moveEvent) => {
+        if (dragRef.current && moveEvent.pointerId === dragRef.current.pointerId) moveDragRef.current?.(moveEvent);
+      };
+      const onPointerUp = (upEvent) => {
+        if (dragRef.current && upEvent.pointerId === dragRef.current.pointerId) endDragRef.current?.();
+      };
+      const onPointerCancel = (cancelEvent) => {
+        if (dragRef.current && cancelEvent.pointerId === dragRef.current.pointerId) cancelDragRef.current?.();
+      };
+      target.addEventListener("pointermove", onPointerMove);
+      target.addEventListener("pointerup", onPointerUp);
+      target.addEventListener("pointercancel", onPointerCancel);
+      dragCleanupRef.current = () => {
+        target.removeEventListener("pointermove", onPointerMove);
+        target.removeEventListener("pointerup", onPointerUp);
+        target.removeEventListener("pointercancel", onPointerCancel);
+      };
+    }
+    setDraggingId(row.id);
+  };
+  const moveDrag = (event) => {
+    const state = dragRef.current;
+    if (!state) return;
+    const list = listRef.current;
+    state.dy = event.clientY - state.startY + ((list?.scrollTop ?? 0) - state.startScrollTop);
+    const range = boundsRef.current.get(state.id);
+    if (!range || !list) {
+      positionDragged();
+      return;
+    }
+    const nodes = [...list.querySelectorAll("[data-queue-id]")];
+    const from = nodes.indexOf(state.node);
+    if (from < range.start || from > range.end) {
+      positionDragged();
+      return;
+    }
+    const center = state.startTop + state.dy + state.node.offsetHeight / 2;
+    let to = from;
+    for (let index = range.start; index <= range.end && index < nodes.length; index += 1) {
+      const sibling = nodes[index];
+      if (sibling === state.node) continue;
+      const middle = sibling.offsetTop + sibling.offsetHeight / 2;
+      if (index < from && center < middle) to = Math.min(to, index);
+      if (index > from && center > middle) to = Math.max(to, index);
+    }
+    if (to !== from) {
+      const nextOrder = moveQueueRow(displayedQueueRef.current, state.id, to);
+      if (nextOrder !== null) {
+        state.currentIds = nextOrder;
+        setDraftOrder(nextOrder);
+        return;
+      }
+    }
+    positionDragged();
+  };
+  const endDrag = () => {
+    const state = dragRef.current;
+    detachDragListeners();
+    if (!state) return;
+    dragRef.current = void 0;
+    try {
+      state.handle?.releasePointerCapture?.(state.pointerId);
+    } catch {
+    }
+    const node = state.node;
+    const offset = state.startTop + state.dy - node.offsetTop;
+    node.style.translate = "";
+    if (Math.abs(offset) > 0.5 && !reducedMotion() && typeof node.animate === "function") {
+      node.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], { duration: SPRING_SHAPE.duration, easing: SPRING_SHAPE.easing });
+    }
+    setDraggingId(null);
+    if (!sameIdOrder(state.currentIds, state.initialIds)) {
+      void commitReorder(state.currentIds);
+    } else {
+      setDraftOrder(null);
+    }
+  };
+  moveDragRef.current = moveDrag;
+  endDragRef.current = endDrag;
+  cancelDragRef.current = cancelDrag;
+  const keyboardMove = (row, delta) => {
+    if (!showGrips || busy !== null || draggingId !== null) return;
+    const current2 = displayedQueueRef.current;
+    const from = current2.findIndex((item) => item.id === row.id);
+    if (from < 0) return;
+    const nextOrder = moveQueueRow(current2, row.id, from + delta);
+    if (nextOrder === null) return;
+    pendingFocusIdRef.current = row.id;
+    void commitReorder(nextOrder);
   };
   const withdrawRow = async (row) => {
     const text = queueRowText(row.content);
@@ -97385,16 +97719,49 @@ function QueueDockPresenter({
       ),
       (0, import_react126.createElement)(
         "ul",
-        { id: listId, className: "bt-queue-list", hidden: !listVisible },
-        listVisible && queue2.map((row) => {
+        {
+          ref: listRef,
+          id: listId,
+          className: "bt-queue-list",
+          hidden: !listVisible,
+          "data-dragging": draggingId !== null ? "" : void 0,
+          "data-has-grips": showGrips ? "" : void 0
+        },
+        listVisible && displayedQueue.map((row) => {
           const attachments = queueAttachments(row.content);
           const text = textOf2(row.content);
           const plain = queueRowText(row.content);
           const canWithdraw = plain.trim() !== "" && attachments.length === 0;
+          const rowDraggable = showGrips && bounds.has(row.id);
+          const isDragging = draggingId === row.id;
           return (0, import_react126.createElement)(
             "li",
-            { key: row.id, className: "bt-queue-row", "data-queue-id": row.id },
+            {
+              key: row.id,
+              className: "bt-queue-row",
+              "data-queue-id": row.id,
+              "data-reorderable": rowDraggable ? "" : void 0,
+              "data-dragging": isDragging ? "" : void 0
+            },
             rowCount === 1 && (0, import_react126.createElement)("span", { className: "bt-queue-lead", "aria-hidden": true }, (0, import_react126.createElement)(QueueIcon)),
+            rowDraggable && (0, import_react126.createElement)("button", {
+              type: "button",
+              className: "bt-queue-drag",
+              "aria-label": t("Reorder queued message"),
+              "aria-disabled": busy !== null ? "true" : void 0,
+              title: t("Drag to reorder"),
+              onPointerDown: (event) => startDrag(event, row),
+              onKeyDown: (event) => {
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  keyboardMove(row, -1);
+                }
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  keyboardMove(row, 1);
+                }
+              }
+            }, (0, import_react126.createElement)(GripIcon)),
             editing?.id === row.id ? (0, import_react126.createElement)(EditField, { text: editing.text, onChange: (next) => setEditing({ id: row.id, text: next }), onSave: saveEdit, onCancel: () => setEditing(null) }) : (0, import_react126.createElement)(
               import_react126.Fragment,
               null,
@@ -97416,16 +97783,16 @@ function QueueDockPresenter({
               ) : (0, import_react126.createElement)(
                 import_react126.Fragment,
                 null,
-                typeof onWithdraw === "function" && (0, import_react126.createElement)(RowButton, { label: t("Withdraw to input"), title: canWithdraw ? t("Withdraw to input") : t("Contains non-text content"), disabled: busy !== null || !canWithdraw, onClick: () => {
+                typeof onWithdraw === "function" && (0, import_react126.createElement)(RowButton, { label: t("Withdraw to input"), title: canWithdraw ? t("Withdraw to input") : t("Contains non-text content"), disabled: busy !== null || draggingId !== null || !canWithdraw, onClick: () => {
                   void withdrawRow(row);
                 } }, (0, import_react126.createElement)(WithdrawIcon)),
-                (0, import_react126.createElement)(RowButton, { label: t("Edit queued message"), title: text === null ? t("Contains non-text content, so editing is not supported yet") : void 0, disabled: busy !== null || text === null, onClick: () => {
+                (0, import_react126.createElement)(RowButton, { label: t("Edit queued message"), title: text === null ? t("Contains non-text content, so editing is not supported yet") : void 0, disabled: busy !== null || draggingId !== null || text === null, onClick: () => {
                   if (text !== null) setEditing({ id: row.id, text });
                 } }, (0, import_react126.createElement)(PencilIcon)),
-                (0, import_react126.createElement)(RowButton, { label: t("Delete queued message"), disabled: busy !== null, onClick: () => {
+                (0, import_react126.createElement)(RowButton, { label: t("Delete queued message"), disabled: busy !== null || draggingId !== null, onClick: () => {
                   void applyAction(row.id, { kind: "remove" }, t("Couldn’t delete the queued message — it may have started already."));
                 } }, (0, import_react126.createElement)(TrashIcon)),
-                (0, import_react126.createElement)(RowButton, { label: t("Steer queued message"), title: running ? void 0 : t("Only while a turn is running"), disabled: busy !== null || !running, onClick: () => {
+                (0, import_react126.createElement)(RowButton, { label: t("Steer queued message"), title: running ? void 0 : t("Only while a turn is running"), disabled: busy !== null || draggingId !== null || !running, onClick: () => {
                   void applyAction(row.id, { kind: "steer" }, t("Couldn’t steer the queued message. Try again."));
                 } }, (0, import_react126.createElement)(ArrowUpIcon))
               )
@@ -97456,7 +97823,7 @@ function QueueDockPresenter({
     )
   );
 }
-function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions }) {
+function QueueDock({ sessionId, useSession, useProjection, updateQueue, onReorder = null, loadImage: loadImage2, renderFactorySlot, actions }) {
   const inbox = useProjection?.("inbox");
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE;
   const queue2 = (0, import_react126.useMemo)(() => {
@@ -97470,6 +97837,7 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
   }, [pendingSubmissions, queue2]);
   const running = useSession?.((s) => s.running) === true;
   const queueMutable = useSession?.((s) => s.subagent === null || s.subagent === void 0 || s.subagent.address?.mode === "continuable") ?? true;
+  const reorder = onReorder ?? (sessionId && typeof actions?.reorderSessionQueue === "function" ? (order) => actions.reorderSessionQueue(sessionId, order) : null);
   if (queue2.length + pendingQueue.length === 0) return null;
   return (0, import_react126.createElement)(QueueDockPresenter, {
     queue: queue2,
@@ -97477,6 +97845,7 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
     running,
     queueMutable,
     updateQueue,
+    onReorder: reorder,
     loadImage: loadImage2,
     renderFactorySlot,
     actions
@@ -97490,15 +97859,16 @@ function isPrivateQueue(roster, sessionId) {
   return bot !== void 0 || roster.agentOf?.[sessionId] !== void 0;
 }
 function SessionQueueDock(props) {
-  const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage: loadImage2, renderFactorySlot, actions } = props;
+  const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, onReorder = null, loadImage: loadImage2, renderFactorySlot, actions } = props;
   const parent = useSession((s) => s.subagent?.address?.parentSessionId);
   const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
   const queue2 = useSessionQueues((queues) => queues?.[sessionId]) ?? EMPTY_QUEUE;
   const running = useSession((s) => s.running) === true;
   const queueMutable = useSession((s) => s.subagent == null || s.subagent.address?.mode === "continuable");
+  const reorder = onReorder ?? (sessionId && typeof actions?.reorderSessionQueue === "function" ? (order) => actions.reorderSessionQueue(sessionId, order) : null);
   if (privateQueue) return (0, import_react126.createElement)(QueueDock, props);
   if (queue2.length === 0) return null;
-  return (0, import_react126.createElement)(QueueDockPresenter, { queue: queue2, running, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
+  return (0, import_react126.createElement)(QueueDockPresenter, { queue: queue2, running, queueMutable, updateQueue, onReorder: reorder, loadImage: loadImage2, renderFactorySlot, actions });
 }
 var QUEUE_CSS = `
 .bt-queue-dock{box-sizing:border-box;width:calc(100% - var(--bt-composer-side,0px) - var(--bt-composer-side,0px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));max-width:calc(var(--bt-composer-max-w,748px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));margin:0 auto calc(0px - var(--bt-composer-gap,8px) - 3px);padding:0 var(--bt-composer-dock-inset,0px);flex:none}
@@ -97512,8 +97882,19 @@ var QUEUE_CSS = `
 .bt-queue-count{min-width:0;flex:auto;font-size:13px;font-weight:500;line-height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-queue-chev{width:14px;height:14px;color:var(--bt-ink-3);flex:none;display:grid;place-items:center}
 .bt-queue-list{max-height:180px;margin:0;padding:0;list-style:none;overflow-y:auto}
-.bt-queue-row{box-sizing:border-box;min-height:36px;width:100%;border-radius:var(--dsw-radius-md,10px);display:flex;align-items:center;gap:10px;padding:4px 5px 4px 12px}
+.bt-queue-list[data-dragging]{user-select:none;-webkit-user-select:none}
+.bt-queue-row{position:relative;box-sizing:border-box;min-height:36px;width:100%;border-radius:var(--dsw-radius-md,10px);display:flex;align-items:center;gap:10px;padding:4px 5px 4px 12px}
 .bt-queue-row+.bt-queue-row{box-shadow:inset 0 1px 0 var(--bt-line)}
+.bt-queue-row[data-reorderable]{padding-left:7px;gap:6px}
+.bt-queue-list[data-has-grips] .bt-queue-row:not([data-reorderable]){padding-left:37px}
+.bt-queue-row[data-dragging]{z-index:2;background:var(--bt-card,var(--dsw-specific-menu,var(--bt-main)));box-shadow:0 0 0 .5px var(--bt-line-2),0 8px 18px -4px rgba(0,0,0,.18),0 2px 6px -2px rgba(0,0,0,.1)}
+.bt-queue-row[data-dragging]+.bt-queue-row{box-shadow:none}
+.bt-queue-drag{flex:none;width:24px;height:28px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);opacity:.85;cursor:grab;display:grid;place-items:center;padding:0;touch-action:none;transition:opacity .12s ease,background .12s ease,color .12s ease}
+.bt-queue-row:hover .bt-queue-drag,.bt-queue-drag:focus-visible,.bt-queue-row[data-dragging] .bt-queue-drag{opacity:1}
+.bt-queue-drag:hover{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-queue-drag:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-queue-drag[aria-disabled="true"]{cursor:default;opacity:.35}
+.bt-queue-row[data-dragging] .bt-queue-drag{cursor:grabbing;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-queue-attachments{flex:none;min-width:0;max-width:55%;display:flex;gap:4px;overflow:hidden}
 .bt-queue-pending .bt-queue-attachments{flex-shrink:1}
 .bt-queue-file{box-sizing:border-box;height:24px;min-width:74px;flex:0 180px;border:.5px solid var(--bt-line);border-radius:var(--dsw-radius-sm,6px);background:var(--bt-main);display:inline-flex;align-items:center;gap:4px;padding:0 6px;overflow:hidden}
