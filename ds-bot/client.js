@@ -90341,37 +90341,63 @@ var NONE4 = [];
 var useNothing = () => void 0;
 var noop = () => {
 };
+var DEFAULT_OUTCOME = Object.freeze({ tone: "ok", label: "Handled" });
+var SCRUB_ON_LOCK = /* @__PURE__ */ new Set(["secret", "question", "view", "handoff"]);
+function outcomeOf(kind, choice) {
+  if (kind === "approval") {
+    if (choice === "allow") return { tone: "ok", label: "Approved once" };
+    if (choice === "always") return { tone: "ok", label: "Approved" };
+    if (choice === "reject") return { tone: "reject", label: "Rejected" };
+  }
+  if (kind === "computer") {
+    if (choice === "once") return { tone: "ok", label: "Approved once" };
+    if (choice === "always" || choice === "full") return { tone: "ok", label: "Approved" };
+    if (choice === "deny") return { tone: "reject", label: "Rejected" };
+  }
+  return DEFAULT_OUTCOME;
+}
 function OptionKeyGuard() {
   const emptyRef = (0, import_react111.useRef)(null);
   useOptionKeys(1, noop, emptyRef);
   useOptionKeys(1, noop, emptyRef);
   return null;
 }
-function hasOwnAction(item, bot, roster, hooks) {
+function resolvePayload(item, bot, roster, hooks) {
   switch (item.kind) {
     case "approval":
-      return Boolean(bot && hooks.approvals.some((entry) => entry.id === item.ref));
+      return bot ? hooks.approvals.find((entry) => entry.id === item.ref) ?? null : null;
     case "computer":
-      return Boolean(bot && hooks.asks[item.ref]);
-    case "question":
-      return Boolean(roster.questions?.[item.sessionId]);
-    case "view":
-      return Boolean(roster.views?.[item.sessionId]);
+      return bot ? hooks.asks[item.ref] ?? null : null;
+    case "question": {
+      const card = roster.questions?.[item.sessionId];
+      return card && (card.id === void 0 || String(card.id) === String(item.ref)) ? card : null;
+    }
+    case "view": {
+      const card = roster.views?.[item.sessionId];
+      return card && (card.id === void 0 || String(card.id) === String(item.ref)) ? card : null;
+    }
     case "secret":
-      return Boolean(bot && secretRequestOf(roster, item));
+      return bot ? secretRequestOf(roster, item) ?? null : null;
     case "connector":
-      return Boolean(bot && (roster.connectorRequests?.[item.botId] ?? []).some((entry) => entry.id === item.ref));
+      return bot ? (roster.connectorRequests?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null : null;
     case "mail":
-      return Boolean(bot && (roster.mailRequests?.[item.botId] ?? []).some((entry) => entry.id === item.ref));
-    case "handoff":
-      return Boolean(bot && (item.surface === "computer" ? hooks.computerHolds[item.botId] : hooks.browserHolds[item.botId]));
+      return bot ? (roster.mailRequests?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null : null;
+    case "handoff": {
+      if (!bot) return null;
+      if (item.surface === "computer") {
+        const hold2 = hooks.computerHolds[item.botId];
+        return hold2 && String(hold2.id ?? item.botId) === String(item.ref) ? hold2 : null;
+      }
+      const hold = hooks.browserHolds[item.botId];
+      return hold && hold.callId !== void 0 && String(hold.callId) === String(item.ref) ? hold : null;
+    }
     case "room-paused":
     case "blocked":
       return true;
     case "learning":
-      return (roster.learning?.[item.botId] ?? []).some((entry) => entry.id === item.ref);
+      return (roster.learning?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null;
     default:
-      return false;
+      return null;
   }
 }
 function openItem(item, actions) {
@@ -90394,13 +90420,17 @@ function ItemAvatar({ item, bot, room: room2, roster, size = 20 }) {
   if (room2) return (0, import_react111.createElement)(RoomAvatar, { room: room2, roster, size });
   return (0, import_react111.createElement)("span", { className: "bt-ib-noface", style: { width: size, height: size } });
 }
-function ItemBody({ item, bot, summary, roster, actions, hooks }) {
+function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks, onOutcome }) {
   const [busy, setBusy] = (0, import_react111.useState)(false);
   const inFlightRef = (0, import_react111.useRef)(null);
-  const run2 = (make, { rethrow = false } = {}) => {
+  const run2 = (make, { rethrow = false, outcome } = {}) => {
     if (inFlightRef.current) return inFlightRef.current;
+    if (locked) return void 0;
     setBusy(true);
+    const token = outcome ? /* @__PURE__ */ Symbol("outcome") : null;
+    if (outcome) onOutcome?.(item.id, outcome, token);
     const pending = Promise.resolve().then(make).catch((error) => {
+      if (outcome) onOutcome?.(item.id, null, token);
       if (rethrow) throw error;
       actions.reportError?.(error, "inbox");
     }).finally(() => {
@@ -90411,16 +90441,24 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
     return pending;
   };
   const open = () => openItem(item, actions);
-  const compact2 = (label, onClick, disabled = false) => (0, import_react111.createElement)(
-    "div",
-    { className: "bt-ib-compact" },
-    (0, import_react111.createElement)("span", { className: "bt-ib-compact-text" }, summary),
-    (0, import_react111.createElement)("button", { type: "button", className: "bt-send bt-ib-btn", disabled, onClick }, t(label))
-  );
+  const compact2 = (label, onClick, { disabled = false, primary = true, dotTone = null } = {}) => (0, import_react111.createElement)(ViewCard, {
+    wrap: false,
+    as: "div",
+    className: "bt-ib-compact-card",
+    ariaLabel: summary || void 0,
+    header: (0, import_react111.createElement)(
+      "div",
+      { className: "bt-ib-compact" },
+      dotTone ? (0, import_react111.createElement)("span", { className: "bt-card-dot bt-ib-compact-dot", "data-tone": dotTone, "aria-hidden": true }) : null,
+      (0, import_react111.createElement)("span", { className: "bt-ib-compact-text" }, summary),
+      (0, import_react111.createElement)("button", { type: "button", className: primary ? "bt-q-submit bt-ib-btn" : "bt-q-btn bt-ib-btn", disabled: disabled || locked, onClick }, t(label))
+    )
+  });
+  const openFallback = () => compact2("Open in chat", open, { primary: false });
   const guardedActions = {
     ...actions,
-    answerApproval: (id, choice) => run2(() => actions.answerApproval(id, choice), { rethrow: true }),
-    computerAppAnswer: (id, choice) => run2(() => actions.computerAppAnswer(id, choice), { rethrow: true }),
+    answerApproval: (id, choice) => run2(() => actions.answerApproval(id, choice), { rethrow: true, outcome: outcomeOf("approval", choice) }),
+    computerAppAnswer: (id, choice) => run2(() => actions.computerAppAnswer(id, choice), { rethrow: true, outcome: outcomeOf("computer", choice) }),
     ...bot ? {
       openBrowser: (id) => {
         actions.openSession?.(bot.id);
@@ -90434,148 +90472,256 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
       }
     } : {}
   };
+  const readOnly = Boolean(roster?.readOnly);
   switch (item.kind) {
-    case "approval": {
-      const approval = hooks.approvals.find((entry) => entry.id === item.ref);
-      return approval && bot ? (0, import_react111.createElement)(ApprovalCard, { approval, bot, actions: guardedActions }) : compact2("Open in chat", open);
-    }
-    case "computer": {
-      const ask = hooks.asks[item.ref];
-      return ask && bot ? (0, import_react111.createElement)(ComputerAppApprovalCard, { ask, bot, actions: guardedActions, readOnly: Boolean(roster?.readOnly) }) : compact2("Open in chat", open);
-    }
-    case "question": {
-      const question = roster.questions?.[item.sessionId];
-      return question ? (0, import_react111.createElement)(PendingQuestion, { sessionId: item.sessionId, question, actions, inline: true, enterToSend: sendsOnEnter(roster.prefs) }) : compact2("Open in chat", open);
-    }
-    case "view": {
-      const view = roster.views?.[item.sessionId];
-      return view ? (0, import_react111.createElement)(PendingView, { sessionId: item.sessionId, view, actions, inline: true }) : compact2("Open in chat", open);
-    }
-    case "secret": {
-      const request2 = secretRequestOf(roster, item);
-      return request2 && bot ? (0, import_react111.createElement)(SecretCard, { sessionId: request2.sessionId ?? currentPart(bot), bot, request: request2, roster, actions, inline: true }) : compact2("Open in chat", open);
-    }
-    case "connector": {
-      const request2 = (roster.connectorRequests?.[item.botId] ?? []).find((entry) => entry.id === item.ref);
-      return request2 && bot ? (0, import_react111.createElement)(ConnectorCard, { sessionId: request2.sessionId ?? currentPart(bot), bot, request: request2, roster, actions, inline: true }) : compact2("Open in chat", open);
-    }
-    case "mail": {
-      const request2 = (roster.mailRequests?.[item.botId] ?? []).find((entry) => entry.id === item.ref);
-      return request2 && bot ? (0, import_react111.createElement)(MailSendCard, { sessionId: request2.sessionId ?? currentPart(bot), bot, request: request2, roster, actions, inline: true }) : compact2("Open in chat", open);
-    }
-    case "handoff": {
-      if (!bot) return compact2("Open in chat", open);
+    case "approval":
+      return payload && bot ? (0, import_react111.createElement)(ApprovalCard, { approval: payload, bot, actions: guardedActions, readOnly }) : openFallback();
+    case "computer":
+      return payload && bot ? (0, import_react111.createElement)(ComputerAppApprovalCard, { ask: payload, bot, actions: guardedActions, readOnly }) : openFallback();
+    case "question":
+      return payload ? (0, import_react111.createElement)(PendingQuestion, { sessionId: item.sessionId, question: payload, actions, inline: true, enterToSend: sendsOnEnter(roster.prefs) }) : openFallback();
+    case "view":
+      return payload ? (0, import_react111.createElement)(PendingView, { sessionId: item.sessionId, view: payload, actions, inline: true }) : openFallback();
+    case "secret":
+      return payload && bot ? (0, import_react111.createElement)(SecretCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+    case "connector":
+      return payload && bot ? (0, import_react111.createElement)(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+    case "mail":
+      return payload && bot ? (0, import_react111.createElement)(MailSendCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback();
+    case "handoff":
+      if (!bot || !payload) return openFallback();
       if (item.surface === "computer") {
-        const hold2 = hooks.computerHolds[item.botId];
-        return hold2 ? (0, import_react111.createElement)(PendingComputerHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: hold2, actions: guardedActions, inline: true }) : compact2("Open in chat", open);
+        return (0, import_react111.createElement)(PendingComputerHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, actions: guardedActions, inline: true });
       }
-      const hold = hooks.browserHolds[item.botId];
-      return hold ? (0, import_react111.createElement)(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold, hooks: hooks.browser, actions: guardedActions, inline: true }) : compact2("Open in chat", open);
-    }
+      return (0, import_react111.createElement)(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, hooks: hooks.browser, actions: guardedActions, inline: true });
     case "room-paused":
-      return compact2("Continue", () => void run2(() => actions.resumeRoomPause(item.roomId)), busy);
+      return compact2("Continue", () => void run2(() => actions.resumeRoomPause(item.roomId)), { disabled: busy, dotTone: "warn" });
     // The chat's own failure card holds every fix (a key, a sign-in, another model).
     case "blocked":
-      return compact2("Retry", () => void run2(() => actions.resume(item.botId, { sessionId: item.sessionId, roomId: item.roomId })), busy);
-    case "learning": {
-      const proposal = (roster.learning?.[item.botId] ?? []).find((entry) => entry.id === item.ref);
-      return proposal ? (0, import_react111.createElement)(ProposalCard, { proposal, actions, onFailure: () => {
+      return compact2("Retry", () => void run2(() => actions.resume(item.botId, { sessionId: item.sessionId, roomId: item.roomId })), { disabled: busy, dotTone: "danger" });
+    case "learning":
+      return payload ? (0, import_react111.createElement)(ProposalCard, { proposal: payload, actions, onFailure: () => {
       }, onResolved: () => {
-      } }) : compact2("Open in chat", open);
-    }
+      } }) : openFallback();
     default:
-      return compact2("Open in chat", open);
+      return openFallback();
   }
 }
-function TriageCard({ item, gone, roster, actions, hooks, itemRef }) {
-  const bot = item.botId === void 0 ? void 0 : roster.byId?.[item.botId];
-  const room2 = item.roomId === void 0 ? void 0 : roster.roomsById?.[item.roomId];
+function TriageCard({ item, bot, room: room2, livePayload, generation, leavePhase, outcome, onOutcome, entering, roster, actions, hooks, itemRef }) {
   const who = [bot?.name, room2?.name].filter(Boolean).join(" · ");
   const summary = inboxSummary(item, t, (id) => roster.byId?.[id]?.name);
-  const showOpenLink = !gone && !isInboxOnlySecret(roster, item) && hasOwnAction(item, bot, roster, hooks);
+  const cachedRef = (0, import_react111.useRef)({ id: null, value: null });
+  const payload = livePayload ?? (cachedRef.current.id === item.id ? cachedRef.current.value : null);
+  const stale = livePayload === null && payload !== null;
+  const gone = leavePhase !== null;
+  const exiting = leavePhase === "exiting";
+  const settled = gone || stale && outcome !== void 0;
+  const locked = settled || stale;
+  const detailRef = (0, import_react111.useRef)(null);
+  const heightRef = (0, import_react111.useRef)(0);
+  const captureHeight = () => {
+    if (locked) return;
+    const hNow = detailRef.current?.offsetHeight ?? 0;
+    if (hNow > 0) heightRef.current = hNow;
+  };
+  (0, import_react111.useLayoutEffect)(() => {
+    if (livePayload !== null) cachedRef.current = { id: item.id, value: livePayload };
+  }, [item.id, livePayload]);
+  (0, import_react111.useLayoutEffect)(() => {
+    heightRef.current = 0;
+  }, [item.id, generation]);
+  (0, import_react111.useLayoutEffect)(() => {
+    const node = detailRef.current;
+    if (!node) return;
+    if (!locked && node.offsetHeight > 0) heightRef.current = node.offsetHeight;
+    if ("inert" in node) node.inert = locked;
+  }, [locked, generation]);
+  const scrub = locked && SCRUB_ON_LOCK.has(item.kind);
+  const frozenMinHeight = scrub && heightRef.current > 0 ? `${heightRef.current}px` : void 0;
+  const shownOutcome = outcome ?? DEFAULT_OUTCOME;
+  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null;
   return (0, import_react111.createElement)(
-    "article",
+    "div",
     {
-      ref: itemRef,
-      tabIndex: gone ? void 0 : -1,
-      className: "bt-ib-row",
-      "data-item-id": item.id,
-      "data-gone": gone || void 0
+      className: "bt-ib-slot",
+      "data-exiting": exiting || void 0,
+      "data-entering": entering || void 0
     },
     (0, import_react111.createElement)(
       "div",
-      { className: "bt-ib-bar" },
+      { className: "bt-ib-slot-in" },
       (0, import_react111.createElement)(
-        "span",
-        { className: "bt-ib-who" },
-        (0, import_react111.createElement)(ItemAvatar, { item, bot, room: room2, roster, size: 20 }),
-        who ? (0, import_react111.createElement)("span", { className: "bt-ib-name" }, who) : null,
-        who ? (0, import_react111.createElement)("span", { className: "bt-ib-sep", "aria-hidden": true }, "·") : null,
-        (0, import_react111.createElement)("span", { className: "bt-ib-kind", "data-group": item.group }, t(inboxTag(item))),
-        !gone && item.at > 0 ? (0, import_react111.createElement)("span", { className: "bt-ib-sep", "aria-hidden": true }, "·") : null,
-        !gone && item.at > 0 ? (0, import_react111.createElement)(Elapsed, { at: item.at, className: "bt-ib-time", dot: false }) : null
-      ),
-      gone ? (0, import_react111.createElement)("span", { className: "bt-ib-ok" }, (0, import_react111.createElement)(CheckIcon), t("Handled")) : showOpenLink ? (0, import_react111.createElement)(
-        "button",
-        { type: "button", className: "bt-ib-link", onClick: () => openItem(item, actions) },
-        t("Open in chat"),
-        (0, import_react111.createElement)(ChevronRightIcon)
-      ) : null
-    ),
-    gone ? (0, import_react111.createElement)("div", { className: "bt-ib-gone-summary" }, summary || who) : (0, import_react111.createElement)(
-      "div",
-      { className: "bt-ib-detail" },
-      (0, import_react111.createElement)(ItemBody, { item, bot, summary, roster, actions, hooks })
+        "article",
+        {
+          ref: itemRef,
+          tabIndex: locked ? void 0 : -1,
+          className: "bt-ib-row",
+          "data-item-id": item.id,
+          "data-gone": gone || void 0,
+          "data-settled": settled || void 0,
+          "data-exiting": exiting || void 0,
+          "data-tone": settled ? shownOutcome.tone : void 0
+        },
+        (0, import_react111.createElement)(
+          "div",
+          { className: "bt-ib-bar" },
+          (0, import_react111.createElement)(
+            "span",
+            { className: "bt-ib-who" },
+            (0, import_react111.createElement)(ItemAvatar, { item, bot, room: room2, roster, size: 18 }),
+            who ? (0, import_react111.createElement)("span", { className: "bt-ib-name" }, who) : null,
+            who ? (0, import_react111.createElement)("span", { className: "bt-ib-sep", "aria-hidden": true }, "·") : null,
+            (0, import_react111.createElement)("span", { className: "bt-ib-kind", "data-group": item.group }, t(inboxTag(item))),
+            !settled && item.at > 0 ? (0, import_react111.createElement)("span", { className: "bt-ib-sep", "aria-hidden": true }, "·") : null,
+            !settled && item.at > 0 ? (0, import_react111.createElement)(Elapsed, { at: item.at, className: "bt-ib-time", dot: false }) : null
+          ),
+          settled ? (0, import_react111.createElement)(
+            "span",
+            { className: "bt-ib-ok", "data-tone": shownOutcome.tone },
+            shownOutcome.tone === "reject" ? (0, import_react111.createElement)(CloseIcon) : (0, import_react111.createElement)(CheckIcon),
+            t(shownOutcome.label)
+          ) : showOpenLink ? (0, import_react111.createElement)(
+            "button",
+            { type: "button", className: "bt-ib-link", onClick: () => openItem(item, actions) },
+            t("Open in chat"),
+            (0, import_react111.createElement)(ChevronRightIcon)
+          ) : null
+        ),
+        (0, import_react111.createElement)(
+          "div",
+          {
+            ref: detailRef,
+            className: "bt-ib-detail",
+            "data-locked": locked || void 0,
+            "data-scrubbed": scrub || void 0,
+            "aria-hidden": locked || void 0,
+            style: frozenMinHeight ? { minHeight: frozenMinHeight } : void 0,
+            onPointerDownCapture: captureHeight,
+            onKeyDownCapture: captureHeight
+          },
+          scrub ? (0, import_react111.createElement)(ViewCard, {
+            settled: true,
+            inline: false,
+            className: "bt-ib-scrub-card",
+            title: summary || who,
+            ariaLabel: summary || who,
+            dismissed: shownOutcome.tone === "reject"
+          }) : (0, import_react111.createElement)(ItemBody, { key: generation, item, bot, payload, locked, summary, roster, actions, hooks, onOutcome })
+        )
+      )
     )
   );
 }
-var GONE_MS = 900;
-function useLeaving(items) {
+var SETTLE_MS = 580;
+var REDUCED_SETTLE_MS = 320;
+var EXIT_MS2 = SPRING_TRAIL.duration;
+var EXIT_BUFFER_MS = 48;
+function useLeaving(items, { onSettled, onRestored, onRemoved }) {
   const [gone, setGone] = (0, import_react111.useState)(() => /* @__PURE__ */ new Map());
   const last = (0, import_react111.useRef)(items);
-  const timers = (0, import_react111.useRef)(/* @__PURE__ */ new Set());
-  (0, import_react111.useEffect)(() => () => {
-    for (const timer3 of timers.current) clearTimeout(timer3);
+  const tokenRef = (0, import_react111.useRef)(0);
+  const generationsRef = (0, import_react111.useRef)(/* @__PURE__ */ new Map());
+  const orphanedRef = (0, import_react111.useRef)(false);
+  const activeTokens = (0, import_react111.useRef)(/* @__PURE__ */ new Map());
+  const timers = (0, import_react111.useRef)(/* @__PURE__ */ new Map());
+  const callbacksRef = (0, import_react111.useRef)({ onSettled, onRestored, onRemoved });
+  callbacksRef.current = { onSettled, onRestored, onRemoved };
+  const clearFor = (id) => {
+    const active = timers.current.get(id);
+    if (!active) return;
+    clearTimeout(active);
+    timers.current.delete(id);
+  };
+  (0, import_react111.useEffect)(() => {
+    if (orphanedRef.current) {
+      orphanedRef.current = false;
+      setGone((current2) => current2.size === 0 ? current2 : /* @__PURE__ */ new Map());
+    }
+    return () => {
+      if (activeTokens.current.size > 0) orphanedRef.current = true;
+      for (const timer3 of timers.current.values()) clearTimeout(timer3);
+      timers.current.clear();
+      activeTokens.current.clear();
+    };
   }, []);
   const ids = new Set(items.map((item) => item.id));
   const leftNow = last.current.filter((item) => !ids.has(item.id));
+  const backNow = [...gone.keys()].filter((id) => ids.has(id));
   const effective = (() => {
-    const back = [...gone.keys()].filter((id) => ids.has(id));
-    if (back.length === 0 && leftNow.length === 0) return gone;
+    if (backNow.length === 0 && leftNow.length === 0) return gone;
     const next = new Map(gone);
-    for (const id of back) next.delete(id);
-    for (const item of leftNow) next.set(item.id, item);
+    for (const id of backNow) next.delete(id);
+    for (const item of leftNow) next.set(item.id, { item, phase: "settled", token: 0 });
     return next;
   })();
+  const backSet = backNow.length > 0 ? new Set(backNow) : null;
+  const generationOf = (id) => (generationsRef.current.get(id) ?? 0) + (backSet?.has(id) ? 1 : 0);
   (0, import_react111.useEffect)(() => {
     const currentIds = new Set(items.map((item) => item.id));
     const left = last.current.filter((item) => !currentIds.has(item.id));
     last.current = items;
-    setGone((current2) => {
-      const back = [...current2.keys()].filter((id) => currentIds.has(id));
-      if (back.length === 0 && left.length === 0) return current2;
-      const next = new Map(current2);
-      for (const id of back) next.delete(id);
-      for (const item of left) next.set(item.id, item);
-      return next;
+    const restored = [...activeTokens.current.keys()].filter((id) => currentIds.has(id));
+    for (const id of restored) {
+      clearFor(id);
+      activeTokens.current.delete(id);
+      generationsRef.current.set(id, (generationsRef.current.get(id) ?? 0) + 1);
+    }
+    const entries2 = left.map((item) => {
+      const token = ++tokenRef.current;
+      clearFor(item.id);
+      activeTokens.current.set(item.id, token);
+      return { item, phase: "settled", token };
     });
-    if (left.length === 0) return;
-    const timer3 = setTimeout(() => {
-      timers.current.delete(timer3);
+    if (restored.length > 0 || entries2.length > 0) {
       setGone((current2) => {
         const next = new Map(current2);
-        for (const item of left) if (next.get(item.id) === item) next.delete(item.id);
+        for (const id of restored) next.delete(id);
+        for (const entry of entries2) next.set(entry.item.id, entry);
         return next;
       });
-    }, GONE_MS);
-    timers.current.add(timer3);
+    }
+    for (const id of restored) callbacksRef.current.onRestored?.(id);
+    if (entries2.length === 0) return;
+    callbacksRef.current.onSettled?.(entries2.map((entry) => entry.item));
+    const quiet = reducedMotion();
+    const settleDelay = quiet ? REDUCED_SETTLE_MS : SETTLE_MS;
+    const remove = (entry) => {
+      if (activeTokens.current.get(entry.item.id) !== entry.token) return;
+      activeTokens.current.delete(entry.item.id);
+      timers.current.delete(entry.item.id);
+      generationsRef.current.delete(entry.item.id);
+      setGone((current2) => {
+        if (current2.get(entry.item.id)?.token !== entry.token) return current2;
+        const next = new Map(current2);
+        next.delete(entry.item.id);
+        return next;
+      });
+      callbacksRef.current.onRemoved?.(entry.item.id);
+    };
+    for (const entry of entries2) {
+      const timer3 = setTimeout(() => {
+        if (activeTokens.current.get(entry.item.id) !== entry.token) return;
+        if (quiet || reducedMotion()) {
+          remove(entry);
+          return;
+        }
+        setGone((current2) => {
+          if (current2.get(entry.item.id)?.token !== entry.token) return current2;
+          const next = new Map(current2);
+          next.set(entry.item.id, { ...entry, phase: "exiting" });
+          return next;
+        });
+        timers.current.set(entry.item.id, setTimeout(() => remove(entry), EXIT_MS2 + EXIT_BUFFER_MS));
+      }, settleDelay);
+      timers.current.set(entry.item.id, timer3);
+    }
   }, [items]);
-  return effective;
+  return { gone: effective, generationOf };
 }
-function Empty({ text }) {
+function Empty({ text, soft = false }) {
   return (0, import_react111.createElement)(
     "div",
-    { className: "bt-ib-empty" },
+    { className: "bt-ib-empty", "data-soft": soft || void 0 },
     (0, import_react111.createElement)("span", { className: "bt-ib-empty-mark", "aria-hidden": true }, (0, import_react111.createElement)(InboxIcon, { size: 22 })),
     (0, import_react111.createElement)("span", { className: "bt-ib-empty-text" }, text)
   );
@@ -90584,7 +90730,59 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
   const [tab, setTab] = (0, import_react111.useState)("wait");
   const [who, setWho] = (0, import_react111.useState)("all");
   const paneRef = (0, import_react111.useRef)(null);
+  const stageRef = (0, import_react111.useRef)(null);
+  const pillsSlotRef = (0, import_react111.useRef)(null);
   const refs = (0, import_react111.useRef)(/* @__PURE__ */ new Map());
+  const lastFocusedIdRef = (0, import_react111.useRef)(null);
+  const hadPayloadRef = (0, import_react111.useRef)(/* @__PURE__ */ new Set());
+  const outcomesRef = (0, import_react111.useRef)(/* @__PURE__ */ new Map());
+  const activeGoneRef = (0, import_react111.useRef)(/* @__PURE__ */ new Set());
+  const [, bumpOutcomes] = (0, import_react111.useState)(0);
+  const [announcement, setAnnouncement] = (0, import_react111.useState)("");
+  const announceTickRef = (0, import_react111.useRef)(0);
+  const bornLiveRef = (0, import_react111.useRef)(/* @__PURE__ */ new Set());
+  const seenRef = (0, import_react111.useRef)(null);
+  const sourceOrderRef = (0, import_react111.useRef)([]);
+  const rosterRef = (0, import_react111.useRef)(roster);
+  rosterRef.current = roster;
+  const onOutcome = (0, import_react111.useCallback)((id, outcome, token) => {
+    if (outcome) {
+      outcomesRef.current.set(id, { value: outcome, token });
+      return;
+    }
+    if (activeGoneRef.current.has(id)) return;
+    const current2 = outcomesRef.current.get(id);
+    if (!current2 || token !== void 0 && current2.token !== token) return;
+    outcomesRef.current.delete(id);
+    bumpOutcomes((n) => n + 1);
+  }, []);
+  const onSettled = (0, import_react111.useCallback)((settledItems) => {
+    if (settledItems.length === 0) return;
+    const snap = rosterRef.current;
+    const pad2 = ++announceTickRef.current % 2 === 1 ? "​" : "";
+    if (settledItems.length === 1) {
+      const [item] = settledItems;
+      const label = outcomesRef.current.get(item.id)?.value?.label ?? DEFAULT_OUTCOME.label;
+      const whoLabel = [
+        item.botId === void 0 ? void 0 : snap.byId?.[item.botId]?.name,
+        item.roomId === void 0 ? void 0 : snap.roomsById?.[item.roomId]?.name
+      ].filter(Boolean).join(" · ");
+      const line = whoLabel ? `${whoLabel} · ${t(label)}` : t(label);
+      setAnnouncement(`${line}${pad2}`);
+    } else {
+      setAnnouncement(`${settledItems.length} · ${t("Handled")}${pad2}`);
+    }
+  }, []);
+  const onRestored = (0, import_react111.useCallback)((id) => {
+    outcomesRef.current.delete(id);
+    bornLiveRef.current.delete(id);
+  }, []);
+  const onRemoved = (0, import_react111.useCallback)((id) => {
+    outcomesRef.current.delete(id);
+    bornLiveRef.current.delete(id);
+    hadPayloadRef.current.delete(id);
+    seenRef.current?.ids.delete(id);
+  }, []);
   (0, import_react111.useEffect)(() => {
     const opener2 = typeof document !== "undefined" ? document.activeElement : null;
     paneRef.current?.focus?.({ preventScroll: true });
@@ -90597,24 +90795,58 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     };
   }, []);
   const items = inboxItems(roster);
-  const gone = useLeaving(items);
+  const { gone, generationOf } = useLeaving(items, { onSettled, onRestored, onRemoved });
+  activeGoneRef.current = new Set(gone.keys());
   const approvals = (useWork ?? useNothing)((work) => work?.approvals) ?? NONE4;
   const asks = (useComputer ?? useNothing)((computer) => computer?.asks) ?? {};
   const computerHolds = (useComputer ?? useNothing)((computer) => computer?.holds) ?? {};
   const browserHolds = (useBrowserHolds ?? useNothing)((holds) => holds) ?? {};
   const hooks = { approvals, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } };
-  const visible = [...items, ...gone.values()].filter((item, index, all) => all.findIndex((other) => other.id === item.id) === index);
-  const shown = visible.filter((item) => who === "all" || item.botId === who || item.roomId === who);
-  const sources = [];
+  const visible = [...items, ...[...gone.values()].map((entry) => entry.item)].filter((item, index, all) => all.findIndex((other) => other.id === item.id) === index);
+  const rawSources = [];
   for (const item of visible) {
     for (const id of [item.roomId, item.roomId === void 0 ? item.botId : void 0]) {
-      if (id !== void 0 && !sources.includes(id)) sources.push(id);
+      if (id !== void 0 && !rawSources.includes(id)) rawSources.push(id);
     }
   }
+  const rawSourceSet = new Set(rawSources);
+  const sources = [
+    ...sourceOrderRef.current.filter((id) => rawSourceSet.has(id)),
+    ...rawSources.filter((id) => !sourceOrderRef.current.includes(id))
+  ];
+  const sourcesKey = sources.join("\0");
+  (0, import_react111.useEffect)(() => {
+    sourceOrderRef.current = sources;
+  }, [sourcesKey]);
+  const activeWho = who !== "all" && !sources.includes(who) ? "all" : who;
+  const shown = visible.filter((item) => activeWho === "all" || item.botId === activeWho || item.roomId === activeWho);
+  const scopeKey = `${tab}\0${activeWho}`;
+  const scopeChanged = seenRef.current === null || seenRef.current.scope !== scopeKey;
+  const freshIds = scopeChanged ? NONE4 : items.filter((item) => !seenRef.current.ids.has(item.id)).map((item) => item.id);
+  const freshKey = freshIds.join("\0");
+  const itemsKey = items.map((item) => item.id).join("\0");
+  (0, import_react111.useEffect)(() => {
+    if (seenRef.current === null || seenRef.current.scope !== scopeKey) {
+      seenRef.current = { scope: scopeKey, ids: new Set(items.map((item) => item.id)) };
+      bornLiveRef.current.clear();
+      return;
+    }
+    for (const id of freshIds) {
+      seenRef.current.ids.add(id);
+      bornLiveRef.current.add(id);
+    }
+  }, [scopeKey, freshKey, itemsKey]);
+  const prevWhoRef = (0, import_react111.useRef)({ tab, who: activeWho });
+  (0, import_react111.useLayoutEffect)(() => {
+    const prev = prevWhoRef.current;
+    prevWhoRef.current = { tab, who: activeWho };
+    if (prev.tab !== tab || prev.who === activeWho || reducedMotion()) return;
+    stageRef.current?.animate?.([{ opacity: 0.68 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+  }, [tab, activeWho]);
   const nameOf2 = (id) => roster.byId?.[id]?.name ?? roster.roomsById?.[id]?.name ?? "";
   (0, import_react111.useEffect)(() => {
     if (who !== "all" && !sources.includes(who)) setWho("all");
-  }, [sources.join("|")]);
+  }, [who, sourcesKey]);
   useEscape(() => actions.closeInbox?.());
   useCloseLayer(() => actions.closeInbox?.());
   const completedBots = (useBotCompletions ?? useNothing)((map) => Object.keys(map ?? {}).filter((id) => map[id] === true).sort().join("|"));
@@ -90645,11 +90877,51 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     const rows2 = shown.filter((item) => item.group === group).sort((a, b2) => a.at - b2.at || (a.id < b2.id ? -1 : 1));
     return { group, title, rows: rows2 };
   }).filter((section) => section.rows.length > 0);
+  const orderedRows = sections.flatMap((section) => section.rows);
+  const payloadById = /* @__PURE__ */ new Map();
+  const lockedIds = /* @__PURE__ */ new Set();
+  for (const item of orderedRows) {
+    const bot = item.botId === void 0 ? void 0 : roster.byId?.[item.botId];
+    const livePayload = resolvePayload(item, bot, roster, hooks);
+    payloadById.set(item.id, livePayload);
+    if (gone.has(item.id) || livePayload === null && hadPayloadRef.current.has(item.id)) {
+      lockedIds.add(item.id);
+    }
+  }
+  const payloadIdsKey = orderedRows.filter((item) => payloadById.get(item.id) !== null).map((item) => item.id).join("\0");
+  (0, import_react111.useLayoutEffect)(() => {
+    for (const item of orderedRows) {
+      if (payloadById.get(item.id) !== null) hadPayloadRef.current.add(item.id);
+    }
+  }, [payloadIdsKey]);
+  const lockedKey = [...lockedIds].join("\0");
+  (0, import_react111.useLayoutEffect)(() => {
+    if (tab !== "wait" || typeof document === "undefined") return;
+    const active = document.activeElement;
+    const bodyReset = !active || active === document.body;
+    const settledIndex = orderedRows.findIndex((item) => {
+      if (!lockedIds.has(item.id)) return false;
+      if (bodyReset) return lastFocusedIdRef.current === item.id;
+      const node = refs.current.get(item.id);
+      return node === active || Boolean(node?.contains?.(active));
+    });
+    if (settledIndex === -1) return;
+    const after = orderedRows.slice(settledIndex + 1).find((item) => !lockedIds.has(item.id));
+    const before = orderedRows.slice(0, settledIndex).reverse().find((item) => !lockedIds.has(item.id));
+    const nextItem = after ?? before ?? null;
+    lastFocusedIdRef.current = nextItem ? nextItem.id : null;
+    const target = nextItem ? refs.current.get(nextItem.id) : paneRef.current;
+    target?.focus?.({ preventScroll: true });
+  }, [tab, lockedKey]);
+  const onFocusCapture = (event) => {
+    const row = typeof event.target?.closest === "function" ? event.target.closest(".bt-ib-row[data-item-id]") : null;
+    lastFocusedIdRef.current = row?.getAttribute?.("data-item-id") ?? null;
+  };
   const onKey = (event) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (step === void 0 || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (typeof Element !== "undefined" && event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable=true],[role=menu],[role=listbox],[role=slider],[role=radiogroup]")) return;
-    const ids = tab === "wait" ? sections.flatMap((section) => section.rows).filter((item) => !gone.has(item.id)).map((item) => item.id) : replies.map((entry) => `reply:${entry.id}`);
+    const ids = tab === "wait" ? orderedRows.filter((item) => !lockedIds.has(item.id)).map((item) => item.id) : replies.map((entry) => `reply:${entry.id}`);
     if (ids.length === 0) return;
     event.preventDefault();
     const active = typeof document !== "undefined" ? document.activeElement : null;
@@ -90663,13 +90935,32 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     target?.scrollIntoView?.({ block: "nearest" });
   };
   const count = items.length;
+  const showPills = tab === "wait" && sources.length > 1;
+  (0, import_react111.useLayoutEffect)(() => {
+    const node = pillsSlotRef.current;
+    if (node && "inert" in node) node.inert = !showPills;
+  }, [showPills]);
+  const [emptySoft, setEmptySoft] = (0, import_react111.useState)(false);
+  const prevWaitRef = (0, import_react111.useRef)({ tab, count: shown.length });
+  const becameEmptyNow = tab === "wait" && prevWaitRef.current.tab === "wait" && prevWaitRef.current.count > 0 && shown.length === 0;
+  const softEmpty = tab === "wait" && shown.length === 0 && (emptySoft || becameEmptyNow);
+  (0, import_react111.useEffect)(() => {
+    const prev = prevWaitRef.current;
+    prevWaitRef.current = { tab, count: shown.length };
+    if (tab !== "wait" || shown.length > 0) {
+      setEmptySoft(false);
+    } else if (prev.tab === "wait" && prev.count > 0) {
+      setEmptySoft(true);
+    }
+  }, [tab, shown.length]);
   return (0, import_react111.createElement)(
     "div",
     { className: "bt-pane bt-ib-pane", style: { left: paneLeft } },
     (0, import_react111.createElement)(OptionKeyGuard),
     (0, import_react111.createElement)(
       "div",
-      { ref: paneRef, tabIndex: -1, className: "bt-ib-page", role: "dialog", "aria-modal": modal || void 0, "aria-label": t("Inbox"), onKeyDown: onKey },
+      { ref: paneRef, tabIndex: -1, className: "bt-ib-page", role: "dialog", "aria-modal": modal || void 0, "aria-label": t("Inbox"), onKeyDown: onKey, onFocusCapture },
+      (0, import_react111.createElement)("div", { className: "bt-ib-sr", role: "status", "aria-live": "polite", "aria-atomic": "true" }, announcement),
       (0, import_react111.createElement)(
         "header",
         { className: "bt-ib-top", "data-window-drag": true },
@@ -90702,98 +90993,134 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
             ),
             (0, import_react111.createElement)("button", { type: "button", className: "bt-icon-btn bt-ib-close", "aria-label": t("Close"), title: t("Close"), onClick: () => actions.closeInbox?.() }, (0, import_react111.createElement)(CloseIcon))
           ),
-          tab === "wait" && sources.length > 1 ? (0, import_react111.createElement)(
+          (0, import_react111.createElement)(
             "div",
-            { className: "bt-ib-pills", role: "group", "aria-label": t("Filter by Bot or group chat") },
-            (0, import_react111.createElement)("button", {
-              type: "button",
-              className: "bt-ib-pill",
-              "aria-pressed": who === "all",
-              onClick: () => setWho("all")
-            }, t("All")),
-            sources.map((id) => {
-              const sourceBot = roster.byId?.[id];
-              const sourceRoom = roster.roomsById?.[id];
-              return (0, import_react111.createElement)(
-                "button",
-                {
-                  key: id,
+            { ref: pillsSlotRef, className: "bt-ib-pills-slot", "data-closed": !showPills || void 0, "aria-hidden": !showPills || void 0 },
+            (0, import_react111.createElement)(
+              Collapse,
+              { open: showPills },
+              (0, import_react111.createElement)(
+                "div",
+                { className: "bt-ib-pills", role: "group", "aria-label": t("Filter by Bot or group chat") },
+                (0, import_react111.createElement)("button", {
                   type: "button",
                   className: "bt-ib-pill",
-                  "aria-pressed": who === id,
-                  onClick: () => setWho((current2) => current2 === id ? "all" : id)
-                },
-                sourceBot ? (0, import_react111.createElement)(BotAvatar, { bot: sourceBot, size: 16, badge: false, live: false }) : sourceRoom ? (0, import_react111.createElement)(RoomAvatar, { room: sourceRoom, roster, size: 16 }) : null,
-                (0, import_react111.createElement)("span", null, nameOf2(id))
-              );
-            })
-          ) : null
+                  "aria-pressed": activeWho === "all",
+                  onClick: () => setWho("all")
+                }, t("All")),
+                sources.map((id) => {
+                  const sourceBot = roster.byId?.[id];
+                  const sourceRoom = roster.roomsById?.[id];
+                  return (0, import_react111.createElement)(
+                    "button",
+                    {
+                      key: id,
+                      type: "button",
+                      className: "bt-ib-pill",
+                      "aria-pressed": activeWho === id,
+                      onClick: () => setWho((current2) => current2 === id ? "all" : id)
+                    },
+                    sourceBot ? (0, import_react111.createElement)(BotAvatar, { bot: sourceBot, size: 16, badge: false, live: false }) : sourceRoom ? (0, import_react111.createElement)(RoomAvatar, { room: sourceRoom, roster, size: 16 }) : null,
+                    (0, import_react111.createElement)("span", null, nameOf2(id))
+                  );
+                })
+              )
+            )
+          )
         )
       ),
       (0, import_react111.createElement)(
         "div",
         { className: "bt-ib-scroll" },
-        tab === "wait" ? shown.length === 0 ? (0, import_react111.createElement)(Empty, { text: t("Nothing waits for you") }) : sections.map(({ group, title, rows: rows2 }) => {
-          const left = rows2.filter((item) => !gone.has(item.id)).length;
-          return (0, import_react111.createElement)(
-            "section",
-            { key: group, className: "bt-ib-sec" },
-            (0, import_react111.createElement)(
-              "h3",
-              null,
-              (0, import_react111.createElement)("span", { className: "bt-ib-dot", "data-group": group, "aria-hidden": true }),
-              t(title),
-              left > 0 ? (0, import_react111.createElement)("span", { className: "bt-ib-sec-n" }, String(left)) : null
-            ),
-            (0, import_react111.createElement)("div", { className: "bt-ib-list" }, rows2.map((item) => (0, import_react111.createElement)(TriageCard, {
-              key: item.id,
-              item,
-              gone: gone.has(item.id),
-              roster,
-              actions,
-              hooks,
-              itemRef: (node) => {
-                if (node) refs.current.set(item.id, node);
-                else refs.current.delete(item.id);
+        (0, import_react111.createElement)(
+          "div",
+          { key: tab, ref: stageRef, className: "bt-ib-stage" },
+          tab === "wait" ? shown.length === 0 ? (0, import_react111.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react111.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows2 }) => {
+            const left = rows2.filter((item) => !gone.has(item.id)).length;
+            const sectionExiting = rows2.length > 0 && rows2.every((item) => gone.get(item.id)?.phase === "exiting");
+            return (0, import_react111.createElement)(
+              "div",
+              { key: group, className: "bt-ib-sec-slot", "data-exiting": sectionExiting || void 0 },
+              (0, import_react111.createElement)(
+                "section",
+                { className: "bt-ib-sec", "data-exiting": sectionExiting || void 0 },
+                (0, import_react111.createElement)(
+                  "div",
+                  { className: "bt-ib-sec-head-slot", "data-exiting": sectionExiting || void 0 },
+                  (0, import_react111.createElement)(
+                    "div",
+                    { className: "bt-ib-sec-head-in" },
+                    (0, import_react111.createElement)(
+                      "h3",
+                      null,
+                      (0, import_react111.createElement)("span", { className: "bt-ib-dot", "data-group": group, "aria-hidden": true }),
+                      t(title),
+                      left > 0 ? (0, import_react111.createElement)("span", { className: "bt-ib-sec-n" }, String(left)) : null
+                    )
+                  )
+                ),
+                (0, import_react111.createElement)("div", { className: "bt-ib-list" }, rows2.map((item) => {
+                  const bot = item.botId === void 0 ? void 0 : roster.byId?.[item.botId];
+                  const room2 = item.roomId === void 0 ? void 0 : roster.roomsById?.[item.roomId];
+                  return (0, import_react111.createElement)(TriageCard, {
+                    key: item.id,
+                    item,
+                    bot,
+                    room: room2,
+                    livePayload: payloadById.get(item.id) ?? null,
+                    generation: generationOf(item.id),
+                    leavePhase: gone.get(item.id)?.phase ?? null,
+                    outcome: outcomesRef.current.get(item.id)?.value,
+                    onOutcome,
+                    entering: bornLiveRef.current.has(item.id) || freshIds.includes(item.id),
+                    roster,
+                    actions,
+                    hooks,
+                    itemRef: (node) => {
+                      if (node) refs.current.set(item.id, node);
+                      else refs.current.delete(item.id);
+                    }
+                  });
+                }))
+              )
+            );
+          })) : replies.length === 0 ? (0, import_react111.createElement)(Empty, { text: t("No new replies") }) : (0, import_react111.createElement)("div", { className: "bt-ib-replies" }, replies.map((entry) => (0, import_react111.createElement)(
+            "button",
+            {
+              key: entry.id,
+              ref: (node) => {
+                const key = `reply:${entry.id}`;
+                if (node) refs.current.set(key, node);
+                else refs.current.delete(key);
+              },
+              type: "button",
+              className: "bt-ib-row bt-ib-reply-row",
+              "data-item-id": `reply:${entry.id}`,
+              onClick: () => {
+                actions.openSession(entry.id);
+                actions.closeInbox?.();
               }
-            })))
-          );
-        }) : replies.length === 0 ? (0, import_react111.createElement)(Empty, { text: t("No new replies") }) : (0, import_react111.createElement)("div", { className: "bt-ib-replies" }, replies.map((entry) => (0, import_react111.createElement)(
-          "button",
-          {
-            key: entry.id,
-            ref: (node) => {
-              const key = `reply:${entry.id}`;
-              if (node) refs.current.set(key, node);
-              else refs.current.delete(key);
             },
-            type: "button",
-            className: "bt-ib-row bt-ib-reply-row",
-            "data-item-id": `reply:${entry.id}`,
-            onClick: () => {
-              actions.openSession(entry.id);
-              actions.closeInbox?.();
-            }
-          },
-          entry.bot ? (0, import_react111.createElement)(BotAvatar, { bot: entry.bot, size: 36, badge: false, live: false }) : (0, import_react111.createElement)(RoomAvatar, { room: entry.room, roster, size: 36 }),
-          (0, import_react111.createElement)(
-            "span",
-            { className: "bt-ib-copy" },
+            entry.bot ? (0, import_react111.createElement)(BotAvatar, { bot: entry.bot, size: 36, badge: false, live: false }) : (0, import_react111.createElement)(RoomAvatar, { room: entry.room, roster, size: 36 }),
             (0, import_react111.createElement)(
               "span",
-              { className: "bt-ib-reply-head" },
+              { className: "bt-ib-copy" },
               (0, import_react111.createElement)(
                 "span",
-                { className: "bt-ib-reply-top" },
-                (0, import_react111.createElement)("span", { className: "bt-ib-unread-dot", "aria-hidden": true }),
-                (0, import_react111.createElement)("span", { className: "bt-ib-name" }, (entry.bot ?? entry.room).name)
+                { className: "bt-ib-reply-head" },
+                (0, import_react111.createElement)(
+                  "span",
+                  { className: "bt-ib-reply-top" },
+                  (0, import_react111.createElement)("span", { className: "bt-ib-unread-dot", "aria-hidden": true }),
+                  (0, import_react111.createElement)("span", { className: "bt-ib-name" }, (entry.bot ?? entry.room).name)
+                ),
+                entry.at > 0 ? (0, import_react111.createElement)(Elapsed, { at: entry.at, className: "bt-ib-time", dot: false }) : null
               ),
-              entry.at > 0 ? (0, import_react111.createElement)(Elapsed, { at: entry.at, className: "bt-ib-time", dot: false }) : null
+              entry.preview ? (0, import_react111.createElement)("span", { className: "bt-ib-preview" }, entry.preview) : null
             ),
-            entry.preview ? (0, import_react111.createElement)("span", { className: "bt-ib-preview" }, entry.preview) : null
-          ),
-          (0, import_react111.createElement)("span", { className: "bt-ib-go", "aria-hidden": true }, (0, import_react111.createElement)(ChevronRightIcon))
-        )))
+            (0, import_react111.createElement)("span", { className: "bt-ib-go", "aria-hidden": true }, (0, import_react111.createElement)(ChevronRightIcon))
+          )))
+        )
       )
     )
   );
@@ -90805,10 +91132,11 @@ var INBOX_CSS = `
 .bt-ib-badge{position:absolute;top:-1px;right:-2px;min-width:15px;height:15px;padding:0 4px;box-sizing:border-box;border-radius:999px;corner-shape:round;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:10px;line-height:15px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums;box-shadow:0 0 0 1.5px var(--bt-sidebar);pointer-events:none}
 .bt-ib-trigger[data-rail] .bt-ib-badge{top:-3px;right:-3px;min-width:16px;height:16px;line-height:16px}
 .bt-ib-pane{z-index:44}
-.bt-ib-page{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font)}
+.bt-ib-page{flex:1;min-width:0;display:flex;flex-direction:column;--bt-flat-w:1;--bt-ib-settled-bg:color-mix(in srgb,var(--bt-ink) 3%,var(--bt-card));--bt-ib-gleam:linear-gradient(105deg,transparent 31%,color-mix(in srgb,var(--bt-ink) 6%,transparent) 42%,color-mix(in srgb,var(--bt-card) 58%,transparent) 47.5%,color-mix(in srgb,var(--bt-card) 74%,transparent) 50%,color-mix(in srgb,var(--bt-card) 58%,transparent) 52.5%,color-mix(in srgb,var(--bt-ink) 6%,transparent) 58%,transparent 69%);--bt-ib-rim-peak:inset 0 0 0 1px color-mix(in srgb,var(--bt-ink) 18%,transparent),inset 0 1px 0 var(--bt-card);background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font);animation:bt-ib-fade .14s ease-out}
+body[data-ds-dark-theme] .bt-ib-page{--bt-ib-settled-bg:color-mix(in srgb,var(--bt-card) 70%,var(--bt-main));--bt-ib-gleam:linear-gradient(105deg,transparent 31%,color-mix(in srgb,var(--bt-ink) 4%,transparent) 39%,color-mix(in srgb,var(--bt-ink) 18%,transparent) 47%,color-mix(in srgb,var(--bt-ink) 22%,transparent) 49.5%,color-mix(in srgb,var(--bt-ink) 7%,transparent) 52.5%,color-mix(in srgb,var(--bt-ink) 14%,transparent) 56%,color-mix(in srgb,var(--bt-ink) 3%,transparent) 62%,transparent 69%);--bt-ib-rim-peak:inset 0 0 0 1px color-mix(in srgb,var(--bt-ink) 30%,transparent),inset 0 1px 0 color-mix(in srgb,var(--bt-ink) 24%,transparent),inset 0 0 14px -6px color-mix(in srgb,var(--bt-ink) 10%,transparent)}
 .bt-ib-page:focus{outline:none}
 .bt-ib-top{flex:none;padding:14px 28px 12px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
-.bt-ib-top-in{display:flex;flex-direction:column;gap:10px;max-width:680px;margin:0 auto}
+.bt-ib-top-in{display:flex;flex-direction:column;max-width:680px;margin:0 auto}
 .bt-ib-head-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bt-ib-head-left{display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap}
 .bt-ib-top h1{margin:0;font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.015em;white-space:nowrap}
@@ -90817,49 +91145,84 @@ var INBOX_CSS = `
 .bt-ib-seg button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;font-size:13px;white-space:nowrap}
 .bt-ib-tab-n{font-size:11px;line-height:16px;font-weight:600;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-ib-seg button[aria-pressed=true] .bt-ib-tab-n{color:var(--bt-ink-2)}
-.bt-ib-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
+.bt-ib-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.bt-ib-pills-slot{margin:0 -3px -3px;transition:${spring(SPRING_SHAPE, "margin-bottom")}}
+.bt-ib-pills-slot[data-closed]{margin-bottom:0}
+.bt-ib-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;padding:10px 3px 3px;box-sizing:border-box}
 .bt-ib-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}
 .bt-ib-pill:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ib-pill[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ib-pill:focus-visible,.bt-ib-row:focus-visible,.bt-ib-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-ib-scroll{flex:1;min-height:0;overflow-y:auto;padding:20px 28px 40px;display:flex;flex-direction:column;gap:24px;box-sizing:border-box}
-.bt-ib-scroll>*{width:100%;max-width:680px;margin:0 auto;box-sizing:border-box}
-.bt-ib-sec{display:flex;flex-direction:column;gap:10px}
-.bt-ib-sec h3{display:flex;align-items:center;gap:7px;margin:0;padding:0 2px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
+.bt-ib-pill:focus-visible,.bt-ib-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-ib-scroll{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:22px 28px 44px;display:flex;flex-direction:column;box-sizing:border-box}
+.bt-ib-stage{width:100%;max-width:680px;margin:0 auto;box-sizing:border-box;animation:bt-ib-fade .16s ease-out backwards}
+.bt-ib-sections{display:flex;flex-direction:column;margin-bottom:-28px}
+.bt-ib-sec-slot{padding-bottom:28px;transition:${spring(SPRING_TRAIL, "padding-bottom")}}
+.bt-ib-sec-slot[data-exiting]{padding-bottom:0;pointer-events:none}
+.bt-ib-sec{display:flex;flex-direction:column}
+.bt-ib-sec-head-slot{display:grid;grid-template-rows:1fr;transition:${spring(SPRING_TRAIL, "grid-template-rows")},opacity .2s ease-out}
+.bt-ib-sec-head-slot[data-exiting]{grid-template-rows:0fr;opacity:0}
+.bt-ib-sec-head-in{min-height:0;overflow:hidden}
+.bt-ib-sec h3{display:flex;align-items:center;gap:7px;margin:0 0 12px;padding:0 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
 .bt-ib-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;flex:none;background:var(--bt-ink-3)}
 .bt-ib-dot[data-group=decide]{background:var(--bt-star)}
 .bt-ib-dot[data-group=fix]{background:var(--bt-danger)}
 .bt-ib-dot[data-group=suggest]{background:var(--bt-accent)}
 .bt-ib-sec-n{color:var(--bt-ink-3);font-weight:500;font-variant-numeric:tabular-nums}
-.bt-ib-list{display:flex;flex-direction:column;gap:10px}
-.bt-ib-row{border-radius:12px;background:var(--bt-card);border:1px solid var(--bt-line);box-sizing:border-box;transition:border-color .12s ease,opacity .16s ease}
-.bt-ib-row:hover:not([data-gone]){border-color:var(--bt-line-2)}
-.bt-ib-row[data-gone]{opacity:.52}
-.bt-ib-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:38px;padding:7px 12px 7px 14px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
-.bt-ib-who{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-ib-list{display:flex;flex-direction:column;margin:-4px -5px -14px;transition:${spring(SPRING_TRAIL, "margin-top", "margin-bottom")}}
+.bt-ib-sec[data-exiting]>.bt-ib-list{margin-top:0;margin-bottom:0}
+.bt-ib-slot{display:grid;grid-template-rows:1fr;transition:${spring(SPRING_TRAIL, "grid-template-rows")}}
+.bt-ib-slot[data-exiting]{grid-template-rows:0fr;pointer-events:none}
+.bt-ib-slot[data-entering]{animation:bt-ib-enter ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-ib-fade .2s ease-out backwards}
+.bt-ib-slot-in{min-height:0;overflow:hidden}
+.bt-ib-slot-in>.bt-ib-row{margin:4px 5px 14px}
+.bt-ib-row{display:flex;flex-direction:column;gap:6px;box-sizing:border-box;transform-origin:50% 0%;transition:opacity .22s ease-out,${spring(SPRING_TRAIL, "translate", "scale")}}
+article.bt-ib-row:focus{outline:none}
+article.bt-ib-row:focus-visible>.bt-ib-detail .bt-q{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-ib-row[data-exiting]{opacity:0;translate:0 -8px;scale:.986}
+.bt-ib-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px;padding:0 4px;box-sizing:border-box}
+.bt-ib-who{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-2);transition:opacity .2s ease}
+.bt-ib-row[data-settled]>.bt-ib-bar .bt-ib-who{opacity:.58}
 .bt-ib-noface{flex:none}
-.bt-ib-name{min-width:0;font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-ib-name{min-width:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ib-sep{flex:none;color:var(--bt-ink-3)}
-.bt-ib-kind{flex:none;font-weight:500;color:var(--bt-ink-2)}
+.bt-ib-kind{flex:none;font-weight:500;color:var(--bt-ink-3)}
 .bt-ib-kind[data-group=decide]{color:var(--bt-warn)}
 .bt-ib-kind[data-group=fix]{color:var(--bt-danger)}
 .bt-ib-kind[data-group=suggest]{color:var(--bt-accent)}
 .bt-ib-time{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-ib-ok{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-green);font-weight:500;white-space:nowrap}
-.bt-ib-ok svg{width:14px;height:14px}
-.bt-ib-link{flex:none;display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}
+.bt-ib-ok{flex:none;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px 0 7px;border-radius:999px;background:var(--bt-card);border:1px solid var(--bt-line-2);font-size:12px;line-height:16px;color:var(--bt-ink);font-weight:500;white-space:nowrap;box-sizing:border-box;animation:bt-ib-ok-shift ${SPRING_TRAIL.duration}ms ${SPRING_TRAIL.easing} backwards,bt-ib-fade .18s ease-out backwards}
+.bt-ib-ok svg{flex:none;width:13px;height:13px;color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink));animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
+body[data-ds-dark-theme] .bt-ib-ok:not([data-tone=reject]) svg{color:var(--bt-green)}
+.bt-ib-ok[data-tone=reject]{border-style:dotted;background:transparent;color:var(--bt-ink-2)}
+.bt-ib-ok[data-tone=reject] svg{color:color-mix(in srgb,var(--bt-danger) 72%,var(--bt-ink-2))}
+.bt-ib-link{flex:none;display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 8px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}
 .bt-ib-link:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-ib-detail{padding:14px 16px}
+.bt-ib-detail{box-sizing:border-box}
+.bt-ib-detail[data-locked]{pointer-events:none;user-select:none}
+.bt-ib-detail[data-scrubbed]{display:flex}
 .bt-ib-page .bt-ib-detail .bt-q-inline{margin:0;max-width:none;width:100%;order:0}
-.bt-ib-page .bt-ib-detail .bt-q{margin:0;max-width:none;width:100%;order:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;animation:none}
+.bt-ib-page .bt-ib-detail .bt-q,.bt-ib-page .bt-ib-detail .bt-q-inline .bt-q{position:relative;margin:0;max-width:none;width:100%;order:0;animation:none;transition:box-shadow .2s ease,background-color .2s ease}
+.bt-ib-page .bt-ib-row:hover:not([data-settled])>.bt-ib-detail .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,transparent)}
+body[data-ds-dark-theme] .bt-ib-page .bt-ib-row:hover:not([data-settled])>.bt-ib-detail .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 22%,transparent)}
+.bt-ib-page .bt-ib-row[data-settled]>.bt-ib-detail .bt-q{background:var(--bt-ib-settled-bg);box-shadow:0 0 0 0 transparent,inset 0 0 0 1px var(--bt-line)}
+.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q{overflow:hidden;isolation:isolate}
+.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;border-radius:inherit;opacity:0;box-shadow:var(--bt-ib-rim-peak);animation:bt-ib-gleam-rim .54s ease-out both}
+.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::after{content:"";position:absolute;inset:0 -30%;z-index:2;pointer-events:none;opacity:0;background:var(--bt-ib-gleam);animation:bt-ib-gleam .54s ease-out both}
+.bt-ib-page .bt-ib-detail .bt-q>*{transition:opacity .2s ease}
+.bt-ib-page .bt-ib-row[data-settled]>.bt-ib-detail .bt-q>*{opacity:.42}
+.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q>*{opacity:.5;transition:opacity .26s ease-out .18s}
 .bt-ib-page .bt-ib-detail .bt-q-submit,.bt-ib-page .bt-ib-detail .dv-q-submit{animation:none}
-.bt-ib-compact{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.bt-ib-compact-text{min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
-.bt-ib-btn{flex:none;height:30px;padding:0 14px;font-size:13px;font-weight:500}
-.bt-ib-gone-summary{padding:10px 16px 12px;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-ib-scrub-card{min-height:inherit;justify-content:center}
+.bt-ib-scrub-card .bt-q-title{color:var(--bt-ink-2)}
+.bt-ib-compact{display:flex;align-items:center;gap:10px;min-width:0}
+.bt-ib-compact-dot{margin-top:0}
+.bt-ib-compact-text{flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-ib-btn{flex:none}
 .bt-ib-replies{display:flex;flex-direction:column;gap:4px}
-.bt-ib-reply-row{width:100%;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;background:transparent;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
-.bt-ib-reply-row:hover{background:var(--bt-hover)}
+.bt-ib-row.bt-ib-reply-row{width:100%;display:flex;flex-direction:row;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;background:transparent;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
+.bt-ib-row.bt-ib-reply-row:hover{background:var(--bt-hover)}
+.bt-ib-row.bt-ib-reply-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-ib-reply-row .bt-ib-name{font-size:14px;line-height:20px;color:var(--bt-ink)}
 .bt-ib-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .bt-ib-reply-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
 .bt-ib-reply-top{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
@@ -90868,9 +91231,15 @@ var INBOX_CSS = `
 .bt-ib-go{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;color:var(--bt-ink-3);transition:color .12s ease}
 .bt-ib-reply-row:hover .bt-ib-go{color:var(--bt-ink-2)}
 .bt-ib-empty{display:flex;flex-direction:column;align-items:center;gap:12px;margin-top:108px!important;text-align:center}
+.bt-ib-empty[data-soft]{animation:bt-ib-enter ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-ib-fade .24s ease-out backwards}
 .bt-ib-empty-mark{width:48px;height:48px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-3)}
 .bt-ib-empty-text{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink-2)}
-@media (prefers-reduced-motion:reduce){.bt-ib-pill,.bt-ib-row,.bt-ib-reply-row,.bt-ib-link,.bt-ib-go{transition:none}}
+@keyframes bt-ib-fade{from{opacity:0}}
+@keyframes bt-ib-enter{from{translate:0 8px}}
+@keyframes bt-ib-ok-shift{from{translate:4px 0}}
+@keyframes bt-ib-gleam{0%{translate:-62% 0;opacity:0}8%{opacity:1}86%{opacity:1}100%{translate:62% 0;opacity:0}}
+@keyframes bt-ib-gleam-rim{0%,100%{opacity:0}28%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.bt-ib-page,.bt-ib-stage,.bt-ib-slot[data-entering],.bt-ib-ok,.bt-ib-ok svg,.bt-ib-empty[data-soft]{animation:none}.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::before,.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::after{animation:none;display:none}.bt-ib-pills-slot,.bt-ib-pill,.bt-ib-sec-slot,.bt-ib-sec-head-slot,.bt-ib-list,.bt-ib-slot,.bt-ib-row,.bt-ib-who,.bt-ib-page .bt-ib-detail .bt-q,.bt-ib-page .bt-ib-detail .bt-q-inline .bt-q,.bt-ib-page .bt-ib-detail .bt-q>*,.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q>*,.bt-ib-btn,.bt-ib-row.bt-ib-reply-row,.bt-ib-link,.bt-ib-go{transition:none}}
 `;
 
 // src/client/exchange.js
