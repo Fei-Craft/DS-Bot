@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { open as openFile, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HEADING, MAIN, MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, entryId, formatEntry, insertEntry, isExpired, isPinned, joinLines, parseMemory, removeLink } from './memory-entries.js'
+import { HEADING, MAIN, MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, entryId, extractJsonCandidates, formatEntry, insertEntry, isExpired, isPinned, joinLines, parseMemory, removeLink, topicAbout } from './memory-entries.js'
 import { tidyRequest, tidySystem } from './memory-copy.js'
 import { inlineUntrusted } from '../shared/quoted-text-fence.js'
 
@@ -125,16 +125,15 @@ function roomInDraftTopic(draft, scope, topic, lineLength) {
   }
 }
 
-function parseTidy(text) {
-  const start = text.indexOf('{')
-  const end = text.lastIndexOf('}')
-  if (start === -1 || end <= start) return undefined
-  try {
-    const value = JSON.parse(text.slice(start, end + 1))
-    return Array.isArray(value?.changes) ? value.changes : undefined
-  } catch {
-    return undefined
+export function parseTidy(text) {
+  for (const candidate of extractJsonCandidates(text)) {
+    if (!candidate.includes('"changes"')) continue
+    try {
+      const value = JSON.parse(candidate)
+      if (value && typeof value === 'object' && Array.isArray(value.changes)) return value.changes
+    } catch { /* try next candidate */ }
   }
+  return undefined
 }
 
 export function installTidy(rt, memory) {
@@ -212,14 +211,23 @@ export function installTidy(rt, memory) {
         : job.scope.kind === 'team'
           ? 'mem-tidy:team'
           : `mem-tidy:${job.keeper.id}`
-      const request = tidyRequest({ entries: selected, pinned: selectPinnedContext(pinned), omitted, language: languageNow() })
+      const existingTopics = files.slice(1)
+        .filter(file => file.topic !== undefined && !isEmptyTopicLines(file.lines))
+        .map(file => ({ name: file.topic, about: topicAbout(file) }))
+      const request = tidyRequest({ entries: selected, pinned: selectPinnedContext(pinned), topics: existingTopics, omitted, today: day, language: languageNow() })
       if (job.scope.kind === 'group') await rt.loadSecrets?.()
       if (job.scope.kind === 'group' && rt.groupVaultUnavailable?.()) return
       const mask = job.scope.kind === 'group' ? memory.groupMemoryMask(job.scope.roomId) : undefined
       const reply = await botShot(job.keeper, tidySystem({ who: job.who, max }), mask?.(request) ?? request, { sessionId: job.scope.kind === 'bot' ? rt.chatOf(job.keeper.id) : job.scope.kind === 'group' ? job.scope.roomId : rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey })
       const parsed = parseTidy(reply)
-      if (parsed === undefined) rt.warn('ds-bot: the memory tidy of %s got no list of changes from the model', key)
-      else changes = parsed
+      if (parsed === undefined) {
+        rt.warn('ds-bot: the memory tidy of %s got no list of changes from the model', key)
+        // Do not stamp tidied.json for the rest of the day on an unparseable response
+        // when no expired entries need retiring: let tick() back off and retry later.
+        if (ended.length === 0) throw new Error('the memory tidy got no list of changes from the model')
+      } else {
+        changes = parsed
+      }
     }
     await queued(async () => {
       await recoverPending()
@@ -277,17 +285,28 @@ export function installTidy(rt, memory) {
         continue
       }
       if (op === 'merge') {
-        const entries = [...new Set((Array.isArray(change.entries) ? change.entries : []).map(pick))]
-        if (entries.some(entry => entry === undefined || used.has(entry))) continue
+        const rawEntries = [...new Set((Array.isArray(change.entries) ? change.entries : []).map(pick))]
+        if (rawEntries.some(entry => entry === undefined || used.has(entry))) continue
         const text = cleanEntry(change.text)
         // A merge writes new text too: it may not silently re-add what memory
         // dropped within the guard window, or a removed entry would come back
         // laundered through the tidy itself.
-        if (entries.length < 2 || entries.length > budget.left || entryProblem(text) !== undefined) continue
-        if (await readdGuarded?.(job.scope, text, { liveInputs: entries.map(entry => ({ id: entryId(entry), text: entry.text })) }) !== undefined) continue
-        budget.left -= entries.length
+        if (rawEntries.length < 2 || rawEntries.length > budget.left || entryProblem(text) !== undefined) continue
+        if (await readdGuarded?.(job.scope, text, { liveInputs: rawEntries.map(entry => ({ id: entryId(entry), text: entry.text })) }) !== undefined) continue
+        budget.left -= rawEntries.length
+        // Keep the merged survivor in MEMORY.md when merging across MEMORY.md and a topic
+        // (unless the merged line would push MEMORY.md past its limit), so resident entries
+        // are not accidentally demoted by list order; within the same layer preserve caller order.
+        const mainLimit = MEMORY_LIMITS[job.scope.kind] ?? MEMORY_LIMITS.bot
+        const mainCandidate = rawEntries.find(e => e.file.topic === undefined)
+        const keepMain = mainCandidate !== undefined && (
+          joinLines(draft.get(MAIN)).length - mainCandidate.file.lines[mainCandidate.line].length + text.length + 64 <= mainLimit
+        )
+        const entries = keepMain
+          ? rawEntries.toSorted((a, b) => (a.file.topic === undefined ? 0 : 1) - (b.file.topic === undefined ? 0 : 1))
+          : rawEntries
         const [first, ...rest] = entries
-        const line = formatEntry(text, { ...first.meta, id: entryId(first), merged: entries.map(entryId).join(' ') })
+        const line = formatEntry(text, { ...first.meta, id: entryId(first), updated: day, merged: entries.map(entryId).join(' ') })
         draft.set(first.file.file, draft.get(first.file.file).map(item => (item === first.file.lines[first.line] ? line : item)))
         rest.forEach(take)
         entries.forEach(entry => { retire(entry, 'merged', { into: entryId(first) }); used.add(entry) })

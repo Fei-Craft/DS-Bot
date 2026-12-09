@@ -15,8 +15,7 @@
       "dock:model-choice:component:MemoModelChoiceDock": 1,
       "dock:question:component:MemoQuestionDock": 1,
       "dock:secret:component:MemoSecretDock": 1,
-      "dock:widget:component:MemoWidgetDock": 1,
-      "dock:work-pause:component:MemoWorkPauseDock": 1
+      "dock:widget:component:MemoWidgetDock": 1
     },
     "desktopChatRoot": {
       "component:ClassicSessionBar": 1,
@@ -62,7 +61,6 @@
       "bot-question:QuestionDock": 1,
       "bot-secret:SecretDock": 1,
       "bot-view:WidgetDock": 1,
-      "bot-work-pause:WorkPauseDock": 1,
       "queue:SessionQueueDock": 1
     }
   },

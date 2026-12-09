@@ -164,8 +164,11 @@ body[data-ds-dark-theme] .dsb-quote-pill{background:color-mix(in srgb,var(--bt-a
 .dsb-send:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 90%,transparent)}
 .dsb-send:focus-visible,.dsb-stop:focus-visible,.dsb-continue-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .dsb-send svg{width:14px;height:14px}
-.dsb-send:disabled:not([data-blocked]){display:none}
+.dsb-send:disabled:not([data-blocked]):not([data-sending]){display:none}
 .dsb-send[data-blocked]{display:inline-grid;opacity:.42;cursor:not-allowed}
+.dsb-send[data-sending]{display:inline-grid;opacity:.72;cursor:progress}
+.dsb-send-spin{width:13px;height:13px;box-sizing:border-box;border-radius:50%;corner-shape:round;border:1.75px solid color-mix(in srgb,currentColor 32%,transparent);border-top-color:currentColor;animation:dsb-send-spin .7s linear infinite}
+@keyframes dsb-send-spin{to{transform:rotate(360deg)}}
 .dsb-continue-btn{flex:none;height:28px;padding:0 12px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink,#fff);font:inherit;font-size:12px;line-height:28px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,opacity .15s ease}
 .dsb-continue-btn:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 90%,transparent)}
 .dsb-continue-btn:disabled{opacity:.5;cursor:default}
@@ -174,9 +177,9 @@ body[data-ds-dark-theme] .dsb-quote-pill{background:color-mix(in srgb,var(--bt-a
 .dsb-stop:disabled{opacity:.45;cursor:default}
 .dsb-stop svg{width:13px;height:13px}
 /* An empty idle composer offers voice chat where the send button goes; a group chat, dictation. */
-[data-bt-composer]:has(.dsb-send:disabled:not([data-blocked])):not([data-running]):not(:has(.dsb-continue-btn)) .bt-voice{display:inline-grid}
+[data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]):not(:has(.dsb-continue-btn)) .bt-voice{display:inline-grid}
 [data-bt-composer][data-running] .bt-voice{display:none!important}
-:is(body[data-bt-room],.dsb-chat[data-bt-room]) [data-bt-composer]:has(.dsb-send:disabled:not([data-blocked])):not([data-running]) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink,#fff)}
+:is(body[data-bt-room],.dsb-chat[data-bt-room]) [data-bt-composer]:has(.dsb-send:disabled:not([data-blocked]):not([data-sending])):not([data-running]) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink,#fff)}
 .dsb-composer-error{margin:0 0 6px 4px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 
 /* User image attachments and click-to-zoom lightbox. */
@@ -1090,7 +1093,8 @@ body[data-ds-dark-theme] .dsb-dsh-asst .md_markdown{color:color-mix(in srgb,var(
 .dsb-classic-chat [data-bt-composer] .dsb-send{display:inline-grid;width:32px;height:32px;background:var(--bt-accent,#4d6bfe);color:var(--bt-accent-ink,#fff)}
 .dsb-classic-chat [data-bt-composer] .dsb-send:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent,#4d6bfe) 88%,var(--bt-ink,#000))}
 .dsb-classic-chat [data-bt-composer] .dsb-send:disabled{display:inline-grid;opacity:.36;cursor:default}
-.dsb-classic-chat [data-bt-composer][data-running] .dsb-send:disabled{display:none}
+.dsb-classic-chat [data-bt-composer] .dsb-send[data-sending]{opacity:.72;cursor:progress}
+.dsb-classic-chat [data-bt-composer][data-running] .dsb-send:disabled:not([data-blocked]):not([data-sending]){display:none}
 .dsb-classic-chat [data-bt-composer] .dsb-stop{width:32px;height:32px}
 .dsb-classic-chat .dsb-pending .dsb-dsh-user{opacity:.65}
 
@@ -1324,7 +1328,7 @@ body[data-bt-effects=off] .dsb-signin-mask[data-leaving]>.dsb-signin-dialog{anim
 .dsb-signin-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .dsb-signin-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 
-body[data-bt-effects=off] :is(.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot){animation:none}
+body[data-bt-effects=off] :is(.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin){animation:none}
 body[data-bt-effects=off] :is(.dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-dsh-user-actions,.dsb-dsh-asst-time,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn),body[data-bt-effects=off] .dsb-preset-card::after{transition:none}
 
 .dsb-mobile-menu,.dsb-drawer-scrim{display:none}
@@ -1366,4 +1370,4 @@ body[data-bt-classic-island="2"] .dsb-main[data-classic] .dsb-scroll{padding-top
   .dsb-composer-input textarea{font-size:16px}
   .dsb-mobile-menu,.dsb-send,.dsb-stop{min-width:40px;min-height:40px}
 }
-@media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-dsh-user-actions,.dsb-dsh-asst-time,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot{animation:none}}
+@media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-dsh-user-actions,.dsb-dsh-asst-time,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin{animation:none}}

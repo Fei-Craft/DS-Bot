@@ -1,6 +1,26 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.9",
+    "date": "2026-12-09",
+    "notes": {
+      "zh": {
+        "items": [
+          "移除输入框上方、收件箱与 Bot 互聊中的暂停确认卡片，不再遮挡聊天界面",
+          "重启后若对话曾短暂挂起，再次给 Bot 发消息会自动恢复，且不重复执行旧任务"
+        ],
+        "intro": "紧急修复重启后弹出异常暂停卡片挡住聊天区的问题。"
+      },
+      "en": {
+        "items": [
+          "Removed paused-work confirmation cards from above the composer, Inbox, and Bot exchange view",
+          "Sending a message now automatically resumes a paused Bot chat without replaying old tasks"
+        ],
+        "intro": "Hotfix removing unexpected pause cards blocking the chat view after restart."
+      }
+    }
+  },
+  {
     "version": "0.4.8",
     "date": "2026-12-09",
     "notes": {

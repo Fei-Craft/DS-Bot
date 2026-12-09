@@ -1305,3 +1305,126 @@ test('STEER_CUT during a private reply turn preserves userInput, ordinary user t
   assert.match(fromReflessLate, /^Delegated work #W4/)
   emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
 })
+
+test('user message releases held foreground work safely without replaying unverified deliveries, re-running paused children, or surfacing inbox pause cards', async (t) => {
+  const { rt, agents, emit, tool, stop } = await start()
+  t.after(stop)
+
+  // (1) resetBotLoops on a fresh Bot must not lazily create coordination.sqlite.
+  assert.equal(rt.existingCoordDb?.(), null, 'coordination DB starts absent before collaboration')
+  rt.resetBotLoops('a')
+  assert.equal(rt.existingCoordDb?.(), null, 'resetBotLoops must keep coordination DB lazy')
+
+  // (2) Delegate child #W1 so fg:a exists with an open required wait.
+  await tool('delegate_work', { to: 'Writer', goal: 'Interrupted child task' }, 'a')
+  const child = rt.coordDb.listWorks({ botId: 'b', limit: 10 }).find(w => w.workRef === 'W1')
+  assert.ok(child, 'child work W1 should exist')
+  const fg = rt.coordDb.getForegroundWork('a')
+  assert.ok(fg, 'foreground work fg:a should exist')
+
+  // Seed an unverified already-attempted inbox row (seq 1) under activeDeliveryKey, then hold fg:a.
+  const oldMsg = rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'unverified-old-1',
+    bodyPreview: 'old unverified delivery',
+    payload: { renderedText: 'OLD_UNVERIFIED_PAYLOAD', source: { kind: 'bot', role: 'request' } },
+    priority: 'foreground',
+    wake: true,
+  })
+  const claimed = rt.coordDb.claimReady({ owner: 'test', botId: 'a', workId: fg.workId })
+  assert.equal(claimed?.work?.workId, fg.workId)
+  rt.coordDb.beginDeliveryAttempt({ workId: fg.workId, claimToken: claimed.claimToken, throughSeq: oldMsg.message.seq })
+  rt.coordDb.pauseWork(child.workId, { status: 'needs_verification', reason: 'interrupted_tools', detail: { message: 'tool cut short' } })
+  rt.coordDb.pauseWork(fg.workId, {
+    status: 'needs_verification',
+    reason: 'delivery_status_unreadable',
+    detail: { message: 'Delivery status check for a did not finish within 30000ms' },
+  })
+
+  // Append a newer post-pause child result (seq 2) while fg:a is held.
+  const newerMsg = rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'result',
+    dedupKey: 'fresh-result-2',
+    bodyPreview: 'fresh result after pause',
+    payload: { renderedText: 'FRESH_POST_PAUSE_RESULT', source: { kind: 'bot', role: 'reply' } },
+    priority: 'foreground',
+    wake: true,
+  })
+  assert.ok(newerMsg.message.seq > oldMsg.message.seq)
+  assert.equal(rt.inboxView().items.some(item => item.kind === 'paused'), false, 'paused works must not emit inbox pause cards')
+
+  // (3) Writing a user message in Chief's live turn acks old unverified seq 1 (no replay!),
+  // preserves newer seq 2, leaves paused child W1 untouched, and does not dispatch mid-turn.
+  const callsBeforeUserTurn = agents.get('a')?.calls.length ?? 0
+  emit('a', 'turn/start', { turn: 2 })
+  emit('a', 'user/message', { content: textBlock('continue chatting'), source: { kind: 'user' } })
+  const afterFg = rt.coordDb.getWork(fg.workId)
+  assert.equal(afterFg.status, 'queued')
+  assert.equal(afterFg.pauseReason, null)
+  assert.equal(afterFg.lastConsumedSeq >= oldMsg.message.seq, true, 'unverified attempted row must be marked consumed')
+  const unreadAfter = rt.coordDb.listInbox(fg.workId, { unreadOnly: true, limit: 10 })
+  assert.deepEqual(unreadAfter.map(m => m.seq), [newerMsg.message.seq], 'only post-pause unread message remains')
+  assert.equal(rt.coordDb.getWork(child.workId).status, 'needs_verification', 'paused child work must not auto-rerun on user message')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(agents.get('a')?.calls.length ?? 0, callsBeforeUserTurn, 'must not kick scheduler mid-user-turn')
+
+  // Once the user turn ends, only the newer post-pause message is delivered (never OLD_UNVERIFIED_PAYLOAD).
+  emit('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settled(() => (agents.get('a')?.calls.length ?? 0) > callsBeforeUserTurn)
+  const deliveredTexts = (agents.get('a')?.calls ?? []).slice(callsBeforeUserTurn).map(([, msg]) => JSON.stringify(msg))
+  assert.equal(deliveredTexts.some(txt => txt.includes('OLD_UNVERIFIED_PAYLOAD')), false, 'unverified old delivery must not be replayed')
+  assert.equal(deliveredTexts.some(txt => txt.includes('FRESH_POST_PAUSE_RESULT')), true, 'post-pause result must wake foreground work')
+
+  // (4) session_log_corrupt must stay held across ordinary user messages.
+  rt.coordDb.pauseWork(fg.workId, { status: 'needs_verification', reason: 'session_log_corrupt', detail: { message: 'corrupt log' } })
+  emit('a', 'turn/start', { turn: 3 })
+  emit('a', 'user/message', { content: textBlock('still corrupt'), source: { kind: 'user' } })
+  emit('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(fg.workId).status, 'needs_verification')
+  assert.equal(rt.coordDb.getWork(fg.workId).pauseReason, 'session_log_corrupt')
+
+  // (5) Held foreground with open required wait and no unread inbox returns cleanly to 'waiting'.
+  rt.coordDb.pauseWork(fg.workId, { status: 'paused', reason: 'no_progress', detail: { message: 'stalled' } })
+  rt.coordDb.ackInbox(fg.workId, newerMsg.message.seq)
+  emit('a', 'turn/start', { turn: 4 })
+  emit('a', 'user/message', { content: textBlock('try another way'), source: { kind: 'user' } })
+  emit('a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(fg.workId).status, 'waiting')
+
+  // (6) Read-only window must skip resetBotLoops without touching coordDb or mutating fg:a.
+  rt.coordDb.pauseWork(fg.workId, { status: 'paused', reason: 'no_progress', detail: { message: 'held in ro' } })
+  const origReadOnly = rt.readOnly
+  rt.readOnly = () => ({ pid: 99999 })
+  try {
+    rt.resetBotLoops('a')
+    assert.equal(rt.coordDb.getWork(fg.workId).status, 'paused', 'read-only window must not release paused foreground work')
+  } finally {
+    rt.readOnly = origReadOnly
+  }
+
+  // (7) A failing existingCoordDb() (e.g. fatal corrupt DB) inside resetBotLoops must be absorbed without breaking user/message card cleanup.
+  const origExisting = rt.existingCoordDb
+  rt.state.questions.a = { id: 'q-cleanup', question: 'Still cleaned?', options: [{ label: 'Yes' }], askedAt: 1 }
+  emit('a', 'turn/start', { turn: 5 })
+  const origNotify = rt.notifyTurnLifecycle
+  rt.notifyTurnLifecycle = () => {}
+  let threwOnce = false
+  rt.existingCoordDb = () => {
+    if (!threwOnce) {
+      threwOnce = true
+      throw new Error('coordination/corrupt_backup_failed')
+    }
+    return origExisting()
+  }
+  try {
+    emit('a', 'user/message', { content: textBlock('answer'), source: { kind: 'user' } })
+    assert.equal(threwOnce, true, 'resetBotLoops should have invoked existingCoordDb and caught its error')
+    assert.equal(rt.state.questions.a, undefined, 'pending question card must still close when coordDb throws in resetBotLoops')
+  } finally {
+    rt.existingCoordDb = origExisting
+    rt.notifyTurnLifecycle = origNotify
+  }
+  emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+})

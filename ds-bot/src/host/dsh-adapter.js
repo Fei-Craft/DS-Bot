@@ -4585,14 +4585,17 @@ export function install(rt) {
     adoptQueuedDelivery: (work, sessionId) => adoptActiveDelivery(work, sessionId, { status: 'queued' }),
     onWorkSettled,
     emitWorkSettled,
-    settleUnadmittedDelivery(sessionId, turn, info, failure) {
+    settleUnadmittedDelivery(sessionId, turn, info, failure, { toolCount } = {}) {
       const active = activeClaims.get(sessionId)
-      if (active !== undefined && !infoMatchesClaim(info, active)) return
+      if (active !== undefined && !infoMatchesClaim(info, active)) return false
       notifyTurnLifecycle({
         type: failure === undefined ? 'turn/aborted' : 'turn/failed', sessionId, turn, info,
         reasonKind: failure === undefined ? 'aborted' : 'error',
-        isUserTurn: false, hadUserMessage: false, ...(failure === undefined ? {} : { failure }),
+        isUserTurn: false, hadUserMessage: false,
+        ...(Number.isFinite(toolCount) ? { toolCount } : {}),
+        ...(failure === undefined ? {} : { failure }),
       })
+      return true
     },
     notifyTurnLifecycle,
   })

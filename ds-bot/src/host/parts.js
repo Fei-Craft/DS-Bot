@@ -24,7 +24,7 @@ import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMes
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
-import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
+import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
 import { isImageUrlRejection } from './overload.js'
@@ -39,10 +39,10 @@ import {
   unmarkPrefixReusableCompaction,
 } from './cache-prefix.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { serviceOf } from './services.js'
-import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, textOf } from './text.js'
+import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -1072,7 +1072,7 @@ export function install(rt) {
       for await (const line of partLines(sessionId, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES, read })) {
         if (activeTurn && initiating === undefined) {
           if (line.who === 'you') {
-            const text = clip(line.text, RECENT_LINE_MAX, recentClipHint(line))
+            const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
             if (text !== line.text) clipped = true
             const cost = estimateTokens(text)
             if (!full && (trailing.length === 0 || used + cost <= budget)) {
@@ -1087,7 +1087,7 @@ export function install(rt) {
           // only by RECENT_LINE_MAX so giant admitted pastes can still recover from
           // overflow via read_own_chat, while never demoting it to earlier/400 chars
           // or letting applyHandoffBudget evict it behind interim assistant output).
-          const text = clip(line.text, RECENT_LINE_MAX, recentClipHint(line))
+          const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
           if (text !== line.text) clipped = true
           initiating = `${stamp(line)} ${text}`
           used += estimateTokens(text)
@@ -1098,7 +1098,7 @@ export function install(rt) {
         // request stays paired before enforcing the source scan budget on older turns.
         if (!activeTurn && idleReplyCollected && !idleExchangePaired) {
           if (line.who === 'you') {
-            const text = clip(line.text, RECENT_LINE_MAX, recentClipHint(line))
+            const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
             if (text !== line.text) clipped = true
             const cost = estimateTokens(text)
             if (!full && used + cost <= budget) {
@@ -1109,7 +1109,7 @@ export function install(rt) {
             }
             continue
           }
-          const text = clip(line.text, RECENT_LINE_MAX, recentClipHint(line))
+          const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
           if (text !== line.text) clipped = true
           olderRecent.push(`${stamp(line)} ${text}`)
           used += estimateTokens(text)
@@ -1117,7 +1117,7 @@ export function install(rt) {
           continue
         }
         if (!full) {
-          const text = clip(line.text, RECENT_LINE_MAX, recentClipHint(line))
+          const text = packClipHeadTail(line.text, RECENT_LINE_MAX, recentClipHint(line))
           if (text !== line.text) clipped = true
           const cost = estimateTokens(text)
           if ((!activeTurn && olderRecent.length === 0) || used + cost <= budget) {
@@ -1689,7 +1689,7 @@ export function install(rt) {
       includeRecent,
       tailText,
       clock,
-      clip,
+      clip: packClipHeadTail,
       estimateTokens,
       read,
       onKept: () => { keptAny = true },
@@ -2010,10 +2010,15 @@ export function install(rt) {
       if (lines.length >= STEWARD_LINES) break
     }
     // A CLI's own compactions are this part's checkpoints.
-    const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(session.deriveMessages())
-    const request = stewardRequest({ lines, midTurn, checkpoints, group })
+    const derived = local ? [] : session.deriveMessages()
+    const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(derived)
+    const openThreads = local ? [] : extractOpenThreads(derived)
+    const toolSummary = typeof rt.eventsBackwards === 'function'
+      ? await recentToolActivity(agent.id, { maxCalls: 6, maxTokens: 450, pages: 1 }).catch(() => [])
+      : []
+    const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
-    if (local) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
+    if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
     const route = own
     const { effort, limit } = await notePlan(route)
     // The decision needs no long thinking.
@@ -2039,7 +2044,7 @@ export function install(rt) {
       if (finish.failure?.status !== undefined) err.status = finish.failure.status
       throw err
     }
-    return parseDecision(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
   }
 
   // Structured live signals proving work is still under way on this part. Checking
