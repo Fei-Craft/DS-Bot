@@ -10,7 +10,7 @@ import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
 import { receivedAttachmentAtPath } from './received-attachments.js'
 import { unquote } from './text.js'
-import { openSessions, retiredTaskSessionIds } from './threads.js'
+import { openSessions, retiredTaskSessionIds, toolCallerBotId } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
@@ -4633,25 +4633,6 @@ export function install(rt) {
     }
   }
 
-  // The Bot a call speaks for. A subagent speaks for the Bot at the root of its
-  // parent chain, however many subagents sit between them.
-  const callerOf = async (exec) => {
-    const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
-    if (own !== undefined) return own
-    let parent = exec.agent?.session?.header?.parentSession
-    const seen = new Set()
-    while (parent !== undefined && !seen.has(parent)) {
-      seen.add(parent)
-      const owner = rt.selfOf(parent)
-      if (owner !== undefined) return owner
-      const header = rt.readSessionHeader !== undefined
-        ? await rt.readSessionHeader(parent).catch(() => undefined)
-        : (await rt.resolveAgent(parent).catch(() => undefined))?.session?.header
-      parent = header?.parentSession
-    }
-    return undefined
-  }
-
   const teamFolder = () => rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
   const teamMemory = join(rt.home, 'memory', 'team')
   // The memory of deleted Bots and groups. What a private Bot left there is a region of
@@ -5632,10 +5613,20 @@ export function install(rt) {
     if (name in FILE_TOOLS) {
       const path = args[FILE_TOOLS[name]]
       if (typeof path !== 'string' || path === '') return
+      const base = folder()
       const readAttachment = ATTACHMENT_READ_TOOLS.has(name) && self !== undefined
-        ? () => receivedAttachmentAtPath(rt, exec, path, self)
+        ? async () => {
+            const expanded = expandHome(path)
+            if (!isAbsolute(expanded) && (typeof base !== 'string' || !isAbsolute(base))) return undefined
+            const absolute = resolve(base ?? '.', expanded)
+            if (hasDotDotSegment(expanded) || hasDotDotSegment(base)) {
+              const physical = walkRealPosixSync(expanded, base)
+              if (physical !== undefined && fold(physical) !== fold(await rt.real(absolute))) return undefined
+            }
+            return receivedAttachmentAtPath(rt, exec, absolute, self)
+          }
         : undefined
-      const bot = await ownerOfPath(path, { self, base: folder(), memo, readAttachment })
+      const bot = await ownerOfPath(path, { self, base, memo, readAttachment })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
       if (isPrivate(self) && WRITE_TOOLS.includes(name)) {
@@ -6715,7 +6706,7 @@ export function install(rt) {
 
   // Before the tools' own hooks, so that a closed call never reaches a card they show.
   ctx.on('tools/execute', async (exec, next) => {
-    const self = await callerOf(exec)
+    const self = await toolCallerBotId(rt, exec)
     const runExecution = async () => {
       const execCache = createExecCache()
       const termCtx = exec.name === 'terminal_send'

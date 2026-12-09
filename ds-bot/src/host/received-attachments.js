@@ -1,4 +1,4 @@
-import { realpath, stat } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { HISTORY_TIMEOUT_MS } from './constants.js'
 import { within } from './folders.js'
@@ -19,6 +19,8 @@ function earlierParts(rt, sessionId, botId) {
   return index > 0 ? parts.slice(0, index).reverse() : []
 }
 
+const samePath = (a, b) => within(a, b) && within(b, a)
+
 // A path or digest supplied by a tool carries no authority. The ref must come from
 // a user/message event visible to this session, including a relay. The attachment
 // service must name this exact file.
@@ -26,45 +28,58 @@ export async function receivedAttachmentAtPath(rt, exec, path, botId) {
   const session = exec.agent?.session
   if (typeof session?.id !== 'string' || typeof session.eventAt !== 'function' || rt.botOf(botId) === undefined) return undefined
   const attachments = serviceOf(rt.ctx, 'attachments')
-  if (attachments === undefined || typeof rt.dshHome !== 'string') return undefined
+  if (attachments === undefined || typeof rt.dshHome !== 'string' || !isAbsolute(path)) return undefined
   const root = join(rt.dshHome, 'attachments')
-  if (!isAbsolute(path) || resolve(path) !== path || path === root || !within(path, root)) return undefined
-
+  const target = resolve(path)
   const fs = serviceOf(rt.ctx, 'fs')
-  const match = (blocks) => {
-    for (const block of blocks) {
-      const kind = block?.type
-      const ref = block?.attachment
-      if ((kind !== 'file' && kind !== 'image') || typeof ref?.attachmentId !== 'string') continue
-      const hostPath = kind === 'image' ? attachments.imageHostPath?.(ref) : attachments.fileHostPath?.(ref)
-      // A differently mapped execution world cannot verify the host file by this path.
-      if (hostPath === path && (typeof fs?.processPathFromHostPath !== 'function' || fs.processPathFromHostPath(hostPath) === path)) {
-        return { kind, ref }
-      }
-    }
-    return undefined
-  }
   const signal = exec.signal === undefined
     ? AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     : AbortSignal.any([exec.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
-  const verify = async (found) => {
-    if (found === undefined || signal.aborted || rt.botOf(botId) === undefined) return undefined
-    if (await realpath(path) !== path || !(await stat(path)).isFile()) return undefined
-    return signal.aborted || rt.botOf(botId) === undefined ? undefined : found
-  }
   try {
+    if (signal.aborted) return undefined
+    const realRoot = await realpath(root)
+    if (!within(target, root) && !within(target, realRoot)) return undefined
+    const realTarget = await realpath(target)
+    if (samePath(realTarget, realRoot) || !within(realTarget, realRoot)) return undefined
+
+    const match = async (blocks) => {
+      for (const block of blocks) {
+        if (signal.aborted) return undefined
+        const kind = block?.type
+        const ref = block?.attachment
+        if ((kind !== 'file' && kind !== 'image') || typeof ref?.attachmentId !== 'string') continue
+        const hostPath = kind === 'image' ? attachments.imageHostPath?.(ref) : attachments.fileHostPath?.(ref)
+        if (typeof hostPath !== 'string' || !isAbsolute(hostPath)) continue
+        // A differently mapped execution world cannot verify its file against this host path.
+        if (typeof fs?.processPathFromHostPath === 'function') {
+          const mapped = fs.processPathFromHostPath(hostPath)
+          if (typeof mapped !== 'string' || !isAbsolute(mapped) || !samePath(resolve(mapped), resolve(hostPath))) continue
+        }
+        const realHostPath = samePath(resolve(hostPath), target) ? realTarget : await realpath(hostPath).catch(() => undefined)
+        if (realHostPath !== undefined && samePath(realTarget, realHostPath)) return { kind, ref }
+      }
+      return undefined
+    }
+    const verify = async (found) => {
+      if (signal.aborted || rt.botOf(botId) === undefined) return undefined
+      if (!(await lstat(target)).isFile() || !samePath(await realpath(target), realTarget)) return undefined
+      return signal.aborted || rt.botOf(botId) === undefined ? undefined : found
+    }
+
     for (const seq of session.surface?.nodes ?? []) {
       if (signal.aborted) return undefined
-      const found = match(receivedBlocks(session.eventAt(seq)))
+      const found = await match(receivedBlocks(session.eventAt(seq)))
       if (found !== undefined) return await verify(found)
     }
-    // Subagents can use their own visible uploads. Only a registered thread
-    // can extend that scope to previous parts, within any inherited cut-off.
-    for (const part of earlierParts(rt, session.id, botId)) {
+    // Registered threads can look up uploads hidden by current-part compaction
+    // and then previous parts, within any inherited cut-off.
+    const group = rt.groupOwners?.get(session.id)
+    if (group?.botId !== botId && rt.selfOf(session.id) !== botId) return undefined
+    for (const part of [{ sessionId: session.id }, ...earlierParts(rt, session.id, botId)]) {
       for await (const event of rt.eventsBackwards(part.sessionId, signal, undefined, undefined, part.throughSeq)) {
         if (signal.aborted) return undefined
         if (Number.isInteger(part.throughSeq) && (!Number.isInteger(event?.seq) || event.seq > part.throughSeq)) continue
-        const found = match(receivedBlocks(event))
+        const found = await match(receivedBlocks(event))
         if (found !== undefined) return await verify(found)
       }
     }

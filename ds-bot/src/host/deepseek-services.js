@@ -11,6 +11,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { receivedAttachmentAtPath } from './received-attachments.js'
 import { serviceOf } from './services.js'
 import { own } from './store.js'
+import { toolCallerBotId } from './threads.js'
 
 // The text answer every team tool gives (tools.js exports the same shape).
 const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -504,9 +505,9 @@ export function install(rt) {
     return { bytes: concat(chunks), name: nameOfPath(ref.name ?? 'document'), mediaType: mimeOfName(ref.name ?? '') }
   }
 
-  async function inputBytes(exec, args) {
-    const attachments = ctx.get?.('attachments')
-    const path = typeof args.path === 'string' && args.path.trim() !== '' ? args.path : undefined
+  async function inputBytes(exec, args, callerBotId) {
+    const attachments = serviceOf(ctx, 'attachments')
+    const path = typeof args.path === 'string' ? args.path.trim() || undefined : undefined
     const attachmentId = typeof args.attachment_id === 'string' && args.attachment_id !== '' ? args.attachment_id : undefined
     if ((path === undefined) === (attachmentId === undefined)) {
       throw invalid('Give exactly one of path or attachment_id')
@@ -515,19 +516,27 @@ export function install(rt) {
       if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
       return attachmentBytes(attachments, await attachmentOf(exec, attachmentId), exec.signal)
     }
-    const fs = ctx.get?.('fs')
+    const fs = serviceOf(ctx, 'fs')
     if (fs === undefined) throw unavailable('This DSH cannot read workspace files here')
-    const cwd = typeof ctx.get?.('workingDirectory')?.ensure === 'function' && exec.agent !== undefined
-      ? await ctx.get('workingDirectory').ensure(exec.agent, exec.signal)
+    const workingDirectory = serviceOf(ctx, 'workingDirectory')
+    const cwd = typeof workingDirectory?.ensure === 'function' && exec.agent !== undefined
+      ? await workingDirectory.ensure(exec.agent, exec.signal)
       : undefined
-    const target = await fs.resolve(path, { ...(cwd !== undefined ? { cwd } : {}), signal: exec.signal })
+    const location = cwd !== undefined ? { cwd } : {}
+    const target = await fs.resolve(path, { ...location, signal: exec.signal })
     const info = await fs.stat(target, exec.signal)
     if (info === undefined) throw invalid(`There is no file at ${path}`)
     if (info.type !== 'file') throw invalid(`${path} is not a file`)
     const processPath = typeof fs.processPath === 'function' ? fs.processPath(target) : target.displayPath
     if (typeof rt.inData === 'function' && await rt.inData(processPath)) {
-      const received = await receivedAttachmentAtPath(rt, exec, path, rt.selfOf(exec.agent?.id))
-      if (received !== undefined) return attachmentBytes(attachments, received, exec.signal)
+      if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
+      const received = await receivedAttachmentAtPath(rt, exec, processPath, callerBotId)
+      if (received !== undefined) {
+        // The resolved process path may have followed a link at the input leaf.
+        if (typeof fs.lstat !== 'function' || (await fs.lstat(path, location, exec.signal))?.type === 'file') {
+          return attachmentBytes(attachments, received, exec.signal)
+        }
+      }
       throw invalid(`${path} is inside DeepSeek Harness or team data, which Bots cannot read`)
     }
     const bytes = await fs.readBytes(target, exec.signal, OCR_MAX_BYTES)
@@ -599,17 +608,16 @@ export function install(rt) {
     }
   }
 
-  async function ocrDocument(args, exec) {
+  async function ocrDocument(args, exec, callerBotId) {
     const prefs = servicePrefs(rt)
     if (prefs.ocr !== true) throw unavailable('DeepSeek document recognition is off. Ask the user to turn it on in DS Bot settings.')
     const purpose = args.purpose === undefined ? 'text_recognition' : String(args.purpose)
     if (!PURPOSES.includes(purpose)) throw invalid(`purpose must be ${PURPOSES.join(' or ')}`)
     // Snapshot privacy ownership before the long OCR network request, so deleting
     // a private Bot while recognition is in flight cannot downgrade spill isolation.
-    const callerBotId = rt.selfOf(exec.agent?.id)
-    const callerBot = callerBotId !== undefined && typeof rt.botOf === 'function' ? rt.botOf(callerBotId) : undefined
+    const callerBot = rt.botOf?.(callerBotId)
     const isPrivateBot = callerBot?.private === true
-    const input = await inputBytes(exec, args)
+    const input = await inputBytes(exec, args, callerBotId)
     const form = new FormData()
     form.append('purpose', purpose)
     form.append('file', new Blob([input.bytes], { type: input.mediaType }), input.name)
@@ -656,8 +664,9 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
-      if (rt.selfOf(exec.agent?.id) === undefined) return 'Only Bots on the team can use read_document.'
-      return ocrDocument(args, exec)
+      const callerBotId = await toolCallerBotId(rt, exec)
+      if (callerBotId === undefined) return 'Only Bots on the team can use read_document.'
+      return ocrDocument(args, exec, callerBotId)
     },
   })
 

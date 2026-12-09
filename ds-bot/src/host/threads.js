@@ -12,6 +12,24 @@
 // inactive/missing task or room address NEVER falls back to a Bot's foreground DM.
 export const currentSession = bot => bot?.sessionId ?? bot?.id
 
+// A tool called by a child session speaks for the Bot at the root of its parent chain.
+export async function toolCallerBotId(rt, exec) {
+  const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
+  if (own !== undefined) return own
+  let parent = exec.agent?.session?.header?.parentSession
+  const seen = new Set()
+  while (parent !== undefined && !seen.has(parent)) {
+    seen.add(parent)
+    const owner = rt.selfOf(parent)
+    if (owner !== undefined) return owner
+    const header = rt.readSessionHeader !== undefined
+      ? await rt.readSessionHeader(parent).catch(() => undefined)
+      : (await rt.resolveAgent?.(parent).catch(() => undefined))?.session?.header
+    parent = header?.parentSession
+  }
+  return undefined
+}
+
 export const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting_work', 'waiting_approval'])
 
 const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])

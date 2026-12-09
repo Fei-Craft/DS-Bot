@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { formatOffloadedImageBlock } from '../src/host/images.js'
@@ -1202,6 +1202,38 @@ test('#3542: a group member can inspect an image delivered as a room relay', asy
     'the group session that received the relay should be able to read the image')
 })
 
+test('#3542 R2: a relative or redundant path can name an image received by this session', async (t) => {
+  const { run, team, path, visible } = await receivedImage(t)
+  visible('b')
+  const relativePath = relative(team, path)
+  const redundantPath = `${dirname(path)}${sep}${sep}${basename(path)}`
+  for (const file_path of [relativePath, redundantPath]) {
+    assert.deepEqual(await run('read_image', { file_path }, 'b'), { ran: true }, 'the normalized path still names the received image')
+    assert.match((await run('read_image', { file_path }, 'a')).error, CLOSED)
+  }
+})
+
+test('#3542 R2: a compacted current part retains its received image lookup', async (t) => {
+  const { run, ctx, path, upload, visible } = await receivedImage(t)
+  const summary = { seq: 2, type: 'compaction/summary', data: { text: 'Earlier messages condensed' } }
+  visible('b', summary)
+  const lookups = []
+  ctx.sessionController.page = async ({ address }) => {
+    lookups.push(address.sessionId)
+    return { records: [{ event: summary }, { event: upload }], hasMore: false }
+  }
+  const file = { file_path: path }
+  assert.deepEqual(await run('read_image', file, 'b'), { ran: true }, 'the current part can still resolve its received image')
+  assert.deepEqual(lookups, ['b'])
+
+  visible('writer-child', summary).header.parentSession = 'b'
+  assert.match((await run('read_image', file, 'writer-child')).error, CLOSED)
+  assert.deepEqual(lookups, ['b'], 'the child only checks its visible messages')
+  visible('writer-child')
+  assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
+  assert.deepEqual(lookups, ['b'])
+})
+
 test('a shared attachment is read-only in each session that received it', async (t) => {
   const { run, dsh, attachments, path, upload, visible, team } = await receivedImage(t, {
     archives: [{ id: 'old-private-bot', name: 'Archived', sessionIds: [] }],
@@ -1240,18 +1272,19 @@ test('a prior part authorizes its own upload through history', async (t) => {
   const lookups = []
   ctx.sessionController.page = async ({ address }) => {
     lookups.push(address.sessionId)
-    return { records: [{ event: upload }], hasMore: false }
+    return { records: address.sessionId === inherited.sessionId ? [{ event: upload }] : [], hasMore: false }
   }
   const file = { file_path: path }
   assert.deepEqual(await run('read_image', file, 'b'), { ran: true })
-  assert.deepEqual(lookups, ['writer-earlier-part'])
+  assert.deepEqual(lookups, ['b', 'writer-earlier-part'])
   assert.match((await run('read_image', file, 'gb')).error, CLOSED)
   assert.match((await run('read_image', file, 'a')).error, CLOSED)
+  const lookupsBeforeChild = lookups.length
   const child = agentOf('writer-child').session
   child.header.parentSession = 'b'
   child.eventAt = () => undefined
   assert.match((await run('read_image', file, 'writer-child')).error, CLOSED)
-  assert.deepEqual(lookups, ['writer-earlier-part'])
+  assert.equal(lookups.length, lookupsBeforeChild)
   visible('writer-child')
   assert.deepEqual(await run('read_image', file, 'writer-child'), { ran: true })
   assert.match((await run('read_image', file, 'writer-task-session')).error, CLOSED)
