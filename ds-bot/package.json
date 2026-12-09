@@ -54,6 +54,8 @@
     "cordis.patch.yml",
     "assets/pwa/",
     "README.md",
+    "README.ru.md",
+    "README.zh.md",
     "LICENSE"
   ],
   "scripts": {
