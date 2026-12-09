@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { HISTORY_TIMEOUT_MS } from './constants.js'
 import { within } from './folders.js'
 import { serviceOf } from './services.js'
@@ -55,7 +55,15 @@ export async function receivedAttachmentAtPath(rt, exec, path, botId) {
           const mapped = fs.processPathFromHostPath(hostPath)
           if (typeof mapped !== 'string' || !isAbsolute(mapped) || !samePath(resolve(mapped), resolve(hostPath))) continue
         }
-        const realHostPath = samePath(resolve(hostPath), target) ? realTarget : await realpath(hostPath).catch(() => undefined)
+        const resolvedHost = resolve(hostPath)
+        const mappedHost = within(resolvedHost, root)
+          ? join(realRoot, relative(root, resolvedHost))
+          : within(resolvedHost, realRoot) ? resolvedHost : undefined
+        const realHostPath = samePath(resolvedHost, target)
+          ? realTarget
+          : mappedHost !== undefined && !samePath(mappedHost, realTarget)
+            ? undefined
+            : await realpath(hostPath).catch(() => undefined)
         if (realHostPath !== undefined && samePath(realTarget, realHostPath)) return { kind, ref }
       }
       return undefined
@@ -66,9 +74,10 @@ export async function receivedAttachmentAtPath(rt, exec, path, botId) {
       return signal.aborted || rt.botOf(botId) === undefined ? undefined : found
     }
 
-    for (const seq of session.surface?.nodes ?? []) {
+    const nodes = session.surface?.nodes ?? []
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
       if (signal.aborted) return undefined
-      const found = await match(receivedBlocks(session.eventAt(seq)))
+      const found = await match(receivedBlocks(session.eventAt(nodes[index])))
       if (found !== undefined) return await verify(found)
     }
     // Registered threads can look up uploads hidden by current-part compaction

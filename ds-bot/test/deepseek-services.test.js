@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { install, normalizeServices } from '../src/host/deepseek-services.js'
 
@@ -505,12 +505,14 @@ for (const scenario of ['absolute path', 'normalized path', 'child session']) {
         yield doc
       },
     }
-    const inputPath = scenario === 'normalized path' ? ` ${relative(root, path)} ` : path
+    const inputPath = scenario === 'normalized path'
+      ? `.${sep}${relative(root, dirname(path))}${sep}..${sep}${basename(dirname(path))}${sep}${sep}${basename(path)}`
+      : path
     const pathsRead = []
     const fs = {
       resolve: async displayPath => {
         pathsRead.push(displayPath)
-        return { displayPath: resolve(root, displayPath.trim()) }
+        return { displayPath: resolve(root, displayPath) }
       },
       stat: async () => ({ type: 'file' }),
       lstat: async () => ({ type: 'file' }),
@@ -541,7 +543,7 @@ for (const scenario of ['absolute path', 'normalized path', 'child session']) {
     const caller = exec(session, { agent: { id: session.id, session } })
     const out = await readTool(rt).execute({ path: inputPath }, caller)
     assert.match(out, /text in the document/)
-    assert.equal(pathsRead.at(-1), inputPath.trim())
+    assert.equal(pathsRead.at(-1), inputPath)
     assert.equal(calls[0].init.body.get('file').type, 'application/pdf')
     assert.equal(calls[0].init.body.get('file').name, 'scan.pdf')
     if (scenario === 'child session') {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { formatOffloadedImageBlock } from '../src/host/images.js'
@@ -1211,6 +1211,52 @@ test('#3542 R2: a relative or redundant path can name an image received by this 
     assert.deepEqual(await run('read_image', { file_path }, 'b'), { ran: true }, 'the normalized path still names the received image')
     assert.match((await run('read_image', { file_path }, 'a')).error, CLOSED)
   }
+})
+
+test('#3542 R3: read_document does not trim whitespace to reach a private Bot workspace', async (t) => {
+  const readTargets = []
+  const fs = {
+    resolve: async (displayPath, { cwd } = {}) => ({ displayPath: resolve(cwd ?? '.', displayPath) }),
+    stat: async ({ displayPath }) => existsSync(displayPath) ? { type: 'file' } : undefined,
+    lstat: async (displayPath, { cwd } = {}) => existsSync(resolve(cwd ?? '.', displayPath)) ? { type: 'file' } : undefined,
+    readBytes: async ({ displayPath }) => {
+      readTargets.push(displayPath)
+      return readFileSync(displayPath)
+    },
+  }
+  const env = await start({ services: { fs } })
+  t.after(env.stop)
+  const secretPdf = join(env.diary, 'secret.pdf')
+  writeFileSync(secretPdf, '%PDF-1.7 private')
+  await env.call('deepseek-services-config', { ocr: true })
+  const readDocument = env.rt.teamTools.find(item => item.name === 'read_document')
+  assert.ok(readDocument, 'read_document should be registered when OCR is enabled')
+  const guard = env.ctx.listeners.get('tools/execute')[0]
+  const runReadDocument = async (path) => {
+    const exec = {
+      name: 'read_document',
+      arguments: { path },
+      agent: env.agentOf('b'),
+      callId: 'c-ocr',
+      signal: AbortSignal.timeout(60_000),
+    }
+    try {
+      await guard(exec, () => readDocument.execute(exec.arguments, exec))
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  }
+
+  for (const candidate of [secretPdf, `${secretPdf} `, ` ${relative(env.team, secretPdf)}`]) {
+    const res = await runReadDocument(candidate)
+    assert.equal(res.ok, false)
+    assert.match(res.error, CLOSED)
+  }
+  const leadingSpaceAbs = await runReadDocument(` ${secretPdf}`)
+  assert.equal(leadingSpaceAbs.ok, false)
+  assert.match(leadingSpaceAbs.error, /There is no file at/)
+  assert.deepEqual(readTargets, [], 'read_document must never read a private Bot file via whitespace trimming')
 })
 
 test('#3542 R2: a compacted current part retains its received image lookup', async (t) => {

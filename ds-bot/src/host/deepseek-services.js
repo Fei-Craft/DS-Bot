@@ -507,7 +507,7 @@ export function install(rt) {
 
   async function inputBytes(exec, args, callerBotId) {
     const attachments = serviceOf(ctx, 'attachments')
-    const path = typeof args.path === 'string' ? args.path.trim() || undefined : undefined
+    const path = typeof args.path === 'string' && args.path.trim() !== '' ? args.path : undefined
     const attachmentId = typeof args.attachment_id === 'string' && args.attachment_id !== '' ? args.attachment_id : undefined
     if ((path === undefined) === (attachmentId === undefined)) {
       throw invalid('Give exactly one of path or attachment_id')
