@@ -1914,6 +1914,13 @@ export function install(rt) {
         const from = call?.callerBotId ?? parentWork?.botId ?? null
         const detail = work.pauseDetail ?? {}
         const id = work.meta?.legacyWorkId ?? work.workId
+        const goal = typeof work.title === 'string' && work.title.trim() !== ''
+          ? headOf(work.title.trim(), 200)
+          : (typeof detail.text === 'string' ? headOf(detail.text.trim(), 200) : '')
+        const code = typeof detail.code === 'string' && detail.code !== '' ? detail.code : null
+        const timeoutMs = typeof detail.timeoutMs === 'number' && Number.isFinite(detail.timeoutMs) && detail.timeoutMs > 0
+          ? detail.timeoutMs
+          : null
         seenIds.add(id)
         seenIds.add(work.workId)
         out.push({
@@ -1922,11 +1929,16 @@ export function install(rt) {
           from,
           fromName: from ? (nameOf(from) ?? null) : null,
           to: work.botId ?? null,
-          toName: nameOf(work.botId) ?? null,
+          toName: work.botId ? (nameOf(work.botId) ?? null) : null,
+          status: work.status,
+          workKind: work.kind,
           reason: work.pauseReason ?? (work.status === 'needs_verification' ? 'interrupted_tools' : 'paused'),
           kind: detail.kind ?? (work.status === 'needs_verification' ? 'needs_verification' : 'no_progress'),
-          goal: work.title ?? headOf(detail.message ?? detail.text ?? '', 200),
+          goal,
+          ...(code !== null ? { code } : {}),
+          ...(timeoutMs !== null ? { timeoutMs } : {}),
           ...(detail.question ? { question: headOf(detail.question, 200) } : {}),
+          ...(detail.rounds !== undefined ? { rounds: detail.rounds } : {}),
           ...(detail.count !== undefined ? { bounces: detail.count } : {}),
           ...(work.roomId ? { roomId: work.roomId } : {}),
           at: typeof detail.at === 'number' ? detail.at : (work.updatedAt ?? work.createdAt),
@@ -1940,6 +1952,9 @@ export function install(rt) {
       if (seenIds.has(id) || seenIds.has(`handoff:${id}`)) continue
       seenIds.add(id)
       const detail = lw.paused ?? {}
+      const goal = typeof lw.goal === 'string' && lw.goal.trim() !== ''
+        ? lw.goal.trim()
+        : (typeof detail.text === 'string' ? headOf(detail.text.trim(), 200) : '')
       out.push({
         id,
         ref: lw.ref ?? null,
@@ -1947,10 +1962,12 @@ export function install(rt) {
         fromName: lw.from ? (nameOf(lw.from) ?? null) : null,
         to: lw.to ?? null,
         toName: lw.to ? (nameOf(lw.to) ?? null) : null,
+        status: 'paused',
         reason: detail.reason ?? 'paused',
         kind: detail.kind ?? 'no_progress',
-        goal: lw.goal ?? headOf(detail.message ?? detail.text ?? '', 200),
+        goal,
         ...(detail.question ? { question: headOf(detail.question, 200) } : {}),
+        ...(detail.rounds !== undefined ? { rounds: detail.rounds } : {}),
         ...(detail.bounces !== undefined ? { bounces: detail.bounces } : {}),
         at: typeof detail.at === 'number' ? detail.at : (lw.at ?? 0),
       })

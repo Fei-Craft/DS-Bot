@@ -177,11 +177,12 @@ export function install(rt) {
       }
     }
 
-    // Work handed to another Bot that stopped on a loop or a question for the user.
+    // Work handed to another Bot or single-Bot work held for user confirmation.
     for (const work of rt.pausedWorksView?.() ?? []) {
       add('paused', work.id, work.at, { botId: work.from ?? work.to ?? undefined, ...(work.roomId ? { roomId: work.roomId } : {}) }, {
         text: clip(work.question || work.goal),
         ...(work.to ? { to: work.to } : {}),
+        ...(work.from ? {} : { delegated: false }),
         ...(work.kind ? { reason: String(work.kind) } : {}),
       })
     }

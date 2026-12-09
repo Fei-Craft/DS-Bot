@@ -865,6 +865,7 @@ export function install(rt) {
                 ...(corrupt === undefined ? {} : { logPath: corrupt.logPath, recoveryCommand: corrupt.recoveryCommand, violations: corrupt.violationSummary }),
                 query,
                 code: error?.code ?? null,
+                ...(typeof error?.timeoutMs === 'number' && Number.isFinite(error.timeoutMs) ? { timeoutMs: error.timeoutMs } : {}),
                 message: String(error?.message ?? error),
               },
             })

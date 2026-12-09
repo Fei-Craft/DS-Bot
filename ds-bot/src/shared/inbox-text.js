@@ -38,7 +38,10 @@ export function inboxSummary(item, t, nameOf = () => undefined) {
     case 'model': return t('Choose a model to start')
     case 'paused': {
       const to = item.to === undefined ? undefined : nameOf(item.to)
-      return [to ? t('Hand-off to {name} paused', { name: to }) : t('Hand-off paused'), text].filter(Boolean).join(' · ')
+      const head = item.delegated === false
+        ? (to ? t('Task for {name} paused', { name: to }) : t('Task paused'))
+        : (to ? t('Hand-off to {name} paused', { name: to }) : t('Hand-off paused'))
+      return [head, text].filter(Boolean).join(' · ')
     }
     case 'room-paused': return t('Paused after {count} relays', { count: item.count ?? item.limit ?? 0 })
     default: return text

@@ -2965,6 +2965,8 @@ export function install(rt) {
               detail: {
                 sessionId,
                 deliveryKey,
+                ...(typeof statusError?.code === 'string' && statusError.code !== '' ? { code: statusError.code } : {}),
+                ...(typeof statusError?.timeoutMs === 'number' && Number.isFinite(statusError.timeoutMs) ? { timeoutMs: statusError.timeoutMs } : {}),
                 dispatchError: String(error?.message ?? error),
                 statusError: String(statusError?.message ?? statusError),
               },

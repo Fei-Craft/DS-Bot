@@ -1307,9 +1307,23 @@ var init_zh = __esm({
       "View chat": "查看对话",
       "Paused question from {from} to {to}": "已暂停 {from} 向 {to} 的追问",
       "Paused delegation from {from} to {to}": "已暂停 {from} 派给 {to} 的任务",
+      "Paused task for {to}": "已暂停 {to} 的任务",
+      "Paused task": "已暂停任务",
       "Went back and forth without running work tools": "双方未调用工作工具连续往返",
       "Asked back {count} times without resolving": "已连续追问 {count} 次仍未解决",
       "Repeated {count} consecutive hand-offs since your last message": "自你上次发言后已连续交接 {count} 轮",
+      "Repeated {count} times without progress": "连续 {count} 次没有进展",
+      "Repeated without progress": "连续推进没有进展",
+      "Timed out checking task status ({seconds}s)": "检查任务状态超时（{seconds} 秒），请确认是否继续",
+      "Timed out checking task status": "检查任务状态超时，请确认是否继续",
+      "Could not read task status": "无法读取任务状态，请确认是否继续",
+      "Session log looks damaged": "会话记录可能受损，请确认是否继续",
+      "History too long to confirm whether delivery ran": "记录过长，无法确认是否已执行",
+      "Tool call was interrupted": "工具调用被中断，请确认是否继续",
+      "Reply was interrupted": "当前回复被中断，请确认是否继续",
+      "Interrupted by repeated restarts": "连续重启中断了任务，请确认是否继续",
+      "Linked task needs confirmation": "关联任务待确认，请决定是否继续",
+      "Delivery was interrupted; status unclear": "派发中断，无法确认是否已执行",
       "Paused for your decision": "已暂停，等待你拍板",
       "{name} cancelled work{ref}: {reason}": "{name} 取消了任务{ref}：{reason}",
       "{name} stopped the turn: {reason}": "{name} 叫停了当前回合：{reason}",
@@ -3071,6 +3085,8 @@ var init_zh = __esm({
       "Choose a model to start": "选好模型才能开始",
       "Hand-off to {name} paused": "交给 {name} 的活已暂停",
       "Hand-off paused": "派活已暂停",
+      "Task for {name} paused": "{name} 的任务已暂停",
+      "Task paused": "任务已暂停",
       "Paused after {count} relays": "接力 {count} 次后已暂停",
       "Open in chat": "在聊天中查看",
       "Handled": "已处理",
@@ -5173,9 +5189,23 @@ var init_ja = __esm({
       "View chat": "会話を見る",
       "Paused question from {from} to {to}": "{from} から {to} への質問を一時停止",
       "Paused delegation from {from} to {to}": "{from} から {to} への依頼を一時停止",
+      "Paused task for {to}": "{to} のタスクを一時停止",
+      "Paused task": "タスクを一時停止",
       "Went back and forth without running work tools": "作業ツールを実行せずに往復が繰り返されました",
       "Asked back {count} times without resolving": "解決せずに {count} 回聞き返しました",
       "Repeated {count} consecutive hand-offs since your last message": "前回の発言以降、{count} 回連続で引き継ぎが行われました",
+      "Repeated {count} times without progress": "進展なく {count} 回繰り返されました",
+      "Repeated without progress": "進展なく繰り返されました",
+      "Timed out checking task status ({seconds}s)": "タスク状態の確認がタイムアウトしました（{seconds} 秒）",
+      "Timed out checking task status": "タスク状態の確認がタイムアウトしました",
+      "Could not read task status": "タスクの状態を読み取れませんでした",
+      "Session log looks damaged": "セッション記録が破損している可能性があります",
+      "History too long to confirm whether delivery ran": "履歴が長すぎて実行済みか確認できません",
+      "Tool call was interrupted": "ツール呼び出しが中断されました",
+      "Reply was interrupted": "返信が中断されました",
+      "Interrupted by repeated restarts": "連続した再起動によりタスクが中断されました",
+      "Linked task needs confirmation": "関連タスクの確認が必要です",
+      "Delivery was interrupted; status unclear": "配信が中断され、状態を確認できません",
       "Paused for your decision": "判断待ちのため一時停止中",
       "{name} cancelled work{ref}: {reason}": "{name} がタスク{ref}をキャンセルしました：{reason}",
       "{name} stopped the turn: {reason}": "{name} がターンを停止しました：{reason}",
@@ -7275,6 +7305,8 @@ var init_ja = __esm({
       "Choose a model to start": "開始するにはモデルを選んでください",
       "Hand-off to {name} paused": "{name} への依頼を一時停止しました",
       "Hand-off paused": "依頼を一時停止しました",
+      "Task for {name} paused": "{name} のタスクを一時停止しました",
+      "Task paused": "タスクを一時停止しました",
       "Paused after {count} relays": "{count} 回のリレー後に一時停止しました",
       "Open in chat": "チャットで表示",
       "Handled": "対応済み",
@@ -9592,9 +9624,23 @@ var init_ko = __esm({
       "View chat": "대화 보기",
       "Paused question from {from} to {to}": "{from}에서 {to}(으)로의 질문 일시 중지됨",
       "Paused delegation from {from} to {to}": "{from}에서 {to}(으)로의 작업 위임 일시 중지됨",
+      "Paused task for {to}": "{to}의 작업 일시 중지됨",
+      "Paused task": "작업 일시 중지됨",
       "Went back and forth without running work tools": "작업 도구 실행 없이 대화가 반복되었습니다",
       "Asked back {count} times without resolving": "해결 없이 {count}회 되물었습니다",
       "Repeated {count} consecutive hand-offs since your last message": "마지막 메시지 이후 {count}회 연속 전달되었습니다",
+      "Repeated {count} times without progress": "진전 없이 {count}회 반복되었습니다",
+      "Repeated without progress": "진전 없이 반복되었습니다",
+      "Timed out checking task status ({seconds}s)": "작업 상태 확인 시간이 초과되었습니다({seconds}초)",
+      "Timed out checking task status": "작업 상태 확인 시간이 초과되었습니다",
+      "Could not read task status": "작업 상태를 읽을 수 없습니다",
+      "Session log looks damaged": "세션 기록이 손상된 것 같습니다",
+      "History too long to confirm whether delivery ran": "기록이 너무 길어 실행 여부를 확인할 수 없습니다",
+      "Tool call was interrupted": "도구 호출이 중단되었습니다",
+      "Reply was interrupted": "응답이 중단되었습니다",
+      "Interrupted by repeated restarts": "반복된 재시작으로 작업이 중단되었습니다",
+      "Linked task needs confirmation": "연결된 작업의 확인이 필요합니다",
+      "Delivery was interrupted; status unclear": "전달이 중단되어 상태를 확인할 수 없습니다",
       "Paused for your decision": "결정을 기다리며 일시 중지됨",
       "{name} cancelled work{ref}: {reason}": "{name}이(가) 작업{ref}을 취소함: {reason}",
       "{name} stopped the turn: {reason}": "{name}이(가) 턴을 중지함: {reason}",
@@ -11711,6 +11757,8 @@ var init_ko = __esm({
       "Choose a model to start": "시작하려면 모델을 선택하세요",
       "Hand-off to {name} paused": "{name}에게 맡긴 작업이 일시 중지됨",
       "Hand-off paused": "맡긴 작업이 일시 중지됨",
+      "Task for {name} paused": "{name}의 작업이 일시 중지됨",
+      "Task paused": "작업이 일시 중지됨",
       "Paused after {count} relays": "{count}회 릴레이 후 일시 중지됨",
       "Open in chat": "채팅에서 보기",
       "Handled": "처리됨",
@@ -14029,9 +14077,23 @@ var init_es = __esm({
       "View chat": "Ver chat",
       "Paused question from {from} to {to}": "Pregunta pausada de {from} a {to}",
       "Paused delegation from {from} to {to}": "Tarea pausada de {from} a {to}",
+      "Paused task for {to}": "Tarea pausada para {to}",
+      "Paused task": "Tarea pausada",
       "Went back and forth without running work tools": "Intercambio repetido sin ejecutar herramientas de trabajo",
       "Asked back {count} times without resolving": "Preguntó {count} veces sin resolver",
       "Repeated {count} consecutive hand-offs since your last message": "{count} delegaciones seguidas desde tu último mensaje",
+      "Repeated {count} times without progress": "Se repitió {count} veces sin avanzar",
+      "Repeated without progress": "Se repitió sin avanzar",
+      "Timed out checking task status ({seconds}s)": "Se agotó el tiempo al comprobar el estado ({seconds} s)",
+      "Timed out checking task status": "Se agotó el tiempo al comprobar el estado",
+      "Could not read task status": "No se pudo leer el estado de la tarea",
+      "Session log looks damaged": "El registro de la sesión parece dañado",
+      "History too long to confirm whether delivery ran": "El historial es demasiado largo para confirmar la ejecución",
+      "Tool call was interrupted": "Se interrumpió una llamada de herramienta",
+      "Reply was interrupted": "Se interrumpió la respuesta",
+      "Interrupted by repeated restarts": "Interrumpida por reinicios repetidos",
+      "Linked task needs confirmation": "La tarea vinculada requiere confirmación",
+      "Delivery was interrupted; status unclear": "Se interrumpió el envío; estado incierto",
       "Paused for your decision": "En pausa esperando tu decisión",
       "{name} cancelled work{ref}: {reason}": "{name} canceló la tarea{ref}: {reason}",
       "{name} stopped the turn: {reason}": "{name} detuvo el turno: {reason}",
@@ -16148,6 +16210,8 @@ var init_es = __esm({
       "Choose a model to start": "Elige un modelo para empezar",
       "Hand-off to {name} paused": "Encargo a {name} en pausa",
       "Hand-off paused": "Encargo en pausa",
+      "Task for {name} paused": "Tarea de {name} en pausa",
+      "Task paused": "Tarea en pausa",
       "Paused after {count} relays": "En pausa tras {count} relevos",
       "Open in chat": "Ver en el chat",
       "Handled": "Resuelto",
@@ -18439,9 +18503,23 @@ var init_fr = __esm({
       "View chat": "Voir l’échange",
       "Paused question from {from} to {to}": "Question en pause de {from} à {to}",
       "Paused delegation from {from} to {to}": "Tâche en pause de {from} à {to}",
+      "Paused task for {to}": "Tâche en pause pour {to}",
+      "Paused task": "Tâche en pause",
       "Went back and forth without running work tools": "Allers-retours sans exécuter d’outils de travail",
       "Asked back {count} times without resolving": "A posé {count} questions sans résolution",
       "Repeated {count} consecutive hand-offs since your last message": "{count} délégations consécutives depuis votre dernier message",
+      "Repeated {count} times without progress": "Répété {count} fois sans progression",
+      "Repeated without progress": "Répété sans progression",
+      "Timed out checking task status ({seconds}s)": "Délai dépassé lors de la vérification de l’état ({seconds} s)",
+      "Timed out checking task status": "Délai dépassé lors de la vérification de l’état",
+      "Could not read task status": "Impossible de lire l’état de la tâche",
+      "Session log looks damaged": "Le journal de session semble endommagé",
+      "History too long to confirm whether delivery ran": "Historique trop long pour confirmer l’exécution",
+      "Tool call was interrupted": "Un appel d’outil a été interrompu",
+      "Reply was interrupted": "La réponse a été interrompue",
+      "Interrupted by repeated restarts": "Interrompue par des redémarrages répétés",
+      "Linked task needs confirmation": "La tâche liée nécessite une confirmation",
+      "Delivery was interrupted; status unclear": "L’envoi a été interrompu ; état incertain",
       "Paused for your decision": "En pause en attente de votre décision",
       "{name} cancelled work{ref}: {reason}": "{name} a annulé la tâche{ref} : {reason}",
       "{name} stopped the turn: {reason}": "{name} a arrêté le tour : {reason}",
@@ -20541,6 +20619,8 @@ var init_fr = __esm({
       "Choose a model to start": "Choisissez un modèle pour commencer",
       "Hand-off to {name} paused": "Travail confié à {name} en pause",
       "Hand-off paused": "Travail confié en pause",
+      "Task for {name} paused": "Tâche de {name} en pause",
+      "Task paused": "Tâche en pause",
       "Paused after {count} relays": "En pause après {count} relais",
       "Open in chat": "Voir dans la discussion",
       "Handled": "Traité",
@@ -22858,9 +22938,23 @@ var init_de = __esm({
       "View chat": "Chat ansehen",
       "Paused question from {from} to {to}": "Rückfrage von {from} an {to} pausiert",
       "Paused delegation from {from} to {to}": "Aufgabe von {from} an {to} pausiert",
+      "Paused task for {to}": "Aufgabe für {to} pausiert",
+      "Paused task": "Aufgabe pausiert",
       "Went back and forth without running work tools": "Mehrfach ohne Arbeitswerkzeuge hin und her gewechselt",
       "Asked back {count} times without resolving": "{count}-mal ohne Lösung zurückgefragt",
       "Repeated {count} consecutive hand-offs since your last message": "{count} Übergaben in Folge seit deiner letzten Nachricht",
+      "Repeated {count} times without progress": "{count}-mal ohne Fortschritt wiederholt",
+      "Repeated without progress": "Ohne Fortschritt wiederholt",
+      "Timed out checking task status ({seconds}s)": "Zeitüberschreitung beim Prüfen des Aufgabenstatus ({seconds} s)",
+      "Timed out checking task status": "Zeitüberschreitung beim Prüfen des Aufgabenstatus",
+      "Could not read task status": "Aufgabenstatus konnte nicht gelesen werden",
+      "Session log looks damaged": "Das Sitzungsprotokoll scheint beschädigt zu sein",
+      "History too long to confirm whether delivery ran": "Verlauf zu lang, um die Ausführung zu bestätigen",
+      "Tool call was interrupted": "Ein Werkzeugaufruf wurde unterbrochen",
+      "Reply was interrupted": "Die Antwort wurde unterbrochen",
+      "Interrupted by repeated restarts": "Durch wiederholte Neustarts unterbrochen",
+      "Linked task needs confirmation": "Verknüpfte Aufgabe erfordert eine Bestätigung",
+      "Delivery was interrupted; status unclear": "Zustellung unterbrochen; Status unklar",
       "Paused for your decision": "Für deine Entscheidung pausiert",
       "{name} cancelled work{ref}: {reason}": "{name} hat Aufgabe{ref} abgebrochen: {reason}",
       "{name} stopped the turn: {reason}": "{name} hat den Zug gestoppt: {reason}",
@@ -24977,6 +25071,8 @@ var init_de = __esm({
       "Choose a model to start": "Wähle ein Modell, um zu beginnen",
       "Hand-off to {name} paused": "Übergabe an {name} pausiert",
       "Hand-off paused": "Übergabe pausiert",
+      "Task for {name} paused": "Aufgabe für {name} pausiert",
+      "Task paused": "Aufgabe pausiert",
       "Paused after {count} relays": "Nach {count} Weitergaben pausiert",
       "Open in chat": "Im Chat ansehen",
       "Handled": "Erledigt",
@@ -41038,6 +41134,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-q-inline .bt-q{margin:0;max-width:min(550px,86%);order:0}
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-dialog-log .bt-q-inline .bt-work-pause{width:100%;max-width:100%}
+.bt-work-pause-dock{width:100%;display:flex;flex-direction:column;align-items:center}
+.bt-work-pause-dock-scroll{max-height:min(36vh,260px);overflow-y:auto;overscroll-behavior:contain;padding-top:4px}
 .bt-work-pause-goal{margin-top:6px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font-size:13px;line-height:18px;word-break:break-word}
 .bt-q-dock{width:100%;display:flex;justify-content:center}
 .bt-q-dock .bt-q{margin:0 auto 8px}
@@ -89135,13 +89233,47 @@ var SIDE_APP_CSS = `
 var import_react105 = require("react");
 init_i18n();
 var EMPTY2 = [];
-function titleFor(work, fromName, toName) {
-  if (work.kind === "ask_back") {
-    return t("Paused question from {from} to {to}", { from: toName, to: fromName });
-  }
-  return t("Paused delegation from {from} to {to}", { from: fromName, to: toName });
+var DELIVERY_INTERRUPTED_REASONS = /* @__PURE__ */ new Set([
+  "interrupted_delivery",
+  "yielded_before_restart",
+  "claimed_before_restart",
+  "yielded_after_restart",
+  "delivery_adoption_failed",
+  "delivery_state_ambiguous",
+  "delivery_attempt_unpersisted",
+  "parked_delivery_missing_from_inbox",
+  "queued_delivery_adopt_failed"
+]);
+function resolveParty(id, fallback, roster) {
+  if (!id && !fallback) return null;
+  return roster?.byId?.[id]?.name ?? fallback ?? t("a Bot");
 }
-function reasonFor(work) {
+function pauseTitleFor(work, roster) {
+  const fromName = resolveParty(work.from, work.fromName, roster);
+  const toName = resolveParty(work.to, work.toName, roster);
+  if (work.kind === "ask_back" && fromName) {
+    return t("Paused question from {from} to {to}", { from: toName ?? t("a Bot"), to: fromName });
+  }
+  if (fromName) {
+    return t("Paused delegation from {from} to {to}", { from: fromName, to: toName ?? t("a Bot") });
+  }
+  if (toName) {
+    return t("Paused task for {to}", { to: toName });
+  }
+  return t("Paused task");
+}
+function pauseMetaFor(work, roster) {
+  const fromName = resolveParty(work.from, work.fromName, roster);
+  const toName = resolveParty(work.to, work.toName, roster);
+  if (fromName) return `${fromName} → ${toName ?? t("a Bot")}`;
+  return toName ?? "";
+}
+function pauseReasonFor(work) {
+  const code = work.code ?? work.detail?.code;
+  const timeoutMs = work.timeoutMs ?? work.detail?.timeoutMs;
+  if (DELIVERY_INTERRUPTED_REASONS.has(work.reason)) {
+    return t("Delivery was interrupted; status unclear");
+  }
   switch (work.reason) {
     case "idle_loop":
       return t("Went back and forth without running work tools");
@@ -89149,6 +89281,25 @@ function reasonFor(work) {
       return t("Asked back {count} times without resolving", { count: work.rounds ?? 2 });
     case "rework_limit":
       return t("Repeated {count} consecutive hand-offs since your last message", { count: work.bounces ?? 4 });
+    case "no_progress":
+      return typeof work.bounces === "number" && work.bounces > 0 ? t("Repeated {count} times without progress", { count: work.bounces }) : t("Repeated without progress");
+    case "delivery_status_unreadable":
+      if (code === "coordination/dispatch-timeout") {
+        return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? t("Timed out checking task status ({seconds}s)", { seconds: Math.max(1, Math.round(timeoutMs / 1e3)) }) : t("Timed out checking task status");
+      }
+      return t("Could not read task status");
+    case "session_log_corrupt":
+      return t("Session log looks damaged");
+    case "delivery_history_truncated":
+      return t("History too long to confirm whether delivery ran");
+    case "interrupted_tools":
+      return t("Tool call was interrupted");
+    case "interrupted_turn":
+      return t("Reply was interrupted");
+    case "repeated_restart_interruption":
+      return t("Interrupted by repeated restarts");
+    case "linked_task_needs_verification":
+      return t("Linked task needs confirmation");
     default:
       return t("Paused for your decision");
   }
@@ -89157,10 +89308,9 @@ function WorkPauseCard({ work, roster, actions, inline = false, showViewChat = f
   const [closed, setClosed] = (0, import_react105.useState)(false);
   const busyRef = (0, import_react105.useRef)(false);
   const titleId = (0, import_react105.useId)();
-  const fromName = roster.byId[work.from]?.name ?? work.fromName ?? t("a Bot");
-  const toName = roster.byId[work.to]?.name ?? work.toName ?? t("a Bot");
   const refTag = work.ref ? `#${work.ref}` : "";
-  const detail = work.kind === "ask_back" ? work.question || work.goal : work.goal;
+  const rawDetail = work.kind === "ask_back" ? work.question || work.goal : work.goal;
+  const detail = typeof rawDetail === "string" ? rawDetail.trim() : "";
   const run2 = (fn) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -89177,8 +89327,8 @@ function WorkPauseCard({ work, roster, actions, inline = false, showViewChat = f
     className: "bt-work-pause",
     titleId,
     hidden: closed,
-    title: [refTag ? (0, import_react105.createElement)("span", { key: "ref", className: "bt-tag", style: { marginRight: "6px" } }, refTag) : null, titleFor(work, fromName, toName)],
-    detail: reasonFor(work),
+    title: [refTag ? (0, import_react105.createElement)("span", { key: "ref", className: "bt-tag", style: { marginRight: "6px" } }, refTag) : null, pauseTitleFor(work, roster)],
+    detail: pauseReasonFor(work),
     headMeta: detail ? (0, import_react105.createElement)("div", { className: "bt-work-pause-goal" }, detail) : null,
     buttons: [
       { key: "cancel", label: t("Cancel"), variant: "secondary", onClick: () => run2(() => actions.cancelWork?.(work.id)) },
@@ -89194,7 +89344,8 @@ function WorkPauseDock({ sessionId, useRoster, useWork, actions }) {
   if (!bot || paused.length === 0) return null;
   const own = paused.filter((item) => item.from === bot.id || item.to === bot.id);
   if (own.length === 0) return null;
-  return (0, import_react105.createElement)("div", null, own.map((item) => (0, import_react105.createElement)(WorkPauseCard, {
+  const className = own.length > 1 ? "bt-work-pause-dock bt-work-pause-dock-scroll" : "bt-work-pause-dock";
+  return (0, import_react105.createElement)("div", { className }, own.map((item) => (0, import_react105.createElement)(WorkPauseCard, {
     key: item.id,
     work: item,
     roster,
@@ -90411,7 +90562,8 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
       return t2("Choose a model to start");
     case "paused": {
       const to = item.to === void 0 ? void 0 : nameOf2(item.to);
-      return [to ? t2("Hand-off to {name} paused", { name: to }) : t2("Hand-off paused"), text].filter(Boolean).join(" · ");
+      const head = item.delegated === false ? to ? t2("Task for {name} paused", { name: to }) : t2("Task paused") : to ? t2("Hand-off to {name} paused", { name: to }) : t2("Hand-off paused");
+      return [head, text].filter(Boolean).join(" · ");
     }
     case "room-paused":
       return t2("Paused after {count} relays", { count: item.count ?? item.limit ?? 0 });

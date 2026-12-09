@@ -8,7 +8,7 @@ import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
-import { splitRef } from './text.js'
+import { headOf, splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
@@ -362,17 +362,42 @@ export function install(rt) {
             activity[work.botId] = 'working'
           }
         }
-        if ((work.status === 'paused' || work.status === 'needs_verification') && !seenPaused.has(work.workId)) {
+        const pausedId = work.meta?.legacyWorkId ?? work.workId
+        if ((work.status === 'paused' || work.status === 'needs_verification') && !seenPaused.has(work.workId) && !seenPaused.has(pausedId)) {
           seenPaused.add(work.workId)
+          seenPaused.add(pausedId)
+          const call = db.listCalls({ childWorkId: work.workId, limit: 1 })[0]
+          const parentWork = work.parentWorkId ? db.getWork(work.parentWorkId) : undefined
+          const from = call?.callerBotId ?? parentWork?.botId ?? null
+          const detail = work.pauseDetail ?? {}
+          const goal = typeof work.title === 'string' && work.title.trim() !== ''
+            ? headOf(work.title.trim(), 200)
+            : (typeof detail.text === 'string' ? headOf(detail.text.trim(), 200) : '')
+          const code = typeof detail.code === 'string' && detail.code !== '' ? detail.code : null
+          const timeoutMs = typeof detail.timeoutMs === 'number' && Number.isFinite(detail.timeoutMs) && detail.timeoutMs > 0
+            ? detail.timeoutMs
+            : null
           paused.push({
-            id: work.workId,
+            id: pausedId,
             ...(work.workRef ? { ref: work.workRef } : {}),
             botId: work.botId,
-            to: work.botId,
+            from,
+            fromName: from ? (rt.botOf(from)?.name ?? null) : null,
+            to: work.botId ?? null,
+            toName: work.botId ? (rt.botOf(work.botId)?.name ?? null) : null,
+            workKind: work.kind,
+            kind: detail.kind ?? (work.status === 'needs_verification' ? 'needs_verification' : 'no_progress'),
             reason: work.pauseReason ?? work.status,
+            goal,
+            ...(code !== null ? { code } : {}),
+            ...(timeoutMs !== null ? { timeoutMs } : {}),
+            ...(detail.question ? { question: headOf(detail.question, 200) } : {}),
+            ...(detail.rounds !== undefined ? { rounds: detail.rounds } : {}),
+            ...(detail.count !== undefined ? { bounces: detail.count } : {}),
+            ...(work.roomId ? { roomId: work.roomId } : {}),
             detail: work.pauseDetail ?? null,
             status: work.status,
-            at: work.updatedAt,
+            at: typeof detail.at === 'number' ? detail.at : work.updatedAt,
           })
         }
       }
