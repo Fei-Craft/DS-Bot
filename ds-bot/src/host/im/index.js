@@ -1197,6 +1197,40 @@ export function install(rt) {
   // adapter is the adapter's to degrade from — this tap only forwards. Purely
   // additive: nothing here touches the reply path when the platform has no
   // onReplyStream.
+  // W61: per-user queue admission and token budget — keyed by
+  // platform:senderId so a private chat and a group @ from the same user
+  // share one admission account (cross-chat, per the #3432 direction).
+  // Defaults are 0 = disabled; deployments opt in via env.config.im.*.
+  const authQueueDepth = new Map() // senderKey → { depth, lastAt }
+  const AUTH_QUEUE_TTL_MS = 15 * 60_000
+  const USER_INFLIGHT_LIMIT = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
+  const USER_TOKEN_BUDGET_PER_HOUR = Number(rt.config?.im?.userTokenBudgetPerHour) > 0 ? Number(rt.config.im.userTokenBudgetPerHour) : 0
+  const authQueueInc = (senderKey) => {
+    const entry = authQueueDepth.get(senderKey) ?? { depth: 0, lastAt: Date.now() }
+    if (Date.now() - entry.lastAt > AUTH_QUEUE_TTL_MS) entry.depth = 0 // stale-turn guard
+    entry.depth += 1
+    entry.lastAt = Date.now()
+    authQueueDepth.set(senderKey, entry)
+  }
+  const authQueueDec = (senderKey) => {
+    const entry = authQueueDepth.get(senderKey)
+    if (entry === undefined) return
+    entry.depth -= 1
+    entry.lastAt = Date.now()
+    if (entry.depth <= 0) authQueueDepth.delete(senderKey)
+  }
+  const tokenUsage = new Map() // senderKey → [{ ts, tokens }] (rolling 1h window)
+  const tokenCharge = (senderKey, tokens) => {
+    const now = Date.now()
+    const arr = (tokenUsage.get(senderKey) ?? []).filter((e) => now - e.ts <= 3_600_000)
+    arr.push({ ts: now, tokens })
+    tokenUsage.set(senderKey, arr)
+  }
+  const tokenWindowSum = (senderKey) => {
+    const now = Date.now()
+    return (tokenUsage.get(senderKey) ?? []).filter((e) => now - e.ts <= 3_600_000).reduce((s, e) => s + e.tokens, 0)
+  }
+  const senderBySession = new Map() // sessionId → { senderKey, chatKey, connId }
   const streamTyping = new Map() // sessionId → { attemptId, text }
   const STREAM_TYPING_MAX = 200
   // Wire diagnostics (W30): feed stream events and origin misses land in the
@@ -2482,7 +2516,28 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
+        // W61: flow control — per-user queue admission (cross-chat) and token budget
+        const senderKey = `${conn.platform}:${msg.sender.id}`
+        const inflight = authQueueDepth.get(senderKey)?.depth ?? 0
+        if (USER_INFLIGHT_LIMIT > 0 && inflight >= USER_INFLIGHT_LIMIT) {
+          try { runners.get(conn.id)?.handle?.onQueueLimitReached?.(msg.chat.key, inflight) } catch { /* isolate adapter faults */ }
+          releaseInboundSeen()
+          return
+        }
+        // W61: per-user token budget (0 = unlimited) — charged at admission
+        const senderKeyForTurn = `${conn.platform}:${msg.sender.id}`
+        const turnEstimate = Math.ceil(String(said ?? '').length / 1.6) + 4000 + (msg.images?.length ?? 0) * 1000
+        const usedTokens = tokenWindowSum(senderKeyForTurn)
+        if (USER_TOKEN_BUDGET_PER_HOUR > 0 && usedTokens + turnEstimate > USER_TOKEN_BUDGET_PER_HOUR) {
+          try { runners.get(conn.id)?.handle?.onTokenBudgetExceeded?.(msg.chat.key, usedTokens, USER_TOKEN_BUDGET_PER_HOUR) } catch { /* isolate adapter faults */ }
+          releaseInboundSeen()
+          return
+        }
+        tokenCharge(senderKeyForTurn, turnEstimate)
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
+        authQueueInc(senderKeyForTurn)
+        senderBySession.set(sessionId, { senderKey: senderKeyForTurn, chatKey: msg.chat.key, connId: conn.id })
+        try { runners.get(conn.id)?.handle?.onQueueUpdate?.(msg.chat.key, authQueueDepth.get(senderKeyForTurn)?.depth ?? 0) } catch { /* isolate adapter faults */ }
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -4319,6 +4374,13 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
+      // W61: settle the sender's queue depth when the turn ends.
+      const settledQueue = senderBySession.get(session.id)
+      if (settledQueue !== undefined) {
+        authQueueDec(settledQueue.senderKey)
+        senderBySession.delete(session.id)
+        try { runners.get(settledQueue.connId)?.handle?.onQueueUpdate?.(settledQueue.chatKey, authQueueDepth.get(settledQueue.senderKey)?.depth ?? 0) } catch { /* isolate adapter faults */ }
+      }
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin

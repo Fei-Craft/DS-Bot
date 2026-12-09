@@ -38,6 +38,15 @@ const CARD_OPTION_BYTES = 120
 const CARD_REGISTRY_MAX = 200
 // S5 (W34): the placeholder copy for streams opened by a card submission.
 const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
+// W61: authoritative queue depth per user (cross-chat), pushed by index.js —
+// the adapter only renders it (placeholder copy) and relays refusals.
+const authDepth = new Map() // chatKey → depth
+const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
+const lastRefusal = new Map()
+const placeholderTextFor = (chatKey) => {
+  const pending = authDepth.get(chatKey) ?? 0
+  return pending > 1 ? `${STREAM_PLACEHOLDER} (${pending - 1} queued ahead)` : STREAM_PLACEHOLDER
+}
 // Wire diagnostics (W30): every onReplyStream decision lands in the wire log
 // so a missing typing frame can be traced to the exact early-return reason.
 const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
@@ -74,7 +83,7 @@ const LAST_EVENT_ID_MAX = 1000
 // reply window itself is short-lived. Past it, aibot_respond_msg goes nowhere —
 // the chat falls back to an active aibot_send_msg instead. A send near the edge
 // would still expire in transit, so the local copy ends one margin early.
-const PASSIVE_REPLY_TTL_MS = 5 * 60_000
+const PASSIVE_REPLY_TTL_MS = 10 * 60_000
 const PASSIVE_REPLY_MARGIN_MS = 30_000
 const SUBSCRIBE_TIMEOUT_MS = 15_000
 const SEND_TIMEOUT_MS = 15_000
@@ -348,7 +357,8 @@ export default {
       // A voice message carries its own transcription, which is all of the text
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
-      const text = String(body.text?.content ?? body.voice?.content ?? '').trim()
+      let text = String(body.text?.content ?? body.voice?.content ?? '').trim()
+      if (text.length > 4000) text = `${text.slice(0, 4000)}\n\n(Input longer than 4000 characters; truncated)`
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
@@ -795,7 +805,7 @@ export default {
       typing.set(chatKey, held)
       void (async () => {
         try {
-          const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: STREAM_PLACEHOLDER } }
+          const frame = { msgtype: 'stream', stream: { id: held.id, state: 'OPEN', finish: false, content: placeholderTextFor(chatKey) } }
           if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId))
         } catch {
@@ -1016,8 +1026,39 @@ export default {
       }
     }
 
+    // W61: index.js pushes the authoritative queue depth; the adapter renders
+    // it (placeholder copy) and relays admission refusals/budget notices on
+    // the active channel (never touches a live placeholder bubble).
+    const onQueueUpdate = (chatKey, depth) => { authDepth.set(chatKey, depth ?? 0) }
+    const sendActiveNotice = async (chatKey, content) => {
+      try {
+        const reqId = passiveReqId(chatKey)
+        if (reqId !== undefined) {
+          const body = { msgtype: 'markdown', markdown: { content } }
+          wireAssert('markdown', body)
+          await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId))
+        } else {
+          await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content }, chatid: chatKey })
+        }
+      } catch { /* best effort */ }
+    }
+    const onQueueLimitReached = (chatKey, depth) => {
+      const now = Date.now()
+      if (now - (lastRefusal.get(chatKey) ?? 0) < QUEUE_REFUSAL_COOLDOWN_MS) return
+      lastRefusal.set(chatKey, now)
+      void sendActiveNotice(chatKey, 'A message is still being processed; please wait before sending another one.')
+    }
+    const onTokenBudgetExceeded = (chatKey, used, budget) => {
+      const now = Date.now()
+      if (now - (lastRefusal.get(chatKey) ?? 0) < 60_000) return
+      lastRefusal.set(chatKey, now)
+      void sendActiveNotice(chatKey, `Hourly token budget reached (${used}/${budget}); please try again later.`)
+    }
     return {
       onReplyStream,
+      onQueueUpdate,
+      onQueueLimitReached,
+      onTokenBudgetExceeded,
       onReplyStreamEnd,
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
