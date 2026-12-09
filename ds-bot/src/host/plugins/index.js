@@ -24,6 +24,7 @@ import { createKillListStore } from './kill-list.js'
 import { normalizeExecutionWithImplied, tryNormalizeExecution } from './tiers.js'
 import { defaultRegistryUrl } from './registry-url.js'
 import { defineBotPlugin, defineBrowserProvider, PLUGIN_CATEGORIES } from './sdk.js'
+import { installPluginManagerBridge } from './bridge.js'
 
 const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
@@ -38,6 +39,46 @@ const SYSTEM_BUNDLES = new Set([
   '@deepseek-ai/dsh-web-app',
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
 ])
+
+// Slot-bound DSH bundles previously shipped in DS Bot's bundled catalog and later retired.
+// Never shown in Discover when uninstalled; only consulted when a matching DSH bundle is
+// still installed in the profile so DS Bot recognizes its slot ownership, disables it when
+// another plugin owns the slot, and masks its tools even without a saved snapshot.
+const RETIRED_CATALOG_SLOT_BUNDLES = [
+  {
+    id: 'dsh:dsh-ego-browser',
+    slot: 'browser',
+    category: 'browser',
+    kind: 'dsh',
+    toolPrefixes: ['ego_', 'ego-'],
+    install: {
+      packageName: 'dsh-ego-browser',
+      aliases: ['@dshworks/dsh-ego-browser'],
+      spec: 'dsh-ego-browser',
+    },
+  },
+]
+
+function findRetiredSlotBundle(packageName) {
+  if (typeof packageName !== 'string' || !packageName) return null
+  return RETIRED_CATALOG_SLOT_BUNDLES.find(entry => bundleMatchesCatalog(packageName, entry)) ?? null
+}
+
+function normalizeRetiredSlotEntry(entry) {
+  if (!entry || entry.kind !== 'dsh') return entry
+  const pkg = entry.install?.packageName ?? entry.packageName ?? (typeof entry.id === 'string' && entry.id.startsWith('dsh:') ? entry.id.slice('dsh:'.length) : null)
+  const retired = findRetiredSlotBundle(pkg)
+  if (!retired) return entry
+  const slot = entry.slot ?? retired.slot
+  const toolPrefixes = entry.toolPrefixes?.length ? entry.toolPrefixes : retired.toolPrefixes
+  if (slot === entry.slot && toolPrefixes === entry.toolPrefixes) return entry
+  return {
+    ...entry,
+    slot,
+    category: slot === 'browser' ? 'browser' : (entry.category ?? retired.category),
+    toolPrefixes,
+  }
+}
 
 const DEFAULT_TOOL_OUTPUT = {
   schema: { type: 'string' },
@@ -238,7 +279,7 @@ export function install(rt) {
   const runtimeStatus = new Map()
   /** @type {Map<string, { action: string, reason: string, spec?: string }>} */
   const pendingRestartPackages = new Map()
-  const enabledByUsBundles = new Set()
+  const inactiveSlotWarned = new Set()
   /** @type {Map<string, any>} */
   let cachedBundles = new Map()
   let mcpPluginPromise = null
@@ -312,17 +353,33 @@ export function install(rt) {
   // exists only in a profile launched by dsh. Every failure resolves to null: callers
   // fall back to hashing a local-path source directory, or carry no content hash.
   const APP_BOOT_MODULE = '@deepseek-ai/dsh-app-boot'
-  async function installedBundleDirOf(packageName) {
-    if (!packageName) return null
+  async function loadAppBoot() {
     try {
-      let appBoot = null
       const loader = ctx.get?.('loader')
       if (typeof loader?.import === 'function') {
         const exports = await loader.import(APP_BOOT_MODULE)
-        appBoot = loader.unwrapExports?.(exports) ?? exports?.default ?? exports
-      } else {
-        appBoot = await import(APP_BOOT_MODULE).catch(() => null)
+        return loader.unwrapExports?.(exports) ?? exports?.default ?? exports
       }
+      return await import(APP_BOOT_MODULE).catch(() => null)
+    } catch {
+      return null
+    }
+  }
+
+  async function dshRuntimeVersion() {
+    try {
+      const appBoot = await loadAppBoot()
+      const version = appBoot?.getDshRuntimeVersion?.()
+      return typeof version === 'string' && version.trim() ? version.trim() : null
+    } catch {
+      return null
+    }
+  }
+
+  async function installedBundleDirOf(packageName) {
+    if (!packageName) return null
+    try {
+      const appBoot = await loadAppBoot()
       if (typeof appBoot?.resolveBundleDir !== 'function') return null
       const profile = typeof ctx.get === 'function' ? ctx.get('profileContext') : null
       if (!profile?.installAnchor || !profile?.dir) return null
@@ -696,8 +753,8 @@ export function install(rt) {
   // Load the catalog with the same failure-tolerant freshness contract used by
   // `assertNotKilled` and `listPlugins`, applying any embedded kill lists immediately
   // so mutation entrypoints never evaluate consent or kill gates against stale state.
-  async function loadCatalogFresh() {
-    const snapshot = await catalogManager.load({ sources: pluginStore().sources }).catch(() => hydrateCatalog())
+  async function loadCatalogFresh({ signal } = {}) {
+    const snapshot = await catalogManager.load({ sources: pluginStore().sources, signal }).catch(() => hydrateCatalog())
     await killListStore.load()
     if (snapshot) await applyCatalogKillLists(snapshot)
     return snapshot
@@ -712,7 +769,13 @@ export function install(rt) {
     if (activationKind === 'builtin') return { kind: 'builtin' }
     const assignedSlot = slot ?? slotOfTarget(targetId)
     if (activationKind === 'provider' && descriptor) {
-      const tier = normalizedTierOf(descriptor)
+      // A bundle-backed native provider runs host-trusted DSH package code, so its
+      // implied capabilities match `activationKind: 'dsh'` — ensuring a persisted
+      // snapshot or catalog entry and the live native descriptor always produce the
+      // same consent fingerprint for identical bytes and declarations.
+      const tier = descriptor.packageName
+        ? (normalizeExecutionWithImplied(descriptor, ['entry', 'process', 'worker']) ?? normalizedTierOf(descriptor))
+        : normalizedTierOf(descriptor)
       // A bundle-backed native provider shares the bundle's executable truth — same
       // package bytes, same version, same content hash as a package-only activation —
       // so upgrading a running slot from `dsh` to its native provider re-runs the very
@@ -829,7 +892,9 @@ export function install(rt) {
       // A bare `dsh:` id with neither a catalog/custom/snapshot entry nor an installed
       // bundle resolves to nothing: there is no plugin to consent to.
       if (!entry && !bundle) return null
-      return { activationKind: 'dsh', entry, bundle, ...(slot ? { slot } : {}) }
+      const retired = findRetiredSlotBundle(bundle?.name ?? pkgName)
+      const resolvedSlot = slot ?? entry?.slot ?? retired?.slot
+      return { activationKind: 'dsh', entry, bundle, ...(resolvedSlot ? { slot: resolvedSlot } : {}) }
     }
     return null
   }
@@ -923,7 +988,7 @@ export function install(rt) {
     if (text.startsWith('.') || text.startsWith('/') || /^[a-z]:[\\/]/i.test(text)) return null
     const at = text.startsWith('@') ? text.indexOf('@', 1) : text.indexOf('@')
     const name = (at === -1 ? text : text.slice(0, at)).trim()
-    return /^[a-z0-9._~-][a-z0-9._/-]*$/i.test(name) ? name : null
+    return /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-][a-z0-9._-]*$/i.test(name) ? name : null
   }
 
   // Full re-evaluation of a running mount's consent inputs — including a fresh content
@@ -1103,7 +1168,8 @@ function oversizedConsentMessage(hashError) {
   }
 
   function findKnownEntry(id, catalogEntries = peekCatalog().entries) {
-    return findCustomEntry(id) ?? findCatalogEntry(id, catalogEntries) ?? findSnapshotEntry(id)
+    const entry = findCustomEntry(id) ?? findCatalogEntry(id, catalogEntries) ?? findSnapshotEntry(id)
+    return normalizeRetiredSlotEntry(entry)
   }
 
   // Persist a clean launch snapshot for catalog-installed plugins so startup reconciliation
@@ -1859,6 +1925,205 @@ function oversizedConsentMessage(hashError) {
     }
   }
 
+  function installedBundlesForEntry(entry) {
+    if (!entry) return []
+    const names = [entry.install?.packageName, entry.packageName, ...(entry.install?.aliases ?? [])]
+    const out = []
+    const seen = new Set()
+    for (const name of names) {
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      const bundle = cachedBundles.get(name)
+      if (bundle) out.push(bundle)
+    }
+    return out
+  }
+
+  function packageForTarget(targetId, catalogEntries = peekCatalog().entries) {
+    if (!targetId || builtinPlugins.has(targetId)) return null
+    const nativeDesc = nativePlugins.get(targetId)
+      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
+    if (nativeDesc?.packageName) return nativeDesc.packageName
+    const entry = findKnownEntry(targetId, catalogEntries)
+      ?? RETIRED_CATALOG_SLOT_BUNDLES.find(e => e.id === targetId)
+      ?? null
+    if (entry?.kind === 'dsh') {
+      const bundle = resolveDshBundleForEntry(entry)
+      return bundle?.name ?? entry.install?.packageName ?? entry.packageName ?? null
+    }
+    if (targetId.startsWith('dsh:')) {
+      const rawPkg = targetId.slice('dsh:'.length)
+      return cachedBundles.get(rawPkg)?.name ?? rawPkg
+    }
+    return null
+  }
+
+  function isPackageNeededByActiveUse(pkgName, { excludeSlot = null, catalogEntries = peekCatalog().entries } = {}) {
+    if (!pkgName) return false
+    const store = pluginStore()
+    const slots = new Set([...slotDefaults.keys(), ...Object.keys(store.slots)])
+    for (const slot of slots) {
+      if (slot === excludeSlot) continue
+      const desired = desiredSlotTarget(slot)
+      if (packageForTarget(desired, catalogEntries) === pkgName) return true
+      const mounted = activeMounts.get(`slot:${slot}`)
+      if (mounted?.packageName === pkgName) return true
+    }
+    for (const desc of nativePlugins.values()) {
+      if (desc.slot || desc.packageName !== pkgName) continue
+      if (own(store.enabled, desc.id) !== false || activeMounts.has(`plugin:${desc.id}`)) return true
+    }
+    for (const [id, enabled] of Object.entries(store.enabled)) {
+      if (enabled !== true) continue
+      const entry = findKnownEntry(id, catalogEntries)
+      if (entry?.slot) continue
+      if (packageForTarget(id, catalogEntries) === pkgName) return true
+    }
+    return false
+  }
+
+  async function disableDshSlotBundle(pkgName, { entry = null, excludeSlot = null, saveStore = false, warnOnStartup = false } = {}) {
+    if (!pkgName || stopped || isReadOnly()) return false
+    const pm = pluginManager()
+    if (!pm || typeof pm.setBundleEnabled !== 'function') return false
+    const catalogEntries = peekCatalog().entries
+    const bundle = cachedBundles.get(pkgName)
+    if (!bundle || !bundle.enabled) return false
+    if (isSystemBundle(bundle, catalogEntries)) return false
+    if (isPackageNeededByActiveUse(pkgName, { excludeSlot, catalogEntries })) return false
+
+    const pending = pendingRestartPackages.get(pkgName)
+    if (pending?.action === 'disable' || pending?.action === 'remove') return false
+
+    const store = pluginStore()
+    const retired = findRetiredSlotBundle(pkgName)
+    const prefixes = cleanPrefixes(entry?.toolPrefixes?.length ? entry.toolPrefixes : retired?.toolPrefixes)
+    // Capture any bundle-backed native slot descriptor BEFORE disabling the bundle:
+    // live HMR disable can dispose the bundle and invoke `unregisterNativePlugin`
+    // before `setBundleEnabled` returns.
+    const backingNative = findNativeForPackage(pkgName)
+    const hasPersistedOrCatalogRecord = Boolean(retired)
+      || catalogEntries.some(e => bundleMatchesCatalog(pkgName, e))
+      || Object.values(store.custom).some(e => bundleMatchesCatalog(pkgName, e))
+      || Object.values(store.snapshots).some(e => bundleMatchesCatalog(pkgName, e))
+
+    try {
+      const res = await pm.setBundleEnabled(pkgName, false)
+      if (res?.application === 'failed' || res?.application === 'cancelled') {
+        rt.warn?.('ds-bot: failed to disable inactive slot bundle %s: %s', pkgName, res.error?.diagnostic || res.error?.code || 'unknown error')
+        return false
+      }
+      enforcementDisabled.delete(pkgName)
+      if (warnOnStartup && !inactiveSlotWarned.has(pkgName)) {
+        inactiveSlotWarned.add(pkgName)
+        rt.warn?.('ds-bot: disabled inactive slot plugin bundle %s in the profile.', pkgName)
+      }
+      let mutatedStore = false
+      // If a bundle-backed native slot provider had no catalog/custom/snapshot/retired record,
+      // persist a snapshot under `dsh:<pkgName>` so Browser Plugins keeps its picker entry
+      // and Use action both immediately after live disable and across restarts.
+      if (backingNative?.slot && !hasPersistedOrCatalogRecord) {
+        savePluginSnapshot(store, {
+          id: `dsh:${pkgName}`,
+          name: backingNative.name,
+          description: backingNative.description ?? '',
+          author: backingNative.author ?? undefined,
+          category: backingNative.category ?? (backingNative.slot === 'browser' ? 'browser' : 'tools'),
+          slot: backingNative.slot,
+          kind: 'dsh',
+          toolPrefixes: cleanPrefixes(backingNative.toolPrefixes),
+          install: { packageName: pkgName, spec: pkgName },
+          execution: backingNative.execution,
+          capabilities: backingNative.capabilities,
+          replaces: backingNative.replaces,
+          homepage: backingNative.homepage ?? undefined,
+          locales: backingNative.locales ?? undefined,
+        })
+        mutatedStore = true
+      }
+      if (res?.application === 'restart-required') {
+        pendingRestartPackages.set(pkgName, { action: 'disable', reason: res.restartReason ?? 'no-hmr' })
+        if (prefixes.length > 0) {
+          const prev = store.knownPrefixes[pkgName]
+          if (JSON.stringify(prev ?? null) !== JSON.stringify(prefixes)) {
+            store.knownPrefixes[pkgName] = prefixes
+            mutatedStore = true
+          }
+        }
+      } else if (res?.application === 'applied' || res?.application === 'overridden') {
+        pendingRestartPackages.delete(pkgName)
+      }
+      await refreshBundles()
+      if (mutatedStore && saveStore && !stopped && !isReadOnly()) {
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+      return true
+    } catch (error) {
+      rt.warn?.('ds-bot: failed to disable inactive slot bundle %s: %s', pkgName, error?.message ?? error)
+      return false
+    }
+  }
+
+  async function disableReplacedSlotBundle(slot, previousTarget, previousMount, nextDshPkg, { prevEntry: capturedEntry = null } = {}) {
+    if (!previousTarget || !pluginManager()) return
+    const prevNative = nativePlugins.get(previousTarget)
+      ?? (previousTarget.startsWith('provider:') ? nativePlugins.get(previousTarget.slice('provider:'.length)) : null)
+    const prevEntry = capturedEntry ?? findKnownEntry(previousTarget) ?? prevNative
+    const prevPkg = packageForTarget(previousTarget)
+      ?? previousMount?.packageName
+      ?? prevEntry?.install?.packageName
+      ?? prevEntry?.packageName
+      ?? null
+    if (!prevPkg || prevPkg === nextDshPkg) return
+    // Switching away from a previously enforcement-stopped bundle clears its recovery
+    // marker so approving it later never re-enables it behind the new slot selection.
+    enforcementDisabled.delete(prevPkg)
+    await disableDshSlotBundle(prevPkg, { entry: prevEntry, excludeSlot: slot, saveStore: false })
+  }
+
+  // Disable any slot-bound DSH bundle that is still enabled in DSH even though another
+  // plugin now owns its slot (e.g. left behind across a restart or after catalog removal).
+  async function disableInactiveSlotBundles(onlySlot = null) {
+    if (stopped || isReadOnly()) return
+    const pm = pluginManager()
+    if (!pm || typeof pm.setBundleEnabled !== 'function') return
+    const store = pluginStore()
+    const catalogEntries = peekCatalog().entries
+    const nativeSlotCandidates = [...nativePlugins.values()]
+      .filter(d => d?.slot && d.packageName)
+      .map(d => ({ id: d.id, slot: d.slot, kind: 'dsh', packageName: d.packageName, toolPrefixes: d.toolPrefixes ?? [] }))
+    const candidates = [
+      ...catalogEntries,
+      ...Object.values(store.custom),
+      ...Object.values(store.snapshots),
+      ...RETIRED_CATALOG_SLOT_BUNDLES,
+      ...nativeSlotCandidates,
+    ].filter(e => e?.slot && e.kind === 'dsh' && (!onlySlot || e.slot === onlySlot))
+
+    const checkedPkgs = new Set()
+    let changed = false
+    for (const entry of candidates) {
+      for (const bundle of installedBundlesForEntry(entry)) {
+        if (!bundle?.name || !bundle.enabled) continue
+        if (checkedPkgs.has(bundle.name)) continue
+        checkedPkgs.add(bundle.name)
+        const desired = desiredSlotTarget(entry.slot)
+        if (packageForTarget(desired, catalogEntries) === bundle.name) continue
+        const activeMount = activeMounts.get(`slot:${entry.slot}`)
+        if (activeMount?.packageName === bundle.name) continue
+        const disabled = await disableDshSlotBundle(bundle.name, {
+          entry,
+          excludeSlot: entry.slot,
+          saveStore: true,
+          warnOnStartup: true,
+        })
+        if (disabled) changed = true
+      }
+    }
+    if (changed) rt.reapplyToolMasks?.()
+  }
+
   function enqueueReconcile(fn) {
     reconcileQueue = reconcileQueue.then(fn, fn).catch(error => {
       rt.warn?.('ds-bot: plugin reconcile failed: %s', error?.message ?? error)
@@ -1878,6 +2143,7 @@ function oversizedConsentMessage(hashError) {
       // Slot-only reconciles still enforce bundle alignment: a blocked slot target's
       // bundle must not keep running in the profile just because no full pass ran.
       await enforceBundleGateAlignment()
+      await disableInactiveSlotBundles(slot)
       const after = activeMounts.get(mountKey)?.slotTargetId ?? null
       // Only a slot that ended without what it wanted deserves a line. A successful mount, a normal
       // engine switch and a read-only host all leave `wanted === after` (or mount nothing on
@@ -1906,6 +2172,7 @@ function oversizedConsentMessage(hashError) {
       for (const slot of slots) await reconcileSlotInner(slot)
       await reconcileGeneralPluginsInner()
       await enforceBundleGateAlignment()
+      await disableInactiveSlotBundles()
       lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
     })
   }
@@ -1946,22 +2213,44 @@ function oversizedConsentMessage(hashError) {
     for (const mount of activeMounts.values()) {
       if (mount.kind === 'dsh' && mount.packageName) activeSlotPackages.add(mount.packageName)
     }
-    const slotEntries = [...catalogEntries, ...Object.values(store.custom), ...Object.values(store.snapshots)].filter(e => e?.slot && e.kind === 'dsh')
+    const slotEntries = [
+      ...catalogEntries,
+      ...Object.values(store.custom),
+      ...Object.values(store.snapshots),
+      ...RETIRED_CATALOG_SLOT_BUNDLES,
+    ].filter(e => e?.slot && e.kind === 'dsh')
+    // Prefixes belonging to an active plain DSH slot bundle (not pending restart) must never
+    // be masked by an inactive or disabled sibling alias sharing the same prefixes.
+    const activeDshPrefixes = new Set()
     for (const entry of slotEntries) {
-      const bundle = resolveDshBundleForEntry(entry)
-      const pkg = bundle?.name ?? entry.install?.packageName ?? entry.packageName
-      if (!pkg) continue
-      const isPendingRestart = pendingRestartPackages.has(pkg)
-      if (!bundle && !isPendingRestart) continue
-      if (!activeSlotPackages.has(pkg) || isPendingRestart) {
-        for (const p of cleanPrefixes(entry.toolPrefixes)) prefixes.add(p)
+      const matched = installedBundlesForEntry(entry)
+      const hasActivePkg = matched.some(b => activeSlotPackages.has(b.name) && !pendingRestartPackages.has(b.name))
+      if (hasActivePkg) {
+        for (const p of cleanPrefixes(entry.toolPrefixes)) activeDshPrefixes.add(p)
+      }
+    }
+    for (const entry of slotEntries) {
+      const matched = installedBundlesForEntry(entry)
+      const fallbackPkg = entry.install?.packageName ?? entry.packageName
+      const pkgs = matched.length > 0
+        ? matched.map(b => b.name)
+        : (fallbackPkg && pendingRestartPackages.has(fallbackPkg) ? [fallbackPkg] : [])
+      for (const pkg of pkgs) {
+        const isPendingRestart = pendingRestartPackages.has(pkg)
+        if (!activeSlotPackages.has(pkg) || isPendingRestart) {
+          for (const p of cleanPrefixes(entry.toolPrefixes)) {
+            if (!activeDshPrefixes.has(p)) prefixes.add(p)
+          }
+        }
       }
     }
 
     // 3. Mask knownPrefixes of removed or disabled DSH bundles waiting for restart.
     for (const [pkg, list] of Object.entries(store.knownPrefixes)) {
       if (!activeSlotPackages.has(pkg)) {
-        for (const p of cleanPrefixes(list)) prefixes.add(p)
+        for (const p of cleanPrefixes(list)) {
+          if (!activeDshPrefixes.has(p)) prefixes.add(p)
+        }
       }
     }
 
@@ -1971,7 +2260,7 @@ function oversizedConsentMessage(hashError) {
       for (const [pluginId, offBots] of Object.entries(store.offFor)) {
         if (!Array.isArray(offBots) || !offBots.includes(botId)) continue
         const entry = findKnownEntry(pluginId, catalogEntries) ?? nativePlugins.get(pluginId)
-        if (entry?.slot) continue
+        if (entry?.slot || (!entry && pluginId.startsWith('dsh:') && findRetiredSlotBundle(pluginId.slice('dsh:'.length))?.slot)) continue
         disabledPluginIds.add(pluginId)
         // For native plugins whose tools are registered in Agent scope, record exact owned tool names.
         const nativeMount = activeMounts.get(`plugin:${pluginId}`)
@@ -2176,14 +2465,15 @@ function oversizedConsentMessage(hashError) {
     const catalogById = new Map(catalogSnapshot.entries.map(e => [e.id, e]))
     const mergedCustom = Object.values(store.custom).map((custom) => {
       const cat = catalogById.get(custom.id)
-      return cat
+      const merged = cat
         ? { ...cat, ...custom, slot: custom.slot ?? cat.slot ?? null, install: custom.install ?? cat.install, toolPrefixes: custom.toolPrefixes?.length ? custom.toolPrefixes : cat.toolPrefixes, custom: true }
         : { ...custom, custom: true }
+      return normalizeRetiredSlotEntry(merged)
     })
     const combinedEntries = [
       ...mergedCustom,
-      ...catalogSnapshot.entries.map(e => ({ ...e, custom: false })),
-      ...Object.values(store.snapshots).map(e => ({ ...e, custom: false })),
+      ...catalogSnapshot.entries.map(e => normalizeRetiredSlotEntry({ ...e, custom: false })),
+      ...Object.values(store.snapshots).map(e => normalizeRetiredSlotEntry({ ...e, custom: false })),
     ]
     for (const entry of combinedEntries) {
       if (!entry?.id || seenIds.has(entry.id)) continue
@@ -2368,13 +2658,16 @@ function oversizedConsentMessage(hashError) {
       seenIds.add(id)
       const installed = isBundleAvailable(bundle)
       const pending = pendingRestartPackages.get(bundle.name)
-      // A bare `dsh:` bundle can still occupy a slot: preserve its slot and blocked states.
+      // A bare `dsh:` bundle can still occupy a slot (or belong to a retired catalog slot):
+      // preserve its slot, browser surface, tool prefixes, and blocked states.
       const knownSlots = [...new Set([...slotDefaults.keys(), ...Object.keys(store.slots)])]
-      const occupiedSlot = knownSlots.find(s => activeSlotTarget(s) === id || slotDesired(s) === id) ?? null
+      const retired = findRetiredSlotBundle(bundle.name)
+      const occupiedSlot = knownSlots.find(s => activeSlotTarget(s) === id || slotDesired(s) === id) ?? retired?.slot ?? null
       const slotStatD = knownSlots
         .map(slot => runtimeStatus.get(`slot:${slot}`))
         .find(s => s?.desiredId === id) ?? null
       const statD = runtimeStatus.get(`plugin:${id}`) ?? slotStatD
+      const isActiveD = occupiedSlot ? activeSlotTarget(occupiedSlot) === id : Boolean(installed && bundle.enabled)
       items.push({
         id,
         name: resolveLocalizedText(bundle.meta?.title, bundle.name),
@@ -2385,10 +2678,10 @@ function oversizedConsentMessage(hashError) {
         slot: occupiedSlot,
         kind: 'dsh',
         installed,
-        enabled: occupiedSlot ? activeSlotTarget(occupiedSlot) === id : Boolean(installed && bundle.enabled),
-        active: occupiedSlot ? activeSlotTarget(occupiedSlot) === id : Boolean(installed && bundle.enabled),
+        enabled: isActiveD,
+        active: isActiveD,
         desired: occupiedSlot ? slotDesired(occupiedSlot) === id : Boolean(bundle.enabled),
-        status: pending ? 'restart-required' : (installed && bundle.enabled ? 'ready' : 'inactive'),
+        status: pending ? 'restart-required' : (occupiedSlot ? (isActiveD ? 'ready' : 'inactive') : (installed && bundle.enabled ? 'ready' : 'inactive')),
         error: formatBundleError(bundle.error),
         restartReason: pending?.reason ?? null,
         builtin: false,
@@ -2402,7 +2695,7 @@ function oversizedConsentMessage(hashError) {
         supportsGrants: false,
         ...(occupiedSlot === 'browser' ? browserSurfaceFor(id, false) : {}),
         offFor: [...(own(store.offFor, id) ?? [])],
-        toolPrefixes: [],
+        toolPrefixes: retired ? cleanPrefixes(retired.toolPrefixes) : [],
         packageName: bundle.name,
         installSpec: bundle.source ?? bundle.name,
         mcp: null,
@@ -2478,114 +2771,134 @@ function oversizedConsentMessage(hashError) {
     if (ro !== undefined) throw Object.assign(new Error(ro), { code: 'bot/read-only' })
   }
 
-  async function setSlot(slot, pluginId) {
-    ensureWritable()
-    const cleanSlot = String(slot ?? '').trim().toLowerCase()
-    if (!SLOT_RE.test(cleanSlot)) throw Object.assign(new Error('Invalid plugin slot.'), { code: 'bot/invalid' })
-    const id = String(pluginId ?? '').trim()
-    if (!id) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
-
-    await rt.load()
-    await Promise.all([refreshBundles(), loadCatalogFresh()])
-    const store = pluginStore()
-
-    const previousTarget = desiredSlotTarget(cleanSlot)
-    const previousMount = activeMounts.get(`slot:${cleanSlot}`)
-    const catalogEntry = findKnownEntry(id)
-    if (catalogEntry && !findCustomEntry(id)) savePluginSnapshot(store, catalogEntry)
-    const nativeDescriptor = nativePlugins.get(id)
-      ?? (id.startsWith('provider:') ? nativePlugins.get(id.slice('provider:'.length)) : null)
-    let nextDshPkg = null
-    if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
-      const bundle = catalogEntry
-        ? resolveDshBundleForEntry(catalogEntry)
-        : (nativeDescriptor?.packageName
-          ? cachedBundles.get(nativeDescriptor.packageName)
-          : cachedBundles.get(id.slice('dsh:'.length)))
-      nextDshPkg = bundle?.name ?? catalogEntry?.install?.packageName ?? catalogEntry?.packageName ?? nativeDescriptor?.packageName ?? id.slice('dsh:'.length)
-      if (bundle && !bundle.enabled && typeof pluginManager().setBundleEnabled === 'function') {
-        // The full activation gate rules before enablement starts the bundle's code:
-        // the kill list first, then consent. A drifted or unverifiable bundle must
-        // never execute because a user re-picked its slot — changing what it is
-        // requires the explicit approval path, never a silent slot flip.
-        await assertNotKilled({
-          ids: [id],
-          packageName: nextDshPkg,
-          version: bundle.version ?? null,
-        })
-        const spec = securitySpecForTarget(id, { slot: cleanSlot }) ?? { activationKind: 'dsh', entry: catalogEntry, bundle, slot: cleanSlot }
-        const gate = await activationSecurityCheck(id, spec)
-        if (gate?.blocked) {
-          // Record the blocked state on this specific entry so inactive slot entries
-          // surface Approve / Stopped / Unverifiable in Settings instead of looping on Use.
-          runtimeStatus.set(`plugin:${id}`, {
-            status: gate.blocked.status,
-            error: gate.blocked.error,
-            slot: cleanSlot,
-          })
-          throw Object.assign(new Error(gate.blocked.error ?? 'This plugin cannot run until it is approved.'), { code: 'bot/refused' })
-        }
-        const res = await pluginManager().setBundleEnabled(bundle.name, true)
-        if (res?.application === 'failed' || res?.application === 'cancelled') {
-          throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || `Could not enable "${bundle.name}".`), { code: 'bot/refused' })
-        }
-        if (res?.application === 'restart-required') {
-          pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-          enabledByUsBundles.add(bundle.name)
-        } else if (res?.application === 'applied') {
-          pendingRestartPackages.delete(bundle.name)
-          delete store.knownPrefixes[bundle.name]
-          enabledByUsBundles.add(bundle.name)
-        }
-        // First-time activation consent baselines here too (idempotent with the
-        // reconcile-path recording) so a crash between enable and reconcile never
-        // leaves the bundle running unbaselined.
-        if (gate) recordConsentBaseline(id, gate.fingerprint, gate.consentState)
-        await refreshBundles()
+  // Track in-flight DS Bot plugin mutations so `plugin-manager/changed` emitted
+  // inside DSH's file lock does not schedule redundant mid-mutation reconciles.
+  // If a mutation throws mid-flight after mutating DSH state, schedule a coalesced
+  // reconcile once the outermost host mutation unwinds so state self-heals.
+  let hostMutationDepth = 0
+  let hostMutationFailed = false
+  let schedulePmChangedReconcile = () => {}
+  async function withHostMutation(fn) {
+    hostMutationDepth += 1
+    try {
+      return await fn()
+    } catch (error) {
+      hostMutationFailed = true
+      throw error
+    } finally {
+      hostMutationDepth -= 1
+      if (hostMutationDepth === 0 && hostMutationFailed) {
+        hostMutationFailed = false
+        schedulePmChangedReconcile()
       }
     }
-
-    // Switching the browser slot away from a DSH bundle we enabled disables that bundle
-    // so it does not linger running in DSH after replacement.
-    if (cleanSlot === 'browser' && previousTarget && previousTarget !== id && pluginManager()) {
-      const prevEntry = findKnownEntry(previousTarget)
-      const prevBundle = prevEntry
-        ? resolveDshBundleForEntry(prevEntry)
-        : (previousMount?.packageName ? cachedBundles.get(previousMount.packageName) : cachedBundles.get(previousTarget.replace(/^dsh:/, '')))
-      const prevPkg = prevBundle?.name ?? previousMount?.packageName ?? prevEntry?.install?.packageName ?? prevEntry?.packageName
-      if (prevPkg && prevPkg !== nextDshPkg) {
-        // Switching away from a previously enforcement-stopped bundle clears its recovery
-        // marker so approving it later never re-enables it behind the new slot selection.
-        enforcementDisabled.delete(prevPkg)
-      }
-      if (prevPkg && prevPkg !== nextDshPkg && enabledByUsBundles.has(prevPkg) && typeof pluginManager().setBundleEnabled === 'function') {
-        try {
-          const res = await pluginManager().setBundleEnabled(prevPkg, false)
-          if (res?.application !== 'failed' && res?.application !== 'cancelled') {
-            enabledByUsBundles.delete(prevPkg)
-            if (res?.application === 'restart-required') {
-              pendingRestartPackages.set(prevPkg, { action: 'disable', reason: res.restartReason ?? 'no-hmr' })
-              if (prevEntry?.toolPrefixes?.length) store.knownPrefixes[prevPkg] = cleanPrefixes(prevEntry.toolPrefixes)
-            }
-            await refreshBundles()
-          }
-        } catch (error) {
-          rt.warn?.('ds-bot: failed to disable replaced browser bundle %s: %s', prevPkg, error?.message ?? error)
-        }
-      }
-    }
-
-    store.slots[cleanSlot] = id
-    lastSyncSignature = fingerprint(store)
-    await rt.save()
-    await reconcileSlot(cleanSlot)
-    return buildPluginsView()
   }
 
-  async function installPlugin({ id, spec, approvedBuilds, customMeta } = {}) {
+  async function setSlotInternal(slot, pluginId) {
+    return withHostMutation(async () => {
+      ensureWritable()
+      const cleanSlot = String(slot ?? '').trim().toLowerCase()
+      if (!SLOT_RE.test(cleanSlot)) throw Object.assign(new Error('Invalid plugin slot.'), { code: 'bot/invalid' })
+      const id = String(pluginId ?? '').trim()
+      if (!id) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
+
+      await rt.load()
+      await Promise.all([refreshBundles(), loadCatalogFresh()])
+      const store = pluginStore()
+
+      const previousTarget = desiredSlotTarget(cleanSlot)
+      const previousMount = activeMounts.get(`slot:${cleanSlot}`)
+      const catalogEntry = findKnownEntry(id)
+      if (catalogEntry && !findCustomEntry(id)) savePluginSnapshot(store, catalogEntry)
+      const nativeDescriptor = nativePlugins.get(id)
+        ?? (id.startsWith('provider:') ? nativePlugins.get(id.slice('provider:'.length)) : null)
+      let nextDshPkg = null
+      let pmResult = null
+      if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
+        const bundle = catalogEntry
+          ? resolveDshBundleForEntry(catalogEntry)
+          : (nativeDescriptor?.packageName
+            ? cachedBundles.get(nativeDescriptor.packageName)
+            : cachedBundles.get(id.slice('dsh:'.length)))
+        nextDshPkg = bundle?.name ?? catalogEntry?.install?.packageName ?? catalogEntry?.packageName ?? nativeDescriptor?.packageName ?? id.slice('dsh:'.length)
+        if (bundle && !bundle.enabled && typeof pluginManager().setBundleEnabled === 'function') {
+          // The full activation gate rules before enablement starts the bundle's code:
+          // the kill list first, then consent. A drifted or unverifiable bundle must
+          // never execute because a user re-picked its slot — changing what it is
+          // requires the explicit approval path, never a silent slot flip.
+          await assertNotKilled({
+            ids: [id],
+            packageName: nextDshPkg,
+            version: bundle.version ?? null,
+          })
+          const spec = securitySpecForTarget(id, { slot: cleanSlot }) ?? { activationKind: 'dsh', entry: catalogEntry, bundle, slot: cleanSlot }
+          const gate = await activationSecurityCheck(id, spec)
+          if (gate?.blocked) {
+            // Record the blocked state on this specific entry so inactive slot entries
+            // surface Approve / Stopped / Unverifiable in Settings instead of looping on Use.
+            runtimeStatus.set(`plugin:${id}`, {
+              status: gate.blocked.status,
+              error: gate.blocked.error,
+              slot: cleanSlot,
+            })
+            throw Object.assign(new Error(gate.blocked.error ?? 'This plugin cannot run until it is approved.'), { code: 'bot/refused' })
+          }
+          const res = await pluginManager().setBundleEnabled(bundle.name, true)
+          pmResult = res ?? null
+          if (res?.application === 'failed' || res?.application === 'cancelled') {
+            throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || `Could not enable "${bundle.name}".`), { code: 'bot/refused' })
+          }
+          if (res?.application === 'restart-required') {
+            pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          } else if (res?.application === 'applied' || res?.application === 'overridden') {
+            pendingRestartPackages.delete(bundle.name)
+            delete store.knownPrefixes[bundle.name]
+          }
+          // First-time activation consent baselines here too (idempotent with the
+          // reconcile-path recording) so a crash between enable and reconcile never
+          // leaves the bundle running unbaselined.
+          if (gate) recordConsentBaseline(id, gate.fingerprint, gate.consentState)
+          await refreshBundles()
+        }
+      }
+
+      // Switching a slot away from a DSH bundle disables that bundle (even across restarts)
+      // so it does not linger running in DSH after replacement.
+      if (previousTarget && previousTarget !== id) {
+        await disableReplacedSlotBundle(cleanSlot, previousTarget, previousMount, nextDshPkg)
+      }
+
+      store.slots[cleanSlot] = id
+      lastSyncSignature = fingerprint(store)
+      await rt.save()
+      await reconcileSlot(cleanSlot)
+      return { view: await buildPluginsView(), result: pmResult }
+    })
+  }
+
+  async function setSlot(slot, pluginId) {
+    return (await setSlotInternal(slot, pluginId)).view
+  }
+
+  function findCatalogDshByPackage(pkg, entries = peekCatalog().entries) {
+    if (!pkg) return null
+    return findCatalogEntry(`dsh:${pkg}`, entries)
+      ?? entries.find(e => e?.kind === 'dsh' && (
+        e.install?.packageName === pkg
+        || e.packageName === pkg
+        || (Array.isArray(e.install?.aliases) && e.install.aliases.includes(pkg))
+      ))
+      ?? null
+  }
+
+  async function installPlugin(opts = {}) {
+    return withHostMutation(() => installPluginInner(opts))
+  }
+
+  async function installPluginInner({ id, spec, approvedBuilds, customMeta, registry, enableAfterInstall = true } = {}) {
     ensureWritable()
     await rt.load()
-    await loadCatalogFresh()
+    await Promise.all([refreshBundles(), loadCatalogFresh()])
     const pm = pluginManager()
     const store = pluginStore()
     const catalogEntries = peekCatalog().entries
@@ -2593,9 +2906,27 @@ function oversizedConsentMessage(hashError) {
     const existingEntry = customEntry ?? (id ? (findCatalogEntry(id, catalogEntries) ?? findSnapshotEntry(id)) : null)
 
     if (existingEntry?.kind === 'mcp') {
+      const rawMcp = existingEntry.install?.mcp ?? null
+      const mcpPkg = rawMcp?.packageSpec ? (registrySpecPackageName(rawMcp.packageSpec) ?? null) : null
+      const mcpPin = rawMcp?.transport === 'stdio' && rawMcp.packageSpec
+        ? analyzePackageSpecPin(rawMcp.packageSpec).pinned
+        : null
+      await assertNotKilled({
+        ids: [existingEntry.id],
+        packageName: mcpPkg,
+        version: mcpPin,
+      })
       if (!customEntry) savePluginSnapshot(store, existingEntry)
-      if (existingEntry.slot) store.slots[existingEntry.slot] = existingEntry.id
-      else store.enabled[existingEntry.id] = true
+      if (existingEntry.slot) {
+        const previousTarget = desiredSlotTarget(existingEntry.slot)
+        const previousMount = activeMounts.get(`slot:${existingEntry.slot}`)
+        if (previousTarget && previousTarget !== existingEntry.id) {
+          await disableReplacedSlotBundle(existingEntry.slot, previousTarget, previousMount, null)
+        }
+        store.slots[existingEntry.slot] = existingEntry.id
+      } else {
+        store.enabled[existingEntry.id] = true
+      }
       lastSyncSignature = fingerprint(store)
       await rt.save()
       await reconcileAll()
@@ -2636,9 +2967,10 @@ function oversizedConsentMessage(hashError) {
     // residual (SECURITY_MODEL.md): pnpm fetching and lifecycle build scripts of the
     // package itself run during installation regardless — approval of build scripts is
     // the separate `approvedBuilds` mechanism, never implied.
-    const result = await pm.installBundle(installSpec, {
+    let result = await pm.installBundle(installSpec, {
       enabled: false,
       ...(Array.isArray(approvedBuilds) && approvedBuilds.length > 0 ? { approvedBuilds } : {}),
+      ...(registry ? { registry } : {}),
     })
     if (result?.application === 'failed' || result?.application === 'cancelled') {
       const detail = result.error?.diagnostic || result.packageResult?.output?.trim() || result.error?.code || 'Installation failed.'
@@ -2657,12 +2989,32 @@ function oversizedConsentMessage(hashError) {
       delete store.knownPrefixes[actualPkg]
     }
 
-    let activeTargetId = existingEntry?.id ?? `dsh:${actualPkg}`
-    let desiredSlot = existingEntry?.slot ?? null
+    const catalogInstallMatch = existingEntry ? null : findCatalogDshByPackage(actualPkg, catalogEntries)
+    let activeTargetId = existingEntry?.id ?? (!customMeta ? catalogInstallMatch?.id : null) ?? `dsh:${actualPkg}`
+    const retiredInstallMatch = findRetiredSlotBundle(actualPkg)
+    const explicitMetaSlot = customMeta && typeof customMeta === 'object'
+      ? (customMeta.slot == null || customMeta.slot === '' ? null : String(customMeta.slot).trim().toLowerCase())
+      : null
+    const metaCatMatch = customMeta && typeof customMeta === 'object'
+      ? (catalogInstallMatch ?? findCatalogDshByPackage(actualPkg, catalogEntries))
+      : null
+    let desiredSlot = existingEntry?.slot ?? explicitMetaSlot ?? catalogInstallMatch?.slot ?? metaCatMatch?.slot ?? retiredInstallMatch?.slot ?? null
+
+    // Capture prior slot ownership BEFORE mutating `store.custom` or `store.slots`, so
+    // custom package-name remaps still disable the previously active DSH bundle.
+    const previousSlotTarget = desiredSlot ? desiredSlotTarget(desiredSlot) : null
+    const previousSlotMount = desiredSlot ? activeMounts.get(`slot:${desiredSlot}`) : null
+    const previousSlotEntry = previousSlotTarget ? findKnownEntry(previousSlotTarget) : null
+    let remappedOldPkg = null
+    let remappedOldEntry = null
+
     if (customEntry && customEntry.kind === 'dsh') {
       const oldPkg = customEntry.packageName ?? customEntry.id.replace(/^dsh:/, '')
       const nextId = `dsh:${actualPkg}`
-      if (oldPkg !== actualPkg) delete store.knownPrefixes[oldPkg]
+      if (oldPkg !== actualPkg) {
+        remappedOldPkg = oldPkg
+        remappedOldEntry = { ...customEntry }
+      }
       if (nextId !== customEntry.id) {
         delete store.custom[customEntry.id]
         store.custom[nextId] = { ...customEntry, id: nextId, packageName: actualPkg, install: { spec: installSpec, packageName: actualPkg } }
@@ -2673,15 +3025,14 @@ function oversizedConsentMessage(hashError) {
       }
     } else if (customMeta && typeof customMeta === 'object') {
       const nextId = `dsh:${actualPkg}`
-      const catMatch = findCatalogEntry(nextId, catalogEntries)
-      const explicitSlot = customMeta.slot == null || customMeta.slot === '' ? null : String(customMeta.slot).trim().toLowerCase()
-      const metaSlot = explicitSlot ?? catMatch?.slot ?? null
-      const metaCat = String(customMeta.category ?? (metaSlot === 'browser' ? 'browser' : (catMatch?.category ?? 'tools'))).trim().toLowerCase()
-      const metaPrefixes = cleanPrefixes(
+      const metaSlot = explicitMetaSlot ?? metaCatMatch?.slot ?? retiredInstallMatch?.slot ?? null
+      const metaCat = String(customMeta.category ?? (metaSlot === 'browser' ? 'browser' : (metaCatMatch?.category ?? 'tools'))).trim().toLowerCase()
+      const parsedPrefixes = cleanPrefixes(
         Array.isArray(customMeta.toolPrefixes)
           ? customMeta.toolPrefixes
           : String(customMeta.toolPrefixes ?? '').split(',').map(s => s.trim()),
       )
+      const metaPrefixes = parsedPrefixes.length > 0 ? parsedPrefixes : cleanPrefixes(retiredInstallMatch?.toolPrefixes)
       store.custom[nextId] = {
         id: nextId,
         name: String(customMeta.name ?? '').trim().slice(0, 120) || actualPkg,
@@ -2698,8 +3049,20 @@ function oversizedConsentMessage(hashError) {
     }
 
     await refreshBundles()
-    if (existingEntry && !customEntry) savePluginSnapshot(store, existingEntry)
-    if (desiredSlot) {
+    const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
+    if (snapshotTarget && !customEntry) savePluginSnapshot(store, snapshotTarget)
+    if (remappedOldPkg) {
+      await disableDshSlotBundle(remappedOldPkg, {
+        entry: remappedOldEntry,
+        excludeSlot: remappedOldEntry?.slot ?? desiredSlot ?? null,
+        saveStore: false,
+      })
+      if (!pendingRestartPackages.has(remappedOldPkg)) delete store.knownPrefixes[remappedOldPkg]
+    }
+    if (desiredSlot && enableAfterInstall !== false) {
+      if (previousSlotTarget && previousSlotTarget !== activeTargetId) {
+        await disableReplacedSlotBundle(desiredSlot, previousSlotTarget, previousSlotMount, actualPkg, { prevEntry: previousSlotEntry })
+      }
       store.slots[desiredSlot] = activeTargetId
     }
     lastSyncSignature = fingerprint(store)
@@ -2709,7 +3072,8 @@ function oversizedConsentMessage(hashError) {
     // `installBundle`. Installing IS the user's explicit activation intent (for both
     // slot-bound and general plugins), so we gate and enable here right after install —
     // reconciliation itself will never re-enable a bundle the user disabled in Engine plugins.
-    if (result?.application !== 'failed' && result?.application !== 'cancelled'
+    if (enableAfterInstall !== false
+      && result?.application !== 'failed' && result?.application !== 'cancelled'
       && typeof pm.setBundleEnabled === 'function') {
       try {
         const targetEntry = findKnownEntry(activeTargetId) ?? { kind: 'dsh', install: { packageName: actualPkg } }
@@ -2723,11 +3087,12 @@ function oversizedConsentMessage(hashError) {
           } else {
             const enableRes = await pm.setBundleEnabled(actualPkg, true)
             if (enableRes?.application === 'applied' || enableRes?.application === 'overridden') {
-              enabledByUsBundles.add(actualPkg)
               if (gate) recordConsentBaseline(activeTargetId, gate.fingerprint, gate.consentState)
               clearBlockedStatusForKeys([activeTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
+              if (enableRes.application === 'overridden' && result?.application === 'applied') {
+                result = { ...result, application: 'overridden' }
+              }
             } else if (enableRes?.application === 'restart-required') {
-              enabledByUsBundles.add(actualPkg)
               if (gate) recordConsentBaseline(activeTargetId, gate.fingerprint, gate.consentState)
               clearBlockedStatusForKeys([activeTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
               pendingRestartPackages.set(actualPkg, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
@@ -2754,134 +3119,169 @@ function oversizedConsentMessage(hashError) {
     return { result, view: await buildPluginsView() }
   }
 
+  async function togglePluginInternal(id, enabled) {
+    return withHostMutation(async () => {
+      ensureWritable()
+      const targetId = String(id ?? '').trim()
+      if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
+      await rt.load()
+      await Promise.all([refreshBundles(), loadCatalogFresh()])
+      const store = pluginStore()
+      const entry = findKnownEntry(targetId) ?? nativePlugins.get(targetId) ?? builtinPlugins.get(targetId)
+      const togglePkg = entry?.install?.packageName ?? entry?.packageName ?? (targetId.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null)
+      const toggleSlot = entry?.slot ?? findRetiredSlotBundle(togglePkg)?.slot ?? null
+
+      if (toggleSlot) {
+        if (enabled) return setSlotInternal(toggleSlot, targetId)
+        if (desiredSlotTarget(toggleSlot) !== targetId) {
+          await reconcileSlot(toggleSlot)
+          return { view: await buildPluginsView(), result: { changed: false, application: 'applied' } }
+        }
+        const fallback = slotDefaults.get(toggleSlot)
+        if (fallback) return setSlotInternal(toggleSlot, fallback)
+        delete store.slots[toggleSlot]
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+        await reconcileSlot(toggleSlot)
+        return { view: await buildPluginsView(), result: { changed: true, application: 'applied' } }
+      }
+
+      if (entry?.kind === 'mcp' || nativePlugins.has(targetId)) {
+        const changed = Boolean(store.enabled[targetId]) !== Boolean(enabled)
+        store.enabled[targetId] = Boolean(enabled)
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+        await reconcileAll()
+        return { view: await buildPluginsView(), result: { changed, application: 'applied' } }
+      }
+
+      const pm = pluginManager()
+      const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.replace(/^dsh:/, ''))
+      const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
+      if (!pm || typeof pm.setBundleEnabled !== 'function') {
+        throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
+      }
+      if (enabled) {
+        // The full activation gate rules before enablement starts the bundle's code —
+        // a drifted (consent-required), unverifiable, or unresolvable bundle must never
+        // execute because its switch flipped; the explicit approval path is the only way back.
+        await assertNotKilled({ ids: [targetId], packageName: pkgName, version: bundle?.version ?? null })
+        if (!bundle) {
+          throw Object.assign(new Error(`Plugin "${pkgName}" is not installed or cannot be verified.`), { code: 'bot/refused' })
+        }
+        const spec = securitySpecForTarget(targetId) ?? { activationKind: 'dsh', entry, bundle }
+        const gate = await activationSecurityCheck(targetId, spec)
+        if (gate?.blocked) {
+          runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
+          throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
+        }
+        if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
+      }
+      const res = await pm.setBundleEnabled(pkgName, Boolean(enabled))
+      if (res?.application === 'failed' || res?.application === 'cancelled') {
+        throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || 'Could not update plugin state.'), { code: 'bot/refused' })
+      }
+      if (res?.application === 'restart-required') {
+        pendingRestartPackages.set(pkgName, { action: enabled ? 'enable' : 'disable', reason: res.restartReason ?? 'no-hmr' })
+        if (!enabled && entry?.toolPrefixes?.length) {
+          store.knownPrefixes[pkgName] = cleanPrefixes(entry.toolPrefixes)
+          lastSyncSignature = fingerprint(store)
+          await rt.save()
+        }
+      } else if ((res?.application === 'applied' || res?.application === 'overridden') && enabled) {
+        pendingRestartPackages.delete(pkgName)
+        if (store.knownPrefixes[pkgName]) {
+          delete store.knownPrefixes[pkgName]
+          lastSyncSignature = fingerprint(store)
+          await rt.save()
+        }
+      }
+      await reconcileAll()
+      return { view: await buildPluginsView(), result: res ?? null }
+    })
+  }
+
   async function togglePlugin(id, enabled) {
-    ensureWritable()
-    const targetId = String(id ?? '').trim()
-    if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
-    await rt.load()
-    await Promise.all([refreshBundles(), loadCatalogFresh()])
-    const store = pluginStore()
-    const entry = findKnownEntry(targetId) ?? nativePlugins.get(targetId)
+    return (await togglePluginInternal(id, enabled)).view
+  }
 
-    if (entry?.slot) {
-      if (enabled) return setSlot(entry.slot, targetId)
-      const fallback = slotDefaults.get(entry.slot)
-      if (fallback) return setSlot(entry.slot, fallback)
-      delete store.slots[entry.slot]
-      lastSyncSignature = fingerprint(store)
-      await rt.save()
-      await reconcileSlot(entry.slot)
-      return buildPluginsView()
-    }
+  async function removePluginInternal(id) {
+    return withHostMutation(async () => {
+      ensureWritable()
+      const targetId = String(id ?? '').trim()
+      if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
+      await rt.load()
+      await Promise.all([refreshBundles(), hydrateCatalog()])
+      const store = pluginStore()
+      const custom = findCustomEntry(targetId)
+      const entry = findKnownEntry(targetId)
 
-    if (entry?.kind === 'mcp' || nativePlugins.has(targetId)) {
-      store.enabled[targetId] = Boolean(enabled)
+      // Perform the external DSH bundle removal BEFORE mutating in-memory `store`,
+      // so a failed removal never leaves half-mutated team state behind.
+      let removedPkg = null
+      let removalResult = null
+      let prefixes = cleanPrefixes(entry?.toolPrefixes)
+      if (entry?.kind === 'dsh' || targetId.startsWith('dsh:')) {
+        const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.slice('dsh:'.length))
+        const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+        removedPkg = pkgName
+        if (prefixes.length === 0) {
+          const retired = findRetiredSlotBundle(pkgName)
+          if (retired?.toolPrefixes?.length) prefixes = cleanPrefixes(retired.toolPrefixes)
+        }
+        const pm = pluginManager()
+        if (bundle?.removable && pm && typeof pm.removeBundle === 'function') {
+          removalResult = await pm.removeBundle(pkgName)
+          if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
+            throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not remove plugin.'), { code: 'bot/refused' })
+          }
+          if (removalResult?.application === 'restart-required') {
+            pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
+          }
+        } else if (bundle?.enabled && pm && typeof pm.setBundleEnabled === 'function' && !isPackageNeededByActiveUse(pkgName, { excludeSlot: entry?.slot ?? findRetiredSlotBundle(pkgName)?.slot ?? null })) {
+          removalResult = await pm.setBundleEnabled(pkgName, false)
+          if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
+            throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not disable plugin.'), { code: 'bot/refused' })
+          }
+          if (removalResult?.application === 'restart-required') {
+            pendingRestartPackages.set(pkgName, { action: 'disable', reason: removalResult.restartReason ?? 'no-hmr' })
+          }
+        }
+      }
+
+      for (const [slot, activeId] of Object.entries(store.slots)) {
+        if (activeId === targetId) {
+          const fb = slotDefaults.get(slot)
+          if (fb) store.slots[slot] = fb
+          else delete store.slots[slot]
+        }
+      }
+      delete store.enabled[targetId]
+      delete store.offFor[targetId]
+      delete store.snapshots[targetId]
+      delete store.consent[targetId]
+      if (custom) delete store.custom[targetId]
+
+      if (removedPkg && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
+        store.knownPrefixes[removedPkg] = prefixes
+      }
+
       lastSyncSignature = fingerprint(store)
       await rt.save()
       await reconcileAll()
-      return buildPluginsView()
-    }
-
-    const pm = pluginManager()
-    const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.replace(/^dsh:/, ''))
-    const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
-    if (!pm || typeof pm.setBundleEnabled !== 'function') {
-      throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
-    }
-    if (enabled) {
-      // The full activation gate rules before enablement starts the bundle's code —
-      // a drifted (consent-required), unverifiable, or unresolvable bundle must never
-      // execute because its switch flipped; the explicit approval path is the only way back.
-      await assertNotKilled({ ids: [targetId], packageName: pkgName, version: bundle?.version ?? null })
-      if (!bundle) {
-        throw Object.assign(new Error(`Plugin "${pkgName}" is not installed or cannot be verified.`), { code: 'bot/refused' })
-      }
-      const spec = securitySpecForTarget(targetId) ?? { activationKind: 'dsh', entry, bundle }
-      const gate = await activationSecurityCheck(targetId, spec)
-      if (gate?.blocked) {
-        runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
-        throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
-      }
-      if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
-    }
-    const res = await pm.setBundleEnabled(pkgName, Boolean(enabled))
-    if (res?.application === 'failed' || res?.application === 'cancelled') {
-      throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || 'Could not update plugin state.'), { code: 'bot/refused' })
-    }
-    if (res?.application === 'restart-required') {
-      pendingRestartPackages.set(pkgName, { action: enabled ? 'enable' : 'disable', reason: res.restartReason ?? 'no-hmr' })
-      if (!enabled && entry?.toolPrefixes?.length) {
-        store.knownPrefixes[pkgName] = cleanPrefixes(entry.toolPrefixes)
-        lastSyncSignature = fingerprint(store)
-        await rt.save()
-      }
-    } else if (res?.application === 'applied' && enabled) {
-      pendingRestartPackages.delete(pkgName)
-      if (store.knownPrefixes[pkgName]) {
-        delete store.knownPrefixes[pkgName]
-        lastSyncSignature = fingerprint(store)
-        await rt.save()
-      }
-    }
-    await reconcileAll()
-    return buildPluginsView()
+      return { view: await buildPluginsView(), result: removalResult }
+    })
   }
 
   async function removePlugin(id) {
-    ensureWritable()
-    const targetId = String(id ?? '').trim()
-    if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
-    await rt.load()
-    await Promise.all([refreshBundles(), hydrateCatalog()])
-    const store = pluginStore()
-    const custom = findCustomEntry(targetId)
-    const entry = findKnownEntry(targetId)
-
-    // Perform the external DSH bundle removal BEFORE mutating in-memory `store`,
-    // so a failed removal never leaves half-mutated team state behind.
-    let removedPkg = null
-    let removalResult = null
-    const prefixes = cleanPrefixes(entry?.toolPrefixes)
-    if (entry?.kind === 'dsh' || targetId.startsWith('dsh:')) {
-      const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.slice('dsh:'.length))
-      const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
-      removedPkg = pkgName
-      const pm = pluginManager()
-      if (bundle?.removable && pm && typeof pm.removeBundle === 'function') {
-        removalResult = await pm.removeBundle(pkgName)
-        if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
-          throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not remove plugin.'), { code: 'bot/refused' })
-        }
-        if (removalResult?.application === 'restart-required') {
-          pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
-        }
-      }
-    }
-
-    for (const [slot, activeId] of Object.entries(store.slots)) {
-      if (activeId === targetId) {
-        const fb = slotDefaults.get(slot)
-        if (fb) store.slots[slot] = fb
-        else delete store.slots[slot]
-      }
-    }
-    delete store.enabled[targetId]
-    delete store.offFor[targetId]
-    delete store.snapshots[targetId]
-    delete store.consent[targetId]
-    if (custom) delete store.custom[targetId]
-
-    if (removedPkg && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
-      store.knownPrefixes[removedPkg] = prefixes
-    }
-
-    lastSyncSignature = fingerprint(store)
-    await rt.save()
-    await reconcileAll()
-    return buildPluginsView()
+    return (await removePluginInternal(id)).view
   }
 
   async function updatePlugin(id, version) {
+    return withHostMutation(() => updatePluginInner(id, version))
+  }
+
+  async function updatePluginInner(id, version) {
     ensureWritable()
     const targetId = String(id ?? '').trim()
     const pm = pluginManager()
@@ -3095,7 +3495,8 @@ function oversizedConsentMessage(hashError) {
       const id = `dsh:${packageName}`
       await hydrateCatalog()
       const catMatch = findCatalogEntry(id)
-      const effectiveSlot = rawSlot ?? catMatch?.slot ?? null
+      const retiredMatch = findRetiredSlotBundle(packageName)
+      const effectiveSlot = rawSlot ?? catMatch?.slot ?? retiredMatch?.slot ?? null
       entry = {
         id,
         name,
@@ -3106,7 +3507,7 @@ function oversizedConsentMessage(hashError) {
         ...executionFields,
         ...(replacesList.length > 0 ? { replaces: replacesList } : {}),
         packageName,
-        toolPrefixes,
+        toolPrefixes: toolPrefixes.length > 0 ? toolPrefixes : cleanPrefixes(retiredMatch?.toolPrefixes),
         install: { spec, packageName },
       }
       publicEntry = { ...entry }
@@ -3240,10 +3641,8 @@ function oversizedConsentMessage(hashError) {
           if (res?.application === 'applied' || res?.application === 'overridden') {
             enforcementDisabled.delete(bundle.name)
             pendingRestartPackages.delete(bundle.name)
-            if (intendedSlot) enabledByUsBundles.add(bundle.name)
           } else if (res?.application === 'restart-required') {
             enforcementDisabled.delete(bundle.name)
-            if (intendedSlot) enabledByUsBundles.add(bundle.name)
             pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
           }
         } catch (error) {
@@ -3409,11 +3808,96 @@ function oversizedConsentMessage(hashError) {
     ctx.provide('dsBotBrowser', dsBotBrowserService)
   }
 
+  let pmChangedTimer = null
+  let pmChangedInFlight = false
+  let pmChangedDirty = false
+  schedulePmChangedReconcile = () => {
+    if (stopped || isReadOnly() || hostMutationDepth > 0) return
+    if (pmChangedInFlight) {
+      pmChangedDirty = true
+      return
+    }
+    if (pmChangedTimer !== null) return
+    pmChangedTimer = setTimeout(() => {
+      pmChangedTimer = null
+      if (stopped || isReadOnly() || hostMutationDepth > 0) return
+      pmChangedInFlight = true
+      void refreshBundles()
+        .then(() => reconcileAll())
+        .catch(() => {})
+        .finally(() => {
+          pmChangedInFlight = false
+          if (pmChangedDirty) {
+            pmChangedDirty = false
+            schedulePmChangedReconcile()
+          }
+        })
+    }, 250)
+    pmChangedTimer.unref?.()
+  }
+
   ctx.effect(() => async () => {
     stopped = true
+    if (pmChangedTimer !== null) {
+      clearTimeout(pmChangedTimer)
+      pmChangedTimer = null
+    }
     await reconcileQueue.catch(() => {})
     await unmountAll()
   }, 'ds-bot: plugins')
+
+  if (typeof ctx.on === 'function') {
+    ctx.on('plugin-manager/changed', schedulePmChangedReconcile)
+  }
+
+  installPluginManagerBridge(rt, {
+    buildPluginsView,
+    installPlugin,
+    removePlugin: removePluginInternal,
+    togglePlugin: togglePluginInternal,
+    runtimeVersion: dshRuntimeVersion,
+    canInstallBundles: () => typeof pluginManager()?.installBundle === 'function',
+    canRemoveBundles: () => typeof pluginManager()?.removeBundle === 'function',
+    canToggleBundles: () => typeof pluginManager()?.setBundleEnabled === 'function',
+    slotDefaultFor: slot => (slot ? (slotDefaults.get(slot) ?? null) : null),
+    pendingRestartFor: pkgName => (pkgName ? (pendingRestartPackages.get(pkgName) ?? null) : null),
+    isSystemPackage: (pkgOrBundle) => {
+      if (!pkgOrBundle) return false
+      const catalogEntries = peekCatalog().entries
+      if (typeof pkgOrBundle === 'object') return isSystemBundle(pkgOrBundle, catalogEntries)
+      const pkg = String(pkgOrBundle).trim()
+      if (!pkg) return false
+      if (SYSTEM_BUNDLES.has(pkg)) return true
+      const cached = cachedBundles.get(pkg)
+      return cached ? isSystemBundle(cached, catalogEntries) : false
+    },
+    resolveCatalogIdForPackage: pkg => findCatalogDshByPackage(String(pkg ?? '').trim(), peekCatalog().entries)?.id ?? null,
+    packageNameForSpec: spec => registrySpecPackageName(String(spec ?? '').trim()) ?? null,
+    inferredSlotForSpec: (spec) => {
+      const raw = String(spec ?? '').trim()
+      if (!raw) return null
+      const pkg = registrySpecPackageName(raw) ?? raw
+      const cat = findCatalogDshByPackage(pkg, peekCatalog().entries)
+      if (cat?.slot) return cat.slot
+      const retired = findRetiredSlotBundle(pkg)
+      return retired?.slot ?? null
+    },
+    assertInstallAllowed: async ({ id, spec, signal } = {}) => {
+      await loadCatalogFresh({ signal })
+      const existingEntry = id ? findKnownEntry(id, peekCatalog().entries) : null
+      const installSpec = String(spec ?? existingEntry?.install?.spec ?? existingEntry?.packageName ?? '').trim()
+      const specName = registrySpecPackageName(installSpec) ?? existingEntry?.install?.packageName ?? existingEntry?.packageName
+      const specPin = analyzePackageSpecPin(installSpec)
+      await assertNotKilled({
+        ids: [
+          ...(existingEntry?.id ? [existingEntry.id] : []),
+          ...(id && !existingEntry ? [id] : []),
+        ],
+        packageName: specName ?? null,
+        version: specPin.pinned,
+      })
+    },
+  })
 
   rt.plugins = {
     registerBuiltin: registerBuiltinPlugin,

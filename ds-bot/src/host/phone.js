@@ -4,8 +4,9 @@
 //
 // phone.json keeps this computer's identity key, its Server token and the paired phones.
 // Only the dsh that owns the team runs the link: two would push each other off the Server.
+import { randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { hostname } from 'node:os'
@@ -42,6 +43,7 @@ import {
   validateIdentityFile,
   validateSshTarget,
 } from './phone-transports.js'
+import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
   DEFAULT_CLOUD_AUTH_ISSUER,
@@ -57,6 +59,8 @@ const FILE = 'phone.json'
 const PHONE_MODES = new Set(['official', 'custom-relay', 'tailscale', 'ssh'])
 const AUTH_INFO_CACHE_MS = 30_000
 const AUTH_INFO_TIMEOUT_MS = 5_000
+const STREAM_COALESCE_MS = 50
+const STREAM_COALESCE_MAX_CHARS = 4096
 const MAX_PUSH_QUEUE = 16
 const PUSH_TIMEOUT_MS = 5_000
 const PUSH_TEXT_MAX_BYTES = 600
@@ -122,6 +126,14 @@ export async function resolveRelayCloudIssuer(rawUrl, { fetchFn = fetch, bypassC
       }
       cache?.set(cacheKey, { at: now(), issuer: trustedIssuer })
       return trustedIssuer
+    }
+    if (res.status === 404 || res.status === 405) {
+      await res.body?.cancel?.().catch(() => {})
+      const fallback = isOfficialRelayUrl(rawUrl) && (normalizedSession === null || normalizedSession === DEFAULT_CLOUD_AUTH_ISSUER)
+        ? DEFAULT_CLOUD_AUTH_ISSUER
+        : null
+      cache?.set(cacheKey, { at: now(), issuer: fallback })
+      return fallback
     }
   } catch { /* fall through to fail-closed / official-relay fallback */ }
   if (isOfficialRelayUrl(rawUrl) && (normalizedSession === null || normalizedSession === DEFAULT_CLOUD_AUTH_ISSUER)) {
@@ -450,6 +462,37 @@ export function install(rt, {
     }
   }
 
+  const streamBuffers = new Map()
+  let streamFlushTimer = null
+  const clearStreamBuffers = () => {
+    if (streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    streamBuffers.clear()
+  }
+  const flushStreamKey = (running, key) => {
+    const entry = streamBuffers.get(key)
+    if (entry === undefined) return
+    streamBuffers.delete(key)
+    if (streamBuffers.size === 0 && streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    if (link === running && readyCount > 0) running.emit('stream', entry)
+  }
+  const flushAllStreams = (running) => {
+    if (streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    if (streamBuffers.size === 0) return
+    const pending = [...streamBuffers.values()]
+    streamBuffers.clear()
+    if (link !== running || readyCount <= 0) return
+    for (const entry of pending) running.emit('stream', entry)
+  }
+
   const reconcileFeed = () => {
     const running = link
     const wantFeed = running !== null && (readyCount > 0 || hasPushDevices())
@@ -457,18 +500,47 @@ export function install(rt, {
       feedUntap = rt.feedTap((event, payload) => {
         if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
         if (readyCount > 0) {
-          if (event === 'live') {
-            running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
-              const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-              return remoteState(payload, { browser: target?.kind !== 'phone' })
-            })
+          if (event === 'stream'
+            && payload !== null
+            && typeof payload === 'object'
+            && payload.phase === undefined
+            && typeof payload.text === 'string'
+            && typeof payload.sessionId === 'string'
+            && typeof payload.attemptId === 'string') {
+            const key = `${payload.sessionId}\0${payload.attemptId}`
+            const existing = streamBuffers.get(key)
+            if (existing !== undefined) {
+              existing.text += payload.text
+              if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(running, key)
+            } else {
+              streamBuffers.set(key, { ...payload })
+              if (payload.text.length >= STREAM_COALESCE_MAX_CHARS) {
+                flushStreamKey(running, key)
+              } else if (streamFlushTimer === null) {
+                streamFlushTimer = setTimeout(() => flushAllStreams(running), STREAM_COALESCE_MS)
+                streamFlushTimer.unref?.()
+              }
+            }
           } else {
-            running.emit(event, payload)
+            if (event === 'stream' && payload && typeof payload.sessionId === 'string' && typeof payload.attemptId === 'string') {
+              flushStreamKey(running, `${payload.sessionId}\0${payload.attemptId}`)
+            } else if (event === 'message' || event === 'room') {
+              flushAllStreams(running)
+            }
+            if (event === 'live') {
+              running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
+                const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
+                return remoteState(payload, { browser: target?.kind !== 'phone' })
+              })
+            } else {
+              running.emit(event, payload)
+            }
           }
         }
         if (event === 'notice') enqueueOfflinePushes(payload)
       })
     } else if (!wantFeed && feedUntap !== null) {
+      clearStreamBuffers()
       feedUntap()
       feedUntap = null
     }
@@ -481,11 +553,72 @@ export function install(rt, {
     registry = new DeviceRegistry(data.devices, (devices) => { data.devices = devices; write() })
     return data
   }
+  // Revocations whose disk write failed stay owed: the device is already out of
+  // the in-memory registry (and its tunnel is dropped) but the pre-failure
+  // phone.json still carries it, so a restart would re-pair it. The endpoint
+  // can retry the persistence of exactly these ids, and any successful write —
+  // of any change — persists the same memory state and clears the debt. The
+  // entry keeps a snapshot of the revoked device so the device list can keep
+  // showing it (disconnected) while the revocation is unproven: revocation is
+  // retryable exactly as long as the user can still see and remove the device.
+  const unpersistedRevocations = new Map()
+  // The write running inside a revocation is a security-critical durability
+  // barrier, not an ordinary flush: a power loss before the rename's entry is
+  // proven durable can bring back the pre-revocation phone.json and RE-GRANT
+  // access to the revoked device. Ordinary configuration or pairing writes
+  // stay lenient (the change is the truth on disk the moment the atomic
+  // rename lands; only its power-loss window is unproven), but a write that
+  // carries a revocation must surface an unproven flush as a failure so the
+  // revocation stays visible and retryable instead of looking done.
+  let revokingWrite = false
   const write = () => {
     mkdirSync(rt.home, { recursive: true })
-    const temp = `${path}.${process.pid}.tmp`
-    writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
-    renameSync(temp, path)
+    // Unique random suffix: a leftover temp from a dead process is never
+    // truncated/reused, so the 0600 create-mode always applies to a freshly
+    // created file.
+    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    try {
+      // Flushed before the rename publishes it: after a crash or power loss, a
+      // renamed phone.json whose bytes never reached the disk can come back empty,
+      // and an empty file reads as an unconfigured link that silently forgets every
+      // paired phone (#2238).
+      writeFileFlushedSync(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+      chmodSync(temp, 0o600)
+      replaceFileSync(temp, path)
+    } catch (error) {
+      try { rmSync(temp, { force: true }) } catch {}
+      throw error
+    }
+    // The rename is already published, so a directory-fsync failure can never
+    // un-publish it: it only means the new pairing/revocation may reappear or
+    // vanish after a power loss before the next write flushes the directory.
+    // The owed revocations settle ONLY behind the proven flush — never behind
+    // the rename alone: a power loss inside that window resurrects the
+    // pre-revocation phone.json and re-grants the revoked device access, so
+    // the revocation must stay visible and retryable until the directory
+    // itself is proven flushed.
+    if (revokingWrite) {
+      // The write carrying a revocation is a strict durability barrier: it
+      // throws on POSIX when the flush fails or cannot even be attempted
+      // (EINVAL), and Windows degrades to the documented no-op. The caller
+      // keeps the revocation in effect (disconnected, blocked) and records
+      // the owed persistence while surfacing the retryable failure — success
+      // is only ever reported behind the flush that genuinely ran.
+      syncDirRequiredSync(rt.home)
+      unpersistedRevocations.clear()
+      return
+    }
+    try {
+      // An ordinary write stays lenient — the change is already the truth on
+      // disk and throwing here would report a failure for a write that is
+      // already published — but it still settles owed revocations only when
+      // its flush genuinely ran: the published memory state and the durable
+      // memory state are only the same thing behind the proven barrier.
+      const proven = syncDirSync(rt.home)
+      if (proven === true || process.platform === 'win32') unpersistedRevocations.clear()
+    } catch (error) {
+      rt.warn?.('ds-bot: phone.json is written but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+    }
   }
   const effectiveMode = () => {
     if (PHONE_MODES.has(data.mode)) return data.mode
@@ -708,6 +841,7 @@ export function install(rt, {
     pushQueues.clear()
     feedUntap?.()
     feedUntap = null
+    clearStreamBuffers()
     // Chain teardown after any in-flight start/stop transition so a superseded
     // `TailscaleServeBridge.start()` or `DirectHostLink.listen()` finishes and rolls
     // back before the next generation starts or `ctx.dispose()` resolves.
@@ -733,6 +867,7 @@ export function install(rt, {
     onReadyCount: count => {
       if (myGen !== runGen) return
       readyCount = count
+      if (count <= 0) clearStreamBuffers()
       reconcileFeed()
     },
     onStatus: () => {
@@ -1084,14 +1219,31 @@ export function install(rt, {
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
       ...(reason === undefined ? {} : { error: reason }),
-      phones: registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({
-        id: deviceId,
-        name,
-        pairedAt,
-        kind,
-        connected: connected.has(deviceId),
-        ...(push !== undefined ? { push: { kind: push.kind } } : {}),
-      })),
+      phones: [
+        ...registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({
+          id: deviceId,
+          name,
+          pairedAt,
+          kind,
+          connected: connected.has(deviceId),
+          ...(push !== undefined ? { push: { kind: push.kind } } : {}),
+        })),
+        // A device whose revocation persistence failed is revoked for real —
+        // out of the registry, disconnected, unable to reconnect — but the
+        // disk file may still re-pair it on restart, so it must stay visible
+        // (disconnected) and retryable until the revocation is durably on
+        // disk. Devices that re-paired in the meantime are listed live above.
+        ...[...unpersistedRevocations.entries()]
+          .filter(([deviceId]) => !registry.list().some(entry => entry.deviceId === deviceId))
+          .map(([deviceId, snapshot]) => ({
+            id: deviceId,
+            name: snapshot?.name ?? '',
+            pairedAt: snapshot?.pairedAt ?? 0,
+            kind: snapshot?.kind ?? 'phone',
+            connected: false,
+            revoking: true,
+          })),
+      ],
       pairing,
     }
   }
@@ -1216,11 +1368,64 @@ export function install(rt, {
         break
       case 'phone-remove': {
         const id = String(body.id ?? '')
-        if (!registry.revoke(id)) throw invalid('This phone is not paired')
+        // `revoke` throws only out of the write() inside its change callback, and
+        // that callback runs only after the device already left the in-memory
+        // registry — so a throw here always means the pairing is revoked in memory
+        // even though phone.json may still carry it. Whatever happens to the disk
+        // write, the device must never keep its live access: the tunnel and queues
+        // drop first, then the error surfaces so the failure is not silent.
+        let diskError
+        let removed = false
+        // Captured BEFORE the revoke: the registry entry is gone by the time a
+        // write failure surfaces, and the snapshot is what keeps the revoked
+        // device visible in the list while its persistence is owed.
+        const snapshotBeforeRevoke = registry.list().find(entry => entry.deviceId === id) ?? null
+        // `revokingWrite` arms the strict durability barrier for the write the
+        // revocation itself triggers (and for its retries): the revoke callback
+        // runs write() synchronously inside revoke(), and the flag is scoped to
+        // exactly these synchronous calls so no other write turns strict.
+        revokingWrite = true
+        try {
+          removed = registry.revoke(id) === true
+        } catch (error) {
+          diskError = error
+          removed = true
+          // The memory revocation must not become unreachable: without this
+          // record a retry would report "not paired" and never write again,
+          // while the pre-failure phone.json on disk would re-pair the device
+          // on the next start. The id stays owed until any write publishes
+          // the memory state that no longer carries it. The snapshot keeps
+          // the device visible in the list so the retry stays reachable from
+          // the UI exactly like a first removal.
+          unpersistedRevocations.set(id, unpersistedRevocations.get(id) ?? snapshotBeforeRevoke)
+        } finally {
+          revokingWrite = false
+        }
+        if (!removed && unpersistedRevocations.has(id)) {
+          // Retry of a revocation whose first write failed: the device is
+          // already out of memory and disconnects stay revoked, only the disk
+          // persistence is owed. A successful DURABLE write settles the debt
+          // (and any successful durable write of an unrelated change does too,
+          // since every write serializes the same memory state).
+          revokingWrite = true
+          try {
+            write()
+            removed = true
+          } catch (error) {
+            diskError = error
+            removed = true
+          } finally {
+            revokingWrite = false
+          }
+        }
+        if (!removed) throw invalid('This phone is not paired')
+        // Revocation is a security operation: a failing fsync, rename or directory
+        // flush must never skip disconnecting the revoked device's active sessions.
         pushRegistrations.delete(id)
         clearPushQueue(id)
         link?.disconnect(id)
         reconcileFeed()
+        if (diskError !== undefined) throw diskError
         break
       }
       default:

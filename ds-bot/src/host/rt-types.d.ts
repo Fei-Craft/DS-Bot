@@ -204,6 +204,8 @@ export interface HostRuntime {
   cancelApprovalReviews: any
   /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
   cancelApprovals: any
+  /** @owner src/host/models.js */
+  cancelEffortReplay: any
   /** @owner src/host/secrets.js */
   cancelGroupSecretRequests: any
   /** @owner src/host/tasks.js */
@@ -218,6 +220,8 @@ export interface HostRuntime {
   canMoveForeground: any
   /** @owner src/host/schedules.js */
   canScheduleInGroup: any
+  /** @owner src/host/models.js */
+  canStopEffortReplay: any
   /** @owner src/host/turns.js */
   canStopRoomActivity: any
   /** @owner src/host/secrets.js */
@@ -484,6 +488,8 @@ export interface HostRuntime {
   duplicateBot: any
   /** @owner src/host/parts.js */
   earlierPage: any
+  /** @owner src/host/models.js */
+  effortReplayTurn: any
   /** @owner src/host/dsh-adapter.js */
   emitWorkSettled: any
   /** @owner src/host/room-reports.js */
@@ -502,6 +508,8 @@ export interface HostRuntime {
   ensureForegroundWorkForBot: any
   /** @owner src/host/local-agents/index.js */
   ensureLocalAgentForkCapability: any
+  /** @owner src/host/groups.js */
+  ensureRoomLog: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
   /** @owner src/host/chat-index.js */
@@ -782,6 +790,8 @@ export interface HostRuntime {
   isDurableProofStillValid: any
   /** @owner src/host/folders.js */
   isFolder: any
+  /** @owner src/host/parts.js */
+  isGroupNewPartActive: any
   /** @owner src/host/bot-tasks.js */
   isHandingOff: any
   /** @owner src/host/turns.js */
@@ -822,6 +832,8 @@ export interface HostRuntime {
   isProtectedData: any
   /** @owner src/host/store.js */
   isRetiring: any
+  /** @owner src/host/groups.js */
+  isRoomMemberActive: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
   /** @owner src/host/bot-tasks.js */
@@ -1018,6 +1030,8 @@ export interface HostRuntime {
   nudgeRoom: any
   /** @owner src/host/session-pool.js */
   observeSession: any
+  /** @owner src/host/images.js */
+  offloadColdImages: any
   /** @owner src/host/store.js */
   onAdopted: any
   /** @owner src/host/api/runs.js */
@@ -1244,6 +1258,8 @@ export interface HostRuntime {
   recordUsage: any
   /** @owner src/host/handoffs.js */
   recordWorkProgress: any
+  /** @owner src/host/parts.js */
+  recoverGroupNewPart: any
   /** @owner src/host/secrets.js */
   recoverGroupSecretAnswers: any
   /** @owner src/host/parts.js */
@@ -1342,6 +1358,8 @@ export interface HostRuntime {
   resolveWorkspaceRoots: any
   /** @owner src/host/workspace-panel.js */
   resolveWorkspaceTarget: any
+  /** @owner src/host/parts.js */
+  restoreStepInput: any
   /** @owner src/host/turns.js */
   resumeBot: any
   /** @owner src/host/tools.js */
@@ -1366,6 +1384,8 @@ export interface HostRuntime {
   retitleRoom: any
   /** @owner src/host/models.js */
   retryModel: any
+  /** @owner src/host/groups.js */
+  retryRoomMember: any
   /** @owner src/host/threads.js */
   returnAddress: any
   /** @owner src/host/groups.js */
@@ -1526,6 +1546,8 @@ export interface HostRuntime {
   setRoomTodoDone: any
   /** @owner src/host/folders.js */
   setTeamWorkspace: any
+  /** @owner src/host/turns.js */
+  settleEffortReplay: any
   /** @owner src/host/issue-report.js */
   settleIssueReport: any
   /** @owner src/host/groups.js */
@@ -1534,6 +1556,10 @@ export interface HostRuntime {
   settleRoomReports: any
   /** @owner src/host/handoffs.js */
   settleSubWork: any
+  /** @owner src/host/dsh-adapter.js */
+  settleUnadmittedDelivery: any
+  /** @owner src/host/groups.js */
+  settleUnadmittedRoomCall: any
   /** @owner src/host/handoffs.js */
   setWorkTargetSession: any
   /** @owner src/host/steer.js */
@@ -1738,6 +1764,8 @@ export interface HostRuntime {
   userQuestionsView: any
   /** @owner src/host/roster.js */
   userWrote: any
+  /** @owner src/host/parts.js */
+  waitForGroupNewPart: any
   /** @owner src/host/models.js */
   waitForModel: any
   /** @owner src/host/store.js */
