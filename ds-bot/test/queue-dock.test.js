@@ -18,10 +18,16 @@ const { outputFiles } = await build({
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
+let onLayoutEffect = null
+let nullRefOverride = null
 const react = {
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
-  useEffect() {}, useLayoutEffect() {}, useState: initial => [initial, () => {}],
-  useMemo: make => make(), useRef: current => ({ current }), useId: () => 'id',
+  useEffect() {},
+  useLayoutEffect(fn) { onLayoutEffect?.(fn) },
+  useState: initial => [initial, () => {}],
+  useMemo: make => make(),
+  useRef: current => ({ current: current === null && nullRefOverride !== null ? nullRefOverride : current }),
+  useId: () => 'id',
 }
 const dom = new JSDOM('<!doctype html><body></body>')
 const module = { exports: {} }
@@ -157,4 +163,45 @@ test('queue reorder helpers isolate contiguous reorderable segments and reconcil
   // Single reorderable item has empty bounds.
   assert.equal(reorderableBounds([row('u1', 'user', 'solo')]).size, 0)
   assert.equal(reorderableBounds([row('u1', 'user', 'a'), row('qr', 'user-question-reply', 'b'), row('u2', 'user', 'c')]).size, 0)
+})
+
+test('QueueDockPresenter skips layout queries when hidden and tolerates stub nodes without dataset', () => {
+  const { QueueDockPresenter } = module.exports
+  const layoutEffects = []
+  let queryCalls = 0
+  const stubContainer = {
+    querySelectorAll: () => {
+      queryCalls += 1
+      return [{ getAttribute: () => 'event:2' }]
+    },
+  }
+  onLayoutEffect = fn => layoutEffects.push(fn)
+  nullRefOverride = stubContainer
+  try {
+    // 1. Empty queue: list is not mounted, layout effect must not query DOM at all.
+    QueueDockPresenter({ queue: [], updateQueue: async () => ({ ok: true }) })
+    while (layoutEffects.length > 0) layoutEffects.shift()()
+    assert.equal(queryCalls, 0)
+
+    // 2. Multi-row collapsed queue (default collapsed=true): list is hidden, must not query DOM.
+    QueueDockPresenter({
+      queue: [row('u1', 'user', 'first'), row('u2', 'user', 'second')],
+      updateQueue: async () => ({ ok: true }),
+    })
+    while (layoutEffects.length > 0) layoutEffects.shift()()
+    assert.equal(queryCalls, 0)
+
+    // 3. Single visible row with a non-DOM stub ref returning nodes without `.dataset`: must not throw.
+    QueueDockPresenter({
+      queue: [row('u1', 'user', 'only')],
+      updateQueue: async () => ({ ok: true }),
+    })
+    assert.doesNotThrow(() => {
+      while (layoutEffects.length > 0) layoutEffects.shift()()
+    })
+    assert.equal(queryCalls, 1)
+  } finally {
+    onLayoutEffect = null
+    nullRefOverride = null
+  }
 })

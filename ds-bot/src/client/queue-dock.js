@@ -284,6 +284,10 @@ export function QueueDockPresenter({
     }
   }, [optimisticOrder, queue])
 
+  const interactionActive = queueMutable && (editing !== null || busy !== null || draggingId !== null)
+  const expanded = !collapsed || interactionActive
+  const listVisible = rowCount === 1 || (rowCount > 1 && expanded)
+
   const positionDragged = () => {
     const state = dragRef.current
     if (!state?.node) return
@@ -292,6 +296,11 @@ export function QueueDockPresenter({
 
   useLayoutEffect(() => {
     positionDragged()
+    if (!listVisible) {
+      rowTopsRef.current = undefined
+      pendingFocusIdRef.current = undefined
+      return
+    }
     const container = listRef.current
     if (!container || typeof container.querySelectorAll !== 'function') {
       rowTopsRef.current = undefined
@@ -300,8 +309,10 @@ export function QueueDockPresenter({
     const nextTops = new Map()
     const animateSiblings = rowTopsRef.current !== undefined && !reducedMotion()
     for (const node of container.querySelectorAll('[data-queue-id]')) {
-      const id = node.dataset.queueId
+      const id = node?.dataset?.queueId
+      if (typeof id !== 'string' || id === '') continue
       const top = node.offsetTop
+      if (typeof top !== 'number' || !Number.isFinite(top)) continue
       nextTops.set(id, top)
       if (!animateSiblings || node === dragRef.current?.node) continue
       const before = rowTopsRef.current.get(id)
@@ -317,18 +328,15 @@ export function QueueDockPresenter({
     if (focusId !== undefined) {
       pendingFocusIdRef.current = undefined
       for (const node of container.querySelectorAll('[data-queue-id]')) {
-        if (node.dataset.queueId === focusId) {
-          node.querySelector('.bt-queue-drag')?.focus?.()
+        if (node?.dataset?.queueId === focusId) {
+          node.querySelector?.('.bt-queue-drag')?.focus?.()
           break
         }
       }
     }
-  }, [orderKey, draggingId, rowCount])
+  }, [orderKey, draggingId, rowCount, listVisible])
 
   if (rowCount === 0) return null
-  const interactionActive = queueMutable && (editing !== null || busy !== null || draggingId !== null)
-  const expanded = !collapsed || interactionActive
-  const listVisible = rowCount === 1 || expanded
   const applyAction = async (itemId, action, failure) => {
     setBusy(itemId)
     try {
@@ -440,7 +448,7 @@ export function QueueDockPresenter({
     const list = listRef.current
     state.dy = (event.clientY - state.startY) + ((list?.scrollTop ?? 0) - state.startScrollTop)
     const range = boundsRef.current.get(state.id)
-    if (!range || !list) {
+    if (!range || !list || typeof list.querySelectorAll !== 'function') {
       positionDragged()
       return
     }
