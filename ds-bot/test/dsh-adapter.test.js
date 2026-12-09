@@ -204,11 +204,11 @@ const eventually = async (check, ms = 1000) => {
   return check()
 }
 
-function delegationWaitRig(t, { home = makeHome(), jobs = [], nextJobs = [] } = {}) {
+function delegationWaitRig(t, { home = makeHome(), jobs = [], nextJobs = [], agents = [] } = {}) {
   const caller = makeFakeAgent('sess-caller')
   const callee = makeFakeAgent('sess-callee')
   const nextPart = makeFakeAgent('sess-callee-part-2')
-  const ctx = makeFakeCtx({ agentsMap: new Map([[caller.id, caller], [callee.id, callee], [nextPart.id, nextPart]]) })
+  const ctx = makeFakeCtx({ agentsMap: new Map([caller, callee, nextPart, ...agents].map(agent => [agent.id, agent])) })
   t.after(() => ctx.dispose())
   const logs = []
   const rt = {
@@ -221,6 +221,7 @@ function delegationWaitRig(t, { home = makeHome(), jobs = [], nextJobs = [] } = 
       rooms: {}, works: {},
     },
     groupOwners: new Map(),
+    pastOwners: new Map(),
     isBotSession: id => id === caller.id || id === rt.chatOf('callee'),
     roomOf: () => undefined,
     load: async () => {},
@@ -261,6 +262,7 @@ function delegationWaitRig(t, { home = makeHome(), jobs = [], nextJobs = [] } = 
   })
   const switchPart = () => {
     rt.state.bots.callee.sessionId = nextPart.id
+    rt.pastOwners.set(callee.id, { botId: 'callee' })
     rt.resolveLogicalSession = address => address === 'foreground:caller' ? caller.id : nextPart.id
   }
   return { rt, ctx, caller, callee, nextPart, start, begin, end, logs, registerJob, switchPart }
@@ -1652,6 +1654,124 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     end(1, 'The older job is still running')
     assert.equal(rt.coordDb.getWork(work.workId).status, 'waiting')
   })
+
+  it('R3-1: a foreground result turn can start a job and return to idle', async (t) => {
+    const { rt, caller, start, begin, end, registerJob } = delegationWaitRig(t)
+    const jobs = []
+    rt.runningJobs = sid => sid === caller.id ? jobs : []
+    const child = await start()
+    begin(1)
+    end(1, 'First result')
+    await rt.kickScheduler()
+    assert.equal(begin(1, caller).coordWorkId, child.parentWorkId)
+    jobs.push({ id: 'long-job', status: 'running' })
+    registerJob('long-job', caller)
+    end(1, 'Read first result', caller)
+    assert.equal(rt.coordDb.getWork(child.parentWorkId).status, 'idle')
+    assert.equal(rt.coordDb.getWork(child.parentWorkId).meta?.externalWaits, undefined)
+
+    const sibling = await start()
+    begin(2)
+    end(2, 'Second result')
+    await rt.kickScheduler()
+    assert.equal(caller.followups[1].msg.source.replyTo, sibling.workId)
+    assert.deepEqual(rt.runningJobs(caller.id), jobs)
+  })
+
+  for (const wake of ['child settlement', 'incoming answer', 'runtime sweep', 'startup sweep']) {
+    it(`R3-1: foreground recovery allows ${wake} while an unrelated job runs`, async (t) => {
+      const { rt, caller, start, begin, end } = delegationWaitRig(t)
+      const jobs = [{ id: 'unrelated-job', status: 'running' }]
+      rt.runningJobs = sid => sid === caller.id ? jobs : []
+      const child = await start()
+      const workId = child.parentWorkId
+      const recovered = rt.coordDb.reconcileDeliveryStatus({ workId, deliveryStatus: { status: 'completed' } })
+      assert.equal(recovered.work.status, 'waiting')
+      assert.equal(recovered.work.meta?.externalWaits, undefined)
+
+      if (wake === 'child settlement') {
+        begin(1)
+        end(1, 'Child finished')
+      } else {
+        rt.coordDb.receiveMessage({ workId, kind: 'answer', bodyPreview: 'Child answered', wake: wake === 'incoming answer' })
+        if (wake === 'runtime sweep') rt.reconcileScheduler({ kick: false })
+        if (wake === 'startup sweep') {
+          installResume(rt)
+          await rt.adoptLiveWork()
+        }
+      }
+      await rt.kickScheduler()
+      assert.match(caller.followups[0]?.msg.content[0].text ?? '', /Child (?:finished|answered)/)
+      assert.deepEqual(rt.runningJobs(caller.id), jobs)
+    })
+  }
+
+  it('R3-2: an idle delegated work resumes with unread input despite a job on its current session', async (t) => {
+    const jobs = [{ id: 'unrelated-job', status: 'running' }]
+    const { rt, callee, start, begin, end } = delegationWaitRig(t, { jobs })
+    const work = await start()
+    begin(1)
+    rt.live.delete(callee.id)
+    rt.notifyTurnLifecycle({ type: 'turn/yielded', sessionId: callee.id, turn: 1 })
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'idle')
+    rt.coordDb.receiveMessage({ workId: work.workId, kind: 'answer', bodyPreview: 'Resume after answer', wake: false })
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'queued')
+    await rt.kickScheduler()
+    assert.equal(begin(2).coordWorkId, work.workId)
+    assert.match(callee.followups[1].msg.content[0].text, /Resume after answer/)
+    end(2, 'Complete')
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+  })
+
+  for (const detect of ['hot reload', 'native start event']) {
+    it(`R3-3: ${detect} finds the owned native subagent of a previous part`, async (t) => {
+      const home = makeHome()
+      const first = delegationWaitRig(t, { home })
+      const work = await first.start()
+      first.begin(1)
+      first.ctx.emit('session/event', first.callee.session, { type: 'subagent/catalog', data: { childId: 'owned-child' } })
+      first.end(1, 'Waiting for the native helper')
+      assert.equal(first.rt.coordDb.getWork(work.workId).status, 'waiting')
+      first.ctx.dispose()
+
+      const makeChild = (id, status, origin = 'subagent', parentSession = first.callee.id) => {
+        const agent = makeFakeAgent(id, { status })
+        agent.session.header = { origin, parentSession }
+        return agent
+      }
+      const owned = makeChild('owned-child', 'running')
+      const unrelated = makeChild('unrelated-child', 'running')
+      const stopped = makeChild('stopped-child', 'idle')
+      const fork = makeChild('user-fork', 'running', 'fork')
+      const unknown = makeChild('unknown-child', 'running', 'subagent', 'unknown-parent')
+      const reopened = delegationWaitRig(t, { home, agents: [owned, unrelated, stopped, fork, unknown] })
+      const { rt, ctx, callee, nextPart } = reopened
+      reopened.switchPart()
+      rt.coordDb.rebindSession(work.workId, nextPart.id)
+      assert.equal(rt.isBotSession(callee.id), false)
+      if (detect === 'hot reload') {
+        callee.status = 'running'
+        await rt.adoptLiveTurnMaps()
+        assert.equal(rt.live.has(callee.id), false, 'archived parent turn must stay unadopted')
+        callee.status = 'idle'
+      } else {
+        ctx.emit('subagent/start', { id: owned.id })
+        ctx.emit('subagent/start', { id: unrelated.id })
+      }
+      assert.deepEqual(rt.subagentsForWork(callee.id, work.workId), [])
+      rt.reconcileScheduler({ kick: false })
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'waiting')
+      assert.deepEqual(rt.subagentsForWork(callee.id, work.workId, {
+        savedIds: [owned.id, unrelated.id, stopped.id, fork.id],
+      }).sort(), [owned.id, unrelated.id])
+      assert.equal(rt.hasSubagents('unknown-parent'), false)
+      await rt.abortWorkExecution(work.workId)
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+      assert.equal(owned.cancelled.length, 1)
+      for (const agent of [unrelated, stopped, fork, unknown]) assert.equal(agent.cancelled.length, 0)
+    })
+  }
 
   it('W2-A cross-module guards: bot.private privacyScoped, universal session mutex, runningJobs yield, and rich resultMeta', async () => {
     const home = makeHome()

@@ -383,9 +383,12 @@ export function install(rt) {
     }
   }
 
+  const isTurnSession = id => rt.isBotSession(id) || rt.roomOf(id) !== undefined
+  const isSubagentParent = id => isTurnSession(id) || rt.pastOwners?.has(id) === true
+
   const noteSubagentStart = (parentId, childId, label, since = Date.now(), explicitWorkId) => {
     if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
-    if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId))) return
+    if (stoppedSubagents.has(childId) || !isSubagentParent(parentId)) return
     subagentParent.set(childId, parentId)
     let map = subagentsByParent.get(parentId)
     if (map === undefined) subagentsByParent.set(parentId, map = new Map())
@@ -799,18 +802,17 @@ export function install(rt) {
     const agents = ctx.get?.('agents')
     if (agents?.list === undefined) return
     await rt.load()
-    const known = id => rt.isBotSession(id) || rt.roomOf(id) !== undefined
     const runningSubagents = []
     for (const agent of agents.list()) {
       if (agent?.status !== 'running') continue
       const sessionId = agent?.session?.id ?? agent?.id
       const header = agent?.session?.header
       const parentId = header?.parentSession
-      if (typeof parentId === 'string' && header?.origin === 'subagent' && known(parentId)) {
+      if (typeof parentId === 'string' && header?.origin === 'subagent' && isSubagentParent(parentId)) {
         runningSubagents.push({ parentId, childId: sessionId })
         continue
       }
-      if (typeof sessionId !== 'string' || !known(sessionId)) continue
+      if (typeof sessionId !== 'string' || !isTurnSession(sessionId)) continue
       const entry = liveOf(sessionId)
       if (entry.turn !== undefined) continue
 

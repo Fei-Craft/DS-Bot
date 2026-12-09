@@ -2368,7 +2368,7 @@ export function install(rt) {
         for (const sid of sessionIds) {
           if (isSessionTurnLive(sid) || liveInboxHasPendingMessages(sid)) busySessionIds.add(sid)
         }
-        if (hasWorkExternalWaits(work, sessionIds)) busyWorkIds.add(work.workId)
+        if (work.kind !== 'foreground' && hasWorkExternalWaits(work, sessionIds)) busyWorkIds.add(work.workId)
       }
     } catch { /* best-effort */ }
     return { busySessionIds, busyWorkIds }
@@ -3573,15 +3573,15 @@ export function install(rt) {
             })
           }
         } else if (activeAuth) {
-          const { active: externalActivity, snapshot } = snapshotExternalWaits(work, sessionId, event.turn)
+          const externalWaits = work.kind === 'foreground' ? undefined : snapshotExternalWaits(work, sessionId, event.turn)
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
-            ...(externalActivity.length > 0 ? { nextStatus: 'waiting' } : {}),
+            ...(externalWaits?.active.length > 0 ? { nextStatus: 'waiting' } : {}),
             expectedRevision: active.claimedRevision,
             expectedInboxSeq: deliveryCommitted ? active.claimedInboxSeq : (work.lastConsumedSeq ?? 0),
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-            externalWaits: snapshot,
+            externalWaits: externalWaits?.snapshot,
           })
         }
         if (event.type === 'turn/failed' && BLOCKING_CODES.has(event.failure?.code) && work.botId) {

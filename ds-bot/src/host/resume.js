@@ -1222,7 +1222,7 @@ export function install(rt) {
           const sid = work.sessionId
           const agentStatus = sid ? agents?.get?.(sid)?.status : undefined
           if (agentStatus !== undefined && agentStatus !== 'idle') busySessionIds.add(sid)
-          if (rt.hasWorkExternalWaits?.(work)) busyWorkIds.add(work.workId)
+          if (work.kind !== 'foreground' && rt.hasWorkExternalWaits?.(work)) busyWorkIds.add(work.workId)
         }
         coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, busyWorkIds })
       } catch (error) {

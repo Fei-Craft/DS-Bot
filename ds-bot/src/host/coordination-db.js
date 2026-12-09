@@ -1312,8 +1312,9 @@ export function openCoordinationDb({
     return recorded.some(session => session.subagentIds?.some(childId => !closed.has(childId)))
   }
 
-  // Relay and API tracking rows have their own recovery paths outside the scheduler sweep.
-  const waitingOnExternalActivity = work => work.status === 'waiting' && !isGroupRelayWork(work)
+  // Foreground results queue independently of external activity. Relay and API rows
+  // have their own recovery paths outside the scheduler sweep.
+  const waitingOnExternalActivity = work => work.status === 'waiting' && work.kind !== 'foreground' && !isGroupRelayWork(work)
     && work.api_run_id === null && work.origin_kind !== 'request_dedup'
     && (hasWorkExternalWaits?.(mapWork(work)) ?? hasRecordedExternalActivity(work))
 
@@ -4122,7 +4123,7 @@ export function openCoordinationDb({
           )
       `).all()
       for (const work of unblockedUnread) {
-        if (busyWorkIds?.has(work.work_id) === true) continue
+        if (work.status === 'waiting' && busyWorkIds?.has(work.work_id) === true) continue
         if (busyWorkIds === undefined && waitingOnExternalActivity(work)) continue
         if (blockingRequiredWaitsFor(work) > 0) continue
         db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
