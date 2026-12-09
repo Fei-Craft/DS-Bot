@@ -2541,10 +2541,26 @@ const catalogEntryId = entry => String(entry?.modelId ?? entry?.id ?? entry?.val
 // ACP lets a select option nest its choices in groups (`{ group, name, options }`).
 // Only a leaf names something selectable, so a group entry read as a choice yields
 // the group title as an id the CLI refuses, and every model inside it is lost.
+// A group whose choices are absent, null or malformed is still not a choice: the
+// CLI has nothing to select there, and reading the title as one puts a name the
+// CLI refuses back into the picker. A leaf always carries the value it accepts,
+// so a `group` marker next to one does not disqualify it.
+const isModelOptionGroup = (entry) => {
+  if (typeof entry !== 'object' || entry === null) return false
+  if (Array.isArray(entry.options)) return true
+  if (entry.id !== undefined || entry.value !== undefined) return false
+  return 'options' in entry || 'group' in entry
+}
+
 const modelOptionLeaves = (entries, out = []) => {
-  for (const entry of entries ?? []) {
-    if (Array.isArray(entry?.options)) modelOptionLeaves(entry.options, out)
-    else if (entry !== null && entry !== undefined) out.push(entry)
+  if (!Array.isArray(entries)) return out
+  for (const entry of entries) {
+    if (entry === null || entry === undefined) continue
+    if (!isModelOptionGroup(entry)) {
+      out.push(entry)
+      continue
+    }
+    if (Array.isArray(entry.options)) modelOptionLeaves(entry.options, out)
   }
   return out
 }
@@ -2689,7 +2705,7 @@ function liveModelEffortEvidence(configOptions, contextModel) {
   const modelId = scalarValueOf(model?.currentValue ?? contextId).trim()
   const efforts = effortEvidenceOf(thought?.options ?? [])
   if (modelId === '' || efforts.length === 0) return undefined
-  const own = (model?.options ?? []).find(entry => optionValueOf(entry) === modelId)
+  const own = modelOptionLeaves(model?.options).find(entry => optionValueOf(entry) === modelId)
   return { modelId, name: optionNameOf(own ?? contextName ?? modelId), efforts }
 }
 
@@ -3038,7 +3054,7 @@ function contextModelOf(configOptions, sessionConfig) {
   const sessionModel = configOptionsOf(Array.isArray(sessionConfig) ? sessionConfig : [], 'model')
   const id = scalarValueOf(sessionModel?.currentValue).trim()
   if (id === '') return undefined
-  const own = (sessionModel?.options ?? []).find(entry => optionValueOf(entry) === id)
+  const own = modelOptionLeaves(sessionModel?.options).find(entry => optionValueOf(entry) === id)
   return { id, name: optionNameOf(own ?? id) }
 }
 

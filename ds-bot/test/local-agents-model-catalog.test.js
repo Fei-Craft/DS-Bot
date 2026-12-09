@@ -474,14 +474,47 @@ test('a model select that groups its choices lists every leaf model, never the g
   for (const title of ['DeepSeek', 'DeepSeek Account', 'Magpie']) {
     assert.equal(models.some(model => model.id === title), false, `${title} is a group title, not a model`)
   }
+})
+
+test('a group with no usable choices never becomes a model, and a malformed one is not walked', () => {
+  // ACP servers written in Go, Rust or Python can send a group before any model
+  // is available (no `options`, or `null`), and a hand-written one can send a
+  // string. None of those may put the group title back into the picker, and a
+  // string must not be walked character by character into one entry per letter.
+  const reply = {
+    configOptions: [{
+      id: 'model',
+      type: 'select',
+      currentValue: 'kept',
+      options: [
+        { group: 'empty', name: 'Empty Group' },
+        { group: 'nulled', name: 'Null Group', options: null },
+        { group: 'stringy', name: 'String Group', options: 'deepseek-v4' },
+        {
+          group: 'mixed',
+          name: 'Mixed',
+          options: [
+            { value: 'kept', name: 'kept' },
+            { value: 'leaf', name: 'Leaf' },
+          ],
+        },
+      ],
+    }],
+  }
+
+  const models = modelsFromProbe(reply)
+  assert.deepEqual(models.map(model => model.id), ['kept', 'leaf'])
+  for (const title of ['Empty Group', 'Null Group', 'String Group', 'Mixed']) {
+    assert.equal(models.some(model => model.id === title), false, `${title} is a group title, not a model`)
+  }
 
   // The same flattening must reach the per-model thought walk: evidence recorded for
   // a leaf shows on that leaf, not on its group.
   const scoped = modelsFromProbe(reply, {
     modelScopedThoughtLevels: true,
-    modelThoughtOptions: new Map([['magpie-large', [{ value: 'low', name: 'low' }]]]),
+    modelThoughtOptions: new Map([['leaf', [{ value: 'low', name: 'low' }]]]),
   })
   const byId = Object.fromEntries(scoped.map(model => [model.id, model]))
-  assert.deepEqual(byId['magpie-large'].reasoning.efforts.map(effort => effort.id), ['low'])
-  assert.equal(byId['magpie-small'].reasoning, undefined)
+  assert.deepEqual(byId.leaf.reasoning.efforts.map(effort => effort.id), ['low'])
+  assert.equal(byId.kept.reasoning, undefined)
 })
