@@ -2240,7 +2240,7 @@ export class AcpEngine {
     if (model?.currentValue === undefined) return modelThoughtOptions
     const deadline = Date.now() + MODEL_EFFORT_PROBE_BUDGET_MS
     modelThoughtOptions.set(model.currentValue, configOptionsOf(reply.configOptions, 'thought_level')?.options ?? [])
-    for (const entry of model.options ?? []) {
+    for (const entry of modelOptionLeaves(model.options)) {
       const value = entry.value ?? entry.id
       if (typeof value !== 'string' || modelThoughtOptions.has(value)) continue
       if (target !== undefined && value !== target) continue
@@ -2285,7 +2285,7 @@ export class AcpEngine {
     if (hasModelSpecificEffortEvidence(reply, thought)) return reply
     const candidates = []
     const seen = new Set()
-    for (const entry of modelOption?.options ?? []) {
+    for (const entry of modelOptionLeaves(modelOption?.options)) {
       const id = optionValueOf(entry)
       if (id === '' || seen.has(id)) continue
       seen.add(id)
@@ -2538,6 +2538,16 @@ function acpPrompt(blocks) {
 const tierSuffixOf = (id, vocabulary) => vocabulary.find(token => id.endsWith(`-${token}`))
 
 const catalogEntryId = entry => String(entry?.modelId ?? entry?.id ?? entry?.value ?? entry?.name ?? '')
+// ACP lets a select option nest its choices in groups (`{ group, name, options }`).
+// Only a leaf names something selectable, so a group entry read as a choice yields
+// the group title as an id the CLI refuses, and every model inside it is lost.
+const modelOptionLeaves = (entries, out = []) => {
+  for (const entry of entries ?? []) {
+    if (Array.isArray(entry?.options)) modelOptionLeaves(entry.options, out)
+    else if (entry !== null && entry !== undefined) out.push(entry)
+  }
+  return out
+}
 const optionValueOf = entry => String(typeof entry === 'string' ? entry : entry?.id ?? entry?.value ?? entry?.name ?? '')
 const optionNameOf = entry => String(typeof entry === 'string' ? entry : entry?.name ?? entry?.label ?? optionValueOf(entry))
 const scalarValueOf = value => typeof value === 'string' ? value : String(value ?? '')
@@ -2624,7 +2634,7 @@ function hasModelSpecificEffortEvidence(reply, thought) {
   // The exact predicate modelsFromProbe parses on: variants count as evidence
   // when the model config itself lists their base. A looser read would skip the
   // walk for variant families the config does not even offer (OpenCode).
-  const configBases = (configOptionsOf(reply?.configOptions ?? [], 'model')?.options ?? []).map(entry => optionValueOf(entry))
+  const configBases = modelOptionLeaves(configOptionsOf(reply?.configOptions ?? [], 'model')?.options).map(entry => optionValueOf(entry))
   return configBases.some(base => groups.has(base))
 }
 
@@ -2640,7 +2650,7 @@ function liveEvidenceSuppressed(availableModels, configOptions, { modelId }, cat
   const groups = variantGroupsOf(entries, effortVocabulary(thought))
   if (groups.has(modelId)) return true
   const modelOption = configOptionsOf(configOptions ?? [], 'model') ?? configOptionsOf(catalogConfigOptions ?? [], 'model')
-  const configBases = (modelOption?.options ?? []).map(entry => optionValueOf(entry))
+  const configBases = modelOptionLeaves(modelOption?.options).map(entry => optionValueOf(entry))
   return configBases.some(base => groups.has(base))
 }
 
@@ -2797,7 +2807,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   const available = probe?.models?.availableModels ?? []
   const thought = configOptionsOf(probe?.configOptions ?? [], 'thought_level')
   const thoughtOptions = normalizeThoughtOptions(thought?.options)
-  const configBases = (option?.options ?? []).map(entry => ({ id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value) }))
+  const configBases = modelOptionLeaves(option?.options).map(entry => ({ id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value) }))
   if (modelScopedThoughtLevels && option !== undefined) {
     return configBases.map((model) => {
       const options = modelThoughtOptions?.get(model.id)

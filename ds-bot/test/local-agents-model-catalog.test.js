@@ -427,3 +427,61 @@ test('invalidateListed resets the shared catalog for the whole family and a re-p
   const catalog = await adapter.probeModels('local-acp-agyfake')
   assert.deepEqual(catalog.map(model => model.id), ['default', 'fake-large', 'fake-small', 'fake-carbon', 'fake-gpt-medium'])
 })
+
+test('a model select that groups its choices lists every leaf model, never the group title', () => {
+  // #3585: DeepSeek Harness answers `session/new` with ACP's nested `group` shape,
+  // so the picker showed one entry per group (DeepSeek / DeepSeek Account / Magpie)
+  // and none of the models inside them. A group entry carries no id or value, so
+  // reading it as a choice turns its title into a model id the CLI cannot select.
+  const reply = {
+    configOptions: [{
+      id: 'model',
+      type: 'select',
+      currentValue: 'deepseek-v4-flash',
+      options: [
+        {
+          group: 'deepseek-official',
+          name: 'DeepSeek',
+          options: [
+            { value: 'deepseek-v4-flash', name: 'deepseek-v4-flash' },
+            { value: 'deepseek-v4', name: 'deepseek-v4' },
+          ],
+        },
+        {
+          group: 'deepseek-account',
+          name: 'DeepSeek Account',
+          options: [{ value: 'deepseek-account-v4', name: 'DeepSeek Account V4' }],
+        },
+        {
+          group: 'magpie',
+          name: 'Magpie',
+          options: [
+            { value: 'magpie-large', name: 'Magpie Large' },
+            { value: 'magpie-small', name: 'Magpie Small' },
+          ],
+        },
+      ],
+    }],
+  }
+
+  const models = modelsFromProbe(reply)
+  assert.deepEqual(models.map(model => model.id), [
+    'deepseek-v4-flash', 'deepseek-v4', 'deepseek-account-v4', 'magpie-large', 'magpie-small',
+  ])
+  assert.deepEqual(models.map(model => model.name), [
+    'deepseek-v4-flash', 'deepseek-v4', 'DeepSeek Account V4', 'Magpie Large', 'Magpie Small',
+  ])
+  for (const title of ['DeepSeek', 'DeepSeek Account', 'Magpie']) {
+    assert.equal(models.some(model => model.id === title), false, `${title} is a group title, not a model`)
+  }
+
+  // The same flattening must reach the per-model thought walk: evidence recorded for
+  // a leaf shows on that leaf, not on its group.
+  const scoped = modelsFromProbe(reply, {
+    modelScopedThoughtLevels: true,
+    modelThoughtOptions: new Map([['magpie-large', [{ value: 'low', name: 'low' }]]]),
+  })
+  const byId = Object.fromEntries(scoped.map(model => [model.id, model]))
+  assert.deepEqual(byId['magpie-large'].reasoning.efforts.map(effort => effort.id), ['low'])
+  assert.equal(byId['magpie-small'].reasoning, undefined)
+})
