@@ -123,25 +123,74 @@ const DIR_SYNC_UNSUPPORTED = new Set(['EINVAL', 'EISDIR', 'ENOTSUP', 'EOPNOTSUPP
  * `EISDIR`/`EPERM`/`EACCES`), so `syncDir` returns early as a no-op and
  * durability on Windows is limited to file-data flushes (`writeFileFlushed`,
  * `writeFileFlushedSync`, `syncFile`).
+ *
+ * Returns `true` when a directory fsync actually ran, `false` when the flush
+ * could not even be attempted (Windows, or a filesystem that genuinely cannot
+ * fsync directories) — a documented platform no-op, never a failure. Real
+ * errors still throw, so a caller that needs a durability barrier can tell
+ * "proven flushed" apart from both "not provable on this platform" and
+ * "attempted and failed".
  */
 export async function syncDir(dirPath) {
   assertFilePath(dirPath, 'syncDir')
-  if (process.platform === 'win32') return
+  if (process.platform === 'win32') return false
   let fh
   try {
     fh = await open(dirPath, 'r')
   } catch (error) {
-    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return
+    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return false
     throw error
   }
   try {
     await fh.sync()
   } catch (error) {
-    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return
+    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return false
     throw error
   } finally {
     await fh.close().catch(() => {})
   }
+  return true
+}
+
+/**
+ * The durability-barrier counterpart of `syncDir` for callers whose ordering
+ * guarantee is load-bearing (an intent marker that must be durable before the
+ * first credential byte changes, a cursor reset before its completion markers
+ * may drop, a credential write before the account commit it belongs to).
+ *
+ * The difference from `syncDir` is only the treatment of the platform no-op:
+ * a real error still propagates unchanged, but a directory that cannot be
+ * proven flushed on POSIX — the filesystem genuinely cannot fsync directories
+ * (`EINVAL`, `ENOTSUP`, ...) — is NOT silently tolerated. Proving durability
+ * is the entire point of the barrier, so "cannot even be attempted" is a
+ * failure of the barrier and rejects with an `EDURABILITY`-coded error.
+ * Windows keeps its documented degradation: directory durability is not
+ * available there at all, so the barrier resolves `false` instead of blocking
+ * Windows users and CI behind an ordering proof the platform cannot provide.
+ *
+ * Resolves `true` when the directory fsync genuinely ran, `false` only on
+ * Windows. Throws the underlying error on real failures, or an
+ * `EDURABILITY`-coded error (with `durable: false`) when POSIX cannot prove
+ * the flush.
+ */
+export async function syncDirRequired(dirPath) {
+  if (process.platform === 'win32') return false
+  let proven = false
+  try {
+    proven = await syncDir(dirPath) === true
+  } catch (error) {
+    throw Object.assign(
+      new Error(`the directory could not be flushed, so durability is unproven: ${error?.message ?? error}`),
+      { code: 'EDURABILITY', durable: false, cause: error },
+    )
+  }
+  if (!proven) {
+    throw Object.assign(
+      new Error('the filesystem cannot flush directory entries on this platform, so durability cannot be proven'),
+      { code: 'EDURABILITY', durable: false },
+    )
+  }
+  return true
 }
 
 /**
@@ -152,26 +201,62 @@ export async function syncDir(dirPath) {
  * accept the owed flush) and `EBADF` (invalid descriptor, a caller bug) included —
  * while platforms that cannot fsync a directory (`EINVAL`, `EISDIR`, `ENOTSUP`,
  * `EOPNOTSUPP`, `ENOSYS`) degrade to the file-data flush alone. No-op on Windows,
- * exactly like `syncDir`.
+ * exactly like `syncDir`. Returns `true` when a directory fsync actually ran,
+ * `false` for the documented platform no-op; real errors still throw.
  */
 export function syncDirSync(dirPath) {
   assertFilePath(dirPath, 'syncDirSync')
-  if (process.platform === 'win32') return
+  if (process.platform === 'win32') return false
   let fd
   try {
     fd = openSync(dirPath, 'r')
   } catch (error) {
-    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return
+    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return false
     throw error
   }
   try {
     fsyncSync(fd)
   } catch (error) {
-    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return
+    if (DIR_SYNC_UNSUPPORTED.has(error?.code)) return false
     throw error
   } finally {
     if (fd !== undefined) try { closeSync(fd) } catch {}
   }
+  return true
+}
+
+/**
+ * The durability-barrier counterpart of `syncDirSync`, exactly as `syncDirRequired`
+ * is to `syncDir`, for the synchronous small-file writers whose ordering guarantee
+ * is load-bearing (a phone revocation must be proven durable before the debt of an
+ * owed revocation persistence may settle — otherwise a power loss can bring back a
+ * phone.json that re-grants access to the revoked device).
+ *
+ * Same contract as the async barrier: real errors propagate wrapped in an
+ * `EDURABILITY`-coded error (`durable: false`, `cause` kept), and a POSIX
+ * filesystem that cannot even attempt the fsync (`EINVAL`, `ENOTSUP`, ...) is a
+ * failure of the barrier, never a degraded pass. Windows keeps its documented
+ * degradation and returns `false`. Returns `true` only when the directory fsync
+ * genuinely ran.
+ */
+export function syncDirRequiredSync(dirPath) {
+  if (process.platform === 'win32') return false
+  let proven = false
+  try {
+    proven = syncDirSync(dirPath) === true
+  } catch (error) {
+    throw Object.assign(
+      new Error(`the directory could not be flushed, so durability is unproven: ${error?.message ?? error}`),
+      { code: 'EDURABILITY', durable: false, cause: error },
+    )
+  }
+  if (!proven) {
+    throw Object.assign(
+      new Error('the filesystem cannot flush directory entries on this platform, so durability cannot be proven'),
+      { code: 'EDURABILITY', durable: false },
+    )
+  }
+  return true
 }
 
 // On Windows a file cannot be replaced while another program has it open: another DSH

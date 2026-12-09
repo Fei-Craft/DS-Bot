@@ -1234,7 +1234,7 @@ export function install(rt) {
           if (dispatchError !== undefined) {
             refuse(`Recorded your answer for ${worker.name} on work ${ref}, but the work paused (${detail}).`)
           }
-          return `Answered ${worker.name} on work ${ref}, but the work is paused (${detail}) and waiting for the user to continue or cancel.`
+          return `Answered ${worker.name} on work ${ref}, but the work is paused (${detail}); use cancel_work to drop it if no longer needed.`
         }
         if (latest?.status === 'queued') {
           if (dispatchError !== undefined) {

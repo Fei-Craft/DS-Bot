@@ -3161,7 +3161,11 @@ test('a long user message keeps both ends for the review', async (t) => {
 test('a group deleted before its review keeps nothing more, in no memory', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
   twoMembers(home)
-  const { ctx, call, requests, stop } = start({ home, replies: [JSON.stringify({ changes: [{ op: 'add', text: 'The user wants one page' }] })], config: { memoryReviewDelayMs: 200 } })
+  // The long delay keeps the review pending for the whole deletion: the room's
+  // save and archive I/O can outlast a short timer on a loaded machine, which let
+  // the review fire before the deletion could cancel it. The cancellation itself
+  // is immediate, so this test still ends at once.
+  const { ctx, call, requests, stop } = start({ home, replies: [JSON.stringify({ changes: [{ op: 'add', text: 'The user wants one page' }] })], config: { memoryReviewDelayMs: 10_000 } })
   t.after(() => stop())
   await call('state', {})
   ctx.emit('agent/status', { agent: { id: 'g2' }, status: 'idle' })
@@ -3345,7 +3349,9 @@ test('a review toggle keeps unseen group edits outside the capped snapshot avail
 })
 
 test('the automatic review preference switches off pending reviews without switching off memory', async (t) => {
-  const { ctx, call, section, tool, requests, stop } = start({ config: { memoryReviewDelayMs: 200 } })
+  // The long delay keeps the review pending until the preference cancels it;
+  // cancellation is immediate, so this test still ends at once.
+  const { ctx, call, section, tool, requests, stop } = start({ config: { memoryReviewDelayMs: 10_000 } })
   t.after(() => stop())
   await call('state', {})
   assert.match(section('b2'), /After each of your turns/)

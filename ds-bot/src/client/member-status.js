@@ -5,8 +5,10 @@ import { ChevronDownIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useLinger } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
+import { partSwitchPauses } from './team-core/roster.js'
 import { OPEN, STATUS_KEY, taskUrgency } from './task-board.js'
+import { ViewCard } from './ui/card.js'
 
 // -------------------------------------------------------------------------
 // What a group's members are doing: above the group's composer, one capsule for the
@@ -126,7 +128,29 @@ function useFitWidth(inner, key) {
   return width
 }
 
-// Above the composer, a capsule for work and approvals.
+function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
+  const [busy, setBusy] = useState(false)
+  return h(ViewCard, {
+    mode: 'dock',
+    title: owner.name,
+    detail: hostText(failure.message),
+    buttons: readOnly ? [] : [{
+      key: 'continue',
+      label: t('Continue'),
+      variant: 'primary',
+      disabled: busy,
+      onClick() {
+        if (busy) return
+        setBusy(true)
+        void Promise.resolve().then(() => actions.resume(owner.id, partId))
+          .catch(error => actions.reportError?.(error, 'part-switch-pause'))
+          .finally(() => setBusy(false))
+      },
+    }],
+  })
+}
+
+// Above the composer, member activity, approvals, and pending part recovery.
 export function MemberDock({ sessionId, useRoster, useWork, useComputer, actions }) {
   const roster = useRoster(value => value)
   const work = useWork(value => value)
@@ -136,7 +160,9 @@ export function MemberDock({ sessionId, useRoster, useWork, useComputer, actions
   const model = kept ? JSON.parse(kept) : null
   const inner = useRef(null)
   const width = useFitWidth(inner, kept)
-  if (!model) return null
+  const partCards = partSwitchPauses(roster, sessionId).map(({ owner, partId, failure }) =>
+    h(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions }))
+  if (!model) return partCards.length === 0 ? null : h(Fragment, null, partCards)
   const faces = model.faces.map(face => ({ ...face, bot: roster.byId[face.id] })).filter(face => face.bot)
   const label = [model.waiting, model.doing].filter(Boolean).join(' · ')
   const open = () => (
@@ -145,7 +171,7 @@ export function MemberDock({ sessionId, useRoster, useWork, useComputer, actions
         : model.open.details ? actions.showDetails(model.open.details)
           : actions.openSession(model.open.session)
   )
-  return h('div', { className: 'bt-mw-dock', 'data-leaving': leaving || undefined },
+  const capsule = h('div', { className: 'bt-mw-dock', 'data-leaving': leaving || undefined },
     h('button', { type: 'button', className: 'bt-mw-pill', 'aria-label': label, onClick: open, disabled: leaving, style: width ? { width } : undefined },
       h('span', { ref: inner, className: 'bt-mw-pill-in' },
         h('span', { className: 'bt-mw-faces', 'aria-hidden': true }, faces.map(face => h(Face, { key: face.id, ...face }))),
@@ -153,6 +179,7 @@ export function MemberDock({ sessionId, useRoster, useWork, useComputer, actions
           model.waiting ? h('span', { className: 'bt-mw-ask' }, model.waiting) : null,
           model.waiting && model.doing ? h('span', { className: 'bt-mw-dot' }, '·') : null,
           model.doing ? h('span', { className: 'bt-mw-doing' }, h(Shimmer, null, model.doing)) : null))))
+  return partCards.length === 0 ? capsule : h(Fragment, null, capsule, partCards)
 }
 
 // The clock, and a count after the text, stay whole at the end; only the text is cut.
