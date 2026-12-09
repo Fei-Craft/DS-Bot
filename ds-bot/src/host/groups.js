@@ -32,6 +32,7 @@ import {
   TEXT_KEPT,
   isWorkTool,
 } from './constants.js'
+import { goalSkillPath } from './goal-skills.js'
 import { searchGroupBook } from './group-search.js'
 import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
 import { parseBook } from './ledger.js'
@@ -201,7 +202,7 @@ const adminNote = room => [
   'You are this group\'s admin.',
   room.mode === 'admin' ? 'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.' : '',
   'When the user asks, change the group with update_group.',
-  'When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it.',
+  `When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it. If you have no skill loader, use your read tool to open ${JSON.stringify(goalSkillPath('goal-grill'))}.`,
 ].filter(Boolean).join(' ')
 
 const roomKickoff = language => `The user just created this group and has not written yet. Greet the user in one short message and ask what they want this group to work on. Do not delegate to members yet, and do not reply [PASS]. No name prefix. Write in ${language ?? 'the user\'s language if known; otherwise Chinese'}.`
