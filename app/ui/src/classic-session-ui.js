@@ -1,6 +1,8 @@
-import { createElement as h, useEffect, useId, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { ChevronRightIcon, PeopleIcon } from '../../../ds-bot/src/client/icons.js'
+import { SelectMenu } from '../../../ds-bot/src/client/ui/controls.js'
 import { canViewSubagent, subagentPath } from './classic-session-data.js'
 
 export function useClassicTab() {
@@ -55,38 +57,68 @@ export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect })
     selectTab(target)
     event.currentTarget.ownerDocument.getElementById(`${tabs.id}-tab-${target}`)?.focus()
   }
-  return h('div', { className: 'dsb-classic-session-bar' },
-    h('div', { role: 'tablist', 'aria-label': t('Session views') },
-      options.map(([id, label]) => h('button', {
-        key: id,
-        type: 'button',
-        role: 'tab',
-        id: `${tabs.id}-tab-${id}`,
-        'aria-selected': tabs.tab === id,
-        'aria-controls': `${tabs.id}-panel-${id}`,
-        tabIndex: tabs.tab === id ? 0 : -1,
-        onClick: () => selectTab(id),
-        onKeyDown: navigate,
-      }, label))),
-    h('label', null, t('Subagents'), h('select', {
-      value: selected,
-      onFocus: () => setRefresh(value => value + 1),
-      onChange: event => {
-        const id = event.target.value
-        const path = id ? subagentPath(rows, id) : []
-        if (id && path.length === 0) return
-        onSelect(path)
-        tabs.setTab('conversation')
-      },
-    }, h('option', { value: '' }, t('Parent session')),
-    selected === '#current' ? h('option', { value: '#current', disabled: true }, t('Subagent session')) : null,
-    rows.map(row => {
+  const subagentOptions = useMemo(() => {
+    const list = [{ value: '', label: t('Parent session') }]
+    if (selected === '#current') {
+      list.push({ value: '#current', label: t('Subagent session'), disabled: true })
+    }
+    for (const row of rows) {
       const status = row.status === 'running' ? t('Running') : row.status === 'inactive' ? t('Inactive') : t('Unavailable')
       const detail = row.external ? t('External') : status
-      return h('option', { key: row.id, value: row.id, disabled: !canViewSubagent(row) },
-        `${'  '.repeat(Math.max(0, row.depth - 1))}${row.title || row.agentName || row.id} · ${detail}`)
-    }),
-    !rows.length ? h('option', { disabled: true }, !catalog ? t('Loading…') : catalog.error ? t('Unavailable') : t('No subagents')) : null)))
+      list.push({
+        value: row.id,
+        label: `${'\u00A0\u00A0'.repeat(Math.max(0, row.depth - 1))}${row.title || row.agentName || row.id} · ${detail}`,
+        disabled: !canViewSubagent(row),
+      })
+    }
+    if (!rows.length) {
+      list.push({
+        value: '__empty__',
+        label: !catalog ? t('Loading…') : catalog.error ? t('Unavailable') : t('No subagents'),
+        disabled: true,
+      })
+    }
+    return list
+  }, [rows, selected, catalog])
+
+  const triggerRefresh = () => setRefresh(value => value + 1)
+
+  return h('div', { className: 'dsb-classic-session-bar' },
+    h('div', { className: 'dsb-classic-session-bar-inner' },
+      h('div', { className: 'dsb-classic-tabs', role: 'tablist', 'aria-label': t('Session views') },
+        options.map(([id, label]) => h('button', {
+          key: id,
+          type: 'button',
+          role: 'tab',
+          className: 'dsb-classic-tab',
+          id: `${tabs.id}-tab-${id}`,
+          'aria-selected': tabs.tab === id,
+          'aria-controls': `${tabs.id}-panel-${id}`,
+          tabIndex: tabs.tab === id ? 0 : -1,
+          onClick: () => selectTab(id),
+          onKeyDown: navigate,
+        }, label))),
+      h('div', {
+        className: 'dsb-classic-subagent-pick',
+        'data-empty': rows.length === 0 && !viewedId ? '' : undefined,
+        onFocus: triggerRefresh,
+        onPointerDown: triggerRefresh,
+      },
+      h('span', { className: 'dsb-classic-subagent-ico', 'aria-hidden': true }, h(PeopleIcon)),
+      rows.length > 0 ? h('span', { className: 'dsb-classic-subagent-count', 'aria-hidden': true }, String(rows.length)) : null,
+      h(SelectMenu, {
+        value: selected,
+        options: subagentOptions,
+        variant: 'compact',
+        className: 'dsb-classic-subagent-sel',
+        'aria-label': t('Subagents'),
+        onChange: id => {
+          const path = id ? subagentPath(rows, id) : []
+          if (id && path.length === 0) return
+          onSelect(path)
+          tabs.setTab('conversation')
+        },
+      }))))
 }
 
 const stepKey = step => `${step.turn}:${step.step}`
@@ -132,46 +164,59 @@ export function ClassicPromptTrace({ sessionId, data, active, panelProps }) {
   const stepOptions = [...steps].reverse()
   if (pickedStep && !steps.some(step => stepKey(step) === stepKey(pickedStep))) stepOptions.push(pickedStep)
   const labelOf = step => t('Turn {turn} · Step {step}', { turn: step.turn, step: step.step })
+  const menuOptions = [
+    { value: '', label: selected && !pickedStep && matchesSelection ? labelOf(selected) : t('Latest step') },
+    ...stepOptions.map(step => ({ value: stepKey(step), label: labelOf(step) })),
+  ]
   return h('section', { ...panelProps, hidden: !active, tabIndex: 0, className: 'dsb-classic-trace' },
     h('div', { className: 'dsb-classic-trace-inner' },
-      h('header', null, h('h2', null, t('Prompt trace')),
-        h('p', null, t('Recorded prompt before provider formatting.'))),
-      trace ? h('div', { className: 'dsb-classic-trace-controls' },
-        stepOptions.length ? h('label', null, t('Model step'), h('select', {
-          value: pickedStep ? stepKey(pickedStep) : '',
-          disabled: pending,
-          onChange: event => {
-            if (event.target.value === '') { pageTo(undefined); return }
-            const step = stepOptions.find(row => stepKey(row) === event.target.value)
-            if (step) setChoice({ turn: step.turn, step: step.step })
-          },
-        }, h('option', { value: '' }, selected && !pickedStep && matchesSelection ? labelOf(selected) : t('Latest step')),
-        stepOptions.map(step => h('option', { key: stepKey(step), value: stepKey(step) }, labelOf(step))))) : null,
-        beforeSeq !== undefined ? h('button', { type: 'button', disabled: pending, onClick: () => pageTo(undefined) }, t('Newest steps')) : null,
-        nextBeforeSeq != null ? h('button', { type: 'button', disabled: pending, onClick: () => pageTo(nextBeforeSeq) }, t('Older steps')) : null) : null,
-      error ? h('p', { role: 'alert' }, t('Couldn’t load the prompt trace.'), ' ',
-        h('button', { type: 'button', onClick: () => setRefresh(n => n + 1) }, t('Retry')))
-        : loading ? h('p', { role: 'status' }, t('Loading…'))
-          : !selected ? h('p', null, t('No model steps recorded yet.'))
-            : !prompt ? h('p', null, t('This step’s prompt has not been recorded yet.')) : null,
+      h('header', { className: 'dsb-classic-trace-head' },
+        h('div', { className: 'dsb-classic-trace-copy' },
+          h('h2', null, t('Prompt trace')),
+          h('p', null, t('Recorded prompt before provider formatting.'))),
+        trace ? h('div', { className: 'dsb-classic-trace-controls' },
+          stepOptions.length ? h(SelectMenu, {
+            value: pickedStep ? stepKey(pickedStep) : '',
+            options: menuOptions,
+            disabled: pending,
+            variant: 'compact',
+            className: 'dsb-classic-trace-sel',
+            'aria-label': t('Model step'),
+            onChange: value => {
+              if (value === '') { pageTo(undefined); return }
+              const step = stepOptions.find(row => stepKey(row) === value)
+              if (step) setChoice({ turn: step.turn, step: step.step })
+            },
+          }) : null,
+          beforeSeq !== undefined ? h('button', { type: 'button', className: 'bt-soft-sm', disabled: pending, onClick: () => pageTo(undefined) }, t('Newest steps')) : null,
+          nextBeforeSeq != null ? h('button', { type: 'button', className: 'bt-soft-sm', disabled: pending, onClick: () => pageTo(nextBeforeSeq) }, t('Older steps')) : null) : null),
+      error ? h('p', { className: 'dsb-classic-trace-state is-error', role: 'alert' }, t('Couldn’t load the prompt trace.'), ' ',
+        h('button', { type: 'button', className: 'bt-soft-sm', onClick: () => setRefresh(n => n + 1) }, t('Retry')))
+        : loading ? h('p', { className: 'dsb-classic-trace-state', role: 'status' }, t('Loading…'))
+          : !selected ? h('p', { className: 'dsb-classic-trace-state' }, t('No model steps recorded yet.'))
+            : !prompt ? h('p', { className: 'dsb-classic-trace-state' }, t('This step’s prompt has not been recorded yet.')) : null,
       !error && matchesSelection && selected && prompt ? h(RecordedPrompt, { key: stepKey(selected), prompt }) : null))
 }
 
 function RecordedPrompt({ prompt }) {
   const { header, messages, omitted, system } = prompt
   const incomplete = omitted.header || omitted.system || omitted.messages > 0
-  return h('div', null,
+  return h('div', { className: 'dsb-classic-trace-list' },
     incomplete ? h('p', { className: 'dsb-classic-trace-notice' }, t('Some prompt data was omitted because of size limits.')) : null,
     header ? h('details', { className: 'dsb-classic-trace-entry' },
-      h('summary', null, t('Request configuration')),
+      h('summary', null,
+        h('span', { className: 'dsb-classic-trace-role' }, t('Request configuration')),
+        h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
       h('pre', null, JSON.stringify(header, null, 2))) : null,
     system && !messages.some(message => message.id === system.id) ? h('details', { className: 'dsb-classic-trace-entry' },
-      h('summary', null, t('System prompt')),
+      h('summary', null,
+        h('span', { className: 'dsb-classic-trace-role' }, t('System prompt')),
+        h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
       renderPromptBlocks(system.content)) : null,
     messages.map((message, index) => h('article', {
       key: message.id ?? index,
       className: 'dsb-classic-trace-entry',
-    }, h('h3', null, message.role), renderPromptBlocks(message.content))))
+    }, h('h3', { className: 'dsb-classic-trace-role' }, message.role), renderPromptBlocks(message.content))))
 }
 
 const renderPromptBlocks = blocks => blocks?.map((block, i) => h('pre', { key: i }, block.type === 'text' ? block.text : JSON.stringify(block, null, 2)))
@@ -192,6 +237,29 @@ export function ClassicStatsFooter({ data }) {
     ['Tool time', duration(sessionStats?.toolMs)],
     ['Avg. first token', duration(average)],
   ]
+  const hasActivity = (tokenUsage?.uncachedInputTokens ?? 0) > 0
+    || (tokenUsage?.outputTokens ?? 0) > 0
+    || (tokenUsage?.cacheReadTokens ?? 0) > 0
+    || (sessionStats?.llmMs ?? 0) > 0
+    || (sessionStats?.toolMs ?? 0) > 0
+  const summaryBits = []
+  if (hasActivity) {
+    if (Number.isFinite(tokenUsage?.uncachedInputTokens)) summaryBits.push([t('Uncached input'), number(tokenUsage.uncachedInputTokens)])
+    if (Number.isFinite(tokenUsage?.outputTokens)) summaryBits.push([t('Output tokens'), number(tokenUsage.outputTokens)])
+    if (Number.isFinite(tokenUsage?.cacheReadTokens) && tokenUsage.cacheReadTokens > 0) summaryBits.push([t('Cache read'), number(tokenUsage.cacheReadTokens)])
+    if (Number.isFinite(sessionStats?.llmMs)) summaryBits.push([t('Model time'), duration(sessionStats.llmMs)])
+  }
+
   return h('footer', { className: 'dsb-classic-stats', 'aria-label': t('Session statistics') },
-    h('dl', null, metrics.map(([label, value]) => h('div', { key: label }, h('dt', null, t(label)), h('dd', null, value)))))
+    h('details', { className: 'dsb-classic-stats-details' },
+      h('summary', { className: 'dsb-classic-stats-summary' },
+        summaryBits.length > 0
+          ? summaryBits.map(([label, value], index) => h('span', { key: label, className: 'dsb-classic-stats-bit' },
+            index > 0 ? h('span', { className: 'dsb-classic-stats-sep', 'aria-hidden': true }, '·') : null,
+            h('span', { className: 'dsb-classic-stats-k' }, label),
+            h('span', { className: 'dsb-classic-stats-v' }, value)))
+          : h('span', { className: 'dsb-classic-stats-empty' }, t('Session statistics')),
+        h('span', { className: 'dsb-classic-stats-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
+      h('dl', { className: 'dsb-classic-stats-grid' },
+        metrics.map(([label, value]) => h('div', { key: label }, h('dt', null, t(label)), h('dd', null, value))))))
 }

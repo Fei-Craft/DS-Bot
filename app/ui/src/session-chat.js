@@ -14,7 +14,7 @@ import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../..
 import { JsonBlock } from './json-block.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
@@ -1130,17 +1130,49 @@ const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
     body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
 })
 
-const ContextInjectionRow = memo(function ContextInjectionRow({ row }) {
+const ContextInjectionRow = memo(function ContextInjectionRow({ row, grouped = false }) {
   const role = row.producer?.role === 'recall' ? 'recall' : 'inject'
   const label = row.producer?.label || row.source?.kind || ''
   const title = role === 'recall' ? t('Recalled context') : t('Injected context')
   const body = typeof row.text === 'string' ? row.text.trim() : ''
-  return h('details', { className: 'dsb-ctx-row', 'data-context-role': role, 'data-context-source': label || undefined },
-    h('summary', { className: 'dsb-ctx-head' },
-      h('span', { className: 'dsb-ctx-title' }, title),
-      label ? h('span', { className: 'dsb-ctx-source' }, label) : null,
-      h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-    body !== '' ? h('div', { className: 'dsb-ctx-body' }, body) : null)
+  return h('details', {
+    className: grouped ? 'dsb-ctx-row is-grouped' : 'dsb-ctx-row',
+    'data-context-role': role,
+    'data-context-source': label || undefined,
+  },
+  h('summary', { className: 'dsb-ctx-head' },
+    !grouped ? h('span', { className: 'dsb-ctx-ico', 'aria-hidden': true }, h(LayersIcon)) : null,
+    h('span', { className: 'dsb-ctx-title' }, title),
+    label ? h('span', { className: 'dsb-ctx-source' }, label) : null,
+    h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
+  body !== '' ? h('div', { className: 'dsb-ctx-body' }, body) : null)
+})
+
+const CONTEXT_PREVIEW_LIMIT = 3
+
+const ContextInjectionGroup = memo(function ContextInjectionGroup({ rows, lang }) {
+  const allRecall = rows.every(row => row.producer?.role === 'recall')
+  const title = allRecall ? t('Recalled context') : t('Injected context')
+  const labels = rows
+    .map(row => row.producer?.label || row.source?.kind || '')
+    .filter(Boolean)
+  const shownLabels = labels.slice(0, CONTEXT_PREVIEW_LIMIT)
+  const extraCount = Math.max(0, labels.length - shownLabels.length)
+
+  return h('details', {
+    className: 'dsb-ctx-group',
+    'data-context-group': String(rows.length),
+  },
+  h('summary', { className: 'dsb-ctx-group-head' },
+    h('span', { className: 'dsb-ctx-ico', 'aria-hidden': true }, h(LayersIcon)),
+    h('span', { className: 'dsb-ctx-title' }, title),
+    h('span', { className: 'dsb-ctx-count' }, String(rows.length)),
+    shownLabels.length > 0 ? h('span', { className: 'dsb-ctx-chips' },
+      shownLabels.map((label, idx) => h('span', { key: `${label}:${idx}`, className: 'dsb-ctx-chip' }, label)),
+      extraCount > 0 ? h('span', { className: 'dsb-ctx-chip is-more' }, `+${extraCount}`) : null) : null,
+    h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
+  h('div', { className: 'dsb-ctx-group-list' },
+    rows.map(row => h(ContextInjectionRow, { key: row.key, row, grouped: true, lang }))))
 })
 
 const TurnStatusRow = memo(function TurnStatusRow({ row }) {
@@ -1303,7 +1335,7 @@ function AssistantImages({ images, sessionId, parent, mode, ancestors }) {
 const AssistantRow = memo(function AssistantRow({
   row, showSpeaker, bot, sessionId, parent, mode, ancestors, roster, actions, useUi, thinkingAt, lang, classic = false, readOnly = false,
   onOpenFile, onRevealFolder, fileMentions,
-  isTurnFinalAssistant = true,
+  isTurnFinalAssistant = true, inProcess = false,
   feedbackAvailable = false, feedbackItem = null, feedbackPending = false, feedbackConfirmed = false, onSelectFeedback, onRetractFeedback,
 }) {
   const showThinking = thinkingShown(roster.prefs)
@@ -1357,7 +1389,7 @@ const AssistantRow = memo(function AssistantRow({
     const combinedText = row.texts.join('\n\n')
     const mdLabels = { code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }
     const hasTime = Number.isFinite(row.time)
-    const showFeedback = isTurnFinalAssistant && !row.streaming && feedbackAvailable && typeof row.messageId === 'string' && row.messageId !== ''
+    const showFeedback = !inProcess && isTurnFinalAssistant && !row.streaming && feedbackAvailable && typeof row.messageId === 'string' && row.messageId !== ''
     return h(Fragment, null,
       hasActivity ? h(AgentActivityRow, { lines: row.activity, viewKey: activityViewKey }) : null,
       hasThinking ? h(ThinkingRow, {
@@ -1370,6 +1402,7 @@ const AssistantRow = memo(function AssistantRow({
       (hasTexts || hasImages) ? h('div', {
         className: 'dsb-dsh-asst',
         'data-bt-flow-kind': 'assistant',
+        'data-in-process': inProcess ? '' : undefined,
         'data-streaming': row.streaming ? '' : undefined,
         ...messageAnchor(sessionId, row.turn, 'response', sessionEventMessageId(row.seq)),
       },
@@ -1749,7 +1782,8 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
   group.running ? h('span', { className: 'dsb-turn-proc-dot', 'aria-hidden': true }) : null,
   h('span', { className: 'dsb-turn-proc-label' }, primaryLabel),
-  showToolBadge ? h('span', { className: 'dsb-tool-pill' },
+  showToolBadge ? h('span', { className: 'dsb-turn-proc-meta' },
+    h('span', { className: 'dsb-turn-proc-sep', 'aria-hidden': true }, '·'),
     group.toolCount === 1 ? t('1 tool') : t('{count} tools', { count: group.toolCount })) : null,
   group.errored ? h('span', { className: 'dsb-tool-pill', 'data-tone': 'warn' }, t('Stopped')) : null,
   duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null),
@@ -1764,7 +1798,7 @@ function wrapEarlierBotReply(reply, sessionId, key) {
 }
 
 function renderTranscriptRows({
-  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null,
+  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
   sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, useWork, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, thinkingAt, registry, lang,
   resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
@@ -1835,14 +1869,15 @@ function renderTranscriptRows({
         case 'answer': return h(AnsweredReply, { node: { data: row.data } })
         case 'assistant': {
           const feedbackEnabled = Boolean(classic && !readOnly && !parent)
-          const isTurnFinalAssistant = !classic || finalAssistantKeyByTurn === null || !Number.isInteger(row.turn)
-            || finalAssistantKeyByTurn.get(row.turn) === row.key
+          const isTurnFinalAssistant = !inProcess && (!classic || finalAssistantKeyByTurn === null || !Number.isInteger(row.turn)
+            || finalAssistantKeyByTurn.get(row.turn) === row.key)
           return h(AssistantRow, {
             row, showSpeaker, bot, sessionId, parent, mode, ancestors, roster, actions, useUi, thinkingAt, lang, classic, readOnly,
             onOpenFile: openSessionFile,
             onRevealFolder: revealSessionFolder,
             fileMentions: turnFileMentions.get(row.turn ?? 'none'),
             isTurnFinalAssistant,
+            inProcess,
             feedbackAvailable: feedbackEnabled && feedback.available,
             feedbackItem: feedbackEnabled && row.messageId ? (feedback.items.get(row.messageId) ?? null) : null,
             feedbackPending: feedbackEnabled && row.messageId ? feedback.pendingIds.has(row.messageId) : false,
@@ -1933,12 +1968,37 @@ export function advanceReplyWatermark(state, sessionId, ready, rows, options = {
   return { next: { sessionId, maxSeq, reloadEpoch }, added }
 }
 
+function renderProcessRowsWithContextGroups(props, rows) {
+  const out = []
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]
+    if (row?.kind === 'context') {
+      const ctxRows = [row]
+      while (i + 1 < rows.length && rows[i + 1]?.kind === 'context') {
+        i += 1
+        ctxRows.push(rows[i])
+      }
+      if (ctxRows.length > 1) {
+        out.push(h(ContextInjectionGroup, { key: `ctx-group:${ctxRows[0].key}`, rows: ctxRows, lang: props.lang }))
+      } else {
+        out.push(...renderTranscriptRows({ ...props, rows: [row], inProcess: true }))
+      }
+      continue
+    }
+    out.push(...renderTranscriptRows({ ...props, rows: [row], inProcess: true }))
+  }
+  return out
+}
+
 function renderClassicGroupedRows(props) {
   const segments = groupClassicTurnRows(props.rows)
   return segments.flatMap((seg) => {
     if (seg.kind === 'turn-process') {
-      const inner = renderTranscriptRows({ ...props, rows: seg.rows })
+      const inner = renderProcessRowsWithContextGroups(props, seg.rows)
       return [h(TurnProcessBar, { key: seg.key, group: seg }, inner)]
+    }
+    if (seg.kind === 'context-group') {
+      return [h(ContextInjectionGroup, { key: seg.key, rows: seg.rows, lang: props.lang })]
     }
     return renderTranscriptRows({ ...props, rows: [seg.row] })
   })

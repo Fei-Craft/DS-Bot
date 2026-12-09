@@ -1378,16 +1378,17 @@ export function buildSessionRows(log, { roster, sessionId, classic = false } = {
   return live.length === 0 ? committed : [...committed, ...live]
 }
 
-const PROCESS_STEP_KINDS = new Set(['tool', 'assistant'])
+const PROCESS_STEP_KINDS = new Set(['tool', 'assistant', 'context'])
 
 function isClosingAnswerRow(row) {
   return row?.kind === 'assistant' && ((row.texts?.length ?? 0) > 0 || (row.images?.length ?? 0) > 0)
 }
 
 /**
- * Groups settled/live Classic-mode rows per turn so intermediate steps (tool calls and
- * pre-answer assistant/reasoning rows) fold behind a collapsible `TurnProcessBar` while
- * keeping user messages, the closing final answer, deliverables, changes, and errors outside.
+ * Groups settled/live Classic-mode rows per turn so intermediate steps (tool calls,
+ * pre-answer assistant/reasoning rows, and turn-scoped context injections) fold behind
+ * a collapsible `TurnProcessBar` while keeping user messages, the closing final answer,
+ * deliverables, changes, and errors outside.
  */
 export function groupClassicTurnRows(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return []
@@ -1442,6 +1443,8 @@ export function groupClassicTurnRows(rows) {
     // Keep the closing final answer outside the process bar when it follows all tool calls.
     const hasClosingAnswer = info.closingAnswerIdx > info.lastToolIdx
     if (hasClosingAnswer && i === info.closingAnswerIdx) continue
+    // Context injections arriving after the closing answer stay outside the folded process.
+    if (row.kind === 'context' && hasClosingAnswer && i > info.closingAnswerIdx) continue
     let list = processIndicesByTurn.get(row.turn)
     if (!list) {
       list = []
@@ -1458,8 +1461,10 @@ export function groupClassicTurnRows(rows) {
     const info = turnMeta.get(turn)
     const groupRows = indices.map(idx => rows[idx])
     const toolCount = groupRows.filter(r => r.kind === 'tool').length
+    const nonContextRows = groupRows.filter(r => r.kind !== 'context')
     const hasClosingAnswer = info.closingAnswerIdx > info.lastToolIdx
-    // Skip wrapping a turn with zero tool calls and no closing answer (e.g. a lone streaming/thinking reply).
+    // Skip wrapping a turn with zero real steps (only context rows) or zero tool calls without a closing answer.
+    if (nonContextRows.length === 0) continue
     if (toolCount === 0 && !hasClosingAnswer) continue
     const running = info.tail === null
     const errored = info.hasError
@@ -1479,7 +1484,7 @@ export function groupClassicTurnRows(rows) {
       running,
       errored,
       toolCount,
-      stepCount: groupRows.length,
+      stepCount: nonContextRows.length,
       durationMs,
     })
   }
@@ -1493,7 +1498,21 @@ export function groupClassicTurnRows(rows) {
       continue
     }
     if (groupedIndices.has(i)) continue
-    out.push({ kind: 'row', row: rows[i] })
+    const row = rows[i]
+    if (row?.kind === 'context') {
+      const ctxRows = [row]
+      while (i + 1 < rows.length && !groupedIndices.has(i + 1) && !groupAtFirstIndex.has(i + 1) && rows[i + 1]?.kind === 'context') {
+        i += 1
+        ctxRows.push(rows[i])
+      }
+      if (ctxRows.length > 1) {
+        out.push({ kind: 'context-group', key: `ctx-group:${ctxRows[0].key}`, rows: ctxRows })
+      } else {
+        out.push({ kind: 'row', row })
+      }
+      continue
+    }
+    out.push({ kind: 'row', row })
   }
   return out
 }

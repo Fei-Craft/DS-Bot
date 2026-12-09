@@ -1,4 +1,7 @@
 {
+  "approvalCards": {},
+  "cardComponents": {},
+  "cardFrames": {},
   "cards": {
     "ds-bot/src/client/connectors.js": {
       "bt-q-dock": 2
@@ -13,6 +16,7 @@
       "bt-q-dock": 2
     }
   },
+  "composerStatusDocks": {},
   "curves": {
     "app/ui/src/app.css": {
       "cubic-bezier(.2,0,0,1)": 2,
@@ -141,11 +145,7 @@
       "role:'dialog'": 1
     }
   },
-  "selects": {
-    "app/ui/src/classic-session-ui.js": {
-      "h('select')": 2
-    }
-  },
+  "selects": {},
   "sliders": {},
   "switches": {},
   "topBanners": {}

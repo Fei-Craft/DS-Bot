@@ -674,20 +674,25 @@ test('Classic TurnProcessBar folds settled intermediate steps on clean completio
   const T0 = 1_700_000_000_000
   const roster = { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {}, exchangeTurns: {} }
 
-  // 1. Cleanly completed turn with intermediate steps + final answer -> auto-collapsed TurnProcessBar.
+  // 1. Cleanly completed turn with turn-scoped context injections + intermediate steps + final answer
+  //    -> auto-collapsed TurnProcessBar containing the context group (nothing leaks outside).
   const settledLog = applyFrame(emptyLog(), {
     type: 'snapshot',
     header: { id: 'c1', cwd: '/repo' },
-    cursor: 10,
+    cursor: 14,
     hasMore: false,
     records: [
       { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'check repo' }] } } },
       { type: 'event', event: { type: 'turn/start', seq: 2, time: T0 + 10, data: { turn: 1 } } },
-      { type: 'event', event: { type: 'assistant/message', seq: 3, time: T0 + 200, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Checking files...' }] } } } },
-      { type: 'event', event: { type: 'tool/call', seq: 4, time: T0 + 300, data: { turn: 1, step: 1, callId: 't1', name: 'bash', arguments: '{"command":"ls"}' } } },
-      { type: 'event', event: { type: 'tool/result', seq: 5, time: T0 + 1500, data: { turn: 1, step: 1, message: { toolCallId: 't1', isError: false, content: [{ type: 'text', text: 'README.md' }] } } } },
-      { type: 'event', event: { type: 'assistant/message', seq: 6, time: T0 + 3100, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Everything looks clean.' }] } } } },
-      { type: 'event', event: { type: 'turn/end', seq: 7, time: T0 + 3200, data: { turn: 1, reason: { kind: 'completed' } } } },
+      { type: 'event', event: { type: 'user/message', seq: 3, time: T0 + 11, data: { source: { kind: 'agent-instructions', changes: [{ path: 'AGENTS.md' }] }, content: [{ type: 'text', text: 'rules' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 4, time: T0 + 12, data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'env' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 5, time: T0 + 13, data: { source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: 'skills' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 6, time: T0 + 14, data: { source: { kind: 'time-context' }, content: [{ type: 'text', text: 'time' }] } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 7, time: T0 + 200, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Checking files...' }] } } } },
+      { type: 'event', event: { type: 'tool/call', seq: 8, time: T0 + 300, data: { turn: 1, step: 1, callId: 't1', name: 'bash', arguments: '{"command":"ls"}' } } },
+      { type: 'event', event: { type: 'tool/result', seq: 9, time: T0 + 1500, data: { turn: 1, step: 1, message: { toolCallId: 't1', isError: false, content: [{ type: 'text', text: 'README.md' }] } } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 10, time: T0 + 3100, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Everything looks clean.' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 11, time: T0 + 3200, data: { turn: 1, reason: { kind: 'completed' } } } },
     ],
   }).log
 
@@ -699,30 +704,51 @@ test('Classic TurnProcessBar folds settled intermediate steps on clean completio
   assert.match(h.textOf(proc), /2 steps/)
   assert.match(h.textOf(proc), /1 tool/)
   assert.match(h.textOf(proc), /3s/)
+  // Context injections folded inside the collapsed TurnProcessBar never leak above the final answer.
+  assert.equal(h.all(tree, n => n.props?.className === 'dsb-ctx-group').length, 0, 'collapsed turn hides turn-scoped context injections')
+  assert.equal(h.all(tree, n => String(n.props?.className ?? '').includes('dsb-ctx-row')).length, 0, 'no stray context rows outside collapsed turn')
   // Closing final answer stays visible outside the collapsed bar.
   assert.match(h.textOf(tree), /Everything looks clean\./)
   assert.doesNotMatch(h.textOf(tree), /Checking files\.\.\./)
 
-  // Clicking header expands intermediate steps.
+  // Clicking header expands intermediate steps and coalesced context group inside TurnProcessBar.
   h.all(proc, n => n.type === 'button' && n.props?.className === 'dsb-turn-proc-head')[0].props.onClick()
   tree = inst.render()
   assert.match(h.textOf(tree), /Checking files\.\.\./)
+  const innerCtxGroup = h.all(tree, n => n.props?.className === 'dsb-ctx-group')[0]
+  assert.ok(innerCtxGroup, 'expanding TurnProcessBar reveals coalesced ContextInjectionGroup inside')
+  assert.equal(innerCtxGroup.props['data-context-group'], '4')
   inst.unmount()
 
-  // 2. Running turn (no turn/end) stays OPEN by default.
+  // 2. Running turn (no turn/end) stays OPEN by default and marks intermediate prose as in-process without feedback thumbs.
   const runningLog = applyFrame(emptyLog(), {
     type: 'snapshot',
     header: { id: 'c1', cwd: '/repo' },
-    cursor: 5,
+    cursor: 8,
     hasMore: false,
     records: [
-      { type: 'event', event: { type: 'turn/start', seq: 1, time: T0, data: { turn: 2 } } },
-      { type: 'event', event: { type: 'tool/call', seq: 2, time: T0 + 100, data: { turn: 2, step: 1, callId: 't2', name: 'bash', arguments: '{"command":"pwd"}' } } },
+      { type: 'event', event: { type: 'user/message', seq: 1, time: T0, data: { source: { kind: 'agent-instructions', changes: [{ path: 'AGENTS.md' }] }, content: [{ type: 'text', text: 'rules' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 2, time: T0 + 1, data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'env' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 3, time: T0 + 2, data: { source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: 'skills' }] } } },
+      { type: 'event', event: { type: 'user/message', seq: 4, time: T0 + 3, data: { source: { kind: 'time-context' }, content: [{ type: 'text', text: 'time' }] } } },
+      { type: 'event', event: { type: 'turn/start', seq: 5, time: T0 + 10, data: { turn: 2 } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 6, time: T0 + 50, data: { turn: 2, step: 1, message: { id: 'mid-1', content: [{ type: 'text', text: 'Let me inspect the repo.' }] } } } },
+      { type: 'event', event: { type: 'tool/call', seq: 7, time: T0 + 100, data: { turn: 2, step: 1, callId: 't2', name: 'bash', arguments: '{"command":"pwd"}' } } },
     ],
   }).log
   const runInst = h.mount(SessionTranscript, { log: runningLog, sessionId: 'c1', roster, actions: {}, classic: true })
-  const runProc = h.all(runInst.render(), n => n.props?.['data-turn-process'] === '2')[0]
+  const runTree = runInst.render()
+  const ctxGroup = h.all(runTree, n => n.props?.className === 'dsb-ctx-group')[0]
+  assert.ok(ctxGroup, 'consecutive context injections coalesce into ContextInjectionGroup')
+  assert.equal(ctxGroup.props['data-context-group'], '4')
+  assert.equal(h.all(ctxGroup, n => String(n.props?.className ?? '').includes('dsb-ctx-row')).length, 4, 'all 4 individual context rows stay accessible inside the group')
+  assert.match(h.textOf(ctxGroup), /\+1/, 'preview chips summarize overflow past 3 sources')
+  const runProc = h.all(runTree, n => n.props?.['data-turn-process'] === '2')[0]
   assert.equal(runProc.props['data-open'], '', 'running turn process bar defaults to open')
+  const midAsst = h.all(runProc, n => n.props?.className === 'dsb-dsh-asst')[0]
+  assert.ok(midAsst, 'renders intermediate assistant narration inside TurnProcessBar')
+  assert.equal(midAsst.props['data-in-process'], '', 'intermediate assistant narration is tagged data-in-process')
+  assert.equal(h.all(runProc, n => String(n.props?.className ?? '').includes('dsb-fb-btn')).length, 0, 'intermediate narration never renders feedback thumbs')
   runInst.unmount()
 })
 
