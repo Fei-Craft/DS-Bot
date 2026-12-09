@@ -1044,7 +1044,7 @@ export function TeamSidebar(props) {
     }
     const track = (x) => {
       const prev = last
-      last = dragColumn(x, window.innerWidth)
+      last = dragColumn(x, frameSnap.viewport)
       if (last.left !== liveLeft) {
         liveLeft = last.left
         if (!reducedMotion()) springOn()

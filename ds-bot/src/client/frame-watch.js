@@ -2,6 +2,7 @@
 // sidebar track in DSH plugin mode. Shared center-column layout lives in `chat-room.js`.
 import { nextCollapsedWidth, trackRoom } from './frame-layout.js'
 import { chatRoom, registerHostCollapsed } from './chat-room.js'
+import { RIGHTBAR_ATTRIBUTES } from './right-panel.js'
 
 export { chatRoom }
 
@@ -28,11 +29,9 @@ export const dshCollapsed = (column = typeof document === 'undefined' ? null : d
 export const collapsedTrackWidth = () =>
   document.documentElement.hasAttribute('data-windows-titlebar') || document.documentElement.dataset.platform === 'darwin' ? 0 : 56
 
-// Feeds the frame source the geometry the layout rules read: viewport, the
-// shell sidebar's collapsed track width, and its collapsed flag. A resize or a
-// sidebar slide does not always come with a window event, so the track width
-// comes off a ResizeObserver and the flag off a MutationObserver.
-const COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE}`
+// The shell can resize either track without resizing the window.
+const RIGHT_COLUMN = '[data-rightbar-col]'
+const COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE},${RIGHT_COLUMN}`
 
 export function installFrameWatch(frame) {
   const offCollapsed = registerHostCollapsed(() => dshCollapsed())
@@ -40,6 +39,7 @@ export function installFrameWatch(frame) {
   let raf = 0
   const watched = new Set()
   let sidebarColumn = null
+  let rightColumn = null
   let scanned = false
   let added = false
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
@@ -53,8 +53,12 @@ export function installFrameWatch(frame) {
     const width = animating ? null : sidebarTrackWidth(column)
     const collapsed = dshCollapsed(column)
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth })
+    // A fullscreen preview overlays the chat; only a docked column reserves a track.
+    const reserved = rightColumn && !rightColumn.closest('[data-rightbar-collapsed],[data-rightbar-fullscreen]')
+      ? rightColumn.getBoundingClientRect().width : 0
+    const viewport = Math.max(0, window.innerWidth - reserved)
     frame.set((state) => {
-      const next = { ...state, viewport: window.innerWidth, collapsedWidth, collapsed: collapsed === true }
+      const next = { ...state, viewport, collapsedWidth, collapsed: collapsed === true }
       return state.viewport === next.viewport && state.collapsedWidth === next.collapsedWidth && state.collapsed === next.collapsed ? state : next
     })
   }
@@ -69,6 +73,7 @@ export function installFrameWatch(frame) {
         watched.delete(column)
         observer?.unobserve(column)
         if (column === sidebarColumn) sidebarColumn = null
+        if (column === rightColumn) rightColumn = null
         scan = true
       }
     }
@@ -80,6 +85,7 @@ export function installFrameWatch(frame) {
           column.setAttribute('data-bt-center', '')
         }
         if (!sidebarColumn?.isConnected && column.matches?.('[class*="_sidebarCol"]')) sidebarColumn = column
+        if (column.matches?.(RIGHT_COLUMN)) rightColumn = column
       }
     }
     read()
@@ -101,7 +107,7 @@ export function installFrameWatch(frame) {
   }
   measure()
   const mutations = new MutationObserver((records) => { if (relevant(records)) schedule() })
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating'] })
+  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating', ...RIGHTBAR_ATTRIBUTES] })
   window.addEventListener('resize', schedule)
   return () => {
     offCollapsed()
