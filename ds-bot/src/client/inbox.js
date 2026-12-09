@@ -17,7 +17,6 @@ import { SecretCard } from './secret-card.js'
 import { ConnectorCard, MailSendCard } from './connectors.js'
 import { PendingHandoff } from './handoff-card.js'
 import { PendingComputerHandoff } from './computer.js'
-import { WorkPauseCard } from './work-pause-card.js'
 import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart, previewOf } from './text.js'
@@ -56,7 +55,6 @@ function hasOwnAction(item, bot, roster, hooks) {
     case 'connector': return Boolean(bot && (roster.connectorRequests?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     case 'mail': return Boolean(bot && (roster.mailRequests?.[item.botId] ?? []).some(entry => entry.id === item.ref))
     case 'handoff': return Boolean(bot && (item.surface === 'computer' ? hooks.computerHolds[item.botId] : hooks.browserHolds[item.botId]))
-    case 'paused': return hooks.paused.some(entry => entry.id === item.ref)
     case 'room-paused':
     case 'blocked': return true
     case 'learning': return (roster.learning?.[item.botId] ?? []).some(entry => entry.id === item.ref)
@@ -170,10 +168,6 @@ function ItemBody({ item, bot, summary, roster, actions, hooks }) {
       }
       const hold = hooks.browserHolds[item.botId]
       return hold ? h(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold, hooks: hooks.browser, actions: guardedActions, inline: true }) : compact('Open in chat', open)
-    }
-    case 'paused': {
-      const work = hooks.paused.find(entry => entry.id === item.ref)
-      return work ? h(WorkPauseCard, { work, roster, actions, inline: true }) : compact('Open in chat', open)
     }
     case 'room-paused':
       return compact('Continue', () => void run(() => actions.resumeRoomPause(item.roomId)), busy)
@@ -299,11 +293,10 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   const items = inboxItems(roster)
   const gone = useLeaving(items)
   const approvals = (useWork ?? useNothing)(work => work?.approvals) ?? NONE
-  const paused = (useWork ?? useNothing)(work => work?.paused) ?? NONE
   const asks = (useComputer ?? useNothing)(computer => computer?.asks) ?? {}
   const computerHolds = (useComputer ?? useNothing)(computer => computer?.holds) ?? {}
   const browserHolds = (useBrowserHolds ?? useNothing)(holds => holds) ?? {}
-  const hooks = { approvals, paused, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } }
+  const hooks = { approvals, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } }
 
   const visible = [...items, ...gone.values()]
     .filter((item, index, all) => all.findIndex(other => other.id === item.id) === index)

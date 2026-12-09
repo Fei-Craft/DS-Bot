@@ -1,6 +1,6 @@
 // The inbox: everything across the team that waits on the user, in one list.
 // It is derived from the state that already holds each thing — approvals, cards,
-// requests, holds, blocked Bots, paused work, proposals — and adds no record of its
+// requests, holds, blocked Bots, proposals — and adds no record of its
 // own. Every surface reads this one list: the sidebar's counts and marks, the inbox
 // page, the phone's Needs you page and its pushes, and the desktop notifications.
 //
@@ -16,7 +16,7 @@ export const INBOX_GROUPS = ['decide', 'fix', 'suggest']
 const GROUP_OF = {
   approval: 'decide', question: 'decide', view: 'decide', secret: 'decide', connector: 'decide', mail: 'decide',
   computer: 'decide', handoff: 'decide', goal: 'decide',
-  blocked: 'fix', model: 'fix', paused: 'fix', 'room-paused': 'fix',
+  blocked: 'fix', model: 'fix', 'room-paused': 'fix',
   learning: 'suggest',
 }
 const TEXT_MAX = 300
@@ -175,15 +175,6 @@ export function install(rt) {
       } else if (bot.kickoff != null && catalogKnown && rt.isUsable?.(bot.model) === false) {
         add('model', bot.id, bot.createdAt, { botId: bot.id, sessionId: rt.chatOf?.(bot.id) })
       }
-    }
-
-    // Work handed to another Bot that stopped on a loop or a question for the user.
-    for (const work of rt.pausedWorksView?.() ?? []) {
-      add('paused', work.id, work.at, { botId: work.from ?? work.to ?? undefined, ...(work.roomId ? { roomId: work.roomId } : {}) }, {
-        text: clip(work.question || work.goal),
-        ...(work.to ? { to: work.to } : {}),
-        ...(work.kind ? { reason: String(work.kind) } : {}),
-      })
     }
 
     // Skills and AGENTS.md rules a Bot proposes to keep.

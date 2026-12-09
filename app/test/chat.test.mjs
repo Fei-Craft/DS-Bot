@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -220,11 +221,11 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Mounts a Bot's chat with `prefs` in the roster, types a draft, and returns the
 // send log plus the rendered tree accessor.
-const view = (prefs, ready = true, question, { ui = {}, uiActions = {}, waitForSend, stageFile = async () => ({ id: 'staged-follow-up' }) } = {}) => {
+const view = (prefs, ready = true, question, { ui = {}, uiActions = {}, waitForSend, stageFile = async () => ({ id: 'staged-follow-up' }), readOnly = false } = {}) => {
   const listeners = new Set()
   const sent = []
   const answered = []
-  const roster = { ready, prefs, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, exchangeTurns: {}, questions: question ? { b1: question } : {} }
+  const roster = { ready, readOnly: readOnly ? { pid: 1 } : null, prefs, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, exchangeTurns: {}, questions: question ? { b1: question } : {} }
   const team = {
     actions: {
       ...uiActions,
@@ -310,16 +311,44 @@ test('the draft remains visible and cannot be submitted twice while awaiting the
     textarea(tree()).props.onKeyDown(enter())
     await tick()
     assert.equal(textarea(tree()).props.value, 'hi')
-    assert.equal(sendButton(tree()).props.disabled, true)
+    const sendingBtn = sendButton(tree())
+    assert.equal(sendingBtn.props.disabled, true)
+    assert.equal(sendingBtn.props['data-sending'], '')
+    assert.equal(sendingBtn.props['aria-busy'], true)
+    assert.equal(sendingBtn.props['data-blocked'], undefined)
+    assert.equal(sendingBtn.props['aria-label'], 'Sending…')
+    assert.equal(all(sendingBtn, n => n.props?.className === 'dsb-send-spin').length, 1)
     textarea(tree()).props.onKeyDown(enter())
     await tick()
     assert.deepEqual(plain(sent), [['b1', 'hi']])
     acknowledge(true)
     await tick()
     assert.equal(textarea(tree()).props.value, '')
+    const emptyBtn = sendButton(tree())
+    assert.equal(emptyBtn.props.disabled, true)
+    assert.equal(emptyBtn.props['data-sending'], undefined)
+    assert.equal(emptyBtn.props['aria-busy'], undefined)
+    assert.equal(emptyBtn.props['data-blocked'], undefined)
   } finally {
     unmount()
   }
+})
+
+test('disabled composer with draft text marks send as blocked and CSS hides voice swap while sending or blocked', async () => {
+  const { tree, unmount } = view({ enterToSend: true }, true, undefined, { readOnly: true })
+  try {
+    const blockedBtn = sendButton(tree())
+    assert.equal(textarea(tree()).props.value, 'hi')
+    assert.equal(blockedBtn.props.disabled, true)
+    assert.equal(blockedBtn.props['data-blocked'], '')
+    assert.equal(blockedBtn.props['data-sending'], undefined)
+  } finally {
+    unmount()
+  }
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  assert.match(appCss, /\.dsb-send:disabled:not\(\[data-blocked\]\):not\(\[data-sending\]\)\{display:none\}/)
+  assert.match(appCss, /\[data-bt-composer\]:has\(\.dsb-send:disabled:not\(\[data-blocked\]\):not\(\[data-sending\]\)\):not\(\[data-running\]\):not\(:has\(\.dsb-continue-btn\)\) \.bt-voice\{display:inline-grid\}/)
+  assert.match(appCss, /\[data-bt-composer\]:has\(\.dsb-send:disabled:not\(\[data-blocked\]\):not\(\[data-sending\]\)\):not\(\[data-running\]\) \.bt-mic:not\(\[aria-pressed=true\]\)\{/)
 })
 
 test('clearing an unconfirmed draft and typing the same message starts a new send', async () => {

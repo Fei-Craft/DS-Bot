@@ -95,10 +95,10 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   const { draw } = await openPage(t)
   const tree = draw()
   const sections = all(tree, node => hasClass(node, 'bt-ib-sec'))
-  assert.deepEqual(sections.map(section => textOf(all(section, node => node.type === 'h3')[0])), ['Your call6', 'Needs a fix3'])
+  assert.deepEqual(sections.map(section => textOf(all(section, node => node.type === 'h3')[0])), ['Your call6', 'Needs a fix2'])
   assert.deepEqual(rows(tree).map(row => row.props['data-item-id']), [
     'connector:con-1', 'secret:sec-1', 'question:q-own', 'question:q-group', 'goal:goal-1', 'mail:mail-1',
-    'room-paused:desk', 'paused:work-1', 'blocked:coder',
+    'room-paused:desk', 'blocked:coder',
   ])
   const headerOf = (id) => {
     const row = rowOf(tree, id)
@@ -111,7 +111,7 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   assert.equal(headerOf('secret:sec-1'), 'Writer | Secret')
   assert.equal(headerOf('mail:mail-1'), 'Chief | Email')
   assert.equal(headerOf('room-paused:desk'), 'Desk | Paused')
-  assert.equal(headerOf('paused:work-1'), 'Chief | Paused')
+  assert.equal(rowOf(tree, 'paused:work-1'), undefined)
   assert.equal(headerOf('blocked:coder'), 'Coder | Stopped')
   // Every item's own card or action is already rendered directly in the list.
   assert.match(textOf(rowOf(tree, 'question:q-group')), /Which branch\?/)
@@ -121,7 +121,7 @@ test('the page shows the host\'s list in its three groups, directly actionable w
   assert.ok(button(rowOf(tree, 'question:q-group'), 'Open in chat'))
   // The tabs count what waits; the filter pills list every Bot and group something waits in.
   const tabBar = all(tree, node => hasClass(node, 'bt-ib-seg'))[0]
-  assert.deepEqual(all(tabBar, node => node.type === 'button' && node.props['aria-pressed'] !== undefined).map(textOf), ['Waiting for you9', 'New replies'])
+  assert.deepEqual(all(tabBar, node => node.type === 'button' && node.props['aria-pressed'] !== undefined).map(textOf), ['Waiting for you8', 'New replies'])
   assert.deepEqual(all(tree, node => hasClass(node, 'bt-ib-pill')).map(textOf), ['All', 'Chief', 'Writer', 'Desk', 'Coder'])
 })
 
@@ -152,7 +152,7 @@ test('the private Inbox renders and counts a secret from a group', async (t) => 
     name: 'GROUP_DEMO_TOKEN', purpose: 'Private group request', kind: 'fill', status: 'pending', askedAt: 25,
   })
   const { draw, roster } = await openPage(t, state)
-  assert.equal(roster.getSnapshot().inbox.count, 10)
+  assert.equal(roster.getSnapshot().inbox.count, 9)
   const tree = draw()
   const row = rowOf(tree, 'secret:sec-group')
   assert.ok(row)

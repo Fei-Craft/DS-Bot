@@ -990,7 +990,7 @@ export function install(rt) {
       : existing?.kind === 'foreground' ? 'in its own chat' : visible ? `as work${ref}` : ''
     const held = mergeSkipped === 'held'
     const stateWord = held
-      ? (existing?.status === 'needs_verification' ? 'paused waiting for the user to verify' : 'paused')
+      ? (existing?.status === 'needs_verification' ? 'paused (needs verification)' : 'paused')
       : undefined
     const message = collision?.via === 'goal'
       ? held && visible
@@ -1002,7 +1002,7 @@ export function install(rt) {
     const tail = merged
       ? ' What you sent was added as a revision to that work: the existing execution reads it, so nothing is lost and nothing runs twice.'
       : held && visible
-        ? ' Nothing was delivered anywhere: the work is suspended, so added input would sit unread. Resume or cancel the existing work first, or rephrase the goal so it does not name the same references.'
+        ? ' Nothing was delivered anywhere: the work is suspended, so added input would sit unread. Cancel the existing work first, or rephrase the goal so it does not name the same references.'
         : mergeSkipped === 'destination_mismatch' && visible
           ? ` Nothing was delivered anywhere: that existing work replies to its original caller or group rather than directly to the user in ${targetName}'s chat. Wait for its result or cancel the existing work first if you want a user-facing reply.`
           : mergeSkipped === 'room_log' && visible
@@ -1521,7 +1521,7 @@ export function install(rt) {
       return { resumed: true, resumedWorkIds: [work.workId], queuedWorkIds: [] }
     }
     const res = rt.coordDb.resumeWork(work.workId, { resumeChain, resetProgress, reason })
-    if (res.resumed) {
+    if (res.resumed && res.queuedWorkIds.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
     return res
@@ -1852,7 +1852,42 @@ export function install(rt) {
   const checkPairLoop = () => ({ ok: true })
   const noteWorkCompleted = () => {}
   const resetPairLoop = () => {}
-  const resetBotLoops = () => {}
+  // Release a held foreground work (`paused` / `needs_verification`) when the user writes
+  // directly in that Bot's chat so future delegated results still wake it after WorkPauseCard
+  // removal, without lazily creating `coordination.sqlite`, clearing `session_log_corrupt`,
+  // replaying unverified pre-crash deliveries under a fresh delivery key, or re-running
+  // interrupted child works (`resumeChain: false`).
+  const resetBotLoops = (botId) => {
+    if (typeof botId !== 'string' || botId === '' || !writes()) return
+    try {
+      const db = existingCoordDb()
+      if (db === null || db.isClosed?.() || db.readonly === true) return
+      let releasedSession
+      const res = db.transaction(() => {
+        const fg = db.getForegroundWork(botId)
+        if (fg === undefined || (fg.status !== 'paused' && fg.status !== 'needs_verification')) return null
+        if (fg.pauseReason === 'session_log_corrupt') return null
+        releasedSession = fg.sessionId
+        if (fg.status === 'needs_verification') {
+          const attemptedBound = Math.max(
+            Number.isInteger(fg.lastConsumedSeq) ? fg.lastConsumedSeq : 0,
+            Number.isInteger(fg.lastDeliveredSeq) ? fg.lastDeliveredSeq : 0,
+            Number.isInteger(fg.claimedInboxSeq) ? fg.claimedInboxSeq : 0,
+          )
+          if (attemptedBound > 0) db.ackInbox(fg.workId, attemptedBound)
+        }
+        return db.resumeWork(fg.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
+      })
+      if (!res?.resumed || res.queuedWorkIds.length === 0) return
+      const currentSession = rt.chatOf?.(botId)
+      const hasLiveTurn = (sid) => typeof sid === 'string' && sid !== '' && rt.live?.get?.(sid)?.turn !== undefined
+      if (!hasLiveTurn(currentSession) && !hasLiveTurn(releasedSession)) {
+        void rt.kickScheduler?.({ workId: res.work?.workId }).catch(() => {})
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: releasing held foreground work for %s on user message failed: %s', botId, error?.message ?? error)
+    }
+  }
   const markWorkWorked = () => {}
   const taken = () => {}
   const lateWork = () => {}
@@ -2039,7 +2074,7 @@ export function install(rt) {
       for (const work of activeWorks) {
         if (work.originKind === 'request_dedup') continue
         if (work.status === 'paused' || work.status === 'needs_verification') {
-          lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; waiting for the user to continue or cancel)`)
+          lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
           continue
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })

@@ -25,7 +25,6 @@ import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { parseNewPartLine } from '../../../ds-bot/src/client/new-part-syntax.js'
 import { composeQuotedMessage, quotePreviewText } from '../../../ds-bot/src/client/text-annotation.js'
 import { WidgetDock } from '../../../ds-bot/src/client/widget-cell.js'
-import { WorkPauseDock } from '../../../ds-bot/src/client/work-pause-card.js'
 import { CardDock } from '../../../ds-bot/src/client/ui/card.js'
 import { ApprovalDock } from './approval-dock.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
@@ -92,7 +91,6 @@ const MemoWidgetDock = memo(WidgetDock)
 const MemoSecretDock = memo(SecretDock)
 const MemoConnectorDock = memo(ConnectorDock)
 const MemoMailDock = memo(MailDock)
-const MemoWorkPauseDock = memo(WorkPauseDock)
 const MemoHandoffDock = memo(HandoffDock)
 const MemoComputerHandoffDock = memo(ComputerHandoffDock)
 const MemoAppAccessDock = memo(AppAccessDock)
@@ -1883,8 +1881,10 @@ export const Composer = memo(function Composer({
   const hasErrorAttachment = attachments.some(item => item.status === 'error')
   const attachmentSendBlocked = hasUploadingAttachment || hasErrorAttachment
   const isSending = (key, value, items) => [...activeSends].some(draft => sameSendDraft(draft, key, value, items))
-  const canSend = !disabled && !isSending(chatKey, composeQuotedMessage(quotes, text.trim()), attachments)
-    && !attachmentSendBlocked && (text.trim() !== '' || quotes.length > 0 || attachments.length > 0)
+  const hasDraft = text.trim() !== '' || quotes.length > 0 || attachments.length > 0
+  const sendingCurrentDraft = hasDraft && isSending(chatKey, composeQuotedMessage(quotes, text.trim()), attachments)
+  const sendBlocked = attachmentSendBlocked || (disabled && hasDraft)
+  const canSend = !disabled && !sendingCurrentDraft && !attachmentSendBlocked && hasDraft
   const submit = async (options = {}) => {
     const rawValue = text.trim()
     const stagedQuotes = (quotesRef.current ?? []).slice()
@@ -2556,11 +2556,13 @@ export const Composer = memo(function Composer({
       type: 'button',
       className: 'dsb-send',
       disabled: !canSend,
-      'data-blocked': attachmentSendBlocked ? '' : undefined,
-      'aria-label': sendLabel,
-      title: sendLabel,
+      'aria-busy': sendingCurrentDraft || undefined,
+      'data-sending': sendingCurrentDraft ? '' : undefined,
+      'data-blocked': !sendingCurrentDraft && sendBlocked ? '' : undefined,
+      'aria-label': sendingCurrentDraft ? t('Sending…') : sendLabel,
+      title: sendingCurrentDraft ? t('Sending…') : sendLabel,
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
-    }, h(ArrowUpIcon)))
+    }, sendingCurrentDraft ? h('span', { className: 'dsb-send-spin', 'aria-hidden': true }) : h(ArrowUpIcon)))
 
   return h('div', { className: 'dsb-composer-wrap' },
     h(FailedSendBar, {
@@ -2756,7 +2758,6 @@ export const ComposerArea = memo(function ComposerArea({
       !isRoom ? dock('secret', h(MemoSecretDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions })) : null,
       !isRoom ? dock('connector', h(MemoConnectorDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions })) : null,
       !isRoom ? dock('mail', h(MemoMailDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions })) : null,
-      !isRoom ? dock('work-pause', h(MemoWorkPauseDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, actions })) : null,
       !isRoom ? dock('handoff', h(MemoHandoffDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, actions })) : null,
       !isRoom ? dock('computer-handoff', h(MemoComputerHandoffDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, useComputer, actions })) : null,
       !isRoom ? dock('app-access', h(MemoAppAccessDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, useComputer, actions })) : null,
