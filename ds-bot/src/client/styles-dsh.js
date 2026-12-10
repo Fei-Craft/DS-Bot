@@ -17,7 +17,7 @@ const COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`
 // DOM element level where DSH declares each token (CSS custom properties resolve var()
 // on the declaring element before inheritance), and adapts DSH's own shell frame.
 export const DSH_SHELL_CSS = `
-:root{--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
+:root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
 [class*="_body"],[class*="_embeddedBody"]{--bt-chat-w:var(--dsh-chat-content-width,748px);--bt-composer-max-w:var(--dsh-composer-card-max-width,748px);--bt-composer-side:var(--dsh-composer-side-clearance,0px);--bt-composer-dock-inset:var(--dsh-composer-dock-inset,8px)}
 [class*="_composerStack"]{--bt-composer-gap:var(--dsh-composer-stack-gap,8px)}
@@ -37,6 +37,7 @@ ${COLLAPSED_BOT_SHELL}>.dshDesktopSidebarSurface{border-right-width:0}
 ${COLLAPSED_BOT_SHELL}>.dshDesktopSidebarSurface>${DESKTOP_SIDEBAR_ANCHOR}{width:0!important;margin:0!important}
 }
 html[data-bt-collapsing] ${SHELL_FRAME}${SHELL_SIDEBAR}{transition:none!important}
+[data-shell-bottom]{padding-left:var(--bt-left-inset,0px)}
 .bt-bubble [class*="_markdown"]>*+*{margin-top:10px}
 .bt-bubble [class*="_markdown"]{color:inherit!important;font-size:inherit!important;line-height:inherit!important}
 .bt-bubble [class*="_markdown"] li+li{margin-top:6px}
@@ -179,6 +180,7 @@ div:has(> nav [class*="_marks"]){display:none!important}
 [data-chat-flow-kind=user] [class*="_actions"] svg{width:15px;height:15px}
 [data-chat-flow-kind=assistant-step]+[data-step-process]:has(.bt-q-inline){margin-top:0!important}
 [data-chat-flow-kind=question-reply]:has(.bt-q-inline),[data-chat-group-key]:has([data-chat-flow-kind=question-reply] .bt-q-inline),[data-chat-group-key]:has(.bt-q-gone){margin-top:0!important}
+[data-chat-flow] .bt-tail{order:9999}
 @media (max-width:640px){
 [data-chat-flow] [class*="_bubble"]{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 }
@@ -192,8 +194,7 @@ div:has(> nav [class*="_marks"]){display:none!important}
 [data-bt-news] [class*="_toBottomSlot"]>button{visibility:hidden!important;pointer-events:none!important}
 @media (prefers-reduced-motion:reduce){[class*="_toBottomSlot"]>button{animation:none}}
 .bt-ububble [class*="_markdown"]{color:inherit!important}
-[data-composer-dock]:has(.bt-btw){display:flex!important;flex-direction:column;align-items:center;width:100%;max-width:var(--dsh-composer-card-max-width,748px)}
-[data-composer-dock]:has(.bt-btw)>:not([data-slot="conversation.composer.dock"]){display:none!important}
+[data-chain-overlay-fallback="conversation.composer"]:has(~ [data-bt-suppress-takeover]),[data-chain-overlay-fallback="conversation.composer"]:has(~ * [data-bt-suppress-takeover]){display:contents!important}
 body[data-bt-effects=off] :is([data-composer-card],[data-chat-flow-kind=user] [class*="_actions"],[class*="_toBottomSlot"]>button){transition:none!important}
 body[data-bt-effects=off] [class*="_toBottomSlot"]>button{animation:none!important}
 `

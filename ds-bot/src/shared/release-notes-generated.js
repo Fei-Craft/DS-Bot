@@ -1,6 +1,60 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.10",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "items": [
+          "设置 → 模型新增多款热门服务商预设，填 Key 即可快速接入",
+          "侧边栏置顶 Bot 与群聊支持拖拽排序，常用对话一目了然",
+          "优化列表悬停与聊天区渲染性能，打字和切聊更流畅"
+        ],
+        "intro": "新增多款主流模型服务商预设，侧栏支持拖拽排序，切聊更顺滑。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Settings → Models now includes popular provider presets so you can connect with just an API key",
+          "Drag to reorder pinned Bots and groups in the sidebar",
+          "Smoother hover and typing performance across the sidebar and chat view"
+        ],
+        "intro": "Built-in popular model provider presets, drag-to-reorder pinned chats, and smoother rendering.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
+    "version": "0.4.9",
+    "date": "2026-12-09",
+    "notes": {
+      "zh": {
+        "items": [
+          "移除输入框上方、收件箱与 Bot 互聊中的暂停确认卡片，不再遮挡聊天界面",
+          "重启后若对话曾短暂挂起，再次给 Bot 发消息会自动恢复，且不重复执行旧任务"
+        ],
+        "intro": "紧急修复重启后弹出异常暂停卡片挡住聊天区的问题。"
+      },
+      "en": {
+        "items": [
+          "Removed paused-work confirmation cards from above the composer, Inbox, and Bot exchange view",
+          "Sending a message now automatically resumes a paused Bot chat without replaying old tasks"
+        ],
+        "intro": "Hotfix removing unexpected pause cards blocking the chat view after restart."
+      }
+    }
+  },
+  {
     "version": "0.4.8",
     "date": "2026-12-09",
     "notes": {

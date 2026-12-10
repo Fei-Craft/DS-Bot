@@ -768,7 +768,8 @@ test('a webServer provided before install mounts the canvas route', async (t) =>
   const route = web.routes.get('/api/bot-canvas')
   assert.equal(route.kind, 'prefix')
   assert.equal(typeof route.handler, 'function')
-  assert.equal(web.routes.size, 1, 'exactly one registration, never doubled')
+  assert.equal(web.routes.has('/api/bot-live-preview'), true)
+  assert.equal(web.routes.size, 2, 'canvas + live-preview routes registered once, never doubled')
 })
 
 test('a webServer provided after install mounts the canvas route dynamically', async (t) => {
@@ -779,7 +780,8 @@ test('a webServer provided after install mounts the canvas route dynamically', a
   assert.equal(web.routes.size, 0)
   root.provide('webServer', web)
   await until(() => web.routes.has('/api/bot-canvas'), 'canvas route registered after the late webServer arrived')
-  assert.equal(web.routes.size, 1)
+  assert.equal(web.routes.has('/api/bot-live-preview'), true)
+  assert.equal(web.routes.size, 2)
 })
 
 test('replacing the webServer unregisters the old route and re-registers on the new instance', async (t) => {
@@ -798,7 +800,8 @@ test('replacing the webServer unregisters the old route and re-registers on the 
   providerFiber = root.plugin({ name: 'webserver-provider', apply(c) { c.provide('webServer', second) } })
   await providerFiber
   await until(() => second.routes.has('/api/bot-canvas'), 'canvas route re-registered on the replacement webServer')
-  assert.equal(second.routes.size, 1, 'the replacement carries exactly one route — the duplicate-registration throw would have failed the fiber')
+  assert.equal(second.routes.has('/api/bot-live-preview'), true)
+  assert.equal(second.routes.size, 2, 'the replacement carries canvas + live-preview routes once — duplicate registration would fail the fiber')
   assert.equal(first.routes.size, 0, 'the old instance stays clean after the handover')
 })
 
@@ -824,7 +827,7 @@ test('the lightweight mock fallback registers exactly once through ctx.get and c
     get: name => (name === 'webServer' ? web : undefined),
   }
   harness({ root: fixture(t), ctx })
-  assert.equal(web.routes.size, 1, 'a mock without ctx.inject still mounts the route at install time')
+  assert.equal(web.routes.size, 2, 'a mock without ctx.inject still mounts canvas + live-preview routes at install time')
   const route = effects.find(effect => effect.label === 'ds-bot: canvas route')
   assert.equal(typeof route?.dispose, 'function', 'the registration effect hands back the webServer disposer')
   route.dispose()
@@ -845,7 +848,7 @@ test('ctx.inject wins over the fallback when both inject and get exist, so nothi
   assert.deepEqual(injected, ['webServer'])
   assert.equal(web.routes.size, 0, 'the fallback must not also register — a second prefix route would throw')
   attachFn({ webServer: web, effect: execute => execute() })
-  assert.equal(web.routes.size, 1, 'exactly one registration after the injection resolves')
+  assert.equal(web.routes.size, 2, 'canvas + live-preview registered once after the injection resolves')
 })
 
 test('a webServer without register is skipped instead of throwing', async (t) => {

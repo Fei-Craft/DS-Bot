@@ -19,7 +19,7 @@ const stubs = {
       texts, streaming, msgKey, legacyMsgKeys, children: texts,
       'data-bt-message-session': sessionId, 'data-bt-message-turn': turn, 'data-bt-message-role': 'response', 'data-bt-message-id': messageId,
     } })
-    export const ThinkingRow = ({ text, live, ms, viewKey }) => ({ type: 'thinking', props: { text, live, ms, viewKey, children: [text] } })
+    export const ThinkingRow = ({ text, live, at, ms, viewKey }) => ({ type: 'thinking', props: { text, live, at, ms, viewKey, children: [text] } })
     export const AgentActivityRow = ({ items, live, viewKey }) => ({ type: 'agent-activity', props: { items, live, viewKey, children: items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: ['earlier-parts:' + sessionId] } })
     export const PartLine = ({ time }) => ({ type: 'part-line', props: { time, children: [] } })
@@ -70,14 +70,14 @@ const stubs = {
       type: 'widget-cell',
       props: { callId, title: args?.text?.('title'), done, isError, heldCards, children: ['widget:' + (args?.text?.('title') ?? callId)] },
     })
-    export const WidgetDock = ({ sessionId, useHeldCards }) => ({ type: 'widget-dock', props: { sessionId, hasHeldHook: typeof useHeldCards === 'function', children: [] } })
+    export const ViewTail = ({ ctx }) => ({ type: 'widget-dock', props: { sessionId: ctx?.sessionId, hasHeldHook: typeof ctx?.use?.heldCards === 'function', children: [] } })
     export const AnsweredReply = ({ node }) => ({
       type: 'answered-reply',
       props: { data: node?.data, children: ['answered:' + (node?.data?.questions?.[0]?.question ?? node?.data?.views?.[0]?.title ?? 'ok')] },
     })
     export const ViewCard = () => null
   `,
-  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'model-menu.js': 'export const ModelChoiceTail = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -97,7 +97,7 @@ const entryCode = `
   export { createSlotRegistry, SlotErrorBoundary, TOOL_VIEW_SLOT, CHAT_NODE_SLOT } from './ui/src/slots.js'
   export { buildSessionRows, isBareHandoffTurn, makeToolArgs, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
-  export { SessionTranscript, advanceReplyWatermark, useSessionFollow } from './ui/src/session-chat.js'
+  export { SessionTranscript, advanceReplyWatermark, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -258,7 +258,7 @@ const {
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
   buildSessionRows, isBareHandoffTurn, makeToolArgs, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, useSessionFollow, Chat, createTeam,
+  SessionTranscript, advanceReplyWatermark, reasoningStartFrom, useSessionFollow, Chat, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -573,7 +573,7 @@ test('slots support React.memo, orphan tools skip unkeyed slots, streaming Parti
   assert.doesNotMatch(textOf(tree), /line-20/)
   const foldBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-tool-fold')[0]
   assert.ok(foldBtn)
-  assert.match(textOf(foldBtn), /Show all \(20 lines\)/)
+  assert.match(textOf(foldBtn), /Show all 20 lines/)
   foldBtn.props.onClick()
   tree = genericMount.render()
   assert.match(textOf(tree), /line-20/)
@@ -1471,7 +1471,7 @@ test('SessionTranscript routes DS Bot tools (including inside PTC run_code) via 
     imgBtn.props.onClick()
     await tick()
     const openTree = inst.render()
-    assert.equal(all(openTree, n => n.props?.className === 'dsb-lightbox').length, 1)
+    assert.equal(all(openTree, n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('dsb-lightbox')).length, 1)
     assert.equal(portalTargets.includes(sandbox.document.body), true, 'Lightbox must portal to document.body')
     assert.equal(keydownHandlers.size, 1, 'Lightbox registers on shared useEscape stack')
     let prevented = false
@@ -1481,7 +1481,7 @@ test('SessionTranscript routes DS Bot tools (including inside PTC run_code) via 
     }
     assert.equal(prevented, true)
     assert.equal(stopped, true)
-    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-lightbox').length, 0)
+    assert.equal(all(inst.render(), n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('dsb-lightbox')).length, 0)
   } finally {
     inst.unmount()
     sandbox.__testCall = async () => ({})
@@ -2597,6 +2597,76 @@ test('useSessionFollow flushes buffered stream frames via fallback timer while h
     sandbox.document.addEventListener = prevDocAdd
     sandbox.document.removeEventListener = prevDocRemove
   }
+})
+
+test('reasoningStartFrom anchors live DM thinking timer to server timestamps across live stream and chat re-entry (#2656)', () => {
+  const serverStart = 1_795_239_000_000
+  // 1. Live stream chunks preserve server `part.time` instead of client `now`.
+  let liveLog = emptyLog()
+  liveLog = applyFrame(liveLog, {
+    type: 'snapshot',
+    header: { id: 'b1' },
+    cursor: 1,
+    hasMore: false,
+    records: [{ type: 'event', event: { type: 'turn/start', seq: 1, time: serverStart - 500, data: { turn: 1 } } }],
+    assistantStream: { revision: 0 },
+  }).log
+  liveLog = applyFrame(liveLog, {
+    type: 'assistant-stream',
+    frame: { type: 'start', attemptId: 'att-1', revision: 1, turn: 1, step: 0, startedAfterSeq: 1 },
+  }).log
+  liveLog = applyFrame(liveLog, {
+    type: 'assistant-stream',
+    frame: { type: 'chunk', attemptId: 'att-1', revision: 2, index: 0, time: serverStart, chunk: { type: 'reasoning-delta', index: 0, text: 'Plan' } },
+  }).log
+  const firstVisitAt = reasoningStartFrom(liveLog, {}, serverStart + 9_000)
+  assert.equal(firstVisitAt['att-1'], serverStart, 'live stream uses server chunk timestamp, not client now')
+
+  // 2. Leaving and re-entering reconnects with snapshot.assistantStream.activeAttempt -> exact same server timestamp.
+  const reenterLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 'b1' },
+    cursor: 1,
+    hasMore: false,
+    records: [{ type: 'event', event: { type: 'turn/start', seq: 1, time: serverStart - 500, data: { turn: 1 } } }],
+    assistantStream: {
+      revision: 5,
+      activeAttempt: {
+        attemptId: 'att-1',
+        startedAfterSeq: 1,
+        turn: 1,
+        step: 0,
+        nextIndex: 2,
+        stream: [{ type: 'reasoning-chunks', time0: serverStart, index: 0, dt: [100], texts: ['Plan', 'ning'] }],
+      },
+    },
+  }).log
+  const secondVisitAt = reasoningStartFrom(reenterLog, {}, serverStart + 25_000)
+  assert.equal(secondVisitAt['att-1'], serverStart, 're-entry recovers server reasoning start time instead of resetting to mount time')
+
+  // 3. When compact stream has no chunk timestamps, falls back to step/start (or first-step turn/start) before client now.
+  const stepFallback = reasoningStartFrom(
+    applyFrame(
+      applyFrame(
+        applyFrame(emptyLog(), {
+          type: 'snapshot',
+          header: { id: 'b1' },
+          cursor: 2,
+          hasMore: false,
+          records: [
+            { type: 'event', event: { type: 'turn/start', seq: 1, time: serverStart - 500, data: { turn: 1 } } },
+            { type: 'event', event: { type: 'step/start', seq: 2, time: serverStart - 200, data: { turn: 1, step: 0 } } },
+          ],
+          assistantStream: { revision: 0 },
+        }).log,
+        { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-2', revision: 1, turn: 1, step: 0, startedAfterSeq: 2 } },
+      ).log,
+      { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-2', revision: 2, index: 0, chunk: { type: 'reasoning-delta', index: 0, text: 'Thinking' } } },
+    ).log,
+    {},
+    serverStart + 30_000,
+  )
+  assert.equal(stepFallback['att-2'], serverStart - 200, 'falls back to server step/start time when chunk timestamp is absent')
 })
 
 test('#3204: a profile update note keeps its event row in the desktop transcript', () => {

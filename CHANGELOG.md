@@ -5,6 +5,17 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.9] - 2026-12-09
+
+### Removed
+
+- **Paused-work confirmation cards (`WorkPauseCard` / `WorkPauseDock`)**: removed `work-pause-card.js`, its desktop lazy wrapper, composer dock slot, DSH plugin dock mount, Inbox `paused` entries/badges/push projections, Bot exchange inline pause cards, related styles, and dead locale keys so unexpected restart/recovery cards no longer stack above the chat composer ([#3533](https://github.com/Fei-Craft/DS-Bot/pull/3533)).
+
+### Fixed
+
+- **Foreground chat hold self-healing**: sending a normal user message in a Bot's own chat now safely releases a held foreground work (`paused` / `needs_verification`) without lazily creating `coordination.sqlite`, clearing `session_log_corrupt`, replaying unverified pre-crash deliveries under a new `deliveryKey`, or auto-rerunning paused child works ([#3533](https://github.com/Fei-Craft/DS-Bot/pull/3533)).
+
+
 ## [0.4.8] - 2026-12-09
 
 ### Added

@@ -5,7 +5,8 @@ import { IconSettingsOutlineMedium } from './dsh-primitives.js'
 import { modelLine, modelName } from './bot-models-page.js'
 import { isLocalRoute } from './agent-routes.js'
 import { isImeComposing } from './enter-key.js'
-import { ESCAPE_PRIORITY, topEscapePriority, useCloseLayer, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, topEscapePriority } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { t } from './i18n.js'
 
 // Every page, part, and key control, with English and Chinese keywords.
@@ -241,11 +242,13 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
     h('span', { className: 'bt-set-search-title' }, hit.title),
     hit.meta && hit.meta !== hit.title ? h('span', { className: 'bt-set-search-meta' }, hit.meta) : null))
   })
-  useEscape(onClose, true, { priority: ESCAPE_PRIORITY.PALETTE })
-  useCloseLayer(onClose, true, { priority: ESCAPE_PRIORITY.PALETTE })
-  return h('div', { className: 'bt-set-palette-layer' },
-    h('div', { className: 'bt-set-palette-scrim', onMouseDown: onClose }),
-    h('div', { className: 'bt-set-palette', role: 'dialog', 'aria-label': t('Search settings') },
+  return h(Dialog, {
+    variant: 'palette',
+    local: true,
+    label: t('Search settings'),
+    onClose,
+    className: 'bt-set-palette',
+  },
       h('div', { className: 'bt-set-palette-head' },
         h(SearchIcon),
         h('input', {
@@ -283,7 +286,7 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
       hits.length > 0 || !empty
         ? h('div', { ref: listRef, id: 'bt-set-hits', className: 'bt-set-search-list', role: 'listbox', 'aria-label': t('Search settings') },
             hits.length === 0 ? h('div', { className: 'bt-set-search-empty' }, t('No matching settings')) : rows)
-        : null))
+        : null)
 }
 
 export const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? navigator.userAgent ?? '')

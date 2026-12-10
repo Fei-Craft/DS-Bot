@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'",
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -18,12 +18,12 @@ runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: () => ({ createContext: () => ({}) }),
 })
-const { SHELL_CSS, botOwnCss } = module.exports
+const { SHELL_CSS, UI_CSS, botOwnCss } = module.exports
 
 // Match SettingsDialog and DSH's boxless slot wrapper. The plugin styles are a
 // minimal size-contained / self-scrolling page, not a third-party plugin copy.
 const fixture = (content, error = '', after = '') => `<!doctype html><style>
-  ${botOwnCss(SHELL_CSS)}
+  ${botOwnCss(UI_CSS + SHELL_CSS)}
   *{animation:none!important;transition:none!important}
   [data-slot]{display:contents}
   .plugin-page{height:100%;min-height:0;display:flex;flex-direction:column;container-type:size}
@@ -31,7 +31,7 @@ const fixture = (content, error = '', after = '') => `<!doctype html><style>
   .plugin-actions{flex:none;height:32px}
   .plugin-panel{height:1200px}
 </style>
-<div class="bt-settings-layer"><div class="bt-settings">
+<div class="bt-ui-dialog-mask" data-bt-dialog-mask="" data-variant="console" data-layer="CONSOLE"><div class="bt-ui-dialog bt-settings" data-variant="console">
   <nav class="bt-settings-nav">Settings</nav>
   <div class="bt-settings-main">
     <div class="bt-settings-head"><h2>Plugin settings</h2></div>
@@ -227,10 +227,10 @@ test('DSH settings pages keep usable height and scrolling (#1359)', async (t) =>
       const page = await browser.newPage({ viewport: { width: 800, height: 420 } })
       try {
         await page.setContent(`<!doctype html><style>
-          ${botOwnCss(SHELL_CSS)}
+          ${botOwnCss(UI_CSS + SHELL_CSS)}
           *{animation:none!important;transition:none!important}
         </style>
-        <div class="bt-settings-layer"><div class="bt-settings">
+        <div class="bt-ui-dialog-mask" data-bt-dialog-mask="" data-variant="console" data-layer="CONSOLE"><div class="bt-ui-dialog bt-settings" data-variant="console">
           <nav class="bt-settings-nav">Settings</nav>
           <div class="bt-settings-main">
             <div class="bt-settings-head"><h2>Models</h2></div>

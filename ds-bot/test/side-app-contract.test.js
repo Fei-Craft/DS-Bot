@@ -171,8 +171,8 @@ test('the registered canvas route answers GET and HEAD, rejects writes and expir
   const webServer = {
     register(route) {
       assert.equal(route.kind, 'prefix')
-      assert.equal(route.path, '/api/bot-canvas')
-      handler = route.handler
+      assert.ok(route.path === '/api/bot-canvas' || route.path === '/api/bot-live-preview', route.path)
+      if (route.path === '/api/bot-canvas') handler = route.handler
       return () => {}
     },
     getOrigin: () => 'http://unit.test',
@@ -255,7 +255,10 @@ test('relative links inside the canvas document resolve inside the inner /doc/ r
   write(root, 'site/sub/deep.css', 'h1{color:green}')
   let handler
   const webServer = {
-    register(route) { handler = route.handler; return () => {} },
+    register(route) {
+      if (route.path === '/api/bot-canvas') handler = route.handler
+      return () => {}
+    },
     getOrigin: () => 'http://unit.test',
   }
   const { rt } = harness({ root, webServer })
