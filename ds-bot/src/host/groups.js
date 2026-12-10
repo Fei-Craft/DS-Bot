@@ -301,6 +301,9 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const prompts = reminderPrompts(textOf(content))
         const text = prompts.length > 0 ? prompts.join('\n') : textOf(content)
         lines.push({ who: 'User', schedule: true, text, ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
+      } else if (source?.kind === SOURCE_KIND && source.role === 'event') {
+        const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
+        lines.push({ who: source.sourceName ?? 'Event', event: true, text, ...(files.length > 0 ? { files } : {}), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) continue
         const raw = textOf(content).replace(POST_HEADER, '')
@@ -474,12 +477,29 @@ export function install(rt) {
     }
     room.seen ??= {}
     if (!reconciled.has(room)) {
-      reconciled.add(room)
       const ahead = rt.ledger.after(bookOf(room.id), room.seq)
       if (ahead.length > 0) {
-        room.seq = Math.max(room.seq, ...ahead.map(record => record.seq))
-        room.log = [...room.log, ...ahead.filter(memberLine).map(record => cutLine(record))].slice(-ROOM_LOG_MAX)
+        // #3481: one pass over the recovered rows — spreading every seq into Math.max
+        // blows V8's argument limit on a large ledger, and keeping only the tail
+        // window avoids copying the whole book into the member-visible log. The room
+        // is marked reconciled only after both fields moved: a recovery that threw
+        // partway must run again, or the retry would append at a sequence the ledger
+        // already carries.
+        let max = room.seq
+        // At most ROOM_LOG_MAX + 1 rows ever wait here: any plain chat line or
+        // shown-only row (a final `working` still counts toward the sequence without
+        // entering the member-visible cache) shifts an older one out.
+        const tail = []
+        for (const record of ahead) {
+          if (Number.isInteger(record.seq) && record.seq > max) max = record.seq
+          if (!memberLine(record)) continue
+          tail.push(cutLine(record))
+          if (tail.length > ROOM_LOG_MAX) tail.shift()
+        }
+        room.seq = max
+        room.log = [...room.log, ...tail].slice(-ROOM_LOG_MAX)
       }
+      reconciled.add(room)
     }
   }
   rt.ensureRoomLog = ensureRoomLog
@@ -3305,7 +3325,22 @@ export function install(rt) {
       nextMeta = { hash: metaHash, epoch, full: true, hasCallRules: hasCallRules || overrideInstructions === undefined, ...metaPayload }
     }
 
-    const goal = rt.goalBlock?.(room, member, { nudge: round.goalNudge === true, resume: round.goalResume === true }) ?? ''
+    const goalForced = round.goalNudge === true || round.goalResume === true
+    const fullGoal = rt.goalBlock?.(room, member, { nudge: round.goalNudge === true, resume: round.goalResume === true }) ?? ''
+    const baseGoal = goalForced ? (rt.goalBlock?.(room, member) ?? '') : fullGoal
+    const goalHash = baseGoal === '' ? '' : createHash('sha256').update(baseGoal).digest('hex').slice(0, 16)
+    let goal = fullGoal
+    if (fullGoal !== '' && hasSnapshot && !goalForced && room.goal?.status !== 'drafting' && prevMeta?.goalHash === goalHash) {
+      const g = room.goal
+      const stageInfo = g?.stages?.length ? `stage ${Math.min((g.current ?? 0) + 1, g.stages.length)}/${g.stages.length}` : ''
+      const label = g?.title ? `Goal "${g.title}"` : 'The group goal'
+      goal = `<group_goal status="${g?.status ?? 'active'}" unchanged="true">${label}${stageInfo ? ` (${stageInfo})` : ''} is unchanged from earlier in this conversation.</group_goal>`
+    }
+    if (sessionId !== undefined && goalHash !== (prevMeta?.goalHash ?? '')) {
+      nextMeta = { ...(nextMeta ?? prevMeta ?? { hash: metaHash, epoch, full: true, hasCallRules: hasCallRules || overrideInstructions === undefined, ...metaPayload }), goalHash }
+    } else if (nextMeta !== undefined) {
+      nextMeta = { ...nextMeta, goalHash }
+    }
     const answering = new Set(round.slots.filter(other => other.status === 'speaking').map(other => other.id))
     const working = workingIn(room).filter(item => item.bot.id !== member.id && !answering.has(item.bot.id))
       .map(item => ({ ...item, unread: unreadCount(room, item.bot.id) }))
@@ -4534,7 +4569,7 @@ export function install(rt) {
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
     const controller = new AbortController()
-    const holder = { roomId: room.id, slots: [], starting: true, abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
+    const holder = { roomId: room.id, slots: [], starting: true, startedAt: Date.now(), abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
     rt.roomProgress.set(key, holder)
     rt.publishFeed?.('live', {})
@@ -4584,7 +4619,7 @@ export function install(rt) {
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
+      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : (post.eventSource === true ? (post.sourceName ?? 'Event') : 'User')
       const presented = presentedFiles(post.presented)
       say(room, {
         who,
@@ -4628,6 +4663,7 @@ export function install(rt) {
 
     const round = {
       roomId: room.id,
+      startedAt: holder.startedAt,
       members: room.members,
       startSeq,
       goalRevision: room.goal?.revision,
@@ -5556,7 +5592,9 @@ export function install(rt) {
 
     // Pure `visible` (zero-wake) post when no round is running and the room already has an
     // anchor: write directly to the group ledger without waking the group Session.
-    const hasAnchor = rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
+    const hasAnchor = typeof rt.ledger.hasAnchor === 'function'
+      ? rt.ledger.hasAnchor(bookOf(room.id))
+      : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
     if (hasAnchor && isVisibleRoute(postExtra.route) && postExtra.reportBack !== true && postExtra.late !== true && !noticeOnly && postExtra.done !== true && postExtra.stopped !== true && postExtra.failed === undefined) {
       const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
       // Nobody waits on this path, so the line is drawn only once the book has it; a refusal
@@ -6384,7 +6422,7 @@ export function install(rt) {
         return
       }
       const opens = message => message.role === 'user'
-        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal')))
+        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal' || message.source.role === 'event')))
       const latest = [...options.messages].reverse()
         .find(message => message.role === 'assistant' || message.role === 'tool' || opens(message))
       if (latest?.role !== 'user') {

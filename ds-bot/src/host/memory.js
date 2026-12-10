@@ -38,7 +38,7 @@ import { assembleLlmStream } from './models.js'
 import { stableCacheKey } from './cache-key.js'
 import { inside, pendingPath, read as readPending, readAsync as readPendingAsync, record as pendingRecord, relativePath, serialize as serializePending } from './memory-pending.js'
 import { linesFor } from './steward.js'
-import { estimateTokens, splitRef, textOf, unquote } from './text.js'
+import { estimateTokens, splitRef, stripReasoning, textOf, unquote } from './text.js'
 import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
 import { entryWords, pickRecalled, rankEntries } from './memory-search.js'
 import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
@@ -247,6 +247,32 @@ export function install(rt) {
   // parsed and tokenized until it changes. The file is looked at before it is read: a
   // write in between is read again on the next call instead of being kept under the old
   // revision. The entries are shared between calls; callers must not change them.
+  const RECALL_CACHE_MAX = 64
+  const MAIN_CACHE_MAX = 128
+  const SUMMARY_CACHE_MAX = 128
+  const MISSING_SNAPSHOT_TTL_MS = 5_000
+  const missingSnapshots = new Map()
+  const isKnownMissingSnapshot = (path) => {
+    if (rt.readOnly() !== undefined) return false
+    const expiresAt = missingSnapshots.get(path)
+    if (expiresAt === undefined) return false
+    if (Date.now() < expiresAt) return true
+    missingSnapshots.delete(path)
+    return false
+  }
+  const markMissingSnapshot = (path) => {
+    if (rt.readOnly() !== undefined) return
+    missingSnapshots.set(path, Date.now() + MISSING_SNAPSHOT_TTL_MS)
+    if (missingSnapshots.size > 512) missingSnapshots.clear()
+  }
+  const lruSet = (map, key, value, max) => {
+    if (map.has(key)) map.delete(key)
+    map.set(key, value)
+    if (map.size > max) {
+      const oldest = map.keys().next().value
+      if (oldest !== undefined) map.delete(oldest)
+    }
+  }
   const recallCache = new Map()
   const mainCache = new Map()
   const revisionOf = (path) => {
@@ -309,7 +335,7 @@ export function install(rt) {
       return EMPTY_ENTRIES
     }
     const entries = [...topics.values()].flatMap(parsed => parsed.entries)
-    recallCache.set(dir, { topics, entries })
+    lruSet(recallCache, dir, { topics, entries }, RECALL_CACHE_MAX)
     return entries
   }
   const recallEntriesAsync = async (scope, providedNames) => {
@@ -338,7 +364,7 @@ export function install(rt) {
       return EMPTY_ENTRIES
     }
     const entries = [...topics.values()].flatMap(parsed => parsed.entries)
-    recallCache.set(dir, { topics, entries })
+    lruSet(recallCache, dir, { topics, entries }, RECALL_CACHE_MAX)
     return entries
   }
   // Every entry of a scope, MEMORY.md first, read in loadScope's order so an unreadable
@@ -348,7 +374,7 @@ export function install(rt) {
     const names = topicNames(scope)
     const main = parsedFile(dir, undefined, mainCache.get(dir))
     if (main === undefined) mainCache.delete(dir)
-    else mainCache.set(dir, main)
+    else lruSet(mainCache, dir, main, MAIN_CACHE_MAX)
     return [...(main?.entries ?? []), ...recallEntries(scope, names)]
   }
   const searchEntriesAsync = async (scope) => {
@@ -356,7 +382,7 @@ export function install(rt) {
     const names = await topicNamesAsync(scope)
     const main = await parsedFileAsync(dir, undefined, mainCache.get(dir))
     if (main === undefined) mainCache.delete(dir)
-    else mainCache.set(dir, main)
+    else lruSet(mainCache, dir, main, MAIN_CACHE_MAX)
     const topics = await recallEntriesAsync(scope, names)
     return [...(main?.entries ?? []), ...topics]
   }
@@ -430,6 +456,7 @@ export function install(rt) {
       await writeFileFlushed(temp, text, 'utf8')
       fence()
       await replaceFile(temp, path, fence, { sync: useLease })
+      missingSnapshots.delete(path)
     } catch (error) {
       await unlink(temp).catch(() => {})
       throw error
@@ -2100,21 +2127,27 @@ export function install(rt) {
     const kept = frozen.get(sessionId)
     if (kept !== undefined && (kept.includes(OWN_HEADING) || kept.includes(GROUP_HEADING)) && holds(kept)) return kept
     const path = snapshotPath(sessionId)
-    if (existsSync(path)) {
-      const snap = sectionRead(path)
-      if (snap.text !== '' && (snap.text.includes(OWN_HEADING) || snap.text.includes(GROUP_HEADING)) && holds(snap.text)) {
-        if (snap.failed === undefined) {
-          frozen.set(sessionId, snap.text)
-          const stem = safeId(sessionId)
-          if (snapshotOps.has(stem) && canWriteNow()) {
-            void withSnapshotWrite(sessionId, async () => {
-              if (canWriteNow() && frozen.get(sessionId) === snap.text) {
-                await writeText(path, snap.text).catch(() => {})
-              }
-            })
+    if (!isKnownMissingSnapshot(path)) {
+      if (existsSync(path)) {
+        missingSnapshots.delete(path)
+        const snap = sectionRead(path)
+        if (snap.text !== '' && (snap.text.includes(OWN_HEADING) || snap.text.includes(GROUP_HEADING)) && holds(snap.text)) {
+          if (snap.failed === undefined) {
+            frozen.set(sessionId, snap.text)
+            const stem = safeId(sessionId)
+            if (snapshotOps.has(stem) && canWriteNow()) {
+              void withSnapshotWrite(sessionId, async () => {
+                if (canWriteNow() && frozen.get(sessionId) === snap.text) {
+                  missingSnapshots.delete(path)
+                  await writeText(path, snap.text).catch(() => {})
+                }
+              })
+            }
           }
+          return snap.text
         }
-        return snap.text
+      } else {
+        markMissingSnapshot(path)
       }
     }
     return memoryRulesSection(bot)
@@ -2129,6 +2162,7 @@ export function install(rt) {
     const kept = frozen.get(sessionId)
     if (kept !== undefined && (kept.includes(OWN_HEADING) || kept.includes(GROUP_HEADING)) && holds(kept)) return kept
     const path = snapshotPath(sessionId)
+    if (isKnownMissingSnapshot(path)) return memoryRulesSection(bot)
     const genBefore = renewGen.get(sessionId) ?? 0
     // Coordinate with `snapshotOps` / `activeSnapshotWrites` so a re-activated session
     // reusing an old `.md` waits for any in-flight `pruneSnapshotsAsync` op on its sid
@@ -2139,16 +2173,21 @@ export function install(rt) {
       const cached = frozen.get(sessionId)
       if (cached !== undefined && (cached.includes(OWN_HEADING) || cached.includes(GROUP_HEADING)) && holds(cached)) return cached
       if (await existsAsync(path)) {
+        missingSnapshots.delete(path)
         const snap = await sectionReadAsync(path)
         if ((renewGen.get(sessionId) ?? 0) !== genBefore) return memoryRulesSection(bot)
         if (snap.text !== '' && (snap.text.includes(OWN_HEADING) || snap.text.includes(GROUP_HEADING)) && holds(snap.text)) {
           if (snap.failed === undefined) frozen.set(sessionId, snap.text)
           return snap.text
         }
+      } else {
+        markMissingSnapshot(path)
       }
       return memoryRulesSection(bot)
     })
   }
+  const noChangeMemoryUpdates = new Map()
+  const MAX_NO_CHANGE_UPDATES = 512
   // The Session's next render freezes the memory as it is then.
   function renewMemory(sessionId) {
     if (sessionId === undefined) return
@@ -2156,6 +2195,7 @@ export function install(rt) {
     frozen.delete(sessionId)
     ownSnapshots.delete(sessionId)
     seenTimes.delete(sessionId)
+    noChangeMemoryUpdates.delete(sessionId)
     seenAtIds.delete(sessionId)
     groupSeen.delete(sessionId)
     try { unlinkSync(snapshotPath(sessionId)) } catch { /* none saved */ }
@@ -2290,6 +2330,7 @@ export function install(rt) {
       try {
         if (ownFullLegacy !== undefined) {
           writeFileAtomicSync(path, ownFullLegacy)
+          missingSnapshots.delete(path)
           const stem = safeId(sessionId)
           if (snapshotOps.has(stem)) {
             void withSnapshotWrite(sessionId, async () => {
@@ -2355,9 +2396,13 @@ export function install(rt) {
       return derivedHistory
     }
     const front = []
-    const ownSnap = await ownSnapshotAsync(agent, bot, decision, historyOf)
+    const [ownSnap, snapshot] = member
+      ? await Promise.all([
+          ownSnapshotAsync(agent, bot, decision, historyOf),
+          groupSnapshotAsync(agent, roomId, bot, decision, historyOf),
+        ])
+      : [await ownSnapshotAsync(agent, bot, decision, historyOf), undefined]
     if (ownSnap !== undefined) front.push(ownSnap)
-    const snapshot = member ? await groupSnapshotAsync(agent, roomId, bot, decision, historyOf) : undefined
     if (snapshot !== undefined) front.push(snapshot)
     const ownUnavailable = ownSnap?.source?.pending === true || ownSnap?.source?.failed === true
     const update = ownUnavailable
@@ -2425,7 +2470,7 @@ export function install(rt) {
     const dir = dirOf(scope)
     const main = await parsedFileAsync(dir, undefined, mainCache.get(dir))
     if (main === undefined) mainCache.delete(dir)
-    else mainCache.set(dir, main)
+    else lruSet(mainCache, dir, main, MAIN_CACHE_MAX)
     return main?.entries ?? []
   }
   async function omittedMainEntriesAsync(scope, bot, snapText) {
@@ -2719,6 +2764,12 @@ export function install(rt) {
       }
     }
     const earliestNeeded = gCursor !== undefined && gCursor.time < baseCursor.time ? gCursor.time : baseCursor.time
+    const journalStamp = paths.map((p) => {
+      const t = tailsRead.get(p)
+      return t ? `${p}:${t.ino}:${t.size}:${t.mtimeNs}` : `${p}:-`
+    }).join('\x00')
+    const noChangeKey = `${journalStamp}\x01${earliestNeeded}\x01${groupRefreshed ? 1 : 0}\x01${roomId ?? ''}`
+    if (noChangeMemoryUpdates.get(sessionId) === noChangeKey) return undefined
     const rows = needsFullScan(paths, earliestNeeded)
       ? await allRowsFromAsync(paths)
       : recentRows
@@ -2731,7 +2782,15 @@ export function install(rt) {
       return rowAfter(row, baseCursor)
     })
     const changes = matched.flatMap(updateChanges)
-    if (changes.length === 0) return undefined
+    if (changes.length === 0) {
+      if (noChangeMemoryUpdates.size >= MAX_NO_CHANGE_UPDATES) {
+        const oldest = noChangeMemoryUpdates.keys().next().value
+        if (oldest !== undefined) noChangeMemoryUpdates.delete(oldest)
+      }
+      noChangeMemoryUpdates.set(sessionId, noChangeKey)
+      return undefined
+    }
+    noChangeMemoryUpdates.delete(sessionId)
     const ownTeamMatched = matched.filter(row => !row.scope.startsWith('group:'))
     const groupMatched = matched.filter(row => row.scope.startsWith('group:'))
     const nextGroup = groupMatched.length > 0 && gCursor !== undefined ? advanceCursor(gCursor, groupMatched) : undefined
@@ -3141,7 +3200,20 @@ export function install(rt) {
         if (attempt !== 0 || !mayBeEmpty) throw providerFailure(failure)
         continue
       }
-      const reply = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      const rawReply = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      let reply = rawReply
+      if (rawReply !== '') {
+        let validJson = false
+        let probe = rawReply
+        if (probe.startsWith('```') && probe.endsWith('```')) {
+          const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(probe)
+          if (fenced) probe = fenced[1].trim()
+        }
+        if (probe.startsWith('{') && probe.endsWith('}')) {
+          try { JSON.parse(probe); validJson = true } catch {}
+        }
+        if (!validJson) reply = stripReasoning(rawReply).trim()
+      }
       if (finish.kind !== 'max-tokens' && reply !== '') return reply
       // Drop the incomplete reply and try once with more output room.
       lastKind = finish.kind
@@ -3199,7 +3271,7 @@ export function install(rt) {
     try {
       const value = JSON.parse(await readFile(summaryPath(id), 'utf8'))
       if (typeof value?.hash === 'string' && typeof value.text === 'string') {
-        summaries.set(id, value)
+        lruSet(summaries, id, value, SUMMARY_CACHE_MAX)
         return value
       }
     } catch { /* none yet */ }

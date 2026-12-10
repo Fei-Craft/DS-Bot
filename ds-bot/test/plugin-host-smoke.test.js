@@ -1112,9 +1112,10 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
     extra: { useInput: inputHook, inputActions },
   }).props)
 
-  const questionEntry = findEntry('conversation.composer')
-  assert.equal(questionEntry.options.select({ pendingInteraction: { kind: 'question', key: 'q1' } })?.key, 'q1')
-  assert.equal(questionEntry.options.select({ pendingInteraction: { kind: 'approval', key: 'a1' } }), null)
+  const suppressEntry = findEntry('conversation.composer')
+  assert.equal(suppressEntry.options.select({ pendingInteraction: { kind: 'question', key: 'q1' } })?.key, 'q1')
+  assert.equal(suppressEntry.options.select({ pendingInteraction: { kind: 'approval', key: 'a1' } })?.key, 'a1')
+  assert.equal(suppressEntry.options.select({ pendingInteraction: { kind: 'other', key: 'o1' } }), null)
 
   const queueEntry = findEntry('conversation.input.dock', e => e.options.id === 'queue')
   renderInDom(document, queueEntry.component, buildSlotProps(host, queueEntry, {
@@ -1138,7 +1139,7 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
     const toastEntry = findEntry('shell.overlay', e => e.options.id === 'bot-toast')
     const toastHtml = renderInDom(document, toastEntry.component, buildSlotProps(host, toastEntry).props)
     assert.match(toastHtml, /Smoke toast/, 'ErrorToast should render active toast message')
-    for (const id of ['bot-computer', 'bot-signin']) {
+    for (const id of ['bot-signin']) {
       const entry = findEntry('shell.overlay', e => e.options.id === id)
       renderInDom(document, entry.component, buildSlotProps(host, entry).props)
     }
