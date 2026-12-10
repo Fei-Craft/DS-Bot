@@ -2223,3 +2223,69 @@ test('forwarded https:// allows slow response headers past connect timeoutMs and
     await closeServer(slowTlsServer)
   }
 })
+
+test('createFetch({ headersTimeoutMs }) aborts stalled proxies/upstreams cleanly, tears down upstream sockets, and disarms once headers arrive', async () => {
+  const openSilentSockets = new Set()
+  const silentProxy = net.createServer((sock) => {
+    openSilentSockets.add(sock)
+    sock.once('close', () => openSilentSockets.delete(sock))
+    sock.on('error', () => sock.destroy())
+    sock.resume()
+  })
+  const silentProxyPort = await listen(silentProxy)
+
+  const slowBodyServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.write('chunk-1:')
+    const delay = req.url === '/abort-body' ? 2000 : 320
+    const timer = setTimeout(() => {
+      if (!res.destroyed) res.end('chunk-2')
+    }, delay)
+    timer.unref?.()
+    res.once('close', () => clearTimeout(timer))
+  })
+  const slowBodyPort = await listen(slowBodyServer)
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(silentProxyPort)}`, bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 400,
+  })
+
+  try {
+    const boundedFetch = bridge.createFetch({ headersTimeoutMs: 150 })
+
+    // 1. Stalled upstream HTTP proxy fails near headersTimeoutMs and releases upstream socket.
+    const t0 = Date.now()
+    await assert.rejects(
+      () => boundedFetch('http://example.invalid/check'),
+      err => err instanceof Error && /Request headers timed out/u.test(err.message),
+    )
+    assert.ok(Date.now() - t0 < 2000, 'bounded createFetch must fail promptly on stalled proxy')
+    const deadline = Date.now() + 1500
+    while (openSilentSockets.size > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(openSilentSockets.size, 0, 'timed-out createFetch must tear down stalled upstream socket')
+
+    // 2. Once headers arrive, slow response body streaming (320ms > 150ms) completes intact.
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const streamed = await boundedFetch(`http://127.0.0.1:${String(slowBodyPort)}/stream`)
+    assert.equal(streamed.status, 200)
+    assert.equal(await streamed.text(), 'chunk-1:chunk-2')
+
+    // 3. Caller AbortSignal still cancels an in-flight body read after headers arrive.
+    const ac = new AbortController()
+    const abortRes = await boundedFetch(`http://127.0.0.1:${String(slowBodyPort)}/abort-body`, { signal: ac.signal })
+    assert.equal(abortRes.status, 200)
+    setTimeout(() => ac.abort(new Error('caller-cancelled')), 60).unref?.()
+    await assert.rejects(() => abortRes.text())
+  } finally {
+    for (const sock of openSilentSockets) sock.destroy()
+    await bridge.close()
+    await Promise.all([closeServer(silentProxy), closeServer(slowBodyServer)])
+  }
+})

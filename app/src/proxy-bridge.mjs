@@ -582,7 +582,7 @@ export async function createProxyBridge({
     && isLoopbackHost(candidate.host)
     && Number(candidate.port) === bridgePort
 
-  const SYSTEM_PROXY_TTL_MS = 5_000
+  const SYSTEM_PROXY_TTL_MS = 30_000
   const SYSTEM_PROXY_LOOKUP_TIMEOUT_MS = 10_000
   const MAX_SYSTEM_PROXY_CACHE = 256
   const systemProxyCache = new Map()
@@ -1262,18 +1262,39 @@ export async function createProxyBridge({
     return undiciPromise
   }
 
-  const createFetch = () => async (input, init) => {
-    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
-    let useDirect = false
-    if (typeof rawUrl === 'string') {
+  const createFetch = ({ headersTimeoutMs: fetchHeadersTimeoutOption = effectiveHeadersTimeoutMs } = {}) => {
+    const fetchHeadersTimeoutMs = Number.isFinite(fetchHeadersTimeoutOption) && fetchHeadersTimeoutOption > 0
+      ? fetchHeadersTimeoutOption
+      : 0
+    return async (input, init) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
+      let useDirect = false
+      if (typeof rawUrl === 'string') {
+        try {
+          const parsed = new URL(rawUrl)
+          if (!allowLoopbackTargets && isLoopbackHost(parsed.hostname)) useDirect = true
+        } catch { /* let fetch report invalid URL */ }
+      }
+      const mod = await ensureUndici()
+      const dispatcher = useDirect ? directDispatcher : proxyDispatcher
+      if (fetchHeadersTimeoutMs <= 0) {
+        return mod.fetch(input, init ? { ...init, dispatcher } : { dispatcher })
+      }
+      const timeoutController = new AbortController()
+      const timer = setTimeout(() => {
+        timeoutController.abort(new Error('Request headers timed out'))
+      }, fetchHeadersTimeoutMs)
+      timer.unref?.()
+      const callerSignal = init?.signal ?? (input && typeof input === 'object' && 'signal' in input ? input.signal : undefined)
+      const signal = callerSignal
+        ? AbortSignal.any([callerSignal, timeoutController.signal])
+        : timeoutController.signal
       try {
-        const parsed = new URL(rawUrl)
-        if (!allowLoopbackTargets && isLoopbackHost(parsed.hostname)) useDirect = true
-      } catch { /* let fetch report invalid URL */ }
+        return await mod.fetch(input, init ? { ...init, dispatcher, signal } : { dispatcher, signal })
+      } finally {
+        clearTimeout(timer)
+      }
     }
-    const mod = await ensureUndici()
-    const dispatcher = useDirect ? directDispatcher : proxyDispatcher
-    return mod.fetch(input, init ? { ...init, dispatcher } : { dispatcher })
   }
 
   // Electron's own net stack (electron-updater on Windows and in an AppImage) cannot take an

@@ -5016,8 +5016,12 @@ export function install(rt) {
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id) => {
-    if (typeof id === 'string' && id !== '') autoSwitchChains.delete(id)
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+    if (typeof id !== 'string' || id === '') return
+    const entry = autoSwitchChains.get(id)
+    if (entry === undefined) return
+    if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
+    autoSwitchChains.delete(id)
   }
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, taskClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || taskClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
@@ -5887,14 +5891,15 @@ export function install(rt) {
     }
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
-    if (resume) {
+    if (resume || job.overflow === true) {
       const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
+        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
       })
-      rt.carryRunawayGuard?.(agent.id, freshId)
+      if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     } else {
       autoSwitchChains.delete(agent.id)
     }
@@ -6775,6 +6780,7 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
+        autoSwitchChains.delete(agent.id)
       }
       return
     }
@@ -6850,7 +6856,10 @@ export function install(rt) {
     const tokens = context.used
     lowerPartBase(agent.id, tokens)
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
-    if (tokens !== undefined && tokens < lines.check) deferredSwitch.delete(agent.id)
+    if (tokens !== undefined && tokens < lines.check) {
+      deferredSwitch.delete(agent.id)
+      autoSwitchChains.delete(agent.id)
+    }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)
     // Condensed past the check line and still there: a checkpoint that did not make
@@ -7024,6 +7033,17 @@ export function install(rt) {
     .trim()
 
   function displayItems(partId, events, session, seedTurn, options = {}) {
+    if (!Array.isArray(events) || events.length === 0) return []
+    if (events.length === 1) {
+      const ev = events[0]
+      const et = ev?.type
+      if (
+        et !== 'user/message'
+        && et !== 'assistant/message'
+        && !(et === 'tool/call' && (ev.data?.name === 'show_view' || ev.data?.name === 'ask_user'))
+        && !(et === 'deliverables/presented' && options.deliverables === true)
+      ) return []
+    }
     const fileMetadata = file => rt.projectGroupFile?.(partId, file) ?? file
     const safeText = text => rt.redactGroupVault?.(partId, text) ?? text
     const hidden = options.taskView === true ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
@@ -7231,7 +7251,12 @@ export function install(rt) {
           ...(source.changes === undefined ? {} : { changes: source.changes }),
           text: safeText(textOf(content).replace(/^\[Group post from (?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/, '')),
           ...(mentionRefs === undefined ? {} : { mentionRefs }),
-          ...(file ? { file, length: source.length, ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }) } : {}),
+          ...(file ? {
+            file,
+            length: source.length,
+            ...(Number.isFinite(source.displayLength) ? { displayLength: source.displayLength } : {}),
+            ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }),
+          } : {}),
           ...(presented.length > 0 ? { presented } : {}),
           time: event.time,
         })

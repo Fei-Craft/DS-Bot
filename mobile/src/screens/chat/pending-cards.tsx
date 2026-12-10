@@ -92,7 +92,7 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
   useSensitiveWipe(() => setValue(''))
 
   const send = async (endpoint: string, payload: Record<string, unknown>) => {
-    if (busyRef.current) return
+    if (busyRef.current || (!canAnswer && endpoint !== 'secret-cancel')) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -273,11 +273,12 @@ export function ComputerAskBody({ ask, call, p }: { ask: { id: string; botId: st
   const [error, setError] = useState('')
   const canAnswer = canCallEndpoint('computer-app-answer', Platform.OS)
   const answer = (outcome: 'deny' | 'once' | 'always') => {
-    if (busyRef.current) return
+    if (busyRef.current || !canAnswer) return
     busyRef.current = true
     setBusy(true)
     setError('')
     call('computer-app-answer', { id: ask.id, answer: outcome })
+      .then(() => { void Haptics.notificationAsync(outcome === 'deny' ? Haptics.NotificationFeedbackType.Warning : Haptics.NotificationFeedbackType.Success) })
       .catch((failure: Error) => setError(failure?.message ?? String(failure)))
       .finally(() => { busyRef.current = false; setBusy(false) })
   }

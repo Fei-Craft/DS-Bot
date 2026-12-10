@@ -20,6 +20,16 @@ import {
   reconcileStarterCompat,
 } from './provider-presets.js'
 import { PROTOCOLS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
+import {
+  PROBE_TIMEOUT_MS,
+  codeFromStatus,
+  fetchDeepSeekListing,
+  isAuthStatus,
+  probeHttpModel,
+  probeStreamModel,
+  sanitizeProbeError,
+  statusFromError,
+} from './provider-probe.js'
 export { PROTOCOLS } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
@@ -50,6 +60,8 @@ const CUSTOM_COMPAT = {
   },
 }
 const RESPONSES_PROVIDERS = new Set(['openai', 'xai', 'meta'])
+const ANTHROPIC_PROVIDERS = new Set(['anthropic', 'minimax', 'minimax-cn'])
+const GEMINI_PROVIDERS = new Set(['google'])
 const COMPLETIONS_PROVIDERS = new Set([
   'ant-ling', 'baseten', 'cerebras', 'cloudflare-ai-gateway', 'cloudflare-workers-ai',
   'deepseek', 'fireworks', 'github-copilot', 'groq', 'huggingface', 'kimi-coding',
@@ -58,7 +70,13 @@ const COMPLETIONS_PROVIDERS = new Set([
   'xiaomi', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp',
   'zai', 'zai-coding-cn',
 ])
-const catalogProtocol = id => (RESPONSES_PROVIDERS.has(id) ? 'openai-responses' : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions' : undefined)
+const catalogProtocol = id => (
+  RESPONSES_PROVIDERS.has(id) ? 'openai-responses'
+    : ANTHROPIC_PROVIDERS.has(id) ? 'anthropic-messages'
+      : GEMINI_PROVIDERS.has(id) ? 'google-generative-ai'
+        : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions'
+          : undefined
+)
 
 // The reference DSH's own Models page derives for a route's key, so a provider added
 // here and one added there read the same key.
@@ -343,7 +361,16 @@ function cleanField(field, value, { family, declared, protocols }) {
   }
 }
 
-export function install(rt) {
+export function providerRoutes(rt) {
+  return {
+    'provider-test': {
+      readOnly: true,
+      handler: async ({ body }) => await rt.testProvider(body),
+    },
+  }
+}
+
+export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   const { ctx } = rt
 
   const seams = () => {
@@ -546,7 +573,7 @@ export function install(rt) {
       const meta = providerMeta(XAI_PLAN_PROVIDER)
       addable.push({
         id: XAI_PLAN_PROVIDER,
-        name: displayNameOf(XAI_PLAN_PROVIDER, 'xAI Plan'),
+        name: displayNameOf(XAI_PLAN_PROVIDER, 'SpaceXSI Plan'),
         auth: 'xai-plan',
         ...addableMetaFields(meta),
       })
@@ -556,7 +583,7 @@ export function install(rt) {
 
   async function writableRef(provider) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in and sign-out to manage this connection, not an API key.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
     const ref = keyRefs().get(provider)
     if (ref === undefined) throw invalid(`${provider} takes no API key here`)
     if ((await usable().credentials.describe(ref)).writable === false) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
@@ -566,7 +593,7 @@ export function install(rt) {
   // A key is only ever written; nothing here reads one back.
   async function setProviderKey(provider, value) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in and sign-out to manage this connection, not an API key.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
     const key = checkKey(value)
     await usable().credentials.set(await writableRef(provider), key)
     rt.dropCatalog()
@@ -586,7 +613,7 @@ export function install(rt) {
     const { settings, credentials } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in to add this connection.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in to add this connection.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in to add this connection.')
     const custom = body.custom === true
     let map = sections(settings)
     const entry = entryOf(provider)
@@ -790,15 +817,123 @@ export function install(rt) {
   // supported level ids (never fabricated wire spellings) or `false` for non-reasoning.
   const nativeCatalogLevels = new Map()
 
+  const deepSeekBaseURL = (entry, profile) => {
+    if (typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== '') return profile.baseURL.trim()
+    const env = ctx.get?.('launchEnvironment')
+    const envURL = [...(entry?.baseURLEnv ?? []), 'DEEPSEEK_BASE_URL']
+      .map(name => env?.get?.(name)?.value)
+      .find(value => typeof value === 'string' && value.trim() !== '')
+    return envURL?.trim() || entry?.defaultBaseURL || DEEPSEEK_ENDPOINT
+  }
+
+  const credentialRefsFor = (entry, profile) => {
+    if (entry === undefined) return []
+    const named = refOf(profile)
+    if (named !== undefined) return [named]
+    const out = []
+    if (profile === undefined && familyOf(entry) === 'pi-ai') out.push(keyRefFor(entry.provider))
+    if (entry.declared === false) {
+      for (const name of credentialHints(entry)) {
+        if (!name.toLowerCase().includes('oauth') && !out.includes(name)) out.push(name)
+      }
+    }
+    return out
+  }
+
+  async function resolveStoredKey(entry, profile, credentials) {
+    if (typeof credentials?.resolve !== 'function') return undefined
+    for (const ref of credentialRefsFor(entry, profile)) {
+      const resolved = await credentials.resolve(ref).catch(() => undefined)
+      if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+        try { return checkKey(resolved.value) } catch { return undefined }
+      }
+    }
+    return undefined
+  }
+
+  async function hasStoredKey(entry, profile, credentials) {
+    for (const ref of credentialRefsFor(entry, profile)) {
+      const info = await credentials.describe(ref).catch(() => undefined)
+      if (info?.configured === true) return true
+    }
+    return false
+  }
+
+  // A preset's curated starter rows fill in what a bare listing omits (display name,
+  // capacities, modalities, reasoning levels); the endpoint's own values win.
+  const starterMapFor = (starterPreset) => (
+    Array.isArray(starterPreset?.models) && starterPreset.models.length > 0
+      ? new Map(starterPreset.models.map(model => [model.id.toLowerCase(), model]))
+      : undefined
+  )
+  const mapDiscovered = (models, known, starterById) => models.slice(0, MAX_MODELS).map((model) => {
+    const starter = starterById?.get(String(model.id ?? '').trim().toLowerCase())
+    const match = lookupKnownModel(known, model.id)
+    const name = typeof model.name === 'string' && model.name.trim() !== '' ? model.name : starter?.name
+    const contextWindow = model.contextWindow ?? starter?.contextWindow ?? match?.contextWindow
+    const maxTokens = model.maxTokens ?? starter?.maxTokens
+    const inputModalities = model.inputModalities ?? starter?.input ?? match?.inputModalities
+    const reasoningEfforts = model.reasoningEfforts !== undefined ? model.reasoningEfforts : starter?.reasoningEfforts
+    return {
+      id: model.id,
+      ...(name ? { name } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(maxTokens ? { maxTokens } : {}),
+      ...(inputModalities ? { inputModalities: [...inputModalities] } : {}),
+      ...(reasoningEfforts !== undefined
+        ? { reasoningEfforts: reasoningEfforts === false ? false : { ...reasoningEfforts } }
+        : {}),
+    }
+  })
+
+  const SKIPPED_KEY_FETCH_HINT = 'Save the endpoint changes first, or paste the API key to fetch models from this endpoint'
+  const SKIPPED_KEY_TEST_HINT = 'Save the endpoint changes first, or paste the API key to test this endpoint'
+
   // The models an endpoint (or a provider DSH ships) says it serves. The key typed for
   // the question goes with it and is not stored.
-  async function discoverModels(body) {
-    const { settings } = usable()
+  async function discoverModels(rawBody, { fetchImpl: overrideFetch, signal: outerSignal } = {}) {
+    const body = rawBody && typeof rawBody === 'object' ? rawBody : {}
+    const { settings, credentials } = usable()
     const map = sections(settings)
     const protocols = protocolsOf(map.get(PI_AI))
+    const source = body.source === 'catalog' || body.source === 'remote' ? body.source : undefined
     const provider = typeof body.provider === 'string' && body.provider !== '' ? body.provider : undefined
     const entry = provider === undefined ? undefined : entryOf(provider)
+    const family = familyOf(entry)
+    // A preset not added yet has no route of its own; the preset supplies the endpoint.
     const preset = entry === undefined && provider !== undefined ? presetOf(provider) : undefined
+    const keyRemoved = body.key === null
+    const typedKey = !keyRemoved && typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
+    const timeoutSignal = AbortSignal.timeout(rt.config?.providerTestTimeoutMs ?? PROBE_TIMEOUT_MS)
+    const signal = outerSignal ? AbortSignal.any([outerSignal, timeoutSignal]) : timeoutSignal
+
+    if (family === 'deepseek') {
+      const profile = profileOf(entry, map)
+      const savedBaseURL = deepSeekBaseURL(entry, profile)
+      const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
+      const drafted = draftURL !== undefined && draftURL !== savedBaseURL
+      const targetURL = draftURL ?? savedBaseURL
+      const apiKey = typedKey ?? (!drafted && !keyRemoved ? await resolveStoredKey(entry, profile, credentials) : undefined)
+      const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && await hasStoredKey(entry, profile, credentials)
+      try {
+        const models = await fetchDeepSeekListing({ baseURL: targetURL, apiKey, signal, fetchImpl: overrideFetch ?? fetchImpl })
+        return mapDiscovered(models, undefined)
+      } catch (error) {
+        const status = statusFromError(error)
+        if (storedKeySkipped && isAuthStatus(status)) {
+          throw Object.assign(new Error(SKIPPED_KEY_FETCH_HINT), { code: 'AUTH', status })
+        }
+        throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), apiKey)), {
+          ...(error?.code ? { code: error.code } : {}),
+          ...(status !== undefined ? { status } : {}),
+        })
+      }
+    }
+
+    if (provider === CHATGPT_PROVIDER) {
+      throw invalid('Use ChatGPT sign-in to refresh its models')
+    }
+
     const profile = entry !== undefined && entry.settingsNs === PI_AI ? profileOf(entry, map) : undefined
     const stored = entry !== undefined && entry.settingsNs === PI_AI
       && (profile !== undefined || entry.declared === false)
@@ -807,59 +942,200 @@ export function install(rt) {
     // back to the client; DSH's stored profile resolves it for the named provider.
     // An endpoint or protocol edited on the page but not saved yet is asked as a draft,
     // with only the key typed for it: a stored key never goes to an unsaved endpoint.
+    const savedBaseURL = (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) ?? entry?.defaultBaseURL
     const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
     const draftApi = protocols.includes(body.api) ? body.api : undefined
-    const savedApi = profile?.api ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions')
-    const drafted = stored && ((draftURL !== undefined && draftURL !== (profile?.baseURL ?? entry.defaultBaseURL)) || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi))
-    const typedKey = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
-    const request = stored && !drafted
-      ? {
-          provider,
-          ...(typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? { baseURL: profile.baseURL } : {}),
-          ...(typeof profile?.api === 'string' ? { api: profile.api } : {}),
-          ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
-        }
-      : drafted
-        ? { baseURL: draftURL ?? profile?.baseURL ?? entry.defaultBaseURL, ...(draftApi ?? profile?.api ? { api: draftApi ?? profile.api } : {}), ...(typedKey !== undefined ? { apiKey: typedKey } : {}) }
-        : preset !== undefined
-          ? {
-              baseURL: draftURL ?? presetBaseURL(preset, draftApi ?? preset.api),
-              ...(protocols.includes(draftApi ?? preset.api) ? { api: draftApi ?? preset.api } : {}),
-              ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
-            }
-          : {
-              baseURL: checkEndpoint(body.baseURL),
-              ...(protocols.includes(body.api) ? { api: body.api } : {}),
-              ...(typeof body.key === 'string' && body.key.trim() !== '' ? { apiKey: checkKey(body.key) } : {}),
-            }
-    const models = await ctx.llm.discoverModels(PI_AI, request)
+    const savedApi = (typeof profile?.api === 'string' ? profile.api : undefined) ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions')
+    const drafted = stored && ((draftURL !== undefined && draftURL !== savedBaseURL) || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi))
+
+    if (source === 'catalog' && entry?.settingsNs === PI_AI && entry.declared === false) {
+      const models = await ctx.llm.discoverModels(PI_AI, { provider }, signal)
+      return mapDiscovered(models, undefined)
+    }
+
+    let request
+    let usedKey = typedKey
+    if (source === 'remote' && entry?.settingsNs === PI_AI && entry.declared === false) {
+      const targetURL = draftURL ?? savedBaseURL
+      if (!targetURL) throw invalid('Enter the endpoint first')
+      const targetApi = draftApi ?? savedApi
+      if (!targetApi || !LISTABLE_PROTOCOLS.has(targetApi)) {
+        throw invalid(`${provider} does not support live model fetching`)
+      }
+      if (usedKey === undefined && !drafted && !keyRemoved) {
+        usedKey = await resolveStoredKey(entry, profile, credentials)
+      }
+      // Omit `provider` so `dsh-llm-pi-ai` queries the live endpoint instead of returning its bundled catalog.
+      request = {
+        baseURL: targetURL,
+        api: targetApi,
+        ...(usedKey !== undefined ? { apiKey: usedKey } : {}),
+      }
+    } else if (stored && !drafted && !keyRemoved) {
+      request = {
+        provider,
+        ...(typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? { baseURL: profile.baseURL } : {}),
+        ...(typeof profile?.api === 'string' ? { api: profile.api } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    } else if (stored && (drafted || keyRemoved)) {
+      const targetURL = draftURL ?? savedBaseURL
+      if (!targetURL) throw invalid('Enter the endpoint first')
+      const targetApi = draftApi ?? (typeof profile?.api === 'string' ? profile.api : (entry?.declared === false ? savedApi : undefined))
+      request = {
+        baseURL: targetURL,
+        ...(targetApi ? { api: targetApi } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    } else if (preset !== undefined) {
+      // A preset before it is added: its curated endpoint, asked live with the typed key.
+      request = {
+        baseURL: draftURL ?? presetBaseURL(preset, draftApi ?? preset.api),
+        ...(protocols.includes(draftApi ?? preset.api) ? { api: draftApi ?? preset.api } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    } else {
+      request = {
+        baseURL: checkEndpoint(body.baseURL),
+        ...(protocols.includes(body.api) ? { api: body.api } : {}),
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+    }
+
+    const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && entry !== undefined && await hasStoredKey(entry, profile, credentials)
+    let models
+    try {
+      models = await ctx.llm.discoverModels(PI_AI, request, signal)
+    } catch (error) {
+      const status = statusFromError(error)
+      if (storedKeySkipped && isAuthStatus(status)) {
+        throw Object.assign(new Error(SKIPPED_KEY_FETCH_HINT), { code: 'AUTH', status })
+      }
+      if (signal.aborted && error?.code === 'ABORTED') {
+        throw Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' })
+      }
+      throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), usedKey)), {
+        ...(error?.code ? { code: error.code } : {}),
+        ...(status !== undefined ? { status } : {}),
+      })
+    }
     const known = request.provider === undefined ? await knownCatalogModels() : undefined
+    // Discovered rows on a preset's official endpoint pick up the preset's curated
+    // starter metadata for whatever the listing leaves out.
     const starterPreset = preset
-      ?? (entry !== undefined && isOfficialPresetRoute(provider, { declared: entry.declared === true, baseURL: request.baseURL ?? profile?.baseURL })
+      ?? (entry !== undefined && isOfficialPresetRoute(provider, { declared: entry.declared === true, baseURL: request.baseURL ?? (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) })
         ? presetOf(provider)
         : undefined)
-    const starterById = Array.isArray(starterPreset?.models) && starterPreset.models.length > 0
-      ? new Map(starterPreset.models.map(model => [model.id.toLowerCase(), model]))
-      : undefined
-    return models.slice(0, MAX_MODELS).map((model) => {
-      const starter = starterById?.get(String(model.id ?? '').trim().toLowerCase())
-      const match = lookupKnownModel(known, model.id)
-      const name = typeof model.name === 'string' && model.name.trim() !== '' ? model.name : starter?.name
-      const contextWindow = model.contextWindow ?? starter?.contextWindow ?? match?.contextWindow
-      const maxTokens = model.maxTokens ?? starter?.maxTokens
-      const inputModalities = model.inputModalities ?? starter?.input ?? match?.inputModalities
-      const reasoningEfforts = model.reasoningEfforts !== undefined ? model.reasoningEfforts : starter?.reasoningEfforts
-      return {
-        id: model.id,
-        ...(name ? { name } : {}),
-        ...(contextWindow ? { contextWindow } : {}),
-        ...(maxTokens ? { maxTokens } : {}),
-        ...(inputModalities ? { inputModalities: [...inputModalities] } : {}),
-        ...(reasoningEfforts !== undefined
-          ? { reasoningEfforts: reasoningEfforts === false ? false : { ...reasoningEfforts } }
-          : {}),
+    return mapDiscovered(models, known, starterMapFor(starterPreset))
+  }
+
+  // Probe one provider connection or model without persisting changes or retrying.
+  // Saved, unmodified routes serving the named model run through `ctx.llm.stream` so
+  // native auth, OAuth and adapter compatibility match real turns; drafts, typed keys,
+  // custom providers and unsaved models run a bounded, no-redirect HTTP probe.
+  async function testProvider(rawBody, { fetchImpl: overrideFetch } = {}) {
+    const body = rawBody && typeof rawBody === 'object' ? rawBody : {}
+    const { settings, credentials } = usable()
+    const map = sections(settings)
+    const protocols = protocolsOf(map.get(PI_AI))
+    const provider = typeof body.provider === 'string' && body.provider.trim() !== '' ? body.provider.trim() : undefined
+    const model = typeof body.model === 'string' ? body.model.trim() : ''
+    const entry = provider === undefined ? undefined : entryOf(provider)
+    if (provider !== undefined && entry === undefined) throw invalid(`${provider} is not set up`)
+    const family = familyOf(entry)
+    const profile = entry === undefined ? undefined : profileOf(entry, map)
+    const keyRemoved = body.key === null
+    const typedKey = !keyRemoved && typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
+    const draftURL = typeof body.baseURL === 'string' && body.baseURL.trim() !== '' ? checkEndpoint(body.baseURL) : undefined
+    if (typeof body.api === 'string' && body.api !== '' && !protocols.includes(body.api)) {
+      throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
+    }
+    const draftApi = typeof body.api === 'string' && body.api !== '' ? body.api : undefined
+    const started = Date.now()
+    const elapsed = () => Math.max(1, Date.now() - started)
+    const timeoutMs = rt.config?.providerTestTimeoutMs ?? PROBE_TIMEOUT_MS
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      controller.abort(Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' }))
+    }, timeoutMs)
+
+    try {
+      if (model === '') {
+        try {
+          const found = await discoverModels({ ...body, source: 'remote' }, { fetchImpl: overrideFetch, signal: controller.signal })
+          return { ok: true, mode: 'models', count: found.length, latencyMs: elapsed() }
+        } catch (error) {
+          if (error?.code === 'bot/invalid') throw error
+          const status = statusFromError(error)
+          const code = typeof error?.code === 'string' && error.code !== '' && error.code !== 'DISCOVERY_FAILED'
+            ? error.code
+            : (status !== undefined ? codeFromStatus(status, 'models') : 'TRANSPORT')
+          return {
+            ok: false,
+            mode: 'models',
+            latencyMs: elapsed(),
+            ...(status !== undefined ? { status } : {}),
+            code,
+            error: sanitizeProbeError(error?.message ?? String(error), typedKey),
+          }
+        }
       }
-    })
+
+      const savedBaseURL = family === 'deepseek'
+        ? deepSeekBaseURL(entry, profile)
+        : ((typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) ?? entry?.defaultBaseURL)
+      const savedApi = family === 'deepseek'
+        ? 'anthropic-messages'
+        : ((typeof profile?.api === 'string' ? profile.api : undefined) ?? (entry?.declared === false ? catalogProtocol(provider) : 'openai-completions'))
+      const drafted = entry !== undefined && (
+        (draftURL !== undefined && draftURL !== savedBaseURL)
+        || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi)
+      )
+
+      const canUseStream = entry !== undefined
+        && profile !== undefined
+        && !drafted
+        && typedKey === undefined
+        && !keyRemoved
+        && typeof ctx.llm.stream === 'function'
+        && (ctx.llm.listProviders?.() ?? []).some(item => item.id === provider)
+      if (canUseStream) {
+        const catalog = await rt.catalog({ fresh: true })
+        if (catalog.some(item => item.provider === provider && item.id === model)) {
+          const secret = await resolveStoredKey(entry, profile, credentials).catch(() => undefined)
+          const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret })
+          return { ...result, mode: 'model', model, latencyMs: elapsed() }
+        }
+      }
+
+      if (provider === CHATGPT_PROVIDER || (entry !== undefined && family !== 'pi-ai' && family !== 'deepseek')) {
+        return { ok: false, mode: 'model', model, latencyMs: elapsed(), code: 'UNSUPPORTED', error: 'Save changes first to test this model' }
+      }
+      const targetURL = draftURL ?? savedBaseURL
+      if (!targetURL) throw invalid('Enter the endpoint first')
+      const targetApi = family === 'deepseek' ? 'anthropic-messages' : (draftApi ?? savedApi)
+      if (!targetApi || !LISTABLE_PROTOCOLS.has(targetApi)) {
+        return { ok: false, mode: 'model', model, latencyMs: elapsed(), code: 'UNSUPPORTED', error: 'Save changes first to test this model' }
+      }
+      const apiKey = typedKey ?? (!drafted && !keyRemoved && entry !== undefined ? await resolveStoredKey(entry, profile, credentials) : undefined)
+      const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && entry !== undefined && await hasStoredKey(entry, profile, credentials)
+      const extraHeaders = !drafted && !keyRemoved && isRecord(profile?.headers) ? profile.headers : undefined
+      const result = await probeHttpModel({
+        baseURL: targetURL,
+        api: targetApi,
+        apiKey,
+        headers: extraHeaders,
+        model,
+        signal: controller.signal,
+        fetchImpl: overrideFetch ?? fetchImpl,
+      })
+      if (!result.ok && storedKeySkipped && isAuthStatus(result.status)) {
+        return { ...result, mode: 'model', model, latencyMs: elapsed(), error: SKIPPED_KEY_TEST_HINT }
+      }
+      return { ...result, mode: 'model', model, latencyMs: elapsed() }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   // Which editor a provider's settings take: a pi-ai route, the DeepSeek section, or none.
@@ -899,7 +1175,7 @@ export function install(rt) {
       displayName: { value: '', placeholder: '' },
       baseURL: { value: '', placeholder: '', env: [] },
       api: { value: '', choices: protocolsOf(section) },
-      models: { user: null, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, maxModels: MAX_MODELS },
+      models: { user: null, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, hasCatalog: false, maxModels: MAX_MODELS },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -993,7 +1269,7 @@ export function install(rt) {
         return planTemplate(CHATGPT_PROVIDER, displayNameOf(CHATGPT_PROVIDER, 'ChatGPT Plan'), 'chatgpt')
       }
       if (providerId === XAI_PLAN_PROVIDER && typeof rt.xaiPlanEndpoint === 'function' && map.has(PI_AI)) {
-        return planTemplate(XAI_PLAN_PROVIDER, displayNameOf(XAI_PLAN_PROVIDER, 'xAI Plan'), 'xai-plan')
+        return planTemplate(XAI_PLAN_PROVIDER, displayNameOf(XAI_PLAN_PROVIDER, 'SpaceXSI Plan'), 'xai-plan')
       }
       const preset = presetOf(providerId)
       if (preset !== undefined) return presetTemplate(preset, map, settings, credentials)
@@ -1043,9 +1319,13 @@ export function install(rt) {
     const declared = entry.declared === true
     const api = typeof profile?.api === 'string' ? profile.api : undefined
     // Subscription plan routes list their models through their own sign-in, not an endpoint.
-    const listable = family === 'pi-ai' && !isPlanAuth && (declared || typeof profile?.baseURL === 'string')
-      ? LISTABLE_PROTOCOLS.has(api ?? 'openai-completions')
-      : false
+    const effectiveBaseURL = (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) ?? entry.defaultBaseURL
+    const effectiveApi = api ?? (declared ? 'openai-completions' : catalogProtocol(entry.provider))
+    const listable = family === 'deepseek'
+      ? true
+      : family === 'pi-ai' && !isPlanAuth && (declared || effectiveBaseURL !== undefined)
+        ? effectiveApi !== undefined && LISTABLE_PROTOCOLS.has(effectiveApi)
+        : false
     // A catalog route's installed models, read from the adapter's own registry without
     // asking the endpoint; a hand-declared route has none behind its list.
     let installed = []
@@ -1161,7 +1441,7 @@ export function install(rt) {
       key,
       env,
       fields,
-      displayName: { value: typeof user.displayName === 'string' ? user.displayName : '', placeholder: typeof base.displayName === 'string' ? base.displayName : (declared && !officialPreset ? entry.provider : displayNameOf(entry.provider, entry.provider)) },
+      displayName: { value: typeof user.displayName === 'string' ? user.displayName : '', placeholder: typeof base.displayName === 'string' && base.displayName !== '' ? base.displayName : (declared && !officialPreset ? entry.provider : displayNameOf(entry.provider, entry.provider)) },
       baseURL: {
         value: typeof user.baseURL === 'string' ? user.baseURL : '',
         placeholder: (typeof base.baseURL === 'string' && base.baseURL) || entry.defaultBaseURL || (family === 'deepseek' ? DEEPSEEK_ENDPOINT : ''),
@@ -1199,6 +1479,7 @@ export function install(rt) {
         reasoningLevels,
         levelsOnly: isGemini,
         listable,
+        hasCatalog: family === 'pi-ai' && !declared && installed.length > 0,
         maxModels: MAX_MODELS,
       },
       retry: retry === undefined ? null : {
@@ -1338,7 +1619,7 @@ export function install(rt) {
     let dropRef
     if (body?.key !== undefined) {
       if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
-      if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-in and sign-out to manage this connection, not an API key.')
+      if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
       const named = refOf(profile)
       if (body.key === null) {
         if (named === undefined) throw invalid(`${provider} has no stored API key`)
@@ -1457,7 +1738,7 @@ export function install(rt) {
   // derives and no other provider names it.
   async function removeProvider(provider) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-out to disconnect this connection; its model route is retained.')
-    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use xAI plan sign-out to disconnect this connection; its model route is retained.')
+    if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-out to disconnect this connection; its model route is retained.')
     await repairing
     const { settings, credentials } = usable()
     const map = sections(settings)
@@ -1477,5 +1758,5 @@ export function install(rt) {
     return providersView()
   }
 
-  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, removeProvider })
+  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, testProvider, removeProvider })
 }

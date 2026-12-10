@@ -35,7 +35,7 @@ function PresetConfigModal({ doc, onClose }) {
     portal: true,
     focusTrap: true,
     initialFocusRef: closeBtnRef,
-    maskClassName: 'dsb-preset-modal-layer',
+    variant: 'modal', layer: 'ALERT', scrim: 'dark',
     className: 'dsb-preset-modal',
     label: `${t('View configuration')} · ${doc.title}`,
     escapePriority: ESCAPE_PRIORITY.MODAL_CHILD,

@@ -60,6 +60,8 @@ function dictationLimitMs(catalog) {
 export function useDictation(onText) {
   const [listening, setListening] = useState(false)
   const [note, setNote] = useState('')
+  const [noteSeq, setNoteSeq] = useState(0)
+  const showNote = (text) => { setNote(text); setNoteSeq(n => n + 1) }
   const recognition = useRef(null)
   const latest = useRef(onText)
   useEffect(() => { latest.current = onText }, [onText])
@@ -68,10 +70,10 @@ export function useDictation(onText) {
     if (!note) return undefined
     const timer = setTimeout(() => setNote(''), 2600)
     return () => clearTimeout(timer)
-  }, [note])
+  }, [note, noteSeq])
   const start = ({ continuous = true, onEnd, onError } = {}) => {
     const Api = speechApi()
-    if (!Api) { setNote(t('Dictation is not available in this browser')); return false }
+    if (!Api) { showNote(t('Dictation is not available in this browser')); return false }
     const engine = new Api()
     engine.lang = navigator.language || 'zh-CN'
     engine.interimResults = true
@@ -90,14 +92,14 @@ export function useDictation(onText) {
       // A browser with no reachable speech service (the desktop app's engine is one)
       // fails as 'network'; that is not "nothing was heard" (#2425).
       const unreachable = event.error === 'network' || event.error === 'language-not-supported'
-      setNote(event.error === 'not-allowed' || event.error === 'service-not-allowed'
+      showNote(event.error === 'not-allowed' || event.error === 'service-not-allowed'
         ? t('Microphone access is blocked')
         : unreachable ? t('Dictation is not available in this browser') : t("Couldn't hear that"))
       onError?.(event.error)
     }
     engine.onend = () => { setListening(false); recognition.current = null; onEnd?.() }
     recognition.current = engine
-    try { engine.start(); setListening(true); return true } catch { setNote(t("Couldn't start dictation")); return false }
+    try { engine.start(); setListening(true); return true } catch { showNote(t("Couldn't start dictation")); return false }
   }
   const stop = () => recognition.current?.stop()
   const cancel = () => {
@@ -106,7 +108,7 @@ export function useDictation(onText) {
     setListening(false)
     try { engine?.abort?.() } catch { /* ignore */ }
   }
-  return { listening, note, start, stop, cancel }
+  return { listening, note, noteSeq, start, stop, cancel }
 }
 
 const WAVE_BARS = 5
@@ -138,8 +140,6 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   })
   const [hostListening, setHostListening] = useState(false)
   const [hostBusy, setHostBusy] = useState(false)
-  const [hostNote, setHostNote] = useState('')
-  const [missingModel, setMissingModel] = useState(false)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [levels, setLevels] = useState(DEFAULT_LEVELS)
   const hostCapture = useRef(undefined)
@@ -178,10 +178,8 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     }
   }, [])
   useEffect(() => {
-    if (!hostNote) return undefined
-    const timer = setTimeout(() => setHostNote(''), 2600)
-    return () => clearTimeout(timer)
-  }, [hostNote])
+    if (dictation.note) actions.notice?.(dictation.note, { tone: 'warn' })
+  }, [dictation.note, dictation.noteSeq])
   const listening = dictation.listening || hostListening
   const cancelDictationRef = useRef(null)
   cancelDictationRef.current = () => {
@@ -263,23 +261,33 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
           // The service answered with an empty transcript for what it received: that
           // is the recording, not the microphone or the service, so say so instead of
           // finishing silently (#2425).
-          setHostNote(t("Couldn't hear that"))
+          actions.notice?.(t("Couldn't hear that"), { tone: 'warn' })
         }
-        if (limitReached && mounted.current) setHostNote(t('That was too long to recognize'))
+        if (limitReached && mounted.current) actions.notice?.(t('That was too long to recognize'), { tone: 'warn' })
       })
       .catch((error) => {
         if (ctl.signal.aborted || !mounted.current) return
         const kind = error?.kind
-        setHostNote(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"))
+        actions.notice?.(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"), { tone: 'warn' })
       })
       .finally(() => {
         if (hostAbort.current === ctl) hostAbort.current = undefined
         if (mounted.current) setHostBusy(false)
       })
   }
+  const openVoiceSettings = () => {
+    actions.openSettings?.('deepseek-services')
+  }
+  const notifyMissingSpeechModel = () => {
+    actions.notice?.(t('Voice input needs its speech model'), {
+      tone: 'warn',
+      ...(typeof actions?.openSettings === 'function'
+        ? { action: { label: t('Voice settings'), run: openVoiceSettings } }
+        : {}),
+    })
+  }
   const toggleMic = () => {
     if (hostBusy) return
-    setMissingModel(false)
     if (dictation.listening) { dictation.stop(); return }
     if (hostListening && hostCapture.current) { finishHostDictation(false); return }
     const speech = actions.speech?.()
@@ -291,7 +299,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         dictation.start()
         return
       }
-      setMissingModel(true)
+      notifyMissingSpeechModel()
       return
     }
     const gen = ++hostGen.current
@@ -307,7 +315,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
             dictation.start()
             return
           }
-          setMissingModel(true)
+          notifyMissingSpeechModel()
           return
         }
         const cap = await openCapture()
@@ -321,7 +329,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
       .catch((error) => {
         if (!mounted.current || hostGen.current !== gen) return
         const kind = error?.kind
-        setHostNote(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"))
+        actions.notice?.(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"), { tone: 'warn' })
       })
       .finally(() => { if (mounted.current && hostGen.current === gen) setHostBusy(false) })
   }
@@ -333,14 +341,9 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     cancelDictationRef.current?.()
   }
   const openVoiceChat = () => {
-    setMissingModel(false)
     if (dictation.listening) dictation.stop()
     if (hostListening || hostBusy || hostCapture.current || hostAbort.current) cancelHostDictation()
     actions.openVoice(sessionId)
-  }
-  const openVoiceSettings = () => {
-    setMissingModel(false)
-    actions.openSettings?.('deepseek-services')
   }
   const insertIntoComposer = (text) => {
     inputActions.insertText(text, inputActions.captureInsertion())
@@ -386,8 +389,6 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   // DS Bot's own desktop window provides no separate DSH UI mic, so it keeps this button
   // and routes dictation straight through the host speech controller.
   const pluginMic = typeof actions.hasPluginMic === 'function' ? actions.hasPluginMic() : actions.speech() !== undefined
-  const note = hostNote || dictation.note
-  const canOpenSettings = typeof actions?.openSettings === 'function'
   return h(Fragment, null,
     pluginMic ? (voiceChat ? null : h('span', { ref: composerRoot, hidden: true })) : (
       listening
@@ -431,21 +432,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
       ref: composerRoot, type: 'button', className: 'bt-voice', 'aria-label': t('Start voice chat'), title: t('Voice chat'),
       disabled: disabled || listening,
       onMouseDown: keepComposerFocus, onClick: openVoiceChat,
-    }, h(WaveIcon, { size: 18 })) : null,
-    missingModel ? h('div', { className: 'bt-mic-note bt-mic-note-action', role: 'status' },
-      h('span', null, t('Voice input needs its speech model')),
-      canOpenSettings ? h('button', {
-        type: 'button',
-        className: 'bt-mic-note-btn',
-        onClick: openVoiceSettings,
-      }, t('Voice settings')) : null,
-      h('button', {
-        type: 'button',
-        className: 'bt-mic-note-x',
-        'aria-label': t('Dismiss'),
-        onClick: () => setMissingModel(false),
-      }, h(CloseIcon))) : null,
-    !missingModel && note ? h('span', { className: 'bt-mic-note', role: 'status' }, note) : null)
+    }, h(WaveIcon, { size: 18 })) : null)
 }
 
 // Character marks for the "@" menu rows. Each Bot keeps one component, so the menu

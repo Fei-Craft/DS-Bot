@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createStreamingStore } from './streaming-store.ts'
+import { createStreamingStore, feedStreamingStores, streamingStoreFor } from './streaming-store.ts'
 
 test('hello clears all attempts before the replay rebuilds them', () => {
   const store = createStreamingStore('s1')
@@ -23,6 +23,37 @@ test('hello clears all attempts before the replay rebuilds them', () => {
   assert.equal(store.getSnapshot(), '')
   store.feed('stream', { sessionId: 'other', text: 'ignored' })
   assert.equal(store.getSnapshot(), '')
+})
+
+test('shared stores survive a chat remount, fan in every session, and reset on hello', () => {
+  const first = streamingStoreFor('shared-one')
+  feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', phase: 'start' })
+  feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', text: 'Before' })
+  assert.equal(first.getSnapshot(), 'Before')
+  // Leaving the chat mid-turn remounts the row against the same store, and later
+  // frames still append to the text it already had.
+  const remounted = streamingStoreFor('shared-one')
+  assert.equal(remounted, first)
+  assert.equal(remounted.getSnapshot(), 'Before')
+  feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', text: 'After' })
+  assert.equal(remounted.getSnapshot(), 'BeforeAfter')
+
+  // One mounted chat feeds the registry for every session, not only the one on screen.
+  feedStreamingStores('stream', { sessionId: 'shared-two', attemptId: 'a1', phase: 'start' })
+  feedStreamingStores('stream', { sessionId: 'shared-two', attemptId: 'a1', text: 'Other' })
+  assert.equal(streamingStoreFor('shared-two').getSnapshot(), 'Other')
+
+  feedStreamingStores('hello', {})
+  assert.equal(streamingStoreFor('shared-one').getSnapshot(), '')
+  assert.equal(streamingStoreFor('shared-two').getSnapshot(), '')
+  feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a2', phase: 'start' })
+  feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a2', text: 'Replayed' })
+  assert.equal(streamingStoreFor('shared-one').getSnapshot(), 'Replayed')
+  assert.equal(streamingStoreFor('shared-two').getSnapshot(), '')
+
+  feedStreamingStores('stream', { sessionId: 'shared-one', text: 'missing attempt' })
+  feedStreamingStores('stream', { attemptId: 'a3', text: 'missing session' })
+  assert.equal(streamingStoreFor('shared-one').getSnapshot(), 'Replayed')
 })
 
 test('several attempts join as separate reply parts, dropped ones leave', () => {

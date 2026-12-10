@@ -907,6 +907,13 @@ export function install(rt) {
     if (patch.agentPreset !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can choose the agent preset of ${bot.name}`)
     }
+    if (patch.codeMode !== undefined && actorId !== undefined) {
+      throw new Error(`Only the user can change code mode for ${bot.name}`)
+    }
+    const codeModePick = patch.codeMode === undefined ? undefined
+      : patch.codeMode === null || patch.codeMode === '' ? null
+      : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
+      : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1087,6 +1094,10 @@ export function install(rt) {
     if (extraDirs !== undefined) {
       if (extraDirs.length === 0) delete bot.extraDirs
       else bot.extraDirs = extraDirs
+    }
+    if (codeModePick !== undefined) {
+      if (codeModePick === null) delete bot.codeMode
+      else bot.codeMode = codeModePick
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
@@ -1946,6 +1957,7 @@ export function install(rt) {
       }
       rt.roomInbox.delete(room.id)
       rt.dropGroupLines(room.id)
+      noteCleanups.push(rt.chatMapDropScope?.(room.id))
       await Promise.allSettled(noteCleanups)
       await rt.purgeRemovedRoomTombstones?.().catch(error => rt.warn('ds-bot: could not purge room vault history: %s', error?.code ?? error?.name))
       await rt.archiveGroupMemory(roomForMemory)

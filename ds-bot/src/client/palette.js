@@ -3,10 +3,10 @@ import { FishLogo } from './dsh-primitives.js'
 import { isMainOf } from './sources.js'
 import { currentPart, stripHeader } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
-import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon } from './icons.js'
+import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, ThreadMapIcon, UnreadIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { sessionEventMessageId } from './message-jump.js'
-import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { QUICK_EDGES, useFlip, useGlide } from './motion.js'
 import { t } from './i18n.js'
 import { effectiveBinding, formatBindingCaps, isMacPlatform, shortcutsStore } from './shortcuts-model.js'
@@ -26,8 +26,6 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     setLeaving(true)
     setTimeout(() => actions.closePalette(token), PALETTE_EXIT_MS)
   }
-  useEscape(close, true, { priority: ESCAPE_PRIORITY.PALETTE })
-  useCloseLayer(close, true, { priority: ESCAPE_PRIORITY.PALETTE })
   const rooms = new Map(roster.rooms.map(room => [currentPart(room), room]))
   const ids = [...roster.bots.map(currentPart), ...rooms.keys()]
   const found = useSessions((list) => {
@@ -162,6 +160,14 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
         run: () => (typeof actions.toggleBrowser === 'function' ? actions.toggleBrowser(browserTargetId) : actions.openBrowser(browserTargetId)),
       }
       : null,
+    !inAgentMode && typeof actions.toggleThreadMap === 'function' && (activeSessionId && (roster.byId?.[activeSessionId] || roster.roomsById?.[activeSessionId]) ? activeSessionId : activeBotId)
+      ? {
+        key: 'cmd:chat-map',
+        icon: h(ThreadMapIcon),
+        title: t('Toggle Thread map'),
+        run: () => actions.toggleThreadMap(activeSessionId && (roster.byId?.[activeSessionId] || roster.roomsById?.[activeSessionId]) ? activeSessionId : activeBotId),
+      }
+      : null,
     typeof actions.saveSection === 'function'
       ? { key: 'cmd:section', icon: h(FolderIcon), title: t('New section'), run: () => Promise.resolve(actions.saveSection({})).then((sec) => { if (sec?.id) actions.beginSectionRename?.(sec.id) }) }
       : null,
@@ -186,9 +192,13 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     close()
   }
   let index = -1
-  return h('div', { className: 'bt-palette-layer', 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-backdrop', onMouseDown: close }),
-    h('div', { className: 'bt-palette', role: 'dialog', 'aria-label': t('Search'), 'aria-modal': true },
+  return h(Dialog, {
+    variant: 'palette',
+    leaving,
+    label: t('Search'),
+    onClose: close,
+    className: 'bt-palette',
+  },
       h('div', { className: 'bt-palette-head' },
         h('span', { className: 'bt-palette-glyph', 'aria-hidden': true }, h(SearchIcon)),
         h('input', {
@@ -225,5 +235,5 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
                   row.subtitle ? h('span', { className: 'bt-palette-sub' }, row.subtitle) : null),
                 row.badge ? h('span', { className: 'bt-palette-badge' }, row.badge) : null,
                 row.shortcut ? h(KeyCaps, { caps: capsFor(row.shortcut), className: 'bt-palette-kbd' }) : null)
-              }))))))
+              })))))
 }

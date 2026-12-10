@@ -3,7 +3,7 @@ import { BotAvatar, BotMark, colorOf } from './mark.js'
 import { inkText } from './inks.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
-import { DynamicIsland } from './ui/island.js'
+import { DynamicIsland, useIslandExit } from './ui/island.js'
 import { t } from './i18n.js'
 import { canSetGoal, goalEventText, goalView, hasGoalAdmin, isGoalRunning, isTaskReported } from './goal-model.js'
 export { canSetGoal, goalEventText, goalView, hasGoalAdmin }
@@ -178,11 +178,12 @@ function GoalCompose({ room, roster, actions }) {
 // Goal pod rendered inside DynamicIsland: either the compose form or the status bar + panel.
 export function GoalIslandPod({ room, goal, view, open, composing, roomWork, roster, actions }) {
   const working = new Set((roomWork ?? []).map(entry => entry.botId))
+  const panelSlot = useIslandExit(!composing && view !== null && open, view !== null ? h(GoalPanel, { goal, view, room, roster, actions, working }) : null)
   if (composing) return h(GoalCompose, { room, roster, actions })
   if (view === null) return null
   return h(Fragment, null,
     h(GoalBar, { view, open, room, actions }),
-    open ? h(GoalPanel, { goal, view, room, roster, actions, working }) : null)
+    panelSlot)
 }
 
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
@@ -194,12 +195,13 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen
   const hasGoalRow = composing || view !== null
   const pods = [
-    ...extraPods,
+    ...extraPods.filter(p => p && p.placement !== 'after'),
     hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
     hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
+    ...extraPods.filter(p => p && p.placement === 'after'),
   ].filter(Boolean)
-  const extraKey = extraPods.map(p => `${p.id}:${p.open ? '1' : '0'}`).join(',')
+  const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
   const close = () => {
     if (composing) actions.closeGoalCompose?.()
@@ -270,10 +272,10 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island[data-no-pill] .bt-goal-pod::before{display:none}
 .bt-island[data-no-pill] .bt-goal-pod>*:first-child{border-radius:20px 20px 0 0}
 .bt-island[data-no-pill] .bt-goal-pod>*:only-child{border-radius:20px}
-.bt-goal-bar{display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;text-align:left;transition:background-color .12s ease}
+.bt-goal-bar{position:relative;z-index:1;display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;cursor:pointer;text-align:left;transition:background-color .12s ease}
 .bt-goal-bar:hover{background:var(--bt-hover)}
 .bt-goal-bar:focus-visible,.bt-apv-bar:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-apv-bar{display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:color-mix(in srgb,var(--bt-star) 7%,transparent);color:var(--bt-warn);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;text-align:left;transition:background-color .12s ease}
+.bt-apv-bar{position:relative;z-index:1;display:flex;align-items:center;gap:8px;height:30px;padding:0 14px;border:0;background:color-mix(in srgb,var(--bt-star) 7%,transparent);color:var(--bt-warn);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;text-align:left;transition:background-color .12s ease}
 .bt-apv-bar:hover{background:color-mix(in srgb,var(--bt-star) 13%,transparent)}
 .bt-apv-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-star)}
 .bt-apv-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -281,7 +283,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-apv-bar[aria-expanded=true] .bt-goal-chev svg{transform:rotate(180deg)}
 .bt-apv-panel{display:flex;flex-direction:column;gap:8px;padding:8px 10px 10px;max-height:min(62vh,520px);overflow-y:auto;overflow-x:hidden;border-radius:0 0 18px 18px;animation:bt-veil-in .22s ease-out backwards}
 .bt-island-sep{flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
-.bt-island:not([data-open]) .bt-goal-pod>*:last-child{border-radius:0 0 20px 20px}
+.bt-island:not([data-open]):not([data-morph]) .bt-goal-pod>*:last-child{border-radius:0 0 20px 20px}
 .bt-island[data-open] .bt-goal-pod>*:last-child{border-radius:0 0 18px 18px}
 .bt-goal-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .bt-island[data-goal=drafting] .bt-goal-dot{background:var(--bt-accent)}

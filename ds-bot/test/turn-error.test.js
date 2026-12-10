@@ -46,7 +46,7 @@ const react = {
       effects.push(effect)
     }
   },
-  useMemo: make => make(), useLayoutEffect() {}, useSyncExternalStore: (subscribe, get) => get(), useId: () => 'id',
+  useMemo: make => make(), useCallback: fn => fn, useLayoutEffect() {}, useSyncExternalStore: (subscribe, get) => get(), useId: () => 'id',
 }
 const copied = []
 // Timers the card set, for a test to run.

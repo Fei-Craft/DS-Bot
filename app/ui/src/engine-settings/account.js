@@ -3,6 +3,7 @@ import { hostText, language, t } from '../../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, CopyIcon, PersonIcon } from '../../../../ds-bot/src/client/icons.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../../ds-bot/src/client/overlay-hooks.js'
 import { SettingRow as EngineRow, SettingSection as EngineSection } from '../../../../ds-bot/src/client/ui/controls.js'
+import { Dialog } from '../../../../ds-bot/src/client/ui/dialog.js'
 import { authorizeUrlWithTheme, getDesktopAccountState, publishDesktopAccountState, subscribeDesktopAccountState } from '../deepseek-account.js'
 import { writeClipboard } from '../primitives.js'
 import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
@@ -122,7 +123,7 @@ function derivePlatformUrl(usageUrl, pathname) {
   }
 }
 
-export function AccountSettingsPage({ readOnly = false, openModels, renderSignOutConfirm = null }) {
+export function AccountSettingsPage({ readOnly = false, openModels }) {
   const [data, setData] = useState(() => accountCache ?? getDesktopAccountState())
   const [loading, setLoading] = useState(() => !(accountCache ?? getDesktopAccountState()))
   const [refreshing, setRefreshing] = useState(false)
@@ -376,14 +377,17 @@ export function AccountSettingsPage({ readOnly = false, openModels, renderSignOu
               themedAuthorizeUrl ? h('a', { className: 'bt-soft bt-soft-sm dsb-engine-link', href: themedAuthorizeUrl, target: '_blank', rel: 'noopener noreferrer' }, t('Open sign-in')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || committing, onClick: () => { void cancelSignIn() } }, t('Cancel')))
             : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { void startSignIn() } }, t('Sign in')))),
-    signedIn && signOutPrompt && typeof renderSignOutConfirm === 'function'
-      ? renderSignOutConfirm({
-        warning: signOutWarning,
-        busy,
-        readOnly,
-        onCancel: () => setSignOutPrompt(null),
-        onConfirm: () => { void confirmSignOut() },
-      })
+    signedIn && signOutPrompt
+      ? h(Dialog, {
+        variant: 'inline',
+        role: 'alertdialog',
+        label: t('Sign out'),
+        className: 'dsb-acct-confirm',
+      },
+        h('span', { className: 'dsb-acct-confirm-msg' }, signOutWarning),
+        h('div', { className: 'dsb-engine-inline' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setSignOutPrompt(null) }, t('Cancel')),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', 'data-confirm-signout': '', disabled: busy || readOnly, onClick: () => { void confirmSignOut() } }, t('Confirm sign out'))))
       : null,
     signedIn ? h(EngineRow, { label: t('Topped-up balance') },
       balanceText

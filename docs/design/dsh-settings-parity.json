@@ -202,7 +202,7 @@
     "settings.models.sign-in::(no-id)::dsh-client-ui-settings-account": {
       "status": "implemented",
       "anchor": {
-        "file": "app/ui/src/deepseek-account.js",
+        "file": "app/ui/src/deepseek-account-modal.js",
         "pattern": "function DesktopDeepSeekSignInModal"
       },
       "note": "Provided by the Models settings page and DesktopDeepSeekSignInModal."

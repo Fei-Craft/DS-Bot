@@ -4932,6 +4932,10 @@ export function install(rt) {
 
   rt.onSaved(() => {
     if (stopped) return
+    const hasConns = Object.keys(connections()).length > 0
+    if (!hasConns && runners.size === 0 && launchOrigins.size === 0 && sentQuestions.size === 0 && withheldQuestions.size === 0) {
+      return
+    }
     // A notice can only ever arrive on the exact Session that launched the work,
     // so once no live Bot, task, group or member owns that Session any longer —
     // the Bot was deleted or the part was archived — the record is dead weight.
@@ -4965,6 +4969,7 @@ export function install(rt) {
   let interval
   ctx.effect(() => {
     interval = setInterval(() => {
+      if (Object.keys(connections()).length === 0 && runners.size === 0) return
       void trackOutbound(rt.refresh().then(() => sync({ retryRecovery: true })).catch(() => {}))
     }, RECONCILE_MS)
     interval.unref?.()

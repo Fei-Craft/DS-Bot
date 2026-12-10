@@ -9,8 +9,15 @@
 //   needs it only to place the streaming seam row and the empty state — renders at
 //   most twice per turn regardless of the token rate.
 
+export interface StreamingFrame {
+  sessionId?: string
+  attemptId?: string
+  phase?: string
+  text?: string
+}
+
 export interface StreamingStore {
-  feed(event: string, data?: { sessionId?: string; attemptId?: string; phase?: string; text?: string }): void
+  feed(event: string, data?: StreamingFrame): void
   subscribeText(listener: () => void): () => void
   subscribeActive(listener: () => void): () => void
   getSnapshot(): string
@@ -44,8 +51,8 @@ export function createStreamingStore(sessionId: string): StreamingStore {
         setActive(false)
         return
       }
-      if (event !== 'stream' || data?.sessionId !== sessionId) return
-      const attemptId = String(data.attemptId ?? '')
+      if (event !== 'stream' || data?.sessionId !== sessionId || typeof data.attemptId !== 'string') return
+      const attemptId = data.attemptId
       if (data.phase === 'start') attempts.set(attemptId, '')
       else if (typeof data.text === 'string') attempts.set(attemptId, (attempts.get(attemptId) ?? '') + data.text)
       else if (data.phase === 'end') attempts.delete(attemptId)
@@ -84,4 +91,30 @@ export function createStreamingStore(sessionId: string): StreamingStore {
       setActive(false)
     },
   }
+}
+
+// Chats replace one another on the phone, so the accumulation lives in shared stores
+// keyed by session: the next chat screen keeps feeding every open stream, and returning
+// to a chat reads the whole text received meanwhile. A reconnect's `hello` clears them
+// all before the host replay rebuilds the same baselines.
+const stores = new Map<string, StreamingStore>()
+
+export function streamingStoreFor(sessionId: string): StreamingStore {
+  let store = stores.get(sessionId)
+  if (store === undefined) {
+    store = createStreamingStore(sessionId)
+    stores.set(sessionId, store)
+  }
+  return store
+}
+
+export function feedStreamingStores(event: string, data?: StreamingFrame): void {
+  if (event === 'hello') {
+    for (const store of stores.values()) store.feed('hello')
+    return
+  }
+  if (event !== 'stream') return
+  const sessionId = data?.sessionId
+  if (typeof sessionId !== 'string' || typeof data?.attemptId !== 'string') return
+  streamingStoreFor(sessionId).feed(event, data)
 }

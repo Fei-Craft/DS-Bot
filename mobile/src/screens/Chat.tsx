@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
+import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
+import { useReducedMotion } from 'react-native-reanimated'
 import { useIsFocused, useNavigation } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Haptics from 'expo-haptics'
 import { downloadFile } from '../team/file-download'
-import { PreviewError, fileTarget, previewFormat, readFilePreview, type FilePreview, type FileRef } from '../team/file-preview.ts'
+import { PreviewError, attachmentOpenMode, fileTarget, readFilePreview, type FilePreview, type FileRef } from '../team/file-preview.ts'
 import { shareFile } from '../team/share-file'
+import { acquireTransferHold } from '../team/transfer-hold.ts'
 import type { Agent, Approval, Bot, Room } from '../connection.ts'
 import { canCarryBackfilledRoomHistory, createChatCache, createChatHistory, refreshChatHistory, roomHeadPart } from '../team/chat-cache.ts'
 import { connectorCanConnectOnMobile } from '../team/connectors.ts'
@@ -21,14 +23,17 @@ import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { ArrowDownIcon, FishLogo } from '../ui/icons.tsx'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 import { ActionRow } from './chat/action-row.tsx'
+import { ACTIVITY_FADE_MS, resolveActivityTransition, type ActivitySnapshot, type ActivityTarget } from './chat/activity.ts'
 import { PendingTailCard } from './chat/pending-cards.tsx'
 import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type ChatRow } from './chat/tail-model.ts'
-import { createStreamingStore } from './chat/streaming-store.ts'
+import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
-import { Composer, type Photo } from './chat/composer.tsx'
+import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
+import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
 import { DocumentView } from './chat/document-view'
 import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRef } from './chat/items.tsx'
@@ -138,12 +143,22 @@ function setOutbox(key: string, update: (list: Outgoing[]) => Outgoing[]) {
 }
 const subscribeOutbox = (listener: () => void) => { outboxListeners.add(listener); return () => { outboxListeners.delete(listener) } }
 
+function cleanupSettled(prev: Outgoing[], next: Outgoing[]) {
+  if (next === prev) return
+  const kept = new Set(next.map(o => o.item.localId))
+  for (const entry of prev) {
+    if (!kept.has(entry.item.localId)) {
+      for (const att of entry.attachments) att.item.cleanup?.()
+    }
+  }
+}
+
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
 // shell's own (back row or pill).
 export function ChatView({ bot, room, agent, focus, focusToken, header, onMissing }: { bot?: Bot; room?: Room; agent?: Agent; focus?: string; focusToken?: unknown; header: React.ReactNode; onMissing?: () => void }) {
   const navigation = useNavigation<any>()
-  const { team, call, refresh: refreshTeam, computer, hello, onFeed, online } = useTeam()
+  const { team, call, callBinary, refresh: refreshTeam, computer, hello, onFeed, online } = useTeam()
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
   const kind: ChatKind = room !== undefined ? 'room' : agent !== undefined ? 'agent' : 'bot'
@@ -260,7 +275,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             return older && generation.current === gen && older.sessionId === next.sessionId ? older : undefined
           })
           if (missed && generation.current === gen) {
-            setOutbox(chatKey, list => reconcileOutbox(list, missed.items, missed.window, true))
+            setOutbox(chatKey, list => {
+              const next = reconcileOutbox(list, missed.items, missed.window, true)
+              cleanupSettled(list, next)
+              return next
+            })
           }
         }
       }
@@ -345,11 +364,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
 
   const sessionId = page?.sessionId ?? bot?.sessionId ?? room?.id ?? (agent !== undefined ? agent.sessions.at(-1) ?? '' : id)
 
-  // The streaming seam: one external store per session, fed from the team feed. Its
-  // active channel flips empty↔non-empty only, so a fast token stream never redraws
-  // the list; only the boolean seam placement depends on it here.
-  const streamStore = useMemo(() => createStreamingStore(sessionId), [sessionId])
-  useEffect(() => () => streamStore.clear(), [streamStore])
+  // The streaming seam: one shared external store per session, fed once from the
+  // team feed. It survives leaving the chat and coming back mid-turn; its active
+  // channel flips empty↔non-empty only, so a fast token stream never redraws the list.
+  const streamStore = useMemo(() => streamingStoreFor(sessionId), [sessionId])
   const streamActive = useSyncExternalStore(streamStore.subscribeActive, streamStore.getActive)
 
   // The in-memory draft store of this chat's interactive cards (questions and view
@@ -392,7 +410,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     [team?.work?.approvals, sessionId, room?.id],
   )
   const doing = bot !== undefined ? ownWorkOf(team, bot.id) : undefined
-  const secrets = useMemo(() => (team?.secretRequests?.[bot?.id ?? ''] ?? []).filter((r: { status?: string }) => r.status === 'pending'), [team?.secretRequests, bot?.id])
+  // Group-origin secret requests (#2925) are handled only in the owner's private Inbox.
+  const secrets = useMemo(
+    () => (team?.secretRequests?.[bot?.id ?? ''] ?? []).filter(r => r.status === 'pending' && r.roomId === undefined),
+    [team?.secretRequests, bot?.id],
+  )
   const connectorRequests = useMemo(() => (team?.connectorRequests?.[bot?.id ?? ''] ?? []).filter((r: { status?: string }) => r.status === 'pending'), [team?.connectorRequests, bot?.id])
   const mailRequests = useMemo(() => (team?.mailRequests?.[bot?.id ?? ''] ?? []).filter((r: { status?: string }) => r.status === 'pending'), [team?.mailRequests, bot?.id])
   const handoff = (team as { browserHolds?: Record<string, { callId?: string; reason?: string; note?: string }> } | null)?.browserHolds?.[bot?.id ?? '']
@@ -409,6 +431,32 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const running = doing !== undefined || roomWork.length > 0 || agentWork !== undefined
   const doingBot = bot ?? (roomWork[0] !== undefined ? team?.bots?.find(b => b.id === roomWork[0].botId) : undefined)
   const doingText = doing !== undefined ? workPhrase(doing) : roomWork[0] !== undefined ? `${doingBot?.name ?? ''} · ${workPhrase(roomWork[0])}` : ''
+  const doingState = workMarkState(doing ?? roomWork[0])
+  const activityTarget = useMemo<ActivityTarget<Bot> | null>(
+    () => (running && doingBot !== undefined ? { bot: doingBot, doing: doingText, state: doingState } : null),
+    [running, doingBot, doingText, doingState],
+  )
+  const activity = useStableActivity(activityTarget, chatKey)
+  const reducedMotion = useReducedMotion()
+  const activityOpacity = useRef(new Animated.Value(activity.visible ? 1 : 0)).current
+  const prevOpacityChatRef = useRef(chatKey)
+  useEffect(() => {
+    const targetOpacity = activity.visible ? 1 : 0
+    if (reducedMotion || prevOpacityChatRef.current !== chatKey) {
+      prevOpacityChatRef.current = chatKey
+      activityOpacity.stopAnimation()
+      activityOpacity.setValue(targetOpacity)
+      return
+    }
+    const anim = Animated.timing(activityOpacity, {
+      toValue: targetOpacity,
+      duration: ACTIVITY_FADE_MS,
+      useNativeDriver: Platform.OS !== 'web',
+      isInteraction: false,
+    })
+    anim.start()
+    return () => anim.stop()
+  }, [activity.visible, activityOpacity, chatKey, reducedMotion])
   const flat = team?.prefs?.layout === 'flat'
   const width = Math.min(100, Math.max(50, team?.prefs?.width ?? 80))
   const [chatWidth, setChatWidth] = useState(() => Math.max(0, Dimensions.get('window').width - 24))
@@ -434,14 +482,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setFileError(null)
     void (async () => {
       try {
-        const saved = await downloadFile(call, fileTarget(file, sessionId))
+        const saved = await downloadFile(call, fileTarget(file, sessionId), { callBinary })
         await shareFile(saved)
       } catch (failure) {
         const msg = (failure as { message?: string })?.message
         setFileError(msg ?? t('Could not save this file'))
       }
     })()
-  }, [call, sessionId])
+  }, [call, callBinary, sessionId])
   const readLongMessage = useCallback((file: FileRef) => {
     void call('file-text', { file }).then(result => {
       const read = result as { text?: string; truncated?: boolean } | string
@@ -450,17 +498,15 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }, (failure: { code?: string; message?: string }) => setFileError(failure?.message ?? t('This file cannot be read here')))
   }, [call])
   const openFile = useCallback((file: FileRef) => {
-    if (Platform.OS !== 'android' || previewFormat(file.name) === undefined) {
-      if (file.attachmentId === undefined) saveFile(file)
-      else readLongMessage(file)
-      return
-    }
+    const mode = attachmentOpenMode(file, Platform.OS === 'android')
+    if (mode === 'save') { saveFile(file); return }
+    if (mode === 'text') { readLongMessage(file); return }
     previewRequest.current?.abort()
     const request = new AbortController()
     previewRequest.current = request
     setFileError(null)
     setPreview({ name: file.name })
-    void readFilePreview(call, file, sessionId, request.signal).then(body => {
+    void readFilePreview(call, file, sessionId, request.signal, callBinary).then(body => {
       if (!request.signal.aborted) setPreview({ name: file.name, body })
     }, failure => {
       if (request.signal.aborted) return
@@ -469,7 +515,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         : ((failure as { message?: string })?.message || t('This file cannot be read here'))
       setPreview({ name: file.name, error: msg })
     })
-  }, [call, readLongMessage, saveFile, sessionId])
+  }, [call, callBinary, readLongMessage, saveFile, sessionId])
   // One stable toggle per steps row, so a memoized row is not redrawn for a new closure.
   const toggles = useRef(new Map<string, () => void>())
   const toggleOf = (key: string) => {
@@ -505,10 +551,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   useEffect(() => {
     if (onFeed === undefined) return
     return onFeed((event, data) => {
-      streamStore.feed(event, data as { sessionId?: string; attemptId?: string; phase?: string; text?: string })
+      feedStreamingStores(event, data as { sessionId?: string; attemptId?: string; phase?: string; text?: string })
       if (event === 'hello') wipeRegistry.wipeAll()
     })
-  }, [onFeed, streamStore, wipeRegistry])
+  }, [onFeed, wipeRegistry])
   useEffect(() => {
     if (onFeed === undefined) return
     const gen = generation.current
@@ -543,16 +589,59 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const botMax = chatWidth === 0 ? 0 : Math.round(Math.min(botSpan * (narrow ? 0.93 : width / 100), botSpan - (narrow ? 8 : 40)))
   const userMax = Math.round(chatWidth * (narrow ? 0.86 : width / 100))
 
-  // Sending: the message shows at once and the composer clears; photos travel one
-  // by one, then the message names them. It stays until the chat shows it back.
+  const canAttachImages = hello?.capabilities?.includes('send-images') === true
+  const canAttachFiles = hello?.capabilities?.includes('stage-file') === true
+    || hello?.capabilities?.includes('send-files') === true
+    || hello?.capabilities?.includes('stage-upload-chunks') === true
+  const canChunkUpload = hello?.capabilities?.includes('stage-upload-chunks') === true
+
+  // Sending: the message shows at once and the composer clears; attachments reuse
+  // pre-staged ids or stream over chunked binary RPC, then `send` names them. It stays
+  // until the chat shows it back.
   const pending = useSyncExternalStore(subscribeOutbox, () => outboxOf(chatKey))
   const deliver = useCallback(async (key: string, entry: Outgoing) => {
     const localId = entry.item.localId!
     const mark = (local: ChatItem['local']) => setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, item: { ...o.item, local } } : o))
     mark('sending')
-    try {
+    const sendMessage = async () => {
       const images: string[] = []
-      for (const photo of entry.photos) images.push(((await call('stage-image', { mediaType: photo.mediaType, data: photo.data })) as { id: string }).id)
+      const files: string[] = []
+      for (const att of entry.attachments) {
+        const handle = att.handle ?? (att.handle = {})
+        let stagedId = handle.stagedId ?? att.stagedId
+        const inflight = handle.promise ?? att.promise
+        if (stagedId === undefined && inflight !== undefined) {
+          try {
+            stagedId = (await inflight).id
+            handle.stagedId = stagedId
+            att.stagedId = stagedId
+          } catch {
+            // Fall through to a fresh upload attempt.
+          }
+        }
+        if (stagedId === undefined) {
+          const abort = new AbortController()
+          handle.abort = abort
+          handle.uploadId = undefined
+          const uploaded = await uploadAttachment(att.item, {
+            call,
+            callBinary,
+            canChunkUpload,
+            signal: abort.signal,
+            onUploadId: (uploadId) => {
+              handle.uploadId = uploadId
+              att.uploadId = uploadId
+            },
+          })
+          stagedId = uploaded.id
+          handle.stagedId = stagedId
+          handle.uploadId = undefined
+          att.stagedId = stagedId
+          att.uploadId = undefined
+        }
+        if (att.item.kind === 'image') images.push(stagedId)
+        else files.push(stagedId)
+      }
       const target = entry.sessionId !== '' || entry.agentId === undefined ? entry.sessionId : await agentSession(call, entry.agentId)
       // A poll can show the host's copy before send returns. Keep the first
       // attempt's baseline across retries, including a lost acknowledgment.
@@ -561,21 +650,64 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         const attempt = sendBaseline(before.items, pageWindow(kind, before))
         setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, attempt } : o))
       }
-      const saved = await call('send', { sessionId: target, text: entry.item.text ?? '', requestId: localId, ...(images.length > 0 ? { images } : {}) })
+      const saved = await call('send', {
+        sessionId: target,
+        text: entry.item.text ?? '',
+        requestId: localId,
+        ...(images.length > 0 ? { images } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      })
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
       if (key === latestKey.current) void latest.current(generation.current)
+    }
+    try {
+      if (entry.attachments.length > 0) {
+        await queueStagedSend(hostId, async () => {
+          if (!outboxOf(key).some(o => o.item.localId === localId)) return
+          const release = acquireTransferHold()
+          try { await sendMessage() } finally { release() }
+        })
+      } else {
+        await sendMessage()
+      }
     } catch (failure) {
       if (!outboxOf(key).some(o => o.item.localId === localId)) return
+      if ((failure as { code?: string })?.code === 'bot/stale') {
+        for (const att of entry.attachments) {
+          att.stagedId = undefined
+          att.promise = undefined
+          if (att.handle !== undefined) {
+            att.handle.stagedId = undefined
+            att.handle.promise = undefined
+          }
+        }
+      }
       mark('failed')
       if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
     }
-  }, [call, kind, id])
+  }, [call, callBinary, canChunkUpload, hostId, kind, id])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
-  const send = async (text: string, photos: Photo[]) => {
+  const send = async (text: string, attachments: DraftAttachment[]) => {
     const localId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const entry: Outgoing = { item: { kind: 'user', text, local: 'sending', localId, time: Date.now(), ...(photos.length > 0 ? { localImages: photos.map(photo => photo.uri) } : {}) }, photos, sessionId, ...(agent !== undefined ? { agentId: agent.id } : {}) }
+    const localImages = attachments.filter(a => a.item.kind === 'image' && a.item.previewUri !== undefined).map(a => a.item.previewUri!)
+    const pendingFiles = attachments.filter(a => a.item.kind === 'file').map(a => ({ name: a.item.name, bytes: a.item.size }))
+    const entry: Outgoing = {
+      item: {
+        kind: 'user',
+        text,
+        local: 'sending',
+        localId,
+        time: Date.now(),
+        ...(localImages.length > 0 ? { localImages } : {}),
+        // Files picked here show as inert chips until the echo carries their attachment ids.
+        ...(pendingFiles.length > 0 ? { fileRefs: pendingFiles } : {}),
+      },
+      attachments,
+      sessionId,
+      ...(agent !== undefined ? { agentId: agent.id } : {}),
+    }
     setOutbox(chatKey, list => [...list, entry])
     // Once the new row is laid out, bring the latest messages into view.
     setTimeout(() => list.current?.scrollToOffset({ offset: 0, animated: true }), 60)
@@ -584,10 +716,22 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const retry = useCallback((localId: string, discard?: boolean) => {
     const entry = outboxOf(chatKey).find(o => o.item.localId === localId)
     if (entry === undefined) return
-    if (discard === true) { setOutbox(chatKey, list => list.filter(o => o !== entry)); return }
+    if (discard === true) {
+      for (const att of entry.attachments) {
+        ;(att.handle?.abort ?? att.abort)?.abort()
+        const uploadId = att.handle?.uploadId ?? att.uploadId
+        const stagedId = att.handle?.stagedId ?? att.stagedId
+        if (uploadId || stagedId) {
+          void abortStagedAttachment(call, { uploadId, id: stagedId })
+        }
+        att.item.cleanup?.()
+      }
+      setOutbox(chatKey, list => list.filter(o => o !== entry))
+      return
+    }
     setLoadError(null)
     void deliver(chatKey, entry)
-  }, [chatKey, deliver])
+  }, [call, chatKey, deliver])
   const stop = () => {
     if (room !== undefined) void call('stop-room-work', { roomId: room.id }).catch(() => {})
     else if (bot !== undefined) void call('stop-chat', { botId: bot.id }).catch(() => {})
@@ -602,7 +746,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     return reconcileOutbox(pending, page.items, pageWindow(kind, page))
   }, [pending, page, kind])
   useEffect(() => {
-    if (visiblePending !== pending) setOutbox(chatKey, list => list === pending ? visiblePending : list)
+    if (visiblePending !== pending) {
+      setOutbox(chatKey, list => {
+        if (list !== pending) return list
+        cleanupSettled(list, visiblePending)
+        return visiblePending
+      })
+    }
   }, [chatKey, pending, visiblePending])
   const messageRows = useMemo<Row[]>(() => {
     const all = [...items, ...visiblePending.map(o => o.item)]
@@ -905,8 +1055,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </Pressable>
         ) : null}
       </View>
-      {running && doingBot ? <ActionRow bot={doingBot} doing={doingText} state={workMarkState(doing ?? roomWork[0])} p={p} dark={dark} /> : null}
-      <Composer key={chatKey} chatKey={chatKey} name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} running={running} canStop={canStop} canAttach={hello?.capabilities?.includes('send-images') === true} sends={sends} onSend={send} onStop={stop} p={p} />
+      {activity.entry !== null ? <ActionRow bot={activity.entry.bot} doing={activity.entry.doing} state={activity.entry.state} p={p} dark={dark} active={activity.visible} opacity={activityOpacity} /> : null}
+      <Composer
+        key={chatKey}
+        chatKey={chatKey}
+        name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''}
+        running={running}
+        canStop={canStop}
+        canAttachImages={canAttachImages}
+        canAttachFiles={canAttachFiles}
+        canChunkUpload={canChunkUpload}
+        maxImageBytes={team?.imageLimits?.maxImageBytes}
+        maxFileBytes={team?.imageLimits?.maxFileBytes}
+        sends={sends}
+        onSend={send}
+        onStop={stop}
+        p={p}
+      />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
         onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />
@@ -1014,7 +1179,7 @@ function GoalBar({ goal, p }: { goal: Goal; p: ReturnType<typeof useTheme>['p'] 
 // push redraws this one bubble only; a row remounted after virtualization reads the
 // whole accumulated text back. It renders at the seam between the newest message
 // and the pending cards, so nothing jumps when the stream becomes the saved item.
-function StreamingRow({ store, p, flat, maxWidth, inRoom, sessionId }: { store: ReturnType<typeof createStreamingStore>; p: ReturnType<typeof useTheme>['p']; flat: boolean; maxWidth: number; inRoom: boolean; sessionId: string }) {
+function StreamingRow({ store, p, flat, maxWidth, inRoom, sessionId }: { store: ReturnType<typeof streamingStoreFor>; p: ReturnType<typeof useTheme>['p']; flat: boolean; maxWidth: number; inRoom: boolean; sessionId: string }) {
   const text = useSyncExternalStore(store.subscribeText, store.getSnapshot)
   if (text === '') return null
   return <Item item={{ kind: 'bot', text }} p={p} flat={flat} maxWidth={maxWidth} inRoom={inRoom} sessionId={sessionId} />
@@ -1039,12 +1204,90 @@ function ChatAlertToast({ text, p, onClose, onRetry }: { text: string; p: Return
   )
 }
 
+// Stabilizes ActionRow across rapid tool switches (phrase hold) and brief
+// running -> false -> running poll gaps (exit grace), clearing LiveMark only after
+// its fade-out finishes so idle chats do not spin the avatar clock.
+function useStableActivity(target: ActivityTarget<Bot> | null, chatKey: string): ActivitySnapshot<Bot> {
+  const initialOf = (entry: ActivityTarget<Bot> | null, now: number): ActivitySnapshot<Bot> => (
+    entry !== null ? { entry, visible: true, shownAt: now } : { entry: null, visible: false, shownAt: 0 }
+  )
+  const [state, setState] = useState<{ chatKey: string; snapshot: ActivitySnapshot<Bot> }>(() => ({
+    chatKey,
+    snapshot: initialOf(target, Date.now()),
+  }))
+  const effective = state.chatKey === chatKey
+    ? state.snapshot
+    : initialOf(target, Date.now())
+  const stateRef = useRef(effective)
+  stateRef.current = effective
+  const targetRef = useRef(target)
+  targetRef.current = target
+  const prevChatKey = useRef(chatKey)
+
+  useEffect(() => {
+    let swapTimer: ReturnType<typeof setTimeout> | undefined
+    let hideTimer: ReturnType<typeof setTimeout> | undefined
+    let unmountTimer: ReturnType<typeof setTimeout> | undefined
+    const now = Date.now()
+
+    if (prevChatKey.current !== chatKey) {
+      prevChatKey.current = chatKey
+      const reset = initialOf(target, now)
+      stateRef.current = reset
+      setState({ chatKey, snapshot: reset })
+      return undefined
+    }
+
+    const { snapshot, swapAfterMs, hideAfterMs } = resolveActivityTransition(stateRef.current, target, now)
+    if (snapshot !== stateRef.current) {
+      stateRef.current = snapshot
+      setState({ chatKey, snapshot })
+    }
+    if (swapAfterMs !== null) {
+      swapTimer = setTimeout(() => {
+        const latest = targetRef.current
+        if (latest === null) return
+        const next: ActivitySnapshot<Bot> = { entry: latest, visible: true, shownAt: Date.now() }
+        stateRef.current = next
+        setState({ chatKey, snapshot: next })
+      }, swapAfterMs)
+    } else if (hideAfterMs !== null) {
+      hideTimer = setTimeout(() => {
+        if (targetRef.current !== null) return
+        const hiding: ActivitySnapshot<Bot> = { ...stateRef.current, visible: false }
+        stateRef.current = hiding
+        setState({ chatKey, snapshot: hiding })
+        unmountTimer = setTimeout(() => {
+          if (targetRef.current !== null) return
+          const cleared: ActivitySnapshot<Bot> = { entry: null, visible: false, shownAt: 0 }
+          stateRef.current = cleared
+          setState({ chatKey, snapshot: cleared })
+        }, ACTIVITY_FADE_MS + 20)
+      }, hideAfterMs)
+    } else if (target === null && stateRef.current.entry !== null && !stateRef.current.visible) {
+      unmountTimer = setTimeout(() => {
+        if (targetRef.current !== null) return
+        const cleared: ActivitySnapshot<Bot> = { entry: null, visible: false, shownAt: 0 }
+        stateRef.current = cleared
+        setState({ chatKey, snapshot: cleared })
+      }, ACTIVITY_FADE_MS + 20)
+    }
+    return () => {
+      if (swapTimer !== undefined) clearTimeout(swapTimer)
+      if (hideTimer !== undefined) clearTimeout(hideTimer)
+      if (unmountTimer !== undefined) clearTimeout(unmountTimer)
+    }
+  }, [target, chatKey])
+
+  return effective
+}
+
 const type = { caption: { fontSize: 12, lineHeight: 16 }, small: { fontSize: 13, lineHeight: 18 }, bubble: { fontSize: 16, lineHeight: 24 }, settingsRow: { fontSize: 16, lineHeight: 22 } }
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   loading: { flex: 1 },
   list: { flex: 1 },
-  listContent: { paddingVertical: 8, paddingHorizontal: 12 },
+  listContent: { paddingTop: 2, paddingBottom: 8, paddingHorizontal: 12 },
   historyFooter: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
   reader: { flex: 1 },
   empty: { position: 'absolute', left: 24, right: 24, top: '28%', alignItems: 'center' },

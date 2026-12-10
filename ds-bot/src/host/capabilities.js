@@ -40,7 +40,7 @@ function referencedSecretNames(item) {
 
 // Connector ids are reserved: a capability named like one would collide with
 // its mcp__<id>__* tool prefix. The connectors module registers its ids here.
-export const CONNECTOR_IDS = new Set(['github', 'mail'])
+export const CONNECTOR_IDS = new Set(['github', 'mail', 'x'])
 export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
   const name = String(value ?? '').trim()
   if (name.length > 32 || !NAME.test(name) || name === 'github' || reserved.has(name)) {
@@ -1102,11 +1102,19 @@ export function install(rt) {
       reconcileOne(agent).then(() => true),
       new Promise(resolve => { timer = setTimeout(resolve, rt.capabilityEnsureTimeoutMs ?? ENSURE_TIMEOUT_MS, false) }),
     ]).finally(() => clearTimeout(timer))
-    return [...leaves].map(child => {
+    const summary = [...leaves].map(child => {
       const status = sessionStatuses.get(bot.id)?.get(child)?.get(sessionId)
       if (!status || status.state === 'connecting') return `${child}: error (${completed ? 'mount did not publish a status' : 'mount did not finish within the time limit'})`
       return `${child}: ${status.state}${status.error ? ` (${status.error})` : ''}`
     }).join('\n') || `${name}: ready (empty pack)`
+    if (typeof rt.codeModeDeltaFor === 'function') {
+      const prefixes = [...leaves].map(child => `mcp__${child}__`)
+      const allSchemas = agent.ctx?.tools?.schemas?.(agent) ?? []
+      const mountedSchemas = allSchemas.filter(schema => prefixes.some(prefix => schema.name.startsWith(prefix)))
+      const delta = rt.codeModeDeltaFor(sessionId, mountedSchemas)
+      if (delta) return `${summary}\n\n${delta}`
+    }
+    return summary
   }
   const dropPack = async (sessionId, name) => {
     await rt.load()
@@ -1193,5 +1201,6 @@ export function install(rt) {
     usePack,
     dropPack,
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
+    loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
   })
 }

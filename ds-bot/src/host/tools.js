@@ -637,7 +637,7 @@ export function install(rt) {
             ...(follows ? { follows } : {}),
           },
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           ...(follows ? { follows } : {}),
           exchangeId,
           pairExchange: { id: exchangeId, from: sender.id, to: target.id },
@@ -706,6 +706,7 @@ export function install(rt) {
           sessionId: rt.chatOf(target.id),
           follows,
           length: long.length,
+          ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
           files: long.files,
           audience: 'user',
           delivered: typeof rt.markPairExchangeDelivered !== 'function' || userDeliveredNow,
@@ -758,7 +759,7 @@ export function install(rt) {
                 ...(fresh ? { fresh: true } : {}),
               },
               ...(long.files?.length ? { files: long.files } : {}),
-              ...(long.length !== undefined ? { length: long.length } : {}),
+              ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
               ...(follows ? { follows } : {}),
               when,
               ...(fresh ? { fresh: true } : {}),
@@ -861,6 +862,7 @@ export function install(rt) {
           workRef: created.workRef,
           follows,
           length: long.length,
+          ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
           files: long.files,
           work: created.workId,
           delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -956,6 +958,7 @@ export function install(rt) {
       text: long.text,
       files: long.files,
       length: long.length,
+      ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       role: 'request',
       ...(follows ? { follows } : {}),
       steer: when !== 'queue' && !toUser,
@@ -1209,7 +1212,7 @@ export function install(rt) {
           toId: caller.id,
           text: long.text,
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           exchangeId: askExchangeId,
           pairExchange: { id: askExchangeId, from: sender.id, to: caller.id, work: resolved.id },
         },
@@ -1229,6 +1232,7 @@ export function install(rt) {
         text: long.text,
         workRef: resolved.work.ref,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
         files: long.files,
         work: resolved.id,
         delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -1296,7 +1300,7 @@ export function install(rt) {
           toId: worker.id,
           text: long.text,
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           exchangeId: answerExchangeId,
           pairExchange: { id: answerExchangeId, from: sender.id, to: worker.id, work: resolved.id },
         },
@@ -1311,6 +1315,7 @@ export function install(rt) {
         sessionId: resolved.work.toSession,
         workRef: resolved.work.ref,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
         files: long.files,
         work: resolved.id,
         delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -1456,6 +1461,7 @@ export function install(rt) {
         text: long.text,
         files: long.files,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       })
       return `Left a silent note for ${target.name}. It was not woken and will not reply; it will read this note next time it works.`
     },
@@ -2065,7 +2071,7 @@ export function install(rt) {
           } : {}),
           ...(member ? { member: true } : {}),
           ...(sub ? { sub } : {}),
-          ...(long.length ? { length: long.length, fullText: publicText } : {}),
+          ...(long.length ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}), fullText: publicText } : {}),
           ...(postMentionRefs === undefined ? {} : { postMentionRefs }),
           ...(wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs }),
         }, long.files)
@@ -2298,7 +2304,8 @@ export function install(rt) {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.isFresh ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
+    const canScriptSchedule = rt.canScriptSchedule?.(id)
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.isFresh ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2308,6 +2315,7 @@ export function install(rt) {
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
+    if (!rt.canScriptSchedule?.(id)) hidden.add('schedule_script')
     if (!groupVaultShell(id)) hidden.add(VAULT_SHELL_TOOL)
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
@@ -3446,7 +3454,7 @@ export function install(rt) {
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
-      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
+      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

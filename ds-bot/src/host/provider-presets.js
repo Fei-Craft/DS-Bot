@@ -371,13 +371,13 @@ export const PROVIDER_DIRECTORY_META = Object.freeze({
     aliases: ['chatgpt', 'openai', 'codex', 'gpt-codex', 'openai-codex', 'gpt', 'plus', 'pro', 'plan', '套餐', '订阅'],
   }),
   'xai-plan': meta({
-    name: 'xAI Plan',
-    tileName: 'xAI Plan',
+    name: 'SpaceXSI Plan',
+    tileName: 'SpaceXSI Plan',
     billing: 'subscription',
     planLabel: 'subscription',
     region: 'global',
     showSub: true,
-    aliases: ['xai', 'grok', 'supergrok', 'plan', '套餐', '订阅'],
+    aliases: ['xai', 'grok', 'supergrok', 'spacexsi', 'plan', '套餐', '订阅'],
   }),
 
   // Core global providers & aggregators
@@ -386,7 +386,7 @@ export const PROVIDER_DIRECTORY_META = Object.freeze({
   google: meta({ name: 'Google', billing: 'api', region: 'global', aliases: ['gemini', 'aistudio'] }),
   deepseek: meta({ name: 'DeepSeek API', billing: 'api', region: 'both', aliases: ['deepseek', '深度求索'] }),
   'deepseek-official': meta({ name: 'DeepSeek', billing: 'api', region: 'both', aliases: ['deepseek', '深度求索'] }),
-  xai: meta({ name: 'xAI', tileName: 'xAI', billing: 'api', region: 'global', showSub: true, aliases: ['grok'] }),
+  xai: meta({ name: 'SpaceXSI', tileName: 'SpaceXSI', billing: 'api', region: 'global', showSub: true, aliases: ['xai', 'grok', 'spacexsi'] }),
   openrouter: meta({ name: 'OpenRouter', billing: 'api', region: 'global' }),
   opencode: meta({ name: 'OpenCode Zen', tileName: 'OpenCode Zen', billing: 'api', region: 'global', showSub: true }),
   'opencode-go': meta({ name: 'OpenCode Go', tileName: 'OpenCode Go', billing: 'token-plan', planLabel: 'token-plan', region: 'global', showSub: true, aliases: ['opencode', 'plan', 'token plan'] }),
@@ -512,6 +512,14 @@ const LEGACY_PLAN_NAMES = Object.freeze({
   'xai-plan': 'xAI (plan)',
 })
 
+// Display names older releases stored on routes before the provider was rebranded.
+// A stored name that only restates the old brand (or the provider id itself) migrates
+// to the directory's current name instead of surfacing the retired one.
+const LEGACY_BRAND_MATCHERS = Object.freeze({
+  'xai-plan': /^xai(?:[\s-]+plan|\s*\(plan\))?$/i,
+  xai: /^xai$/i,
+})
+
 export function presetOf(provider) {
   if (typeof provider !== 'string' || !Object.hasOwn(BUILTIN_PROVIDER_PRESETS, provider)) return undefined
   return BUILTIN_PROVIDER_PRESETS[provider]
@@ -533,7 +541,11 @@ export function directoryMetaOf(provider) {
 export function displayNameOf(provider, fallback) {
   const dir = directoryMetaOf(provider)
   if (typeof fallback === 'string' && fallback !== '' && fallback !== provider) {
-    if (dir && LEGACY_PLAN_NAMES[provider] === fallback) return dir.name
+    if (dir) {
+      const trimmed = fallback.trim()
+      if (LEGACY_PLAN_NAMES[provider] === fallback || LEGACY_PLAN_NAMES[provider] === trimmed) return dir.name
+      if (LEGACY_BRAND_MATCHERS[provider]?.test(trimmed) === true) return dir.name
+    }
     return fallback
   }
   return dir?.name ?? (typeof fallback === 'string' && fallback !== '' ? fallback : provider)

@@ -15,7 +15,7 @@ import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
-import { serviceOf } from './services.js'
+import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
 // until it is fixed (`bot.blocked`, for the repair card). Temporary overload codes
@@ -112,6 +112,11 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const marker = late === undefined ? '' : LATE_ANSWER
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
+  const displayLength = long === undefined || !Number.isFinite(long.displayLength)
+    ? undefined
+    : late === undefined
+      ? long.displayLength
+      : long.displayLength + marker.length
   const failureRequestId = typeof options?.failure?.requestId === 'string' && options.failure.requestId !== ''
     ? options.failure.requestId
     : undefined
@@ -121,7 +126,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     toId,
     ...(target ? { sessionId: target } : {}),
     text: body,
-    ...(length === undefined ? {} : { files: long.files, length }),
+    ...(length === undefined ? {} : { files: long.files, length, ...(displayLength !== undefined ? { displayLength } : {}) }),
     role: 'reply',
     replyTo: source.exchangeId,
     exchangeId,
@@ -138,7 +143,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       toId,
       ...(target ? { sessionId: target } : {}),
       text: `${said}${long?.text ?? text}`,
-      ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length }),
+      ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: said.length + long.displayLength } : {}) }),
       role: 'reply',
       replyTo: source.exchangeId,
       ...(work ? { work } : {}),
@@ -329,6 +334,28 @@ export function install(rt) {
   // can tell a stopped retry superseded an earlier turn failure just like desktop's outline.
   /** @type {Map<string, number>} */
   const latestTurns = new Map()
+  /** @type {Map<string, number>} */
+  const sessionTurnGen = new Map()
+  const bumpTurnGen = (id) => {
+    if (typeof id !== 'string' || id === '') return 0
+    const next = (sessionTurnGen.get(id) ?? 0) + 1
+    sessionTurnGen.set(id, next)
+    return next
+  }
+  const captureTurnIdentity = (id) => {
+    const entry = live.get(id)
+    if (entry?.turn === undefined) return undefined
+    return { turn: entry.turn, since: entry.since, turnGen: sessionTurnGen.get(id) ?? 0 }
+  }
+  const isSameCapturedTurn = (id, captured) => {
+    if (captured === undefined) return false
+    const cur = live.get(id)
+    if (cur?.turn === undefined) return false
+    if (cur.turn !== captured.turn) return false
+    if (captured.since !== undefined && cur.since !== undefined && cur.since !== captured.since) return false
+    if ((sessionTurnGen.get(id) ?? 0) > captured.turnGen) return false
+    return true
+  }
   const recordTurn = (id, turn) => {
     if (typeof turn === 'number' && Number.isInteger(turn) && turn >= 1) {
       latestTurns.set(id, Math.max(latestTurns.get(id) ?? 0, turn))
@@ -340,7 +367,12 @@ export function install(rt) {
   const roomProgress = new Map()
   /** @type {Map<string, {text:string, botId?:string, name?:string, reportBack?:boolean, kickoff?:boolean, references?:{labels:string[], text:string}[]}[]>} messages a room's next relay posts */
   const roomInbox = new Map()
-  const queueRoomMessage = (roomId, item) => roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), item])
+  const queueRoomMessage = (roomId, item) => {
+    const stamped = item && typeof item === 'object' && !Number.isInteger(item.stopGen)
+      ? { ...item, stopGen: rt.roomStopGenOf?.(roomId) ?? 0 }
+      : item
+    roomInbox.set(roomId, [...(roomInbox.get(roomId) ?? []), stamped])
+  }
   // Member turns of a group round the user stopped: what they end with stays out of the group.
   const stoppedRoomTurns = new Set()
   // Running DSH subagents spawned by each Bot Session: parentSessionId -> Map<childId, info>.
@@ -491,11 +523,42 @@ export function install(rt) {
     return jobTurns === undefined ? [] : (rt.runningJobs?.(id) ?? [])
       .filter(job => jobTurns.get(job.id) === turn).map(job => job.id)
   }
+  const pendingRoomActivityFlushes = new Map()
+  const notePendingRoomActivityFlush = (key, patch) => {
+    const prev = pendingRoomActivityFlushes.get(key) ?? {}
+    const next = { ...prev, ...patch }
+    if (patch.jobSession !== undefined || prev.jobSessions !== undefined) {
+      const sessions = new Set(prev.jobSessions ?? [])
+      if (patch.jobSession !== undefined) sessions.add(patch.jobSession)
+      next.jobSessions = sessions
+      delete next.jobSession
+    }
+    if (patch.jobIds !== undefined || prev.jobIds !== undefined) {
+      const ids = new Set(prev.jobIds ?? [])
+      for (const id of patch.jobIds ?? []) ids.add(id)
+      next.jobIds = ids
+    }
+    pendingRoomActivityFlushes.delete(key)
+    pendingRoomActivityFlushes.set(key, next)
+    if (pendingRoomActivityFlushes.size > STOPPED_KEPT) {
+      pendingRoomActivityFlushes.delete(pendingRoomActivityFlushes.keys().next().value)
+    }
+  }
+  const clearPendingRoomActivityFlush = (key, field) => {
+    const cur = pendingRoomActivityFlushes.get(key)
+    if (!cur) return
+    delete cur[field]
+    if (!(cur.jobSessions?.size > 0) && !(cur.jobIds?.size > 0) && !cur.subagents && !cur.stateSave) {
+      pendingRoomActivityFlushes.delete(key)
+    }
+  }
   rt.hasRoomActivityJobs = (id, turn) => roomActivityJobIds(id, turn).length > 0
   rt.canStopRoomActivity = (id, turn) => {
     const liveTurn = live.get(id)?.turn
-    return liveTurn === turn || rt.canStopEffortReplay?.(id, turn) === true || (liveTurn === undefined
-      && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
+    return liveTurn === turn
+      || rt.canStopEffortReplay?.(id, turn) === true
+      || pendingRoomActivityFlushes.has(`${id}:${turn}`)
+      || (liveTurn === undefined && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
   }
 
   const subagentsForWork = (sessionId, workId) => {
@@ -599,22 +662,30 @@ export function install(rt) {
     if (agent === undefined) return 0
     let removed = 0
     for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
-      if (message?.source?.kind === 'tool-jobs'
-        && (jobIds === undefined || jobIds.has(extractToolJobId(message.source, message.content)))) {
-        if (agent.inbox.remove(message.id)) removed += 1
+      if (message?.source?.kind !== 'tool-jobs') continue
+      if (jobIds !== undefined) {
+        const msgJobId = extractToolJobId(message.source, message.content)
+        if (msgJobId === undefined || !jobIds.has(msgJobId)) continue
       }
+      if (agent.inbox.remove(message.id)) removed += 1
     }
     return removed
   }
 
-  async function stopSessionJobs(sessionId, reason = 'stopped', { jobIds, agent } = {}) {
+  async function stopSessionJobs(sessionId, reason = 'stopped', options = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return false
+    const scopedJobIds = options?.jobIds instanceof Set ? options.jobIds : undefined
+    const agent = options?.agent
+    if (scopedJobIds !== undefined && scopedJobIds.size === 0) return false
+    if (scopedJobIds !== undefined) {
+      for (const id of scopedJobIds) rememberStoppedJobId(sessionId, id)
+    }
     const jobs = serviceOf(ctx, 'jobs')
-    const active = (rt.runningJobs?.(sessionId) ?? []).filter(job => jobIds === undefined || jobIds.has(job.id))
+    const active = (rt.runningJobs?.(sessionId) ?? [])
+      .filter(job => scopedJobIds === undefined || scopedJobIds.has(job.id))
     let killedAny = false
-    if (jobIds !== undefined) for (const jobId of jobIds) rememberStoppedJobId(sessionId, jobId)
     for (const job of active) {
-      if (jobIds === undefined) rememberStoppedJobId(sessionId, job.id)
+      if (scopedJobIds === undefined) rememberStoppedJobId(sessionId, job.id)
       try {
         const res = await jobs?.kill?.(job.id, sessionId, reason)
         if (res !== 'already-finished') killedAny = true
@@ -624,8 +695,24 @@ export function install(rt) {
         }
       }
     }
-    const cleared = clearQueuedToolJobNotices(sessionId, jobIds, agent)
-    if (jobIds === undefined && (active.length > 0 || cleared > 0)) suppressToolJobs(sessionId)
+    const targetAgent = agent ?? liveAgentInMemory(sessionId)
+    const cleared = clearQueuedToolJobNotices(sessionId, scopedJobIds, targetAgent)
+    if (targetAgent?.session !== undefined) {
+      options?.onTargetSession?.(targetAgent.session)
+      await ensureSessionInboxFlushed(ctx, targetAgent.session, {
+        markDirty: cleared > 0,
+        label: `cleared tool-jobs notices for ${sessionId}`,
+      })
+      const sessionsSvc = serviceOf(ctx, 'sessions')
+      if (typeof sessionsSvc?.get === 'function') {
+        const storeAfter = sessionsSvc.get(sessionId)
+        const agentAfter = liveAgentInMemory(sessionId)
+        if (storeAfter !== targetAgent.session || (agentAfter !== undefined && agentAfter.session !== targetAgent.session)) {
+          throw new Error(`flushing cleared tool-jobs notices for ${sessionId} superseded by session replacement`)
+        }
+      }
+    }
+    if (scopedJobIds === undefined && (active.length > 0 || cleared > 0)) suppressToolJobs(sessionId)
     return killedAny || active.length > 0 || cleared > 0
   }
 
@@ -668,7 +755,63 @@ export function install(rt) {
     return found
   }
 
+  /** @type {Map<string, Set<object>>} */
+  const pendingSubagentFlushSessions = new Map()
+  /** @type {Map<string, Set<Promise<void>>>} */
+  const inFlightSubagentStops = new Map()
+
+  const notePendingSubagentFlush = (parentSessionId, childSession) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '' || childSession === null || typeof childSession !== 'object') return
+    let set = pendingSubagentFlushSessions.get(parentSessionId)
+    if (set === undefined) {
+      set = new Set()
+      pendingSubagentFlushSessions.set(parentSessionId, set)
+    }
+    set.add(childSession)
+  }
+
+  const clearPendingSubagentFlush = (parentSessionId, childSession) => {
+    const set = pendingSubagentFlushSessions.get(parentSessionId)
+    if (set === undefined) return
+    set.delete(childSession)
+    if (set.size === 0) pendingSubagentFlushSessions.delete(parentSessionId)
+  }
+
+  async function flushPendingSubagentInboxes(parentSessionId) {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return false
+    const inFlight = inFlightSubagentStops.get(parentSessionId)
+    if (inFlight !== undefined && inFlight.size > 0) {
+      const settled = await Promise.allSettled(inFlight)
+      const firstInFlightError = settled.find(r => r.status === 'rejected')?.reason
+      if (firstInFlightError !== undefined) throw firstInFlightError
+    }
+    const pending = pendingSubagentFlushSessions.get(parentSessionId)
+    if (pending === undefined || pending.size === 0) return false
+    const sessionsToFlush = [...pending]
+    const results = await Promise.allSettled(sessionsToFlush.map(async (childSession) => {
+      await ensureSessionInboxFlushed(ctx, childSession, {
+        markDirty: false,
+        label: `cancelled subagent inbox for ${childSession?.id ?? parentSessionId}`,
+      })
+      clearPendingSubagentFlush(parentSessionId, childSession)
+    }))
+    const firstError = results.find(r => r.status === 'rejected')?.reason
+    if (firstError !== undefined) throw firstError
+    return true
+  }
+
   async function stopSubagents(sessionId, options = {}) {
+    if (options?.flushOnly === true) {
+      await flushPendingSubagentInboxes(sessionId)
+      const parent = liveAgentInMemory(sessionId)
+      if (parent?.session !== undefined) {
+        await ensureSessionInboxFlushed(ctx, parent.session, {
+          markDirty: false,
+          label: `cleared subagent notices for ${sessionId}`,
+        })
+      }
+      return false
+    }
     const scoped = options?.workId !== undefined || options?.childIds !== undefined
     const map = subagentsByParent.get(sessionId)
     let childIds
@@ -676,13 +819,14 @@ export function install(rt) {
       const found = []
       const seen = new Set()
       const addWithDescendants = (childId) => {
-        if (typeof childId !== 'string' || childId === '' || seen.has(childId)) return
-        seen.add(childId)
-        found.push(childId)
-        for (const desc of descendantSubagentIds(childId)) {
-          if (!seen.has(desc)) {
-            seen.add(desc)
-            found.push(desc)
+        if (typeof childId === 'string' && childId !== '' && !seen.has(childId)) {
+          seen.add(childId)
+          found.push(childId)
+          for (const desc of descendantSubagentIds(childId)) {
+            if (!seen.has(desc)) {
+              seen.add(desc)
+              found.push(desc)
+            }
           }
         }
       }
@@ -698,7 +842,25 @@ export function install(rt) {
     } else {
       childIds = descendantSubagentIds(sessionId)
     }
-    if (childIds.length === 0) return false
+    if (childIds.length === 0) {
+      const errors = []
+      if (!scoped) {
+        try { await flushPendingSubagentInboxes(sessionId) } catch (error) { errors.push(error) }
+        const parent = liveAgentInMemory(sessionId)
+        if (parent?.session !== undefined) {
+          try {
+            await ensureSessionInboxFlushed(ctx, parent.session, {
+              markDirty: false,
+              label: `cleared subagent notices for ${sessionId}`,
+            })
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+      }
+      if (errors.length > 0) throw errors[0]
+      return false
+    }
     if (rt.groupOwners.has(sessionId) && map !== undefined) {
       for (const childId of childIds) {
         const turn = map.get(childId)?.parentTurn
@@ -715,39 +877,179 @@ export function install(rt) {
       stoppedSubagentParents.add(sessionId)
     }
     const stoppedSet = new Set(childIds)
-    for (const childId of childIds) {
+    // Remove and freeze parent's already-queued pre-stop `subagent-settled` / stopped-child
+    // notices synchronously BEFORE any await so:
+    // 1. A post-stop DM turn started while child I/O is blocked can never claim pre-stop
+    //    notices out of `parent.inbox` into the new parent turn.
+    // 2. Step 3 never deletes a brand-new post-stop subagent's settlement notice that lands
+    //    in `parent.inbox` afterwards.
+    const preStopParentNoticeIds = new Set()
+    const parentBefore = liveAgentInMemory(sessionId)
+    let parentRemovedBefore = 0
+    if (parentBefore !== undefined) {
+      for (const message of [...(parentBefore.inbox?.nextStep ?? []), ...(parentBefore.inbox?.nextTurn ?? [])]) {
+        const senderId = message?.source?.senderSessionId
+        const shouldRemove = scoped
+          ? (typeof senderId === 'string' && stoppedSet.has(senderId))
+          : (
+              message?.source?.kind === 'subagent-settled'
+              || (typeof senderId === 'string' && (stoppedSet.has(senderId) || stoppedSubagents.has(senderId)))
+            )
+        if (shouldRemove && typeof message?.id === 'string') {
+          preStopParentNoticeIds.add(message.id)
+          if (parentBefore.inbox.remove(message.id) !== false) parentRemovedBefore += 1
+        }
+      }
+      if (parentRemovedBefore > 0) markSessionInboxDirty(parentBefore.session)
+    }
+    const childTargets = childIds.map((childId) => {
       const parentId = subagentParent.get(childId) ?? subagentJobParents.get(childId) ?? sessionId
       subagentsByParent.delete(childId)
       subagentParent.delete(childId)
       subagentJobParents.delete(childId)
       rememberStopped(stoppedSubagents, childId)
-      try { await serviceOf(ctx, 'subagents')?.interrupt?.(childId, { kind: 'user', parentSessionId: parentId }) } catch {}
-      const childAgent = liveAgentInMemory(childId)
-      if (childAgent !== undefined) {
-        try { childAgent.cancel?.({ kind: 'user' }) } catch {}
+      const childAgentBefore = liveAgentInMemory(childId)
+      const childInboxBefore = (childAgentBefore?.inbox?.nextStep?.length ?? 0) + (childAgentBefore?.inbox?.nextTurn?.length ?? 0)
+      if (childAgentBefore?.session !== undefined) {
+        notePendingSubagentFlush(sessionId, childAgentBefore.session)
       }
-      await stopSessionJobs(childId, 'stopped in group')
-      rt.cancelApprovals?.(childId)
+      return { childId, parentId, childAgentBefore, childInboxBefore }
+    })
+    let set = inFlightSubagentStops.get(sessionId)
+    if (set === undefined) {
+      set = new Set()
+      inFlightSubagentStops.set(sessionId, set)
     }
-    const parent = liveAgentInMemory(sessionId)
-      ?? (serviceOf(ctx, 'agents') === undefined ? await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined) : undefined)
-    for (const message of [...(parent?.inbox?.nextStep ?? []), ...(parent?.inbox?.nextTurn ?? [])]) {
-      const senderId = message?.source?.senderSessionId
-      const shouldRemove = scoped
-        ? (typeof senderId === 'string' && stoppedSet.has(senderId))
-        : (message?.source?.kind === 'subagent-settled' || stoppedSubagents.has(senderId))
-      if (shouldRemove) parent.inbox.remove(message.id)
-    }
+    let settled = false
+    let run
+    run = (async () => {
+      try {
+        const errors = []
+        // 1. Cancel every targeted child subagent first so a flush hang or EIO on one
+        //    child never delays cancelling sibling children.
+        const childSessions = []
+        for (const target of childTargets) {
+          const { childId, parentId, childAgentBefore, childInboxBefore } = target
+          try { await serviceOf(ctx, 'subagents')?.interrupt?.(childId, { kind: 'user', parentSessionId: parentId }) } catch {}
+          const childAgent = liveAgentInMemory(childId) ?? childAgentBefore
+          if (childAgent !== undefined) {
+            try { childAgent.cancel?.({ kind: 'user' }) } catch {}
+            const childInboxAfter = (childAgent.inbox?.nextStep?.length ?? 0) + (childAgent.inbox?.nextTurn?.length ?? 0)
+            if (childInboxBefore > 0 && childInboxAfter < childInboxBefore) {
+              markSessionInboxDirty(childAgent.session)
+            }
+            if (childAgent.session !== undefined) {
+              notePendingSubagentFlush(sessionId, childAgent.session)
+              childSessions.push({ childId, session: childAgent.session })
+            }
+          }
+          rt.cancelApprovals?.(childId)
+        }
+        // 2. Kill child jobs and flush every child session independently (including any
+        //    older unconfirmed child session still pending for this parent when unscoped),
+        //    keeping any unconfirmed child session registered for retry.
+        const flushedChildSessions = new Set()
+        const childJobResults = await Promise.allSettled(childTargets.map(async ({ childId, childAgentBefore }) => {
+          const sessionBefore = (liveAgentInMemory(childId) ?? childAgentBefore)?.session
+          await stopSessionJobs(childId, 'stopped in group')
+          const sessionAfter = (liveAgentInMemory(childId) ?? childAgentBefore)?.session ?? sessionBefore
+          if (sessionAfter !== undefined) {
+            await ensureSessionInboxFlushed(ctx, sessionAfter, {
+              markDirty: false,
+              label: `cancelled subagent inbox for ${childId}`,
+            })
+            clearPendingSubagentFlush(sessionId, sessionAfter)
+            flushedChildSessions.add(sessionAfter)
+          }
+          if (sessionBefore !== undefined && sessionBefore !== sessionAfter) {
+            clearPendingSubagentFlush(sessionId, sessionBefore)
+            flushedChildSessions.add(sessionBefore)
+          }
+        }))
+        for (const res of childJobResults) {
+          if (res.status === 'rejected') errors.push(res.reason)
+        }
+        if (!scoped) {
+          const remainingPending = [...(pendingSubagentFlushSessions.get(sessionId) ?? [])]
+            .filter(s => !flushedChildSessions.has(s) && !childSessions.some(c => c.session === s))
+          if (remainingPending.length > 0) {
+            const extraResults = await Promise.allSettled(remainingPending.map(async (childSession) => {
+              await ensureSessionInboxFlushed(ctx, childSession, {
+                markDirty: false,
+                label: `cancelled subagent inbox for ${childSession?.id ?? sessionId}`,
+              })
+              clearPendingSubagentFlush(sessionId, childSession)
+            }))
+            for (const res of extraResults) {
+              if (res.status === 'rejected') errors.push(res.reason)
+            }
+          }
+        }
+        // 3. Clean ONLY pre-stop / captured-subagent settled notices from parent's inbox
+        //    (never deleting a post-stop new subagent's notice) and flush parent's inbox barrier
+        //    even when `parentRemoved === 0` so an earlier failed parent flush still retries.
+        const parent = liveAgentInMemory(sessionId)
+          ?? (serviceOf(ctx, 'agents') === undefined ? await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined) : undefined)
+        let parentRemoved = 0
+        for (const message of [...(parent?.inbox?.nextStep ?? []), ...(parent?.inbox?.nextTurn ?? [])]) {
+          const senderId = message?.source?.senderSessionId
+          const shouldRemove = scoped
+            ? (typeof senderId === 'string' && stoppedSet.has(senderId))
+            : (
+                (typeof message?.id === 'string' && preStopParentNoticeIds.has(message.id))
+                || (typeof senderId === 'string' && (stoppedSet.has(senderId) || stoppedSubagents.has(senderId)))
+              )
+          if (shouldRemove && parent.inbox.remove(message.id) !== false) parentRemoved += 1
+        }
+        if (parent?.session !== undefined) {
+          try {
+            await ensureSessionInboxFlushed(ctx, parent.session, {
+              markDirty: parentRemoved > 0,
+              label: `cleared subagent notices for ${sessionId}`,
+            })
+            clearPendingSubagentFlush(sessionId, parent.session)
+          } catch (error) {
+            notePendingSubagentFlush(sessionId, parent.session)
+            errors.push(error)
+          }
+        }
+        if (parentRemovedBefore > 0 && parentBefore?.session !== undefined && parentBefore.session !== parent?.session) {
+          try {
+            await ensureSessionInboxFlushed(ctx, parentBefore.session, {
+              markDirty: false,
+              label: `cleared subagent notices for ${sessionId}`,
+            })
+            clearPendingSubagentFlush(sessionId, parentBefore.session)
+          } catch (error) {
+            notePendingSubagentFlush(sessionId, parentBefore.session)
+            errors.push(error)
+          }
+        }
+        if (errors.length > 0) throw errors[0]
+      } finally {
+        settled = true
+        if (run !== undefined) {
+          set.delete(run)
+          if (set.size === 0 && inFlightSubagentStops.get(sessionId) === set) {
+            inFlightSubagentStops.delete(sessionId)
+          }
+        }
+      }
+    })()
+    if (!settled) set.add(run)
+    await run
     return true
   }
 
   rt.stopRoomActivity = async ({ sessionId, turn, roomId, botId }, verify) => {
+    const flushKey = `${sessionId}:${turn}`
     const agent = live.get(sessionId)?.turn === turn
       ? await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId) : undefined
     verify()
     const parentRunning = live.get(sessionId)?.turn === turn
     const stoppedReplay = rt.cancelEffortReplay?.(sessionId, { turn })
     if (parentRunning && !stoppedReplay && !agent?.cancel) return false
+    const pendingFlush = pendingRoomActivityFlushes.get(flushKey)
     const children = [...(subagentsByParent.get(sessionId)?.values() ?? [])]
       .filter(child => child.parentTurn === turn)
       .map(child => child.childId)
@@ -758,13 +1060,144 @@ export function install(rt) {
       ? rt.cancelStoppedGroupSecretRequests?.(roomId, botId, { includeDirect: true, sessionId, turn }) === true
       : false
     if (parentRunning && !stoppedReplay) agent.cancel({ kind: 'user' }, { keepInbox: true })
-    const [stoppedJobs, stoppedChildren] = await Promise.all([
-      jobIds.size > 0 && stopSessionJobs(sessionId, 'stopped in group', { jobIds, agent }),
-      children.length > 0 && stopSubagents(sessionId, { childIds: children }),
-      stoppedReplay,
-    ])
-    if (closedSecrets) await rt.save?.()
-    const stopped = Boolean(parentRunning || stoppedReplay || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets)
+    const flushPendingRoomJobs = async () => {
+      const saved = pendingRoomActivityFlushes.get(flushKey)
+      if (!saved || (!(saved.jobSessions?.size > 0) && !(saved.jobIds?.size > 0))) return false
+      const sessionsSvc = serviceOf(ctx, 'sessions')
+      const hasStoreLookup = typeof sessionsSvc?.get === 'function'
+      const liveStoreSession = hasStoreLookup ? sessionsSvc.get(sessionId) : undefined
+      const currentAgent = liveAgentInMemory(sessionId)
+      const replacementLive = hasStoreLookup
+        && liveStoreSession !== undefined
+        && currentAgent !== undefined
+        && currentAgent.session === liveStoreSession
+      const sessionsToFlush = [...(saved.jobSessions ?? [])]
+      let clearedCurrent = 0
+      if (currentAgent !== undefined && saved.jobIds?.size > 0) {
+        clearedCurrent = clearQueuedToolJobNotices(sessionId, saved.jobIds, currentAgent)
+        if (clearedCurrent > 0 && currentAgent.session !== undefined) {
+          markSessionInboxDirty(currentAgent.session)
+          if (!sessionsToFlush.includes(currentAgent.session)) {
+            sessionsToFlush.push(currentAgent.session)
+            saved.jobSessions ??= new Set()
+            saved.jobSessions.add(currentAgent.session)
+          }
+        }
+      }
+      let firstErr
+      let replacementVerified = false
+      const verifyStillLiveAfterFlush = (flushedSession) => {
+        if (!hasStoreLookup) return
+        const storeAfter = sessionsSvc.get(sessionId)
+        const agentAfter = liveAgentInMemory(sessionId)
+        if (storeAfter !== flushedSession || agentAfter?.session !== flushedSession) {
+          throw new Error(`flushing cleared tool-jobs notices for ${sessionId} superseded by session replacement`)
+        }
+      }
+      for (const targetSession of sessionsToFlush) {
+        const isDetachedFromStore = hasStoreLookup && liveStoreSession !== targetSession
+        if (isDetachedFromStore) {
+          // Real DSH SessionStore rejects `flush()` on detached/unloaded Session objects.
+          // Only retire a detached session after proving the live replacement Agent+Session
+          // has had the stopped job notices removed, durably flushed, AND still remains the
+          // live Store+Agent instance after the flush completes (no S2->S3 swap mid-flush).
+          if (!replacementLive) {
+            firstErr ??= new Error(`flushing cleared tool-jobs notices for ${sessionId} failed: session detached`)
+            continue
+          }
+          try {
+            if (!replacementVerified) {
+              await ensureSessionInboxFlushed(ctx, liveStoreSession, {
+                markDirty: true,
+                label: `cleared tool-jobs notices for ${sessionId}`,
+              })
+              verifyStillLiveAfterFlush(liveStoreSession)
+              replacementVerified = true
+            }
+            saved.jobSessions?.delete(targetSession)
+            saved.jobSessions?.delete(liveStoreSession)
+          } catch (err) {
+            firstErr ??= err
+          }
+          continue
+        }
+        try {
+          await ensureSessionInboxFlushed(ctx, targetSession, {
+            markDirty: false,
+            label: `cleared tool-jobs notices for ${sessionId}`,
+          })
+          verifyStillLiveAfterFlush(targetSession)
+          saved.jobSessions?.delete(targetSession)
+          if (targetSession === liveStoreSession) replacementVerified = true
+        } catch (err) {
+          firstErr ??= err
+        }
+      }
+      if (firstErr !== undefined) throw firstErr
+      clearPendingRoomActivityFlush(flushKey, 'jobSessions')
+      clearPendingRoomActivityFlush(flushKey, 'jobIds')
+      return true
+    }
+    let flushedJobSession
+    const jobTask = jobIds.size > 0
+      ? stopSessionJobs(sessionId, 'stopped in group', {
+          jobIds,
+          agent,
+          onTargetSession: (session) => { flushedJobSession = session },
+        }).then(
+          async (res) => {
+            if (pendingRoomActivityFlushes.get(flushKey)?.jobSessions?.size > 0) {
+              await flushPendingRoomJobs()
+            } else {
+              clearPendingRoomActivityFlush(flushKey, 'jobSessions')
+              clearPendingRoomActivityFlush(flushKey, 'jobIds')
+            }
+            return res
+          },
+          (err) => {
+            const targetSession = flushedJobSession ?? (agent ?? liveAgentInMemory(sessionId))?.session
+            notePendingRoomActivityFlush(flushKey, {
+              ...(targetSession !== undefined ? { jobSession: targetSession } : {}),
+              jobIds,
+            })
+            throw err
+          },
+        )
+      : ((pendingFlush?.jobSessions?.size > 0 || pendingFlush?.jobIds?.size > 0)
+          ? flushPendingRoomJobs()
+          : Promise.resolve(false))
+    const childTask = children.length > 0
+      ? stopSubagents(sessionId, { childIds: children }).then(
+          (res) => { clearPendingRoomActivityFlush(flushKey, 'subagents'); return res },
+          (err) => {
+            notePendingRoomActivityFlush(flushKey, { subagents: true })
+            throw err
+          },
+        )
+      : (pendingFlush?.subagents === true
+          ? stopSubagents(sessionId, { flushOnly: true }).then(() => { clearPendingRoomActivityFlush(flushKey, 'subagents'); return true })
+          : Promise.resolve(false))
+    const [jobRes, childRes, replayRes] = await Promise.allSettled([jobTask, childTask, Promise.resolve(stoppedReplay)])
+    let firstError = jobRes.status === 'rejected'
+      ? jobRes.reason
+      : (childRes.status === 'rejected'
+          ? childRes.reason
+          : (replayRes.status === 'rejected' ? replayRes.reason : undefined))
+    let savedSecrets = false
+    if (closedSecrets || pendingFlush?.stateSave === true) {
+      try {
+        await rt.save?.()
+        clearPendingRoomActivityFlush(flushKey, 'stateSave')
+        savedSecrets = true
+      } catch (err) {
+        notePendingRoomActivityFlush(flushKey, { stateSave: true })
+        firstError ??= err
+      }
+    }
+    if (firstError !== undefined) throw firstError
+    const stoppedJobs = jobRes.status === 'fulfilled' && Boolean(jobRes.value)
+    const stoppedChildren = childRes.status === 'fulfilled' && Boolean(childRes.value)
+    const stopped = Boolean(parentRunning || stoppedReplay || stoppedJobs || stoppedChildren || cancelledApprovals || closedSecrets || savedSecrets)
     if (!stopped) throw Object.assign(new Error('This group activity is no longer active'), { code: 'bot/stale' })
     return true
   }
@@ -800,6 +1233,7 @@ export function install(rt) {
         const startEvent = activeEvents[0]
         const realTurn = Number.isInteger(startEvent?.data?.turn) ? startEvent.data.turn : undefined
         entry.turn = realTurn ?? RECOVERED_TURN
+        bumpTurnGen(sessionId)
         if (realTurn !== undefined) recordTurn(sessionId, realTurn)
         entry.since ??= startEvent?.time ?? Date.now()
         const collectTexts = entry.texts.length === 0
@@ -844,11 +1278,13 @@ export function install(rt) {
             const name = String(ev.data?.name ?? '')
             if (name !== PROGRAM_TOOL) {
               entry.toolCount = (entry.toolCount ?? 0) + 1
+              if (name !== '') (entry.toolNames ??= []).push(name)
               if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
             }
           } else if (ev?.type === 'tool/ptc-dispatch-start') {
             const name = String(ev.data?.name ?? '')
             entry.toolCount = (entry.toolCount ?? 0) + 1
+            if (name !== '') (entry.toolNames ??= []).push(name)
             if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
           } else if (ev?.type === 'tool/result' || ev?.type === 'tool/ptc-dispatch') {
             const isError = ev.data?.isError === true || ev.data?.ok === false || ev.data?.error !== undefined
@@ -864,6 +1300,7 @@ export function install(rt) {
         }
       } else {
         entry.turn = RECOVERED_TURN
+      bumpTurnGen(sessionId)
         entry.opened = true
         entry.since ??= Date.now()
       }
@@ -908,12 +1345,22 @@ export function install(rt) {
     if (agent === undefined) return
     const entry = live.get(sessionId)
     if (entry?.turn !== undefined && entry.info?.exchangeId === exchangeId) {
+      const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
       agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
+      const inboxAfter = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+      if (inboxBefore > 0 && inboxAfter < inboxBefore) {
+        markSessionInboxDirty(agent.session)
+      }
       return
     }
+    let removedAny = false
     for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
-      if (message.source?.exchangeId === exchangeId && agent.inbox.remove(message.id)) stoppedRoomTurns.delete(exchangeId)
+      if (message.source?.exchangeId === exchangeId && agent.inbox.remove(message.id)) {
+        stoppedRoomTurns.delete(exchangeId)
+        removedAny = true
+      }
     }
+    if (removedAny) markSessionInboxDirty(agent.session)
   }
 
   // Per DSH Agent, the turn one of its Sessions is running, for the phone.
@@ -963,6 +1410,7 @@ export function install(rt) {
     }
     if (!ownedRoot || !matchedClaim) return false
     let stopped = false
+    const inboxBefore = (liveAgent?.inbox?.nextStep?.length ?? 0) + (liveAgent?.inbox?.nextTurn?.length ?? 0)
     try {
       const interrupted = await serviceOf(ctx, 'subagents')?.interrupt?.(childSessionId, { kind: 'user', parentSessionId: knownParent })
       if (interrupted) stopped = true
@@ -972,6 +1420,13 @@ export function install(rt) {
         liveAgent.cancel({ kind: 'user' })
         stopped = true
       } catch { /* ignore */ }
+    }
+    const inboxAfter = (liveAgent?.inbox?.nextStep?.length ?? 0) + (liveAgent?.inbox?.nextTurn?.length ?? 0)
+    if (liveAgent?.session !== undefined) {
+      await ensureSessionInboxFlushed(ctx, liveAgent.session, {
+        markDirty: inboxBefore > 0 && inboxAfter < inboxBefore,
+        label: `cancelled subagent inbox for ${childSessionId}`,
+      })
     }
     return stopped
   }
@@ -984,14 +1439,56 @@ export function install(rt) {
     const scope = typeof sessionId === 'string' && sessionId !== ''
       ? (owned.includes(sessionId) ? [sessionId] : [])
       : owned
-    const running = scope.filter(id => live.get(id)?.turn !== undefined && live.get(id).turn !== rt.effortReplayTurn?.(id))
+    // 1. Freeze every running Session's exact turn identity BEFORE any await so a slow
+    //    flush or agent resolution on one Session can never cancel a newer post-stop turn
+    //    or clear newly confirmed queued input on another Session.
+    const targets = scope
+      .map(sid => ({ sid, captured: captureTurnIdentity(sid) }))
+      .filter(item => item.captured !== undefined && item.captured.turn !== rt.effortReplayTurn?.(item.sid))
     const stoppedReplays = scope.map(id => rt.cancelEffortReplay?.(id)).filter(Boolean)
-    for (const sid of running) {
-      const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sid).catch(() => undefined)
-      agent?.cancel?.({ kind: 'user' })
+    const cancelledSessions = new Set()
+    const cancelIfSameTurn = (sid, captured, agent) => {
+      if (agent === undefined || !isSameCapturedTurn(sid, captured)) return
+      const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+      agent.cancel?.({ kind: 'user' })
+      const inboxAfter = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+      if (inboxBefore > 0 && inboxAfter < inboxBefore) {
+        markSessionInboxDirty(agent.session)
+      }
+      if (agent.session !== undefined) cancelledSessions.add(agent.session)
     }
-    await Promise.all(stoppedReplays)
-    return running.length > 0 || stoppedReplays.length > 0
+    // 2. Cancel all live in-memory targets synchronously first, then resolve any cold
+    //    targets in parallel and re-check turn identity across `await` before cancelling.
+    const needsResolve = []
+    for (const target of targets) {
+      const liveAgent = liveAgentInMemory(target.sid)
+      if (liveAgent !== undefined) cancelIfSameTurn(target.sid, target.captured, liveAgent)
+      else needsResolve.push(target)
+    }
+    if (needsResolve.length > 0) {
+      await Promise.allSettled(needsResolve.map(async ({ sid, captured }) => {
+        const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sid).catch(() => undefined)
+        cancelIfSameTurn(sid, captured, agent)
+      }))
+    }
+    const replayResults = stoppedReplays.length > 0 ? await Promise.allSettled(stoppedReplays) : []
+    // 3. Wait for every targeted Session's inbox flush independently and aggregate errors
+    //    so a flush failure on one Session never skips flushing sibling Sessions.
+    const flushSessions = new Set(cancelledSessions)
+    for (const sid of scope) {
+      const liveAgent = liveAgentInMemory(sid)
+      if (liveAgent?.session !== undefined) flushSessions.add(liveAgent.session)
+    }
+    const flushResults = await Promise.allSettled(
+      [...flushSessions].map(session => ensureSessionInboxFlushed(ctx, session, {
+        markDirty: false,
+        label: `cancelled agent inbox for ${session?.id ?? agentId}`,
+      })),
+    )
+    const firstError = flushResults.find(r => r.status === 'rejected')?.reason
+      ?? replayResults.find(r => r.status === 'rejected')?.reason
+    if (firstError !== undefined) throw firstError
+    return targets.length > 0 || stoppedReplays.length > 0
   }
 
   // The phone's Stop for a Bot's own-chat turn: end the running turn and any subagents.
@@ -999,17 +1496,78 @@ export function install(rt) {
     await rt.load()
     const sessionId = rt.chatOf(botId)
     if (sessionId === undefined) return false
-    const turn = live.get(sessionId)?.turn
-    const turnRunning = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
+    const rawParent = captureTurnIdentity(sessionId)
+    const parentTarget = rawParent !== undefined && rawParent.turn !== rt.effortReplayTurn?.(sessionId)
+      ? rawParent
+      : undefined
     const stoppedReplay = rt.cancelEffortReplay?.(sessionId)
     const subRunning = hasSubagents?.(sessionId) === true
-    if (!turnRunning && !subRunning) return (await stoppedReplay) === true
-    await stopSubagents(sessionId)
-    if (turnRunning) {
-      const agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
-      agent?.cancel?.({ kind: 'user' })
+    if (parentTarget === undefined && !subRunning) {
+      const errors = []
+      let replayStopped = false
+      try {
+        replayStopped = (await stoppedReplay) === true
+      } catch (error) {
+        errors.push(error)
+      }
+      try {
+        await flushPendingSubagentInboxes(sessionId)
+      } catch (error) {
+        errors.push(error)
+      }
+      const liveAgent = liveAgentInMemory(sessionId)
+      if (liveAgent?.session !== undefined) {
+        try {
+          await ensureSessionInboxFlushed(ctx, liveAgent.session, {
+            markDirty: false,
+            label: `cancelled chat inbox for ${sessionId}`,
+          })
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      if (errors.length > 0) throw errors[0]
+      return replayStopped
     }
-    await stoppedReplay
+    const errors = []
+    let parentSession = liveAgentInMemory(sessionId)?.session
+    if (parentTarget !== undefined) {
+      let agent = liveAgentInMemory(sessionId)
+      if (agent === undefined) {
+        agent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(sessionId).catch(() => undefined)
+      }
+      if (agent !== undefined && isSameCapturedTurn(sessionId, parentTarget)) {
+        const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+        agent.cancel?.({ kind: 'user' })
+        const inboxAfter = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+        if (inboxBefore > 0 && inboxAfter < inboxBefore) {
+          markSessionInboxDirty(agent.session)
+        }
+        parentSession = agent.session ?? parentSession
+      }
+    }
+    try {
+      await stopSubagents(sessionId)
+    } catch (error) {
+      errors.push(error)
+    }
+    try {
+      await stoppedReplay
+    } catch (error) {
+      errors.push(error)
+    }
+    const flushSession = liveAgentInMemory(sessionId)?.session ?? parentSession
+    if (flushSession !== undefined) {
+      try {
+        await ensureSessionInboxFlushed(ctx, flushSession, {
+          markDirty: false,
+          label: `cancelled chat inbox for ${sessionId}`,
+        })
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length > 0) throw errors[0]
     return true
   }
 
@@ -1390,9 +1948,20 @@ export function install(rt) {
     return bots
   }
 
-  const turnsView = () => Object.fromEntries([...live]
-    .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined && !isQuietHandoff(entry))
-    .map(([id, entry]) => [id, entry.since]))
+  const turnsView = () => {
+    const turns = Object.fromEntries([...live]
+      .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined && !isQuietHandoff(entry))
+      .map(([id, entry]) => [id, entry.since]))
+    for (const round of roomProgress.values()) {
+      if (!Number.isFinite(round?.startedAt) || round.startedAt <= 0) continue
+      const room = rt.roomOf?.(round.roomId)
+      const roomSessionId = room ? (rt.sessionOfRoom?.(room) ?? room.id) : round.roomId
+      if (roomSessionId && (turns[roomSessionId] === undefined || round.startedAt < turns[roomSessionId])) {
+        turns[roomSessionId] = round.startedAt
+      }
+    }
+    return turns
+  }
 
   const steeredView = () => Object.fromEntries([...live]
     .filter(([, entry]) => entry.turn !== undefined && entry.steeredAt !== undefined)
@@ -1528,6 +2097,30 @@ export function install(rt) {
     if (blocked == null || blocked.roomId !== roomId || (roomId !== undefined && blocked.sessionId !== sessionId)) return
     delete bot.blocked
     void rt.save().catch(() => {})
+  }
+
+  // User-initiated dismissal of one or more `bot.blocked` failure notices from Inbox.
+  // When `at` is provided, a newer failure (`bot.blocked.at > at`) is never swallowed.
+  async function dismissBlocked(input) {
+    if (rt.readOnly?.() !== undefined) return { dismissed: [] }
+    const list = Array.isArray(input) ? input : [input]
+    const dismissed = []
+    const seen = new Set()
+    for (const entry of list) {
+      const botId = typeof entry === 'string' ? entry.trim() : typeof entry?.botId === 'string' ? entry.botId.trim() : ''
+      if (botId === '' || seen.has(botId)) continue
+      seen.add(botId)
+      const bot = rt.botOf(botId)
+      if (bot?.blocked == null) continue
+      const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
+        ? entry.at
+        : undefined
+      if (at !== undefined && Number.isFinite(bot.blocked.at) && bot.blocked.at > at) continue
+      delete bot.blocked
+      dismissed.push(botId)
+    }
+    if (dismissed.length > 0) await rt.save()
+    return { dismissed }
   }
 
   function unblockBots({ ref, signedIn = false, keyed } = {}) {
@@ -1905,8 +2498,10 @@ export function install(rt) {
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
     if (rt.agentOf?.(id) !== undefined && !rt.isBotSession(id)) {
-      if (event.type === 'turn/start') Object.assign(liveOf(id), { turn: event.data?.turn, since: event.time ?? Date.now() })
-      else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
+      if (event.type === 'turn/start') {
+        Object.assign(liveOf(id), { turn: event.data?.turn, since: event.time ?? Date.now() })
+        bumpTurnGen(id)
+      } else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
       return
     }
     if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd) {
@@ -1947,6 +2542,7 @@ export function install(rt) {
           break
         }
         entry.toolCount = (entry.toolCount ?? 0) + 1
+        if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (callId !== undefined) {
           guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: false })
@@ -1962,6 +2558,7 @@ export function install(rt) {
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
         startCall(id, entry, subCallId, name, rawArgs)
         entry.toolCount = (entry.toolCount ?? 0) + 1
+        if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (subCallId !== undefined) {
           guardOf(id).pendingArgs.set(subCallId, { name, sig: callSignatureOf(name, rawArgs) })
@@ -2091,6 +2688,7 @@ export function install(rt) {
         const quietStart = entry.pending === undefined && entry.carry === undefined && hasQuietEngineSwitchFor(id)
         if (!quietStart) setActivity(id, 'thinking')
         entry.turn = event.data.turn
+        bumpTurnGen(id)
         recordTurn(id, event.data?.turn)
         entry.since = event.time ?? Date.now()
         entry.quietHandoffPending = quietStart
@@ -2101,6 +2699,7 @@ export function install(rt) {
         entry.step = undefined
         entry.info = undefined
         entry.toolCount = 0
+        entry.toolNames = []
         entry.localSideEffectTools = 0
         entry.workToolCount = 0
         entry.uiToolCount = 0
@@ -2315,6 +2914,7 @@ export function install(rt) {
             ...(source.fromPart ? { fromPart: source.fromPart } : {}),
             ...(source.logged !== undefined ? { logged: source.logged } : {}),
             ...(source.called ? { called: true } : {}),
+            ...(Number.isInteger(source.stopGen) ? { stopGen: source.stopGen } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
         } else if (source?.kind === SOURCE_KIND && source.role === 'kickoff' && rt.roomOf(id)) {
@@ -2408,6 +3008,7 @@ export function install(rt) {
               ...(images.length > 0 ? { images } : {}),
               ...(files.length > 0 ? { files } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),
+              ...(typeof source.rpcId === 'string' && source.rpcId.trim() !== '' ? { rpcId: source.rpcId.trim() } : {}),
               // The host identity of the original user message, as the event
               // and the inbox entry share it: the approval review binds
               // ledger lines to their source with it.
@@ -2528,6 +3129,7 @@ export function install(rt) {
         const localRoom = entry.local === true && speaksInGroup(id, info)
         const usage = entry.usage
         const toolCount = entry.toolCount ?? 0
+        const toolNames = entry.toolNames ?? []
         const localSideEffectTools = entry.localSideEffectTools ?? 0
         const workToolCount = entry.workToolCount ?? 0
         const uiToolCount = entry.uiToolCount ?? 0
@@ -2547,6 +3149,7 @@ export function install(rt) {
         entry.localProgress = undefined
         entry.step = undefined
         entry.toolCount = 0
+        entry.toolNames = []
         entry.localSideEffectTools = 0
         entry.workToolCount = 0
         entry.uiToolCount = 0
@@ -2637,7 +3240,7 @@ export function install(rt) {
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id)
+          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
@@ -2825,6 +3428,7 @@ export function install(rt) {
             ...(failure !== undefined ? { failure } : {}),
             text: replyText(),
             toolCount: toolCount + localSideEffectTools,
+            toolNames,
             workToolCount,
             uiToolCount,
             info,
@@ -3220,5 +3824,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

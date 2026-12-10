@@ -101,6 +101,7 @@ export function accountGroups(view, accountsView) {
           label: extra?.accountLabel ?? null,
           plan: extra?.plan ?? null,
           signIn: agent.signIn,
+          signInCheckable: agent.signInCheckable,
           signedIn: signedInOf(extra?.loginState ?? agent.signedIn),
           available: true,
           canLogin: hasLogin(extra),
@@ -426,10 +427,13 @@ export function AccountRow({ account, readOnly = false, quotaAction = null, addA
   const present = account.available !== false
   const guided = present && account.canLogin === true
   const canCopy = present && !guided && Boolean(account.signIn) && account.signedIn !== true
+  // A CLI with no sign-in check cannot answer, so say unknown instead of leaving the
+  // row looking signed out (#2648). A check that answered null still means signed out.
   const status = !present ? t('Not installed')
     : account.signedIn === true ? t('Signed in')
       : account.signedIn === false ? t('Not signed in')
-        : account.signedIn === 'pending' ? t('Signing in…') : null
+        : account.signedIn === 'pending' ? t('Signing in…')
+          : account.signInCheckable === false ? t('Sign-in unknown') : null
   const signLabel = account.signedIn === true ? t('Sign in again') : t('Sign in')
   const uses = usesOf(account.refs)
   const cliTag = named && account.name && account.title !== account.name ? account.name : null

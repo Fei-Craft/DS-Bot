@@ -687,7 +687,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
         const { displayName: _n, api: _a, baseURL: _u, apiKeyEnv: _k, models: _m, compat: _c, ...kept } = stored && typeof stored === 'object' ? stored : {}
         const profile = {
           ...kept,
-          displayName: 'xAI Plan',
+          displayName: 'SpaceXSI Plan',
           api: 'openai-responses',
           baseURL: route.baseURL,
           apiKeyEnv: XAI_PLAN_KEY_REF,
@@ -764,7 +764,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     temporaryError = null
     await closePending({ force: true })
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
     const response = await send(`${issuerBase}/oauth2/device/code`, {
       method: 'POST',
@@ -776,7 +776,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
       }).toString(),
     })
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
     if (!response.ok) {
       const detail = await response.text().catch(() => '')
@@ -784,7 +784,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     }
     const device = await response.json()
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
     if (!device?.device_code || !device?.user_code || !device?.verification_uri) {
       throw new Error('xAI device authorization response was incomplete.')
@@ -818,7 +818,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     }
     entry.timer = setTimeout(() => {
       if (pending === entry) {
-        if (!disposed && gen === signInGen) temporaryError = 'xAI sign-in code expired. Try again.'
+        if (!disposed && gen === signInGen) temporaryError = 'SpaceXSI sign-in code expired. Try again.'
         void closePending({ force: true, only: entry })
       }
     }, expiresInMs + 5_000)
@@ -887,17 +887,17 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
         await closePending({ force: true, only: entry })
         if (!disposed && gen === signInGen) {
           if (code === 'access_denied' || code === 'authorization_denied') {
-            temporaryError = 'xAI sign-in was canceled.'
+            temporaryError = 'SpaceXSI sign-in was canceled.'
           } else if (code === 'expired_token') {
-            temporaryError = 'xAI sign-in code expired. Try again.'
+            temporaryError = 'SpaceXSI sign-in code expired. Try again.'
           } else {
-            temporaryError = `xAI sign-in failed (${pollRes.status}).`
+            temporaryError = `SpaceXSI sign-in failed (${pollRes.status}).`
           }
         }
         return
       }
       if (pending === entry) {
-        if (!disposed && gen === signInGen) temporaryError = 'xAI sign-in code expired. Try again.'
+        if (!disposed && gen === signInGen) temporaryError = 'SpaceXSI sign-in code expired. Try again.'
         await closePending({ force: true, only: entry })
       }
     })()
@@ -958,7 +958,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     await closePending({ force: true })
     await drainClosingServers({ force: true })
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
 
     const verifier = base64Url(randomBytes(48))
@@ -1006,32 +1006,32 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
           temporaryError = parsed.searchParams.get('error_description') || `xAI sign-in failed (${err}).`
         }
         res.writeHead(200, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'xAI sign-in canceled', body: 'You can close this tab and return to DS Bot.' }))
+        res.end(callbackHtml({ ok: false, title: 'SpaceXSI sign-in canceled', body: 'You can close this tab and return to DS Bot.' }))
         return
       }
       const code = parsed.searchParams.get('code') ?? ''
       if (!code) {
         await closePending({ force: false, only: entry, waitForServer: false })
         if (!disposed && entry.gen === signInGen) {
-          temporaryError = 'xAI sign-in callback was missing an authorization code.'
+          temporaryError = 'SpaceXSI sign-in callback was missing an authorization code.'
         }
         res.writeHead(400, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'xAI sign-in failed', body: 'Return to DS Bot and try again.' }))
+        res.end(callbackHtml({ ok: false, title: 'SpaceXSI sign-in failed', body: 'Return to DS Bot and try again.' }))
         return
       }
       try {
         await completeBrowserCode(entry, { code, state: returnedState, fromCallback: true })
         res.writeHead(200, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: true, title: 'Signed in to xAI', body: 'You can close this tab and return to DS Bot.' }))
+        res.end(callbackHtml({ ok: true, title: 'Signed in to SpaceXSI', body: 'You can close this tab and return to DS Bot.' }))
       } catch (error) {
         if (!error?.alreadyExchanging) {
           await closePending({ force: false, only: entry, waitForServer: false })
           if (!disposed && entry.gen === signInGen) {
-            temporaryError = error?.message ?? 'xAI sign-in failed.'
+            temporaryError = error?.message ?? 'SpaceXSI sign-in failed.'
           }
         }
         res.writeHead(error?.alreadyExchanging ? 409 : 400, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'xAI sign-in failed', body: 'Return to DS Bot and try again.' }))
+        res.end(callbackHtml({ ok: false, title: 'SpaceXSI sign-in failed', body: 'Return to DS Bot and try again.' }))
       }
     })
 
@@ -1074,7 +1074,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     }
     entry.timer = setTimeout(() => {
       if (pending === entry) {
-        if (!disposed && gen === signInGen) temporaryError = 'xAI sign-in timed out. Try again.'
+        if (!disposed && gen === signInGen) temporaryError = 'SpaceXSI sign-in timed out. Try again.'
         void closePending({ force: true, only: entry })
       }
     }, SIGN_IN_TIMEOUT_MS)
