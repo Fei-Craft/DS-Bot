@@ -4063,3 +4063,83 @@ test('a replace keeps the source, the actor and the day the entry was saved', as
   assert.match(line, /added: 2026-01-02/)
   assert.match(line, /updated: \d{4}-\d{2}-\d{2}/)
 })
+
+test('#3389: bot_remember moves a live topic entry once without forgetting or rewriting it', async t => {
+  const { tool, read, journal, stop, home } = start()
+  t.after(() => stop())
+  const remember = args => tool('bot_remember', args, 'b2')
+  const text = 'Use the west entrance for deliveries'
+  await remember({ topic: 'office', text, until: '2099-12-31' })
+  const original = read('bots', 'b2', 'office.md').split('\n').find(line => line.startsWith('- '))
+  const move = () => remember({ moveFrom: 'office', topic: 'shipping', text })
+  await Promise.all([move(), move()])
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b2', 'office.md')), false)
+  assert.deepEqual(parseMemory(read('bots', 'b2', 'MEMORY.md')).links, ['shipping'])
+  const target = read('bots', 'b2', 'shipping.md')
+  assert.deepEqual(target.split('\n').filter(line => line.startsWith('- ')), [original])
+  assert.deepEqual(journal().map(r => [r.op, r.file, r.to]), [
+    ['add', 'office.md', undefined], ['move', 'office.md', 'shipping.md'],
+  ])
+  assert.match(await tool('bot_recall', { query: 'entrance' }, 'b2'), /\[\[shipping\]\]/)
+  await tool('bot_forget', { topic: 'shipping', entry: text }, 'b2')
+  await assert.rejects(remember({ topic: 'office', text }), /removed|deleted|forgotten|dropped/i)
+  await assert.rejects(move())
+})
+
+test('#3389: topic moves require an exact source and never edit, delete or silently spill on failure', async t => {
+  const { tool, read, journal, home, stop } = start()
+  t.after(() => stop())
+  const remember = args => tool('bot_remember', args, 'b2')
+  const text = 'Deploy on the second Monday'
+  await remember({ topic: 'old', text })
+  await remember({ topic: 'old', text: 'Keep the first Friday free' })
+  await remember({ topic: 'new', text: 'Leave an audit trail' })
+  const before = read('bots', 'b2', 'old.md')
+  const move = { moveFrom: 'old', topic: 'new', text }
+  for (const change of [{ text: 'second Monday' }, { replace: text }, { moveFrom: '' }, { topic: '' }, { pin: true }, { until: '2099-01-01' }]) {
+    await assert.rejects(remember({ ...move, ...change }))
+  }
+  const dest = join(home, 'memory', 'bots', 'b2', 'new.md')
+  const existing = readFileSync(dest, 'utf8')
+  writeFileSync(dest, existing + 'x'.repeat(MEMORY_LIMITS.topic))
+  await assert.rejects(remember(move), /full|limit|room/i)
+  assert.equal(read('bots', 'b2', 'old.md'), before)
+  assert.equal(journal().length, 3)
+  writeFileSync(dest, existing)
+  await remember(move)
+  assert.deepEqual(parseMemory(read('bots', 'b2', 'old.md')).entries.map(e => e.text), ['Keep the first Friday free'])
+  assert.deepEqual(parseMemory(readFileSync(dest, 'utf8')).entries.map(e => e.text), ['Leave an audit trail', text])
+})
+
+test('#3389: an interrupted team move recovers once without changing authority or promoting a fact', async t => {
+  const { tool, read, journal, home, stop } = start()
+  t.after(() => stop())
+  const text = 'Keep the emergency mailing address on file'
+  const args = { scope: 'team', moveFrom: 'office', topic: 'contacts', text }
+  await tool('bot_remember', { scope: 'team', topic: 'office', text, pin: true }, 'm1')
+  const source = read('team', 'office.md')
+  const original = source.split('\n').find(line => line.startsWith('- '))
+  await assert.rejects(tool('bot_remember', args, 'b2'), /Only Main Bots and group admins/)
+  assert.match(await tool('bot_remember', { scope: 'team', topic: 'contacts', text }, 'm1'), /moveFrom/)
+  const unlink = fsp.unlink
+  fsp.unlink = async path => {
+    if (path === join(home, 'memory', 'team', 'office.md')) throw new Error('interrupted topic removal')
+    return unlink(path)
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(tool('bot_remember', args, 'm1'), /interrupted topic removal/)
+    assert.equal(read('team', 'office.md'), source)
+    assert.ok(read('team', 'contacts.md').includes(original))
+  } finally {
+    fsp.unlink = unlink
+    syncBuiltinESMExports()
+  }
+  await tool('bot_remember', args, 'm1')
+  assert.equal(existsSync(join(home, 'memory', 'team', 'office.md')), false)
+  assert.deepEqual(read('team', 'contacts.md').split('\n').filter(line => line.startsWith('- ')), [original])
+  const main = parseMemory(read('team', 'MEMORY.md'))
+  assert.deepEqual(main.links, ['contacts'])
+  assert.equal(main.entries.length, 0)
+  assert.equal(journal().filter(row => row.op === 'move').length, 1)
+})
