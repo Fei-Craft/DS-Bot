@@ -1756,12 +1756,12 @@ test('startSwitch .finally kicks heldBack when schedule attaches right after sch
 
 test('real DSH runtime: idle compactNow overflow wraps cause in ManualCompactionError, isSizeError unwraps it and switches with 0 writeNote calls', async (t) => {
   const { rt, agent, calls, archived, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 30_000,
+    contextWindow: 64_000,
     defaultMaxTokens: 2_000,
     checkRatio: 0.5,
     withPruner: false,
     onTurn: async (step) => {
-      if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 16_000, outputTokens: 200 } }
+      if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 34_000, outputTokens: 200 } }
       return { text: 'Continued on fresh part.', usage: { inputTokens: 1_500, outputTokens: 100 } }
     },
     onSteward: async () => ({ text: JSON.stringify({ action: 'compact', reason: 'condense' }) }),
@@ -1780,6 +1780,37 @@ test('real DSH runtime: idle compactNow overflow wraps cause in ManualCompaction
   assert.ok(segment, 'part 1 must be archived in segments')
   assert.equal(segment.fallback, 'overflow', 'isSizeError must unwrap ManualCompactionError.cause and mark fallback as overflow')
   assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switch must NOT invoke redundant writeNote LLM call')
+})
+
+test('real DSH runtime: consecutive idle overflow switches without user input are capped at AUTO_SWITCH_RESUME_LIMIT', async (t) => {
+  const warnings = []
+  const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 30_000,
+    defaultMaxTokens: 2_000,
+    checkRatio: 0.5,
+    withPruner: false,
+    onTurn: async (step) => {
+      // Every fresh part reports high usage right inside [hard, usable] so canMakeRoom stays true
+      // and learnWindowCeiling does not tighten past usable, verifying the autoSwitchChains cap stops the loop.
+      if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 27_000, outputTokens: 200 } }
+      return { text: 'Continued on fresh part.', usage: { inputTokens: 27_000, outputTokens: 200 } }
+    },
+    onSteward: async () => ({ text: JSON.stringify({ action: 'compact', reason: 'condense' }) }),
+    onCheckpoint: async () => ({ error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long for the model' } }),
+  })
+  const origWarn = rt.warn
+  rt.warn = (...args) => { warnings.push(args.map(String).join(' ')); return origWarn?.(...args) }
+
+  await runTurn('Trigger repeated idle overflow.', agent)
+  assert.equal(
+    await waitFor(() => warnings.some(w => w.includes('pausing idle overflow auto-switches')), 10_000),
+    true,
+    'repeated idle overflow switches must hit AUTO_SWITCH_RESUME_LIMIT and pause instead of looping infinitely',
+  )
+  const settledPart = rt.chatOf('m1')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(rt.chatOf('m1'), settledPart, 'no further parts should be created after idle overflow cap triggers')
+  assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switches must not invoke writeNote')
 })
 
 test('real DSH runtime: pruneToolResults returns busy quietly without steward call when ReactLoopAgent is in maintenance', async (t) => {

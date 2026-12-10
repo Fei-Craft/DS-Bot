@@ -4570,7 +4570,7 @@ export function install(rt) {
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
     const controller = new AbortController()
-    const holder = { roomId: room.id, slots: [], starting: true, abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
+    const holder = { roomId: room.id, slots: [], starting: true, startedAt: Date.now(), abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
     rt.roomProgress.set(key, holder)
     rt.publishFeed?.('live', {})
@@ -4664,6 +4664,7 @@ export function install(rt) {
 
     const round = {
       roomId: room.id,
+      startedAt: holder.startedAt,
       members: room.members,
       startSeq,
       goalRevision: room.goal?.revision,
@@ -5592,7 +5593,9 @@ export function install(rt) {
 
     // Pure `visible` (zero-wake) post when no round is running and the room already has an
     // anchor: write directly to the group ledger without waking the group Session.
-    const hasAnchor = rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
+    const hasAnchor = typeof rt.ledger.hasAnchor === 'function'
+      ? rt.ledger.hasAnchor(bookOf(room.id))
+      : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
     if (hasAnchor && isVisibleRoute(postExtra.route) && postExtra.reportBack !== true && postExtra.late !== true && !noticeOnly && postExtra.done !== true && postExtra.stopped !== true && postExtra.failed === undefined) {
       const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
       // Nobody waits on this path, so the line is drawn only once the book has it; a refusal

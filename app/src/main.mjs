@@ -6,7 +6,8 @@
 // what the start window and the tray need is imported up front; the rest loads once the start
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { startCrashDumps } from './crash-dumps.mjs'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
@@ -75,6 +76,7 @@ const IPC = {
   navigateHistory: 'ds-bot:navigate-history',
   closeActive: 'ds-bot:close-active', closeActiveReply: 'ds-bot:close-active-reply',
   reloadActive: 'ds-bot:reload-active', reloadActiveReply: 'ds-bot:reload-active-reply',
+  reloadTeam: 'ds-bot:reload-team', reloadTeamReply: 'ds-bot:reload-team-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
   startDrag: 'ds-bot:start-drag', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
@@ -89,6 +91,8 @@ const MOVE_REASONS = { drive: 'drive', nested: 'nested', workspace: 'workspace',
 const CARD_SHOWN_MS = 2000
 // Maximum wait for the renderer to acknowledge a macOS menu Cmd+W / Cmd+R before falling back.
 const MENU_ACTION_TIMEOUT_MS = 400
+// A page that has not even taken the tray's question in this long is hung, however Electron sees it.
+const TRAY_RELOAD_ANSWER_MS = 5_000
 const MAIN_RENDERER_STABLE_MS = 60_000
 const MAIN_RENDERER_READY_MS = 20_000
 const UPDATE_CHECK_WAIT_MS = 15_000
@@ -175,8 +179,17 @@ const currentProxyPrefs = () => (proxyPrefs ??= readProxyPrefs(proxyPrefsFile())
 const routedFetch = (...args) => (appFetch ?? globalThis.fetch)(...args)
 const routedUpdateFetch = (...args) => (updateFetch ?? appFetch ?? globalThis.fetch)(...args)
 
+const ENV_PROXY_STAT_TTL_MS = 10_000
 function getCachedEnvProxy() {
   const envFile = places?.dataDir ? join(places.dataDir, '.env') : undefined
+  const now = Date.now()
+  if (
+    cachedEnvProxy.value !== null
+    && cachedEnvProxy.envFile === envFile
+    && now - (cachedEnvProxy.checkedAt ?? 0) < ENV_PROXY_STAT_TTL_MS
+  ) {
+    return cachedEnvProxy.value
+  }
   let statKey = 'none'
   if (envFile) {
     try {
@@ -186,9 +199,13 @@ function getCachedEnvProxy() {
       statKey = `${envFile}:missing`
     }
   }
-  if (cachedEnvProxy.key === statKey && cachedEnvProxy.value !== null) return cachedEnvProxy.value
+  if (cachedEnvProxy.key === statKey && cachedEnvProxy.value !== null) {
+    cachedEnvProxy.checkedAt = now
+    cachedEnvProxy.envFile = envFile
+    return cachedEnvProxy.value
+  }
   const value = readEnvProxyConfig(process.env, envFile)
-  cachedEnvProxy = { key: statKey, value }
+  cachedEnvProxy = { key: statKey, value, checkedAt: now, envFile }
   return value
 }
 
@@ -231,7 +248,9 @@ async function applyProxyToAllSessions() {
   const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
   proxyChromiumAuth = auth
   proxyAuthTriedAt.clear()
-  const updaterSession = session.fromPartition?.('electron-updater', { cache: false })
+  // Only allocate the electron-updater Chromium partition on platforms that actually use electron-updater.
+  const usesElectronUpdater = process.platform === 'win32' || (process.platform === 'linux' && process.env.APPIMAGE !== undefined)
+  const updaterSession = usesElectronUpdater ? session.fromPartition?.('electron-updater', { cache: false }) : undefined
   await Promise.allSettled([
     Promise.resolve(session.defaultSession?.setProxy?.(config)),
     Promise.resolve(updaterSession?.setProxy?.(updaterSessionProxy(config)))
@@ -278,6 +297,12 @@ let bootAbort = new AbortController()
 let hostReady = false
 // Stops the active did-fail-load listener attached by onReload() on the team window.
 let stopReloadWatch
+// The tray's 「Reload team view」 for the current team window.
+let reloadFromTray
+// The tray's reload waits while the page asks before dropping unsent attachments.
+let trayReloadAsk
+// Where Crashpad keeps the minidumps of crashed processes; set before the app is ready.
+let crashDumps = { dir: undefined, waitFor: async () => undefined }
 // The Host's launch URL: the first window trades it for the Host's cookie.
 let launchUrl
 // The first load of the Host, which mints that cookie. It ends when the first load came
@@ -331,6 +356,10 @@ const shell = createShell({
   computer: (kind, botId) => { sendToMainFrame(mainWindow?.webContents, IPC.computerAction, { kind, botId }) },
   openSession: (sessionId) => { deliverToMain(IPC.openSession, sessionId) },
   openSettings: () => { deliverToMain(IPC.openSettings) },
+  reloadTeamView: () => {
+    if (reloadFromTray) reloadFromTray()
+    else startWindow?.reloadView()
+  },
   settingsAccelerator: 'CommandOrControl+,',
   createIcon: trayBotIcon,
   busy: () => copying !== undefined,
@@ -367,6 +396,7 @@ if (canonical !== undefined) {
   logs = new LogFile({ dir: join(app.getPath('userData'), 'logs') })
   rawOutput = captureStdio(logs)
   console.log(`DS Bot ${app.getVersion()} (${process.platform} ${process.arch}), Electron ${process.versions.electron}`)
+  crashDumps = startCrashDumps({ crashReporter, app })
   const bannerAt = Date.now()
   startWindow = new StartWindow({
     electron: { BrowserWindow, ipcMain, screen, shell: electronShell, clipboard, nativeTheme, systemPreferences },
@@ -1279,6 +1309,16 @@ function handleIpc() {
   ipcMain.on(IPC.closeActiveReply, (event, payload) => {
     if (!fromWindow(event)) return
     settleMenuAction(pendingCloseActions, payload)
+  })
+  ipcMain.on(IPC.reloadTeamReply, (event, payload) => {
+    if (!fromWindow(event)) return
+    const ask = trayReloadAsk
+    if (ask === undefined || payload?.id !== ask.id) return
+    clearTimeout(ask.timer)
+    // The page shows its confirmation and answers with the same id, however long that takes.
+    if (payload.verdict === 'asking') { ask.asking = true; return }
+    trayReloadAsk = undefined
+    if (payload.verdict === 'go') ask.go()
   })
   ipcMain.on(IPC.reloadActiveReply, (event, payload) => {
     if (!fromWindow(event)) return
@@ -2287,8 +2327,9 @@ function createWindow() {
   let triedRendererRecovery = false
   let recoveryFailure
   let recoveringInStart = false
+  // The first load of the Host's page counts too: a page can hang before it comes through.
   const canRecover = () => mainWindow === win && !win.isDestroyed() && !contents.isDestroyed()
-    && hostReady && !failed && !stopping && !relaunching && copying === undefined && !shell.isQuitting() && !shell.isSessionEnding()
+    && (hostReady || bootstrap !== undefined) && !failed && !stopping && !relaunching && copying === undefined && !shell.isQuitting() && !shell.isSessionEnding()
   const stableRenderer = () => mainReadySince !== undefined && performance.now() - mainReadySince >= MAIN_RENDERER_STABLE_MS
   const showRecoveryFailure = ({ force = false } = {}) => {
     if (recoveryFailure === undefined || mainReady || !canRecover()) return false
@@ -2362,6 +2403,7 @@ function createWindow() {
     mainReady = false
     mainReadySince = undefined
     clearPendingMenuActions(win)
+    dropTrayReloadAsk()
     if (mainHadRenderer) {
       botViews?.setWindowHidden(true)
       console.log('DS Bot: main renderer navigation started')
@@ -2370,9 +2412,61 @@ function createWindow() {
   contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
     if (mainWindow === win && isMainFrame && code !== -3) console.warn(`DS Bot: main renderer load failed (code=${String(code)})`)
   })
+  let unresponsive = false
+  // Its crash dump is told from other processes' dumps by this id.
+  let rendererPid = 0
+  // The tray stopped a hung renderer: its exit reloads the page without using up the one recovery.
+  let stoppedHung = false
+  const notePid = () => {
+    const pid = contents.getOSProcessId?.() ?? 0
+    if (pid > 0) rendererPid = pid
+  }
+  for (const event of ['did-start-loading', 'dom-ready', 'did-finish-load']) contents.on(event, notePid)
   contents.on('unresponsive', () => {
-    if (mainWindow === win) console.warn(`DS Bot: main renderer became unresponsive (ready=${String(mainReady)} path=${safeUrlPath(contents.getURL())})`)
+    if (mainWindow !== win) return
+    notePid()
+    unresponsive = true
+    console.warn(`DS Bot: main renderer became unresponsive (ready=${String(mainReady)} path=${safeUrlPath(contents.getURL())})`)
   })
+  contents.on('responsive', () => { unresponsive = false })
+  // The Host, its sessions and running work stay; only the page loads again.
+  reloadFromTray = () => {
+    // A renderer the tray already stopped reloads once it is gone.
+    if (mainWindow !== win || stoppedHung || !canRecover()) return
+    console.log('DS Bot: reloading the team view from the tray')
+    recoveryFailure = undefined
+    triedRendererRecovery = false
+    clearTimeout(mainRecoveryTimer)
+    const reload = () => {
+      if (mainWindow !== win || !canRecover()) return
+      mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready'), MAIN_RENDERER_READY_MS)
+      mainRecoveryTimer.unref?.()
+      reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
+    }
+    // A hung page never finishes a reload; its renderer goes and the exit below reloads it
+    // (through the recovery card when that is up).
+    const stopHung = () => {
+      if (contents.isCrashed()) return false
+      stoppedHung = true
+      try {
+        contents.forcefullyCrashRenderer()
+        return true
+      } catch (error) {
+        stoppedHung = false
+        console.warn(`DS Bot: the hung renderer was not stopped (${error instanceof Error ? error.message : String(error)})`)
+        return false
+      }
+    }
+    // A first load that never came through holds nothing unsent and may never end on its own.
+    if ((unresponsive || (!hostReady && !mainHadRenderer)) && stopHung()) return
+    if (startWindow.reloadView()) return
+    // The page is still deciding on the last click, its confirmation maybe on the screen.
+    if (trayReloadAsk !== undefined) return
+    // Staged attachments, images and long pastes live only in the page, which asks before they go.
+    // A preview's iframe still loading leaves the page able to ask.
+    if (mainReady && !contents.isLoadingMainFrame() && askPageToReload(contents, reload, () => { if (!stopHung()) reload() })) return
+    reload()
+  }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
     const wasReady = mainReady
@@ -2384,16 +2478,32 @@ function createWindow() {
     clearTimeout(mainRecoveryTimer)
     clearPendingMenuActions(win)
     stopReloadWatch?.()
+    dropTrayReloadAsk()
+    unresponsive = false
+    const asked = stoppedHung
+    stoppedHung = false
     const { reason, exitCode } = details ?? {}
     if (reason === 'clean-exit') return
     botViews?.setWindowHidden(true)
     console.warn(`DS Bot: main renderer gone (reason=${reason ?? 'unknown'} exitCode=${exitCode ?? 'unknown'} ready=${String(wasReady)} path=${safeUrlPath(contents.getURL())})`)
-    if (!mainHadRenderer || !canRecover()) return
-    if (recoveringInStart || (triedRendererRecovery && !stable)) { recoveryFailed('another renderer exit'); return }
-    triedRendererRecovery = true
+    if (reason !== 'killed' && rendererPid === 0 && crashDumps.dir !== undefined) {
+      console.warn(`DS Bot: main renderer went before its process was known; its crash dump, if any, is in ${crashDumps.dir}`)
+    } else if (reason !== 'killed') {
+      const goneAt = Date.now()
+      void crashDumps.waitFor(goneAt, { pid: rendererPid }).then((file) => {
+        if (file !== undefined) console.warn(`DS Bot: main renderer crash dump ${file}`)
+        else if (crashDumps.dir !== undefined) console.warn('DS Bot: main renderer left no crash dump')
+      })
+    }
+    rendererPid = 0
+    // A page that hung on its first load never became ready, yet the tray stopped it to reload it.
+    if ((!mainHadRenderer && !asked) || !canRecover()) return
+    if (!asked && (recoveringInStart || (triedRendererRecovery && !stable))) { recoveryFailed('another renderer exit'); return }
+    if (!asked) triedRendererRecovery = true
     const navigation = mainNavigation
     queueMicrotask(() => {
       if (!canRecover() || mainNavigation !== navigation || recoveryFailure !== undefined) return
+      if (asked && startWindow.reloadView()) return
       console.log('DS Bot: reloading the main renderer')
       mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready'), MAIN_RENDERER_READY_MS)
       mainRecoveryTimer.unref?.()
@@ -2583,8 +2693,9 @@ function reloadTeamView(win, onFailure) {
 // used again only when no browser carried it at all, so that a token is never spent twice.
 async function connectHost(win) {
   if (hostReady) { await win.loadURL(`${origin}/`); return }
-  // The first load of the Host decides how this window comes in.
-  if (bootstrap !== undefined) await bootstrap
+  // The first load of the Host decides how this window comes in, unless its renderer is gone.
+  const stopped = bootstrap !== undefined && win.webContents.isCrashed?.() === true
+  if (bootstrap !== undefined && !stopped) await bootstrap
   if (hostReady) { await win.loadURL(`${origin}/`); return }
   // The first load never came through. The cookie may be there anyway: it belongs to the
   // session of the browser, which outlives the window.
@@ -2593,8 +2704,9 @@ async function connectHost(win) {
     await win.loadURL(`${origin}/`)
     return
   }
-  // There is no cookie: the launch URL is the one way in, and only while it was not used.
-  if (launchUrl !== undefined && !tokenSpent) {
+  // There is no cookie: the launch URL is the one way in, and only while it was not used. A
+  // first load stopped before the Host set its cookie may not have reached the Host at all.
+  if (launchUrl !== undefined && (!tokenSpent || stopped)) {
     tokenSpent = true
     await win.loadURL(launchUrl)
     hostReady = true
@@ -2613,6 +2725,29 @@ async function hostCookie() {
     console.error(error)
     return false
   }
+}
+
+function dropTrayReloadAsk() {
+  clearTimeout(trayReloadAsk?.timer)
+  trayReloadAsk = undefined
+}
+
+// The page answers 'go' at once, 'cancel', or 'asking' while it confirms and then 'go' or
+// 'cancel'. A page that does not take the question at all is hung: `silent` stops it.
+function askPageToReload(contents, go, silent) {
+  dropTrayReloadAsk()
+  const id = (menuActionSeq += 1)
+  const timer = setTimeout(() => {
+    if (trayReloadAsk?.id !== id) return
+    trayReloadAsk = undefined
+    console.warn('DS Bot: the team view did not answer the tray; stopping it')
+    silent()
+  }, TRAY_RELOAD_ANSWER_MS)
+  timer.unref?.()
+  trayReloadAsk = { id, timer, go }
+  if (sendToMainFrame(contents, IPC.reloadTeam, { id })) return true
+  dropTrayReloadAsk()
+  return false
 }
 
 function sendToMainFrame(contents, channel, ...args) {

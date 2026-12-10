@@ -14,14 +14,16 @@ export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
-import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle } from './frame-layout.js'
+import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
+import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
 
@@ -432,12 +434,30 @@ function pileFaces(bots, roster, parsedStatuses) {
   }).sort((a, b) => a.rank - b.rank).slice(0, 3)
 }
 
-function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onDragOverSec, onDropSec, onKeyDownSec }) {
+const EMPTY_SECTION_ENTRIES = Object.freeze([])
+
+const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onDragOverSec, onDropSec, onKeyDownSec }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
   const head = useRef(null)
   const renameDone = useRef(false)
   const restoreHeadFocus = useRef(false)
+  // In live browser UI, lazily unmount collapsed section rows after the CSS grid-template-rows
+  // collapse finishes so collapsed sections hold zero mounted BotRows or LiveMark canvases.
+  const canLazyUnmount = typeof document !== 'undefined' && typeof requestAnimationFrame === 'function' && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
+  const [bodyMounted, setBodyMounted] = useState(!section.collapsed || !canLazyUnmount)
+  useEffect(() => {
+    if (!canLazyUnmount) return undefined
+    if (!section.collapsed) {
+      setBodyMounted(true)
+      return undefined
+    }
+    if (!bodyMounted) return undefined
+    const delay = reducedMotion() ? 0 : (SPRING_SLIDE.duration + 40)
+    const id = setTimeout(() => setBodyMounted(false), delay)
+    return () => clearTimeout(id)
+  }, [canLazyUnmount, section.collapsed, bodyMounted])
+  const shouldRenderBody = !canLazyUnmount || !section.collapsed || bodyMounted
   useLayoutEffect(() => {
     renameDone.current = false
     if (renaming) {
@@ -615,10 +635,15 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     className: 'bt-sec-body',
     inert: section.collapsed ? true : undefined,
     'aria-hidden': section.collapsed ? true : undefined,
+    onTransitionEnd: (event) => {
+      if (section.collapsed && event.target === event.currentTarget && event.propertyName === 'grid-template-rows') {
+        setBodyMounted(false)
+      }
+    },
   },
     h('div', { className: 'bt-sec-body-in' },
-      entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag)))))
-}
+      shouldRenderBody ? entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag)) : null)))
+})
 
 // Layout Y of `row` inside `list`, walking through nested offsetParents such as
 // `.bt-sec-body-in` (`position: relative`) while ignoring active transforms.
@@ -764,6 +789,7 @@ function BootFailed({ actions }) {
 export function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props
   const listRef = useRef(null)
+  const onListScroll = useAutoHideScrollbar()
   const roster = useRoster(value => value)
   const markedUnread = useUi(value => value.unread)
   const leftDrawer = useUi(value => value.leftDrawer === true)
@@ -817,6 +843,17 @@ export function TeamSidebar(props) {
     () => order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
     [order, sectionSet],
   )
+  const entriesBySection = useMemo(() => {
+    const map = new Map()
+    for (const entry of order) {
+      const secId = entry.item.sectionId
+      if (!secId || !sectionSet.has(secId)) continue
+      let list = map.get(secId)
+      if (!list) { list = []; map.set(secId, list) }
+      list.push(entry)
+    }
+    return map
+  }, [order, sectionSet])
   const main = roster.byId[roster.mainBotId]
   // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
   // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
@@ -1001,6 +1038,22 @@ export function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
   modeRef.current = mode
+  // The host can fold its own sidebar track after this commit has painted. Follow
+  // the rendered overlap instead of the collapsed-width snapshot (#936): adding the
+  // visible overlap to the inset already applied converges without overshooting.
+  const correctRoom = () => {
+    const m = modeRef.current
+    const state = slideRef.current
+    if (typeof document === 'undefined' || (m !== 'open' && m !== 'rail') || activeDrag.current || state?.springs?.isRunning()) return
+    const panel = document.querySelector?.('.bt-leftcol')
+    const column = document.querySelector?.('[data-bt-center]')
+    if (!panel || !column) return
+    const current = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0
+    const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current)
+    if (next - current < 0.5) return
+    if (state) state.finalMargin = next
+    chatRoom.setLeft(next)
+  }
   // One critically damped spring drives .bt-leftcol's transform, _centerCol's
   // left margin, and any open .bt-pane in the exact same animation frame commit.
   // Keeping all three on the same frame prevents the compositor thread from
@@ -1090,6 +1143,7 @@ export function TeamSidebar(props) {
         // Keep the column parked off-screen until React unmounts it on hide.
         col.style.transform = modeRef.current === 'hidden' ? `translate3d(${-width}px,0,0)` : ''
       }
+      correctRoom()
       if (modeRef.current === 'hidden') setHeldMode(null)
     })
     slideRef.current = state
@@ -1105,6 +1159,7 @@ export function TeamSidebar(props) {
     }
     if (mode !== 'hidden') setHeldMode(mode)
     const docked = shown !== 'drawer'
+    chatRoom.setLeftInset(mode === 'hidden' ? 0 : pushed)
     if (activeDrag.current !== null) {
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed })
       state.docked = docked
@@ -1176,10 +1231,29 @@ export function TeamSidebar(props) {
     }
     state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, false)
   }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, frameSnap.viewport])
+  // Follow the host frame after a mode switch: the shell may fold its sidebar track
+  // after our first paint, and a panel settle can move the column again. Observing
+  // the real boxes keeps the conversation clear (#936).
+  useEffect(() => {
+    if (typeof document === 'undefined' || (mode !== 'open' && mode !== 'rail')) return
+    correctRoom()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(correctRoom) : null
+    if (observer) for (const el of document.querySelectorAll('.bt-leftcol,[data-bt-center]')) observer.observe(el)
+    // The host can fold its sidebar track after this paint; recheck once it settles.
+    const timer = setTimeout(correctRoom, 500)
+    return () => {
+      observer?.disconnect()
+      clearTimeout(timer)
+    }
+  }, [mode, shown, pushed, ourWidth, frameSnap.viewport])
+
   useEffect(() => () => {
     activeDrag.current?.cancel(false)
     slideRef.current?.stop(true)
-    if (typeof document !== 'undefined') chatRoom.setLeft(null)
+    if (typeof document !== 'undefined') {
+      chatRoom.setLeft(null)
+      chatRoom.setLeftInset(0)
+    }
   }, [])
 
   // The edge drag: live while the pointer moves, the column's new state on release.
@@ -1399,7 +1473,11 @@ export function TeamSidebar(props) {
       },
     }
   }, [actions])
-  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
+  const useBotCompletions = props.useBotCompletions ?? useFalse
+  const rowProps = useMemo(
+    () => ({ roster, actions: rowActions, useSessions, useUi, useBotCompletions, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }),
+    [roster, rowActions, useSessions, useUi, useBotCompletions, props.useSessionStatus, props.useSessionRetainInfo, props.useActivity, props.useWork, wideContent],
+  )
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === ' ' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
@@ -1450,22 +1528,29 @@ export function TeamSidebar(props) {
         h(AccountLauncher, { seat: false, roster, actions }),
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
-  const ungroupedPinnedCount = ungrouped.filter(entry => entry.item.pinned === true && !entry.item.hidden).length
-  const rowDrag = wideContent && !roster.readOnly ? {
-    canDrag: entry => sections.length > 0 || (entry.item.pinned === true && ungroupedPinnedCount >= 2),
-    dragId: dragItem?.kind === 'entry' ? dragItem.id : null,
-    dropRow: dropTarget?.kind === 'row-line' ? dropTarget : null,
+  const hasSections = sections.length > 0
+  const ungroupedPinnedCount = useMemo(
+    () => ungrouped.filter(entry => entry.item.pinned === true && !entry.item.hidden).length,
+    [ungrouped],
+  )
+  const entryDragId = dragItem?.kind === 'entry' ? dragItem.id : null
+  const rowDropTarget = dropTarget?.kind === 'row-line' ? dropTarget : null
+  const rowDrag = useMemo(() => (wideContent && !roster.readOnly ? {
+    canDrag: entry => hasSections || (entry.item.pinned === true && ungroupedPinnedCount >= 2),
+    dragId: entryDragId,
+    dropRow: rowDropTarget,
     onDragStart,
     onDragOverRow,
     onDropRow,
     onKeyDownRow,
-  } : null
+  } : null), [wideContent, roster.readOnly, hasSections, ungroupedPinnedCount, entryDragId, rowDropTarget, onDragStart, onDragOverRow, onDropRow, onKeyDownRow])
   const canDragSection = wideContent && !roster.readOnly && sections.length > 1
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
+      onScroll: onListScroll,
       onDragOver: () => { if (dragItemRef.current) updateDrop(null) },
       onDragEnd: clearDrag,
       onDragLeave: (event) => {
@@ -1489,11 +1574,11 @@ export function TeamSidebar(props) {
       sections.map(section => h(SectionBlock, {
         key: section.id,
         section,
-        entries: order.filter(entry => entry.item.sectionId === section.id),
+        entries: entriesBySection.get(section.id) ?? EMPTY_SECTION_ENTRIES,
         rowProps,
         markedUnread,
         renaming: renameSection === section.id,
-        dropTarget,
+        dropTarget: (dropTarget?.kind === 'section-box' || dropTarget?.kind === 'section-line') && dropTarget.id === section.id ? dropTarget : null,
         dragging: dragItem?.kind === 'section' && dragItem.id === section.id,
         canDragSection,
         rowDrag,
@@ -1573,7 +1658,7 @@ function UpdateButton({ useUpdate, actions }) {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
       'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? createPortal(h('div', { className: 'bt-update-pop', role: 'dialog', 'aria-label': update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, 'data-leaving': leaving || undefined },
+    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
       update?.available || phase !== 'idle' ? h(Fragment, null,
         h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('DS Bot {version}', { version: update.latest })),
         h('div', { className: 'bt-update-text' }, phase === 'installed'
@@ -1598,7 +1683,7 @@ function UpdateButton({ useUpdate, actions }) {
               : dshPhase === 'installed' ? null
                 : h('button', {
                   type: 'button', className: 'bt-update-go', disabled: dshPhase === 'installing', onClick: startDsh,
-                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null), document.body) : null)
+                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null) : null)
 }
 
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.
@@ -1755,7 +1840,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
     h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
       h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon))),
     open && box ? createPortal(h('div', { ref: menuRef, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
-      confirm !== null ? h('div', { className: 'bt-confirm', role: 'alertdialog', 'aria-label': confirmLabel },
+      confirm !== null ? h(Dialog, { variant: 'inline', role: 'alertdialog', label: confirmLabel, className: 'bt-confirm', dismiss: 'none' },
         h('p', { className: 'bt-confirm-text' }, confirmText),
         signOutError !== '' ? h('p', { className: 'bt-confirm-error', role: 'alert' }, signOutError) : null,
         h('div', { className: 'bt-confirm-row' },
@@ -1851,7 +1936,7 @@ function glideOnto(mark, from) {
   const inner = document.createElement('div')
   const copy = mark.cloneNode(true)
   copy.removeAttribute('data-live')
-  Object.assign(outer.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, zIndex: '2147483647', pointerEvents: 'none' })
+  Object.assign(outer.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, zIndex: String(LAYER.DRAG), pointerEvents: 'none' })
   Object.assign(inner.style, { width: '100%', height: '100%', transformOrigin: '0 0' })
   Object.assign(copy.style, { width: '100%', height: '100%' })
   copy.style.setProperty('--bt-ink-deepseek', getComputedStyle(mark).getPropertyValue('--bt-ink-deepseek'))
@@ -2030,7 +2115,7 @@ export const SIDEBAR_CSS = `
 .bt-update[data-phase=installing] .bt-cloud-arrow{animation:bt-cloud-drop 1.1s cubic-bezier(.45,0,.55,1) infinite}
 @keyframes bt-cloud-drop{0%{transform:translateY(-3px);opacity:0}35%{opacity:1}70%{transform:translateY(1px);opacity:1}100%{transform:translateY(2px);opacity:0}}
 .bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#E5484D;box-shadow:0 0 0 1.5px var(--bt-sidebar)}
-.bt-update-pop{position:fixed;z-index:60;width:280px;padding:14px 14px 12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-update-pop{position:fixed;z-index:var(--bt-z-popover);width:280px;padding:14px 14px 12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-update-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 @keyframes bt-update-pop{from{opacity:0;transform:scale(.96);filter:var(--bt-fx-blur-4,blur(4px))}}
 .bt-update-title{font-size:14px;line-height:20px;font-weight:600}

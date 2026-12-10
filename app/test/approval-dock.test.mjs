@@ -7,11 +7,13 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      export * from './ui/src/approval-dock.js'
+      export * from './ui/src/approval-tail.js'
+      export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
       export { ShortcutsDialog } from './ui/src/shortcuts-dialog.js'
       export { ShortcutsPage } from '../ds-bot/src/client/shortcuts-page.js'
       export { createShortcutStore } from '../ds-bot/src/client/shortcuts-model.js'
-      export { ApprovalCard as MemberApprovalCard, ApprovalIslandPod } from '../ds-bot/src/client/member-status.js'
+      export { ApprovalCard as MemberApprovalCard, ApprovalIslandPod, memberWorkCount } from '../ds-bot/src/client/member-status.js'
+      export { memberWorkCount as lazyMemberWorkCount } from './ui/src/lazy-client/member-status-lazy.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
@@ -239,8 +241,8 @@ test('matchApprovalShortcut requires card focus, never binds Shift+Enter, and gu
   assert.equal(matchApprovalShortcut(baseEvent({ key: 'Escape', keyCode: 27, target: btnNode }), { cardEl, doc: buttonDoc, escapeLayerOpen: false }), 'reject')
 })
 
-test('ApprovalDock keeps Allow once primary, scopes shortcuts to card focus without Shift+Enter, and lists accurate shortcuts', async () => {
-  const { exports: { ApprovalDock, ShortcutsDialog, ShortcutsPage, createShortcutStore, resolveApprovalReason }, mount, all, textOf, winListeners, doc } = loadHarness()
+test('ApprovalTail keeps Allow once primary, scopes shortcuts to card focus without Shift+Enter, and lists accurate shortcuts', async () => {
+  const { exports: { ApprovalTail, makeTailContext, ShortcutsDialog, ShortcutsPage, createShortcutStore, resolveApprovalReason }, mount, all, textOf, winListeners, doc } = loadHarness()
 
   // Localized displayReason resolution including zh-TW conversion.
   assert.equal(resolveApprovalReason({
@@ -263,12 +265,14 @@ test('ApprovalDock keeps Allow once primary, scopes shortcuts to card focus with
     alwaysAllow: { kind: 'extra-dir', dirs: ['/tmp/shared-notes'], scope: 'bot' },
     answerable: true,
   }]
-  const inst = mount(ApprovalDock, {
-    botId: 'b1',
-    sessionId: 'b1',
-    useWork: sel => sel({ approvals }),
-    actions: { answerApproval: async (id, choice) => { calls.push({ id, choice }) } },
-    readOnly: false,
+  const inst = mount(ApprovalTail, {
+    ctx: makeTailContext({
+      botId: 'b1',
+      sessionId: 'b1',
+      hooks: { useWork: sel => sel({ approvals }) },
+      actions: { answerApproval: async (id, choice) => { calls.push({ id, choice }) } },
+      readOnly: false,
+    }),
   })
   try {
     const tree = inst.render()
@@ -382,8 +386,8 @@ test('group ApprovalCard discloses group/bot scope, localizes displayReason, and
   roCard.unmount()
 })
 
-test('foregroundApprovalsOf and ApprovalDock surface and answer Classic Agent subagent approvals via ownerSessionId', async () => {
-  const { exports: { ApprovalDock, foregroundApprovalsOf }, mount, all, textOf } = loadHarness()
+test('foregroundApprovalsOf and ApprovalTail surface and answer Classic Agent subagent approvals via ownerSessionId', async () => {
+  const { exports: { ApprovalTail, foregroundApprovalsOf, makeTailContext }, mount, all, textOf } = loadHarness()
   const approvals = [
     {
       id: 'ap-sub-1',
@@ -408,12 +412,14 @@ test('foregroundApprovalsOf and ApprovalDock surface and answer Classic Agent su
   assert.deepEqual(matched.map(entry => entry.id), ['ap-sub-1'])
 
   const calls = []
-  const inst = mount(ApprovalDock, {
-    botId: undefined,
-    sessionId: 'classic-parent-1',
-    useWork: sel => sel({ approvals }),
-    actions: { answerApproval: async (id, choice) => { calls.push({ id, choice }) } },
-    readOnly: false,
+  const inst = mount(ApprovalTail, {
+    ctx: makeTailContext({
+      botId: undefined,
+      sessionId: 'classic-parent-1',
+      hooks: { useWork: sel => sel({ approvals }) },
+      actions: { answerApproval: async (id, choice) => { calls.push({ id, choice }) } },
+      readOnly: false,
+    }),
   })
   try {
     const tree = inst.render()
@@ -426,5 +432,31 @@ test('foregroundApprovalsOf and ApprovalDock surface and answer Classic Agent su
     assert.deepEqual(calls, [{ id: 'ap-sub-1', choice: 'allow' }])
   } finally {
     inst.unmount()
+  }
+})
+
+test('lazy member-status wrapper memberWorkCount stays in exact parity with member-status.js', () => {
+  const { exports: { memberWorkCount, lazyMemberWorkCount } } = loadHarness()
+  const roster = {
+    byId: {
+      a: { id: 'a', name: 'Anvil' },
+      b: { id: 'b', name: 'Flint' },
+      c: { id: 'c', name: 'Prism' },
+    },
+  }
+  const room = { id: 'r1', members: ['a', 'b', 'c', 'missing', 'a'] }
+  const cases = [
+    { room, roomWork: [], roomApprovalsRaw: [], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a', speaking: true }], roomApprovalsRaw: [], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }, { botId: 'b', speaking: true }], roomApprovalsRaw: [], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [{ id: 't1', botId: 'a', roomId: 'r1', answerable: true }], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [{ id: 't2', botId: 'a', roomId: 'r1', answerable: false }], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [{ id: 't3', botId: 'a', answerable: true }], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [], roomComputerAsksRaw: [{ id: 'c1', botId: 'a', roomId: 'r1' }], roster },
+    { bot: roster.byId.a, botAwayWork: [{ room, doing: { tool: 'glob' }, since: 1 }], roster },
+    { bot: roster.byId.a, botAwayWork: [], roster },
+  ]
+  for (const input of cases) {
+    assert.equal(lazyMemberWorkCount(input), memberWorkCount(input))
   }
 })

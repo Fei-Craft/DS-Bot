@@ -81,12 +81,12 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // served to one session can be shorter.
 export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
+  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview', 'inspect_live_preview',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.
@@ -109,7 +109,7 @@ export const INSTANT_WORK_TOOLS = new Set([
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview',
 ])
 
 // Pure silent/pass/stage-direction text produced on a Bot-triggered own-chat turn when
@@ -125,7 +125,7 @@ export const isSilentTurnText = text => {
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
   'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview',
 ])
 
 // Short wrap-up / acknowledgement / standby texts used to detect ACK-of-ACK ping-pong
@@ -174,7 +174,7 @@ export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview', 'inspect_live_preview',
 ]
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.

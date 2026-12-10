@@ -125,6 +125,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     // side-app.js: the write/edit diff-base capture, then the module's own cleanup.
     'on tools/execute',
     'effect ds-bot: side apps',
+    'effect ds-bot: chat-map',
     'effect ds-bot: chat index',
     'effect ds-bot: group rounds',
     'on session/event',
@@ -197,6 +198,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: learning',
     'on agent/disposed',
     'on workspace/session-archived',
+    'effect ds-bot: script schedules lifecycle',
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/inbox/inserted',

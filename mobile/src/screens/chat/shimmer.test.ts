@@ -359,6 +359,16 @@ test('ActionRow on web disables useNativeDriver on an independent Animated.Value
   assert.equal(webRow.fake.loops[0].stops, 1)
 })
 
+test('ActionRow hides the green working corner dot (badge=false, no working flag)', () => {
+  const row = mountActionRowHarness({ reduced: false, platformOs: 'android' })
+  const tree = row.render({ doing: 'Thinking about it' }) as { children?: Array<{ type?: unknown; props?: Record<string, unknown> }> }
+  const avatar = tree.children?.find(child => child?.type === 'Avatar')
+  assert.ok(avatar, 'ActionRow should render Avatar')
+  assert.equal(avatar.props?.badge, false)
+  assert.equal(avatar.props?.working, undefined)
+  row.unmount()
+})
+
 test('mobile/src contains zero Reanimated withRepeat looping animations', () => {
   const mobileSrc = fileURLToPath(new URL('../..', import.meta.url))
   const files = walkTsFiles(mobileSrc)

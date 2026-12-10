@@ -9,10 +9,12 @@ const loadMod = createChunkLoader(
 )
 
 const LazyErrorToast = createRetryableLazy(loadMod, m => m.ErrorToast)
+const NO_UI = () => false
 
 export function ErrorToast(props) {
   const everActiveRef = useRef(false)
-  const hasToast = props.useUi?.(state => Boolean(state?.toast)) === true
+  const useUi = props.useUi ?? NO_UI
+  const hasToast = useUi(state => Boolean(state?.toast))
   if (hasToast) everActiveRef.current = true
   if (!everActiveRef.current) return null
   return h(Suspense, { fallback: null }, h(LazyErrorToast, props))

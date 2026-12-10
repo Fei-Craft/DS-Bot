@@ -12,6 +12,8 @@ import { inkColor, radius, type as typeScale, useTheme, type Palette } from '../
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
+import { fetchChatImageEntry, originalImageCache, previewImageCache, retainImageEntry } from '../../team/image-cache.ts'
+import { formatBytes } from '../../team/upload.ts'
 import { ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
@@ -40,6 +42,7 @@ export interface ChatItem {
   // The IM platform a user message came in over (parts.js viaOf).
   via?: string
   imageRefs?: ImageRef[]
+  fileRefs?: FileRef[]
   files?: FileRef[]
   file?: FileRef
   whole?: { file?: FileRef; length?: number }
@@ -59,19 +62,13 @@ export interface ChatItem {
   ms?: number
   live?: boolean
   texts?: string[]
-  // Photos picked on this phone, shown from the device until the computer has them.
+  // Photos picked on this device, shown until the computer echoes them back.
+  // Picked files show as inert fileRefs chips until the echo carries their attachment ids.
   localImages?: string[]
   // A message the phone sent that the computer has not shown back yet.
   local?: 'sending' | 'failed'
   localId?: string
 }
-
-// Session data URIs, kept only in memory so nothing touches disk. The chat shows
-// previews; an original is fetched when its photo is opened, and only the last few stay.
-const imageCache = new Map<string, string>()
-const originals = new Map<string, string>()
-const ORIGINALS_KEPT = 6
-const dataUri = (value: unknown) => `data:${(value as { mime?: string })?.mime ?? 'image/png'};base64,${(value as { data?: string })?.data ?? ''}`
 
 // One displayItems row (parts.js). Bubbles: radius 18, padding 7×12, Bot on the
 // theme's bubble color, the user on user/userInk. `prefs.width` caps the Bot
@@ -81,8 +78,8 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
   const rowSessionId = item.sessionId ?? sessionId
   const authorBotId = item.botId ?? author?.id
   const wholeFile = item.file?.attachmentId !== undefined ? item.file : item.whole?.file?.attachmentId !== undefined ? item.whole.file : undefined
-  const chips = (item.files ?? []).map(file => {
-    const extMeta = [(file.name.split('.').pop() ?? '').toUpperCase(), file.bytes !== undefined ? `${Math.max(1, Math.round(file.bytes / 1024))} KB` : ''].filter(Boolean).join(' · ')
+  const chips = [...(item.fileRefs ?? []), ...(item.files ?? [])].map((file, index) => {
+    const extMeta = [(file.name.split('.').pop() ?? '').toUpperCase(), file.bytes !== undefined ? formatBytes(file.bytes) : ''].filter(Boolean).join(' · ')
     const subMeta = file.description && file.description !== '' ? file.description : extMeta
     const canAct = file.attachmentId !== undefined || file.seq !== undefined
     const target = { ...file, sessionId: file.sessionId ?? rowSessionId }
@@ -93,7 +90,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
       </>
     )
     return (
-      <View key={file.attachmentId ?? `${file.seq ?? 'legacy'}:${file.index ?? 0}:${file.name}`}
+      <View key={file.attachmentId ?? `${file.seq ?? 'legacy'}:${file.index ?? index}:${file.name}`}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: p.line2, backgroundColor: p.card }}>
         {canAct ? (
           <Pressable accessibilityRole="button" onPress={() => onOpenFile?.(target)}
@@ -259,9 +256,8 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     )
   }
   if (item.kind === 'user') {
-    // A user message with a code block or table takes the full width, as a Bot's does:
-    // a bubble sized to its content cannot hold a block that scrolls sideways.
-    const wide = hasBlockContent(item.text ?? '')
+    // File chips and horizontally scrolling blocks need a width to lay out their contents.
+    const wide = chips.length > 0 || hasBlockContent(item.text ?? '')
     // Photos with no text show as photos, without a bubble around them.
     const photosOnly = (item.text ?? '') === '' && chips.length === 0 && ((item.imageRefs?.length ?? 0) > 0 || (item.localImages?.length ?? 0) > 0)
     const bubble = (
@@ -454,55 +450,74 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
 interface ImageState { uri?: string; error?: string }
 
 function useImages(sessionId: string, refs: ImageRef[]): ImageState[] {
-  const { call } = useTeam()
-  const [, bump] = useState(0)
+  const { call, callBinary } = useTeam()
+  const [uris, setUris] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const key = `${sessionId}:${refs.map(ref => ref.attachmentId).join(',')}`
   useEffect(() => {
     let live = true
+    const releases: (() => void)[] = []
+    const initial: Record<string, string> = {}
     for (const ref of refs) {
       const cacheKey = `${sessionId}:${ref.attachmentId}`
-      if (imageCache.has(cacheKey)) continue
-      call('image', { sessionId, attachmentId: ref.attachmentId, preview: true })
-        .then(value => {
-          imageCache.set(cacheKey, dataUri(value))
-          if (live) bump(n => n + 1)
+      const hit = previewImageCache.get(cacheKey)
+      if (hit?.uri !== undefined) {
+        releases.push(retainImageEntry(hit))
+        initial[cacheKey] = hit.uri
+        continue
+      }
+      fetchChatImageEntry(call, callBinary, sessionId, ref.attachmentId, true)
+        .then(entry => {
+          if (!live || entry.uri === undefined) return
+          releases.push(retainImageEntry(entry))
+          setUris(prev => (prev[cacheKey] === entry.uri ? prev : { ...prev, [cacheKey]: entry.uri! }))
         })
         .catch(error => {
           const reason = String((error as { code?: string })?.code ?? (error as Error)?.message ?? 'Failed')
           if (live) setErrors(prev => ({ ...prev, [cacheKey]: reason }))
         })
     }
-    return () => { live = false }
-  }, [key])
+    setUris(initial)
+    return () => {
+      live = false
+      for (const release of releases) release()
+    }
+  }, [key, call, callBinary])
   return refs.map(ref => {
     const cacheKey = `${sessionId}:${ref.attachmentId}`
-    const uri = imageCache.get(cacheKey)
+    const uri = uris[cacheKey] ?? previewImageCache.get(cacheKey)?.uri
     return uri !== undefined ? { uri } : errors[cacheKey] !== undefined ? { error: errors[cacheKey] } : {}
   })
 }
 
 // The original of the photo open in the viewer; the preview shows until it arrives.
 function useOriginal(sessionId: string, ref: ImageRef | undefined): string | undefined {
-  const { call } = useTeam()
+  const { call, callBinary } = useTeam()
   const key = ref === undefined ? undefined : `${sessionId}:${ref.attachmentId}`
   const [uri, setUri] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (key === undefined || ref === undefined) { setUri(undefined); return }
-    const kept = originals.get(key)
-    setUri(kept)
-    if (kept !== undefined) return
     let live = true
-    call('image', { sessionId, attachmentId: ref.attachmentId })
-      .then(value => {
-        const next = dataUri(value)
-        originals.set(key, next)
-        while (originals.size > ORIGINALS_KEPT) originals.delete(originals.keys().next().value as string)
-        if (live) setUri(next)
+    let release: (() => void) | undefined
+    const kept = originalImageCache.get(key)
+    if (kept?.uri !== undefined) {
+      release = retainImageEntry(kept)
+      setUri(kept.uri)
+      return () => { live = false; release?.() }
+    }
+    setUri(undefined)
+    fetchChatImageEntry(call, callBinary, sessionId, ref.attachmentId, false)
+      .then(entry => {
+        if (!live || entry.uri === undefined) return
+        release = retainImageEntry(entry)
+        setUri(entry.uri)
       })
       .catch(() => {})
-    return () => { live = false }
-  }, [key])
+    return () => {
+      live = false
+      release?.()
+    }
+  }, [key, call, callBinary])
   return uri
 }
 

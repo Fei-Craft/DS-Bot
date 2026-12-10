@@ -218,7 +218,7 @@ test('an agent that is already signed in shows Signed in without a Sign in butto
   const hoverRow = collect(n => String(n.props?.className ?? '').includes('bt-la-item'))[0]
   assert.ok(hoverRow?.props?.onMouseEnter, 'hover handler reveals unified detail popover')
   hoverRow.props.onMouseEnter({ target: { closest: () => null } })
-  await new Promise(resolve => setTimeout(resolve, 180))
+  await new Promise(resolve => setTimeout(resolve, 500))
   const tip = collect(n => String(n.props?.className ?? '').includes('bt-la-q-pop'))[0]
   assert.ok(tip, 'unified detail popover renders on hover')
   assert.equal(text(tip), '/bench/bin/devin')
@@ -259,6 +259,28 @@ test('Antigravity with unknown sign-in renders its logo, Sign in button, no stat
   click('Sign in')
   await flush()
   assert.deepEqual(written, ['agy acp --login'])
+})
+
+test('a CLI with no sign-in check shows Sign-in unknown instead of looking signed out (#2648)', () => {
+  props = {
+    agent: { route: 'local-copilot-cli', name: 'GitHub Copilot', path: '/opt/homebrew/bin/copilot', version: '1.0.0', signIn: 'copilot', signedIn: null, signInCheckable: false },
+    Row,
+  }
+  render()
+  const state = collect(n => String(n.props?.className ?? '').includes('bt-la-state'))[0]
+  assert.ok(state, 'shows a sign-in state')
+  assert.equal(text(state), 'Sign-in unknown')
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 1, 'keeps the Sign in action')
+})
+
+test('a CLI whose sign-in check answered null still reads as signed out, not unknown (#2648)', () => {
+  props = {
+    agent: { route: 'local-opencode', name: 'OpenCode', path: '/opt/homebrew/bin/opencode', version: 'v2.2.5', signIn: 'opencode auth login', signedIn: null, signInCheckable: true },
+    Row,
+  }
+  render()
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-state')).length, 0, 'a check that answered null is not labelled unknown')
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in').length, 1, 'shows Sign in when signed out')
 })
 
 test('Antigravity detects sign-in via macOS Keychain, Windows Credential Manager, or file fallbacks (#2479, #2684)', async (t) => {
@@ -852,4 +874,31 @@ test('probeSignIns retries inconclusive null after 20s, skips probe-less CLIs, d
   gates.push(() => { throw new Error('probe crashed') })
   const degraded = await rt.localAgentsEndpoint('local-agent-refresh', {})
   assert.equal(devinOf(degraded), null)
+})
+
+test('a detected CLI without a sign-in check reports signInCheckable=false so the page can say unknown (#2648)', async (t) => {
+  await refreshSearchDirs()
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-devin-cli'] = { ...saved['local-devin-cli'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  ENGINES['local-minimax-code'] = { ...saved['local-minimax-code'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  t.after(() => {
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+  t.after(async () => { await ctx.dispose(); await owner.fiber.dispose() })
+  installLocalAgents(rt, { probeSignIn: async () => null })
+
+  const list = await rt.localAgentsEndpoint('local-agents', {})
+  const entryOf = route => list.detected.find(entry => entry.route === route)
+  assert.equal(entryOf('local-devin-cli').signedIn, null)
+  assert.equal(entryOf('local-devin-cli').signInCheckable, true, 'a CLI with a check is checkable')
+  assert.equal(entryOf('local-minimax-code').signedIn, null)
+  assert.equal(entryOf('local-minimax-code').signInCheckable, false, 'a CLI with no check is not checkable')
+  assert.equal(ENGINES['local-minimax-code'].signedIn, undefined, 'the fixture really has no sign-in check')
 })

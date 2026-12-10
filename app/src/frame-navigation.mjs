@@ -26,6 +26,7 @@
 // drift without ever admitting path separators or encoding tricks — and a real ticket
 // can never collide with the literal inner-route segment `doc` (3 characters).
 const CANVAS_PREFIX = '/api/bot-canvas/'
+const LIVE_PREVIEW_PREFIX = '/api/bot-live-preview/'
 const DOC_SEGMENT = 'doc'
 const TICKET_ID = /^[A-Za-z0-9_-]{16,64}$/
 
@@ -54,7 +55,7 @@ function inertAboutUrl(rawUrl) {
 // percent-encoded dots), so a cross-ticket traversal shows up here as the other ticket's
 // plain path and fails the same-ticket comparison; percent-encoded slashes stay encoded
 // in `pathname` and the `%` itself fails the ticket charset.
-function canvasRouteOf(rawUrl, origin) {
+function sandboxedTicketRouteOf(rawUrl, origin, prefix, { allowEmptyAsset = false } = {}) {
   if (typeof rawUrl !== 'string' || rawUrl === '' || typeof origin !== 'string' || origin === '') return undefined
   let parsed
   try {
@@ -65,8 +66,8 @@ function canvasRouteOf(rawUrl, origin) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
   if (parsed.origin !== origin) return undefined
   const pathname = parsed.pathname
-  if (!pathname.startsWith(CANVAS_PREFIX)) return undefined
-  const rest = pathname.slice(CANVAS_PREFIX.length)
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length)
   const segments = rest.split('/')
   let ticket
   let asset
@@ -78,8 +79,23 @@ function canvasRouteOf(rawUrl, origin) {
     asset = segments.slice(1).join('/')
   }
   if (!TICKET_ID.test(ticket)) return undefined
-  if (asset === '' || asset.endsWith('/')) return undefined
-  return { layer: segments[0] === DOC_SEGMENT ? 'doc' : 'wrapper', ticket }
+  if (!allowEmptyAsset && (asset === '' || asset.endsWith('/'))) return undefined
+  // Trailing slash on a Live Preview mount root (`/api/bot-live-preview/<ticket>/`) is valid,
+  // while a bare ticket with no slash (`/api/bot-live-preview/<ticket>`) is rejected.
+  if (allowEmptyAsset && segments.length < (segments[0] === DOC_SEGMENT ? 3 : 2)) return undefined
+  return { prefix, layer: segments[0] === DOC_SEGMENT ? 'doc' : 'wrapper', ticket }
+}
+
+function canvasRouteOf(rawUrl, origin) {
+  return sandboxedTicketRouteOf(rawUrl, origin, CANVAS_PREFIX)
+}
+
+function livePreviewRouteOf(rawUrl, origin) {
+  return sandboxedTicketRouteOf(rawUrl, origin, LIVE_PREVIEW_PREFIX, { allowEmptyAsset: true })
+}
+
+function ticketedSandboxRouteOf(rawUrl, origin) {
+  return canvasRouteOf(rawUrl, origin) ?? livePreviewRouteOf(rawUrl, origin)
 }
 
 /**
@@ -136,20 +152,20 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
       return inertAboutUrl(url) && new URL(url).pathname === 'srcdoc'
     }
 
-    // Canvas confinement: any frame with a Canvas frame anywhere in its ancestor chain —
-    // the untrusted document itself, its srcdoc-free children, a wrapper opened as the
-    // window top — is bound to the nearest Canvas ancestor's ticket and may only navigate
-    // to that same ticket's inner `/doc/` route (or shed its content into an inert
-    // about:blank / about:srcdoc page, which the re-applied sandbox keeps inert).
-    // Navigating back to a wrapper path would re-nest the shell around the document
-    // (the wrapper always wraps HTML afresh), so it is refused here as strictly as a
-    // cross-ticket or external escape.
+    // Canvas & Live Preview confinement: any frame with a sandboxed ticketed frame
+    // anywhere in its ancestor chain is bound to the nearest ancestor's prefix + ticket
+    // and may only navigate to that same prefix+ticket's inner `/doc/` route (or inert
+    // about:blank / about:srcdoc). Cross-prefix (Canvas <-> Live Preview), cross-ticket,
+    // wrapper re-entry, app-origin, or external navigations are all refused fail-closed.
     for (const entry of chain) {
-      const ancestorRoute = canvasRouteOf(entry.url, origin)
+      const ancestorRoute = ticketedSandboxRouteOf(entry.url, origin)
       if (ancestorRoute === undefined) continue
       if (inertAboutUrl(url)) return true
-      const target = canvasRouteOf(url, origin)
-      return target !== undefined && target.layer === 'doc' && target.ticket === ancestorRoute.ticket
+      const target = ticketedSandboxRouteOf(url, origin)
+      return target !== undefined
+        && target.prefix === ancestorRoute.prefix
+        && target.layer === 'doc'
+        && target.ticket === ancestorRoute.ticket
     }
 
     // The outer wrapper frame: first mount and ticket switches are initiated by the trusted
@@ -158,7 +174,7 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
     // app origin — and may only mount a wrapper path; the inner `/doc/` route is never a
     // valid direct child of the app page, so mounting it there is refused. The navigation's
     // initiator must also prove the trusted app origin; omitted or missing details fail closed.
-    const targetRoute = canvasRouteOf(url, origin)
+    const targetRoute = ticketedSandboxRouteOf(url, origin)
     if (targetRoute !== undefined) {
       if (targetRoute.layer !== 'wrapper') return false
       return chain.length === 1
