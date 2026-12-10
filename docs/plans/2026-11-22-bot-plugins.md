@@ -112,6 +112,7 @@ DS Bot 插件运行时（`ds-bot/src/host/plugins/`）统一纳管三类插件�
 
 - 2026-11-22：定案并落地 v0.4.0 Bot 插件体系、插件面板、可替换浏览器槽位与独立插件收录仓库规范。
 - 2026-12-05：落地插件执行安全四道防线（执行层级声明校验、同意指纹与内容哈希、终止列表熔断器、MCP 子进程环境分层），安全边界按「已强制/预留」如实写进第 7 节与 SECURITY_MODEL.md。
+- 2026-12-07：不新增 Bot 工具，直接将 DSH 自带 `plugin_manager` 桥接至本地 Agent Bot（`local-agents/index.js` `BRIDGED_HARNESS_TOOLS`），并在 `ds-bot/src/host/plugins/bridge.js` 通过 `tools/execute` 与 `plugin-manager/changed` 把 Bot 的 `install_bundle` / `remove_bundle` / `set_bundle` 透明接入 DS Bot 插件运行时（保留人类必审 `policy-manual`、终止列表、同意指纹、槽位回退与团队状态同步）。
 
 
 补充修正（2026-12-05 round-2 review）：

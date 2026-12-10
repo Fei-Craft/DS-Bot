@@ -3662,7 +3662,7 @@ export function openCoordinationDb({
           queuedWorkIds.push(target.work_id)
         }
       }
-      if (resetProgress) {
+      if (resetProgress && resumeChain) {
         db.prepare('UPDATE works SET stagnation_count = 0, stagnation_key = NULL, progress_signature = NULL, updated_at = ? WHERE root_work_id = ? OR work_id = ?')
           .run(ts, work.root_work_id, work.root_work_id)
       }

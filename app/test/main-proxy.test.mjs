@@ -32,7 +32,7 @@ test('saved proxy settings apply on startup, inject Host proxy env, and update l
   await handOff()
 
   // Startup applied saved custom proxy to defaultSession with loopback bypass.
-  const initialSessionProxy = state.proxyConfigs[0]
+  const initialSessionProxy = state.partitionProxies.get('default')?.[0]
   assert.equal(initialSessionProxy?.mode, 'fixed_servers')
   assert.equal(initialSessionProxy?.proxyRules, 'http=127.0.0.1:7890;https=127.0.0.1:7890')
   assert.match(initialSessionProxy?.proxyBypassRules ?? '', /127\.0\.0\.1/)
@@ -45,6 +45,11 @@ test('saved proxy settings apply on startup, inject Host proxy env, and update l
   assert.equal(hostEnv.HTTPS_PROXY, hostEnv.HTTP_PROXY)
   assert.equal(hostEnv.ALL_PROXY, '')
   assert.equal(hostEnv.all_proxy, '')
+
+  // electron-updater's session goes through the same bridge, which follows the setting itself.
+  const bridgePort = new URL(hostEnv.HTTP_PROXY).port
+  const updaterProxy = { mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${bridgePort};https=127.0.0.1:${bridgePort}` }
+  assert.deepEqual(state.partitionProxies.get('electron-updater')?.at(-1), updaterProxy)
 
   // Authenticated custom proxy answers Electron login events once per 2s window and denies repeats.
   await state.ipc.get('ds-bot:proxy-set')(winEvent(win), { mode: 'custom', url: 'http://alice:pw@127.0.0.1:7890', bypass: '' })
@@ -64,13 +69,14 @@ test('saved proxy settings apply on startup, inject Host proxy env, and update l
   // Switching to direct via IPC updates disk and re-applies Chromium session proxy live.
   const direct = await state.ipc.get('ds-bot:proxy-set')(winEvent(win), { mode: 'direct', url: 'http://127.0.0.1:7890', bypass: '.corp.local' })
   assert.deepEqual(direct, { mode: 'direct', url: 'http://127.0.0.1:7890', bypass: '.corp.local' })
-  assert.deepEqual(state.proxyConfigs.at(-1), { mode: 'direct' })
+  assert.deepEqual(state.partitionProxies.get('default').at(-1), { mode: 'direct' })
+  assert.deepEqual(state.partitionProxies.get('electron-updater').at(-1), updaterProxy)
   assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'proxy-prefs.json'), 'utf8')), direct)
 
   // Switching to system updates disk and restores Chromium system proxy mode.
   const sys = await state.ipc.get('ds-bot:proxy-set')(winEvent(win), { mode: 'system', url: 'http://127.0.0.1:7890', bypass: '' })
   assert.deepEqual(sys, { mode: 'system', url: 'http://127.0.0.1:7890', bypass: '' })
-  assert.deepEqual(state.proxyConfigs.at(-1), { mode: 'system' })
+  assert.deepEqual(state.partitionProxies.get('default').at(-1), { mode: 'system' })
 
   // Invalid custom URL is rejected without overwriting persisted settings.
   await assert.rejects(() => state.ipc.get('ds-bot:proxy-set')(winEvent(win), { mode: 'custom', url: 'ftp://bad:21', bypass: '' }))

@@ -36,7 +36,7 @@
 - **异步工作。** 较慢的 shell 命令会在可配置的超时（默认 5 秒）之后自动进入 DSH 原生后台作业。并行工作跨多个 Bot 进行（`delegate_work` / `cancel_work` / `note_bot`），目标 Bot 忙碌时会干净地排队。
 - **功能包。** 团队库里的 MCP 服务器、技能和包可以按 Bot 设为**始终**、**目录**（一行提示索引，用 `use_pack` / `drop_pack` 按需加载）或**关闭**。仅 Main Bot 可用的管理工具（`team-admin`）会自动对普通 Bot 隐藏。
 - **本地智能体、IM、手机与浏览器远程、电脑操控和外部 API。** 可以把本地编程智能体 CLI 连接成 Bot，把 Bot 和群桥接到 8 个 IM 平台（微信、飞书、钉钉、企业微信、QQ、Telegram、Discord、Slack），用 Noise IK 配对 iOS、Android 和浏览器客户端，按 Bot 授予桌面应用控制，或通过统一的本地外部 API `127.0.0.1:8788` 暴露选定的 Bot 和群（CLI、兼容 OpenAI 的 HTTP，以及 Streamable HTTP MCP）。
-- **做成你的。** 每个 Bot 的名称、角色、指令、模型和外观（20 个立体角色和 12 种颜色，或来自可复用头像库的你自己的照片）；主题，包括 Fei、双色推导、导入 VS Code 主题和自定义样式表；消息布局（气泡或平铺）和宽度滑块；界面动效档（完整 / 减弱 / 关闭）；头像动画级别（安静 / 正常 / 活泼）；可自定义快捷键，以及 8 种界面语言。设置打开在**概览**控制台，带 `⌘K` / `Ctrl+K` 搜索和分组滚动的域：**概览**、**通用**、**外观**、**模型**（提供方、本地智能体、Bot 模型、DeepSeek 服务）、**团队**（Bot、群聊、定时任务）、**连接**（连接器、IM、手机、API）、**工具**（电脑操控、浏览器、能力、密钥）、**用量**，以及 **关于 DS Bot**（关于 DS Bot、反馈）。
+- **做成你的。** 每个 Bot 的名称、角色、指令、模型和外观（20 个立体角色和 12 种颜色，或来自可复用头像库的你自己的照片）；主题，包括 Fei、双色推导、导入 VS Code 主题和自定义样式表；消息布局（气泡或平铺）和宽度滑块；界面动效档（完整 / 减弱 / 关闭）；头像动画级别（安静 / 正常 / 活泼）；可自定义快捷键，以及 9 种界面语言。设置打开在**概览**控制台，带 `⌘K` / `Ctrl+K` 搜索和分组滚动的域：**概览**、**通用**、**外观**、**模型**（提供方、本地智能体、Bot 模型、DeepSeek 服务）、**团队**（Bot、群聊、定时任务）、**连接**（连接器、IM、手机、API）、**工具**（电脑操控、浏览器、能力、密钥）、**用量**，以及 **关于 DS Bot**（关于 DS Bot、反馈）。
 
 ## 安装
 
@@ -293,7 +293,7 @@ dev/check.sh                             # 全部检查（见下）
 |---|---|
 | `index.js` | 宿主入口：按顺序安装 `src/host/` 模块 |
 | `src/host/` | 宿主模块：名册与存储（`roster`、`store`、`home-lock`），工具（`tools`），回合与投递（`turns`、`delivery`、`handoffs`、`bot-tasks`），群聊（`groups`、`ledger`、`goals`、`tasks`），对话片段与搜索（`parts`、`steward`、`chat-index`），记忆与学习（`memory*`、`learning`），能力与包（`capabilities`、`builtin-packs`），连接器与密钥（`connectors/`、`secrets*`），本地智能体（`local-agents/`），浏览器与电脑操控（`browser*`、`computer/`），IM、手机和 MCP 桥（`im/`、`phone`、`mobile`、`remote`、`mcp-server`），DeepSeek 服务（`deepseek-services`），以及 `POST api/bot` + `GET api/bot/feed` 路由（`channel`、`feed`） |
-| `src/client/` | 浏览器源码：侧边栏和分区、聊天标题与岛、记录单元格、设置控制台（`settings*`）、面板和对话框、主题和 `motion-rest`、8 种语言的 `i18n`、角色、Bot 浏览器面板 |
+| `src/client/` | 浏览器源码：侧边栏和分区、聊天标题与岛、记录单元格、设置控制台（`settings*`）、面板和对话框、主题和 `motion-rest`、9 种语言的 `i18n`、角色、Bot 浏览器面板 |
 | `client.js` | 由 `scripts/build-client.mjs`（esbuild）从 `src/client/` 构建并提交 |
 | `web-search.js` | `auto` 搜索提供方，独立于团队代码 |
 | `test/` | 单元测试和夹具 |

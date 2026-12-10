@@ -464,4 +464,9 @@ export const MOBILE_RU: Record<string, string> = {
   "An update download is already in progress": "Загрузка обновления уже идёт",
   "Invalid relay server address": "Недопустимый адрес сервера ретрансляции",
   "Add instructions in Bot settings": "Добавьте инструкции в настройках бота",
+  "Sign in required": "Нужен вход",
+  "No sign-in methods are configured on this server.": "На этом сервере не настроены способы входа.",
+  "Sign in with your DS Bot account to use this Relay Server.": "Войдите в учётную запись DS Bot, чтобы пользоваться этим сервером реле.",
+  "Your DS Bot session expired. Sign in again.": "Сессия DS Bot истекла. Войдите снова.",
+  "Your DS Bot session is no longer valid. Sign in again.": "Сессия DS Bot больше недействительна. Войдите снова.",
 }
