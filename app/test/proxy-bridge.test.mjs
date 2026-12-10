@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import zlib from 'node:zlib'
 import { createProxyBridge } from '../src/proxy-bridge.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -875,5 +876,1167 @@ test('forwarded https:// to a trusted IP-literal target verifies IP SAN without 
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     await closeServer(tlsTarget)
+  }
+})
+
+function sha256Hex(data) {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+test('repeated large POSTs (8KB–2MB) succeed intact in direct mode and via upstream HTTP proxy', async () => {
+  const targetServer = http.createServer((req, res) => {
+    const hash = createHash('sha256')
+    let len = 0
+    req.on('data', (chunk) => {
+      len += chunk.length
+      hash.update(chunk)
+    })
+    req.once('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, len, sha: hash.digest('hex') }))
+    })
+  })
+  const targetPort = await listen(targetServer)
+  const upstreamProxy = await createMockHttpProxy()
+
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 10_000,
+  })
+
+  try {
+    const appFetch = bridge.createFetch()
+    const sizes = [8 * 1024, 128 * 1024, 512 * 1024, 2 * 1024 * 1024]
+
+    // Direct mode: repeated POSTs at every size must pass 100% with exact byte integrity.
+    for (const size of sizes) {
+      const payload = Buffer.alloc(size, (size % 251) + 1)
+      const expectedSha = sha256Hex(payload)
+      for (let i = 0; i < 3; i += 1) {
+        const res = await appFetch(`http://127.0.0.1:${String(targetPort)}/v1/responses?mode=direct&size=${String(size)}&i=${String(i)}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: payload,
+        })
+        assert.equal(res.status, 200, `direct POST ${String(size)} #${String(i)} must return 200`)
+        assert.deepEqual(await res.json(), { ok: true, len: size, sha: expectedSha })
+      }
+    }
+
+    // Upstream HTTP proxy mode: same payloads forwarded through upstream HTTP proxy.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxy.port)}`, bypass: '' }
+    for (const size of sizes) {
+      const payload = Buffer.alloc(size, (size % 239) + 2)
+      const expectedSha = sha256Hex(payload)
+      const res = await appFetch(`http://127.0.0.1:${String(targetPort)}/v1/responses?mode=proxy&size=${String(size)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: payload,
+      })
+      assert.equal(res.status, 200, `proxied POST ${String(size)} must return 200`)
+      assert.equal(res.headers.get('x-via-http-proxy'), '1')
+      assert.deepEqual(await res.json(), { ok: true, len: size, sha: expectedSha })
+    }
+  } finally {
+    await bridge.close()
+    await Promise.all([upstreamProxy.close(), closeServer(targetServer)])
+  }
+})
+
+test('early upstream 401/400/500 closing before draining 512KB–2MB POST returns real status and keeps client socket clean', async () => {
+  const openSockets = new Set()
+  let upstreamHits = 0
+  // Simulates Go net/http early rejection: stops reading body, writes status + FIN,
+  // then destroys socket after a short rstAvoidance window (or omits Connection: close).
+  const goGateway = net.createServer({ allowHalfOpen: true }, (sock) => {
+    openSockets.add(sock)
+    sock.once('close', () => openSockets.delete(sock))
+    let buf = Buffer.alloc(0)
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      const end = buf.indexOf('\r\n\r\n')
+      if (end === -1) return
+      sock.off('data', onData)
+      upstreamHits += 1
+      const head = buf.subarray(0, end).toString('latin1')
+      const path = (head.split('\r\n')[0] ?? '').split(' ')[1] ?? '/'
+      const cl = Number((head.match(/\r\ncontent-length:\s*(\d+)/iu) ?? [])[1] ?? 0)
+      const bodyStart = buf.subarray(end + 4)
+
+      const rejectMatch = path.match(/^\/early-(400|401|500)(?:-noclose)?$/u)
+      if (rejectMatch) {
+        const status = Number(rejectMatch[1])
+        const omitClose = path.endsWith('-noclose')
+        sock.pause()
+        const body = JSON.stringify({ error: `early-${String(status)}` })
+        const connLine = omitClose ? '' : 'Connection: close\r\n'
+        const resp = `HTTP/1.1 ${String(status)} Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n${connLine}\r\n${body}`
+        sock.end(resp, () => {
+          const timer = setTimeout(() => sock.destroy(), 35)
+          timer.unref?.()
+        })
+        return
+      }
+
+      const hash = createHash('sha256')
+      let got = bodyStart.length
+      if (bodyStart.length > 0) hash.update(bodyStart)
+      const done = () => {
+        const body = JSON.stringify({ ok: true, len: got, sha: hash.digest('hex') })
+        sock.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\nConnection: close\r\n\r\n${body}`)
+      }
+      if (got >= cl) { done(); return }
+      sock.on('data', (c) => {
+        hash.update(c)
+        got += c.length
+        if (got >= cl) done()
+      })
+    }
+    sock.on('data', onData)
+    sock.on('error', () => {})
+  })
+  const gatewayPort = await listen(goGateway)
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 10_000,
+  })
+
+  try {
+    const appFetch = bridge.createFetch()
+    const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+
+    // 1. undici.fetch + ProxyAgent: 512KB and 2MB POSTs hitting early 401/400/500 must
+    //    never turn into 502 Bad Gateway or ECONNRESET.
+    for (const status of [401, 400, 500]) {
+      for (const size of [512 * 1024, 2 * 1024 * 1024]) {
+        const payload = Buffer.alloc(size, 0x61)
+        for (let i = 0; i < 3; i += 1) {
+          const res = await appFetch(`http://127.0.0.1:${String(gatewayPort)}/early-${String(status)}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: payload,
+          })
+          assert.equal(res.status, status, `expected ${String(status)} for ${String(size)}B POST #${String(i)}`)
+          assert.deepEqual(await res.json(), { error: `early-${String(status)}` })
+        }
+      }
+    }
+
+    // 2. Keep-alive http.Agent (maxSockets: 1) streaming a slow 512KB POST to an upstream
+    //    that replies early 401 WITHOUT Connection: close must NOT poison the next POST
+    //    on the same client socket.
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const keepAliveSockets = new Set()
+    const sendKeepAlive = (path, payload, slow = false) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        agent,
+        method: 'POST',
+        path: `http://127.0.0.1:${String(gatewayPort)}${path}`,
+        headers: {
+          host: `127.0.0.1:${String(gatewayPort)}`,
+          'proxy-authorization': bridgeAuth,
+          'content-length': String(payload.length),
+          connection: 'keep-alive',
+        },
+      }, (resp) => {
+        keepAliveSockets.add(resp.socket)
+        const chunks = []
+        resp.on('data', c => chunks.push(c))
+        resp.once('end', () => resolve({
+          status: resp.statusCode,
+          headers: resp.headers,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        }))
+        resp.once('error', reject)
+      })
+      req.once('error', reject)
+      if (!slow) {
+        req.end(payload)
+        return
+      }
+      let offset = 0
+      const timer = setInterval(() => {
+        if (req.destroyed) { clearInterval(timer); return }
+        const end = Math.min(offset + 16_384, payload.length)
+        if (end > offset) {
+          req.write(payload.subarray(offset, end))
+          offset = end
+        }
+        if (offset >= payload.length) {
+          clearInterval(timer)
+          req.end()
+        }
+      }, 2)
+    })
+
+    try {
+      const rEarly = await sendKeepAlive('/early-401-noclose', Buffer.alloc(512 * 1024, 0x62), true)
+      assert.equal(rEarly.status, 401)
+      assert.deepEqual(rEarly.body, { error: 'early-401' })
+
+      const followPayload = Buffer.alloc(16 * 1024, 0x63)
+      const hitsBefore = upstreamHits
+      const rNext = await sendKeepAlive('/ok', followPayload, false)
+      assert.equal(rNext.status, 200)
+      assert.equal(upstreamHits - hitsBefore, 1, 'follow-up POST on reused keep-alive socket must reach upstream')
+      assert.deepEqual(rNext.body, { ok: true, len: followPayload.length, sha: sha256Hex(followPayload) })
+      assert.equal(keepAliveSockets.size, 1, 'drained early 401 and follow-up POST must reuse the exact same TCP socket')
+    } finally {
+      agent.destroy()
+    }
+  } finally {
+    for (const s of openSockets) s.destroy()
+    await bridge.close()
+    await closeServer(goGateway)
+  }
+})
+
+test('Expect: 100-continue handles upstream 100 Continue, ignored Expect, early 200, immediate 401+RST, and impatient clients', async () => {
+  const openSockets = new Set()
+  const reject401States = new Map()
+  const getReject401State = (key) => {
+    let state = reject401States.get(key)
+    if (!state) {
+      state = { sawHeaders: false, trigger: null, done: false }
+      reject401States.set(key, state)
+    }
+    return state
+  }
+  const upstream = net.createServer({ allowHalfOpen: true }, (sock) => {
+    openSockets.add(sock)
+    sock.once('close', () => openSockets.delete(sock))
+    let buf = Buffer.alloc(0)
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      const end = buf.indexOf('\r\n\r\n')
+      if (end === -1) return
+      sock.off('data', onData)
+      const head = buf.subarray(0, end).toString('latin1')
+      const path = (head.split('\r\n')[0] ?? '').split(' ')[1] ?? '/'
+      const hasExpect = /\r\nexpect:\s*100-continue/iu.test(head)
+      const cl = Number((head.match(/\r\ncontent-length:\s*(\d+)/iu) ?? [])[1] ?? 0)
+      const bodyStart = buf.subarray(end + 4)
+
+      if (path.startsWith('/reject-401-rst')) {
+        sock.pause()
+        const state = getReject401State(path)
+        const body = JSON.stringify({ error: 'unauthorized', hasExpect, earlyBodyBytes: bodyStart.length })
+        sock.write(`HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\nConnection: close\r\n\r\n${body}`, () => {
+          if (sock.destroyed) {
+            state.done = true
+            reject401States.delete(path)
+            return
+          }
+          // On Windows Winsock loopback, SO_LINGER(0) inside sock.write's callback purges unread
+          // bytes from the peer's receive buffer before the proxy reads the 401. Wait until the
+          // client receives the flushed 401 headers (single small TCP write already drained from
+          // Winsock), with a short unref'd fallback timer, then send TCP RST.
+          const resetNow = () => {
+            if (state.done) return
+            state.done = true
+            state.trigger = null
+            clearTimeout(fallbackTimer)
+            reject401States.delete(path)
+            if (!sock.destroyed) {
+              if (typeof sock.resetAndDestroy === 'function') sock.resetAndDestroy()
+              else sock.destroy()
+            }
+          }
+          const fallbackTimer = setTimeout(resetNow, 200)
+          fallbackTimer.unref?.()
+          state.trigger = resetNow
+          if (state.sawHeaders) { resetNow(); return }
+          sock.once('close', () => {
+            clearTimeout(fallbackTimer)
+            if (state.trigger === resetNow) state.trigger = null
+            reject401States.delete(path)
+          })
+        })
+        return
+      }
+      if (path === '/immediate-200') {
+        sock.pause()
+        const body = JSON.stringify({ ok: 'immediate', hasExpect, earlyBodyBytes: bodyStart.length })
+        sock.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\nConnection: close\r\n\r\n${body}`)
+        return
+      }
+      if (path === '/continue-200' && hasExpect) {
+        sock.write('HTTP/1.1 100 Continue\r\n\r\n')
+      }
+      // `/ignore-expect-wait` deliberately skips 100 Continue and waits for body bytes.
+      const hash = createHash('sha256')
+      let got = bodyStart.length
+      if (bodyStart.length > 0) hash.update(bodyStart)
+      const finish = () => {
+        const body = JSON.stringify({ ok: true, hasExpect, len: got, sha: hash.digest('hex') })
+        sock.end(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\nConnection: close\r\n\r\n${body}`)
+      }
+      if (got >= cl) { finish(); return }
+      sock.on('data', (c) => {
+        hash.update(c)
+        got += c.length
+        if (got >= cl) finish()
+      })
+    }
+    sock.on('data', onData)
+    sock.on('error', () => {})
+  })
+  const upstreamPort = await listen(upstream)
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 4000,
+  })
+
+  const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+
+  /** Real raw TCP HTTP/1.1 client exercising exact Expect: 100-continue wire semantics. */
+  const rawExpectPost = (path, payload, { sendBodyImmediately = false } = {}) => new Promise((resolve, reject) => {
+    const rejectState = path.startsWith('/reject-401-rst') ? getReject401State(path) : null
+    const socket = net.connect(bridge.port, '127.0.0.1', () => {
+      const headers = [
+        `POST http://127.0.0.1:${String(upstreamPort)}${path} HTTP/1.1`,
+        `Host: 127.0.0.1:${String(upstreamPort)}`,
+        `Proxy-Authorization: ${bridgeAuth}`,
+        'Content-Type: application/octet-stream',
+        `Content-Length: ${String(payload.length)}`,
+        'Expect: 100-continue',
+        'Connection: close',
+        '',
+        '',
+      ].join('\r\n')
+      socket.write(headers)
+      if (sendBodyImmediately) socket.write(payload)
+    })
+    let raw = Buffer.alloc(0)
+    let sawContinue = false
+    let bodyWritten = sendBodyImmediately
+    socket.on('data', (chunk) => {
+      raw = Buffer.concat([raw, chunk])
+      if (!sawContinue) {
+        const text = raw.toString('latin1')
+        const idx = text.indexOf('HTTP/1.1 100 Continue\r\n\r\n')
+        if (idx === 0) {
+          sawContinue = true
+          raw = raw.subarray('HTTP/1.1 100 Continue\r\n\r\n'.length)
+          if (!bodyWritten) {
+            bodyWritten = true
+            socket.write(payload)
+          }
+        }
+      }
+      if (rejectState && !rejectState.sawHeaders && raw.includes('\r\n\r\n')) {
+        rejectState.sawHeaders = true
+        rejectState.trigger?.()
+      }
+    })
+    socket.once('end', () => {
+      const headerEnd = raw.indexOf('\r\n\r\n')
+      const headText = headerEnd === -1 ? raw.toString('latin1') : raw.subarray(0, headerEnd).toString('latin1')
+      const bodyBuf = headerEnd === -1 ? Buffer.alloc(0) : raw.subarray(headerEnd + 4)
+      const status = Number((headText.split('\r\n')[0] ?? '').split(' ')[1] ?? 0)
+      const bodyText = bodyBuf.toString('utf8')
+      let body
+      try {
+        body = JSON.parse(bodyText)
+      } catch (err) {
+        reject(new Error(`Expected JSON response for ${path} (HTTP ${String(status)}), got: ${bodyText.slice(0, 120)} (${err.message})`))
+        return
+      }
+      resolve({ sawContinue, status, headText, body })
+    })
+    socket.once('error', reject)
+  })
+
+  try {
+    const body64k = Buffer.alloc(64 * 1024, 0x71)
+    const sha64k = sha256Hex(body64k)
+
+    // 1. Upstream sends 100 Continue -> proxy relays 100 Continue -> 200 OK with full body.
+    const r1 = await rawExpectPost('/continue-200', body64k)
+    assert.equal(r1.sawContinue, true)
+    assert.equal(r1.status, 200)
+    assert.deepEqual(r1.body, { ok: true, hasExpect: true, len: body64k.length, sha: sha64k })
+
+    // 2. Upstream ignores Expect and waits for body -> fallback continue fires -> 200 OK.
+    const r2 = await rawExpectPost('/ignore-expect-wait', body64k)
+    assert.equal(r2.sawContinue, true)
+    assert.equal(r2.status, 200)
+    assert.deepEqual(r2.body, { ok: true, hasExpect: true, len: body64k.length, sha: sha64k })
+
+    // 3. Upstream ignores Expect and replies 200 immediately -> no 100 Continue, Connection: close.
+    const r3 = await rawExpectPost('/immediate-200', body64k)
+    assert.equal(r3.sawContinue, false)
+    assert.equal(r3.status, 200)
+    assert.match(r3.headText, /\r\nConnection: close/iu)
+    assert.deepEqual(r3.body, { ok: 'immediate', hasExpect: true, earlyBodyBytes: 0 })
+
+    // 4. Upstream immediately rejects with 401 + brutal RST on a 2MB declared body ->
+    //    proxy NEVER sends 100 Continue, sends 0 body bytes, returns 401 (never 502).
+    const body2m = Buffer.alloc(2 * 1024 * 1024, 0x72)
+    for (let i = 0; i < 5; i += 1) {
+      const r4 = await rawExpectPost(`/reject-401-rst?i=${String(i)}`, body2m)
+      assert.equal(r4.sawContinue, false, 'must not send 100 Continue when upstream rejects 401')
+      assert.equal(r4.status, 401, `attempt ${String(i)} must return 401, never 502`)
+      assert.deepEqual(r4.body, { error: 'unauthorized', hasExpect: true, earlyBodyBytes: 0 })
+    }
+
+    // 5. Impatient client streams body immediately without waiting for 100 Continue ->
+    //    proxy pipes body without sending a stray 100 Continue and returns 200 OK.
+    const r5 = await rawExpectPost('/ignore-expect-wait', body64k, { sendBodyImmediately: true })
+    assert.equal(r5.sawContinue, false)
+    assert.equal(r5.status, 200)
+    assert.deepEqual(r5.body, { ok: true, hasExpect: true, len: body64k.length, sha: sha64k })
+  } finally {
+    for (const s of openSockets) s.destroy()
+    await bridge.close()
+    await closeServer(upstream)
+  }
+})
+
+test('slow proxy resolution preserves streamed POST bodies, response hop-by-hop headers are stripped on keep-alive reuse, and 502 logs redact secrets', async () => {
+  let targetHits = 0
+  const targetServer = http.createServer((req, res) => {
+    targetHits += 1
+    const hash = createHash('sha256')
+    let len = 0
+    req.on('data', (chunk) => {
+      len += chunk.length
+      hash.update(chunk)
+    })
+    req.once('end', () => {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        connection: 'close, x-secret-hop',
+        'x-secret-hop': 'must-be-stripped',
+        'keep-alive': 'timeout=99, max=123',
+        'proxy-authenticate': 'Basic realm="upstream"',
+        'x-end-to-end': 'preserved',
+      })
+      res.end(JSON.stringify({ ok: true, len, sha: hash.digest('hex') }))
+    })
+  })
+  const targetPort = await listen(targetServer)
+
+  // Find a closed port for testing diagnostic 502 logging without hitting a real listener.
+  const closedServer = net.createServer()
+  const closedPort = await listen(closedServer)
+  await closeServer(closedServer)
+
+  const warnings = []
+  let resolveDelayMs = 45
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+    resolveSystemProxy: async () => {
+      if (resolveDelayMs > 0) await new Promise(resolve => setTimeout(resolve, resolveDelayMs))
+      return 'DIRECT'
+    },
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 4000,
+    log: { warn: msg => warnings.push(String(msg)) },
+  })
+
+  try {
+    const appFetch = bridge.createFetch()
+    const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+
+    // 1. Slow resolveSystemProxy (unique paths bypass the 5s PAC cache) while client streams
+    //    8KB, 128KB, and 512KB immediately: paused req preserves every byte without truncation.
+    for (const size of [8 * 1024, 128 * 1024, 512 * 1024]) {
+      const payload = Buffer.alloc(size, (size % 199) + 3)
+      const res = await appFetch(`http://127.0.0.1:${String(targetPort)}/slow-${String(size)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: payload,
+      })
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get('x-secret-hop'), null, 'dynamic hop-by-hop response header must be stripped')
+      assert.equal(res.headers.get('proxy-authenticate'), null, 'upstream proxy-authenticate hop-by-hop header must be stripped')
+      assert.notEqual(res.headers.get('keep-alive'), 'timeout=99, max=123', 'upstream keep-alive header must not leak through')
+      assert.equal(res.headers.get('x-end-to-end'), 'preserved')
+      assert.deepEqual(await res.json(), { ok: true, len: size, sha: sha256Hex(payload) })
+    }
+
+    // 2. Keep-alive client socket reuse across multiple requests even though upstream always
+    //    replied `connection: close`: bridge strips upstream connection header so the same
+    //    client TCP socket serves both requests cleanly.
+    resolveDelayMs = 0
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const socketsSeen = new Set()
+    const doKa = (path, body) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        agent,
+        method: 'POST',
+        path: `http://127.0.0.1:${String(targetPort)}${path}`,
+        headers: {
+          host: `127.0.0.1:${String(targetPort)}`,
+          'proxy-authorization': bridgeAuth,
+          'content-length': String(body.length),
+          connection: 'keep-alive',
+        },
+      }, (resp) => {
+        socketsSeen.add(resp.socket)
+        const chunks = []
+        resp.on('data', c => chunks.push(c))
+        resp.once('end', () => resolve({
+          status: resp.statusCode,
+          headers: resp.headers,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        }))
+        resp.once('error', reject)
+      })
+      req.once('error', reject)
+      req.end(body)
+    })
+    try {
+      const p1 = Buffer.from('first-keep-alive-post')
+      const p2 = Buffer.from('second-keep-alive-post')
+      const r1 = await doKa('/ka-1', p1)
+      const r2 = await doKa('/ka-2', p2)
+      assert.equal(r1.status, 200)
+      assert.equal(r2.status, 200)
+      assert.equal(r1.headers['x-secret-hop'], undefined)
+      assert.equal(r1.headers.connection, 'keep-alive')
+      assert.deepEqual(r1.body, { ok: true, len: p1.length, sha: sha256Hex(p1) })
+      assert.deepEqual(r2.body, { ok: true, len: p2.length, sha: sha256Hex(p2) })
+      assert.equal(socketsSeen.size, 1, 'both requests should reuse the single client keep-alive socket')
+    } finally {
+      agent.destroy()
+    }
+    assert.equal(targetHits, 5)
+
+    // 3. Genuine 502 logs a concise warning with target host:port and error code, never auth headers.
+    const secretToken = 'test-placeholder-bearer-token-999'
+    const failed = await rawForwardThroughBridge(bridge.port, bridgeAuth, `http://127.0.0.1:${String(closedPort)}/unreachable`, {
+      authorization: `Bearer ${secretToken}`,
+    })
+    assert.equal(failed.status, 502)
+    assert.equal(failed.body, 'Bad Gateway')
+    assert.ok(warnings.some(line => line.includes(`127.0.0.1:${String(closedPort)}`) && line.includes('502')), `expected 502 warning log, got: ${JSON.stringify(warnings)}`)
+    for (const line of warnings) {
+      assert.equal(line.includes(secretToken), false, '502 log must never leak Authorization header')
+      assert.equal(line.includes(new URL(bridge.proxyUrl).password), false, '502 log must never leak proxy secret')
+    }
+  } finally {
+    await bridge.close()
+    await closeServer(targetServer)
+  }
+})
+
+test('full-duplex POST uploads survive early 200/409 responses and headers-only 200 flushes without deadlock', async () => {
+  const receivedBodies = new Map()
+  const rawEarly200Sockets = new Set()
+  const rawEarly200Server = net.createServer({ allowHalfOpen: true }, (sock) => {
+    rawEarly200Sockets.add(sock)
+    sock.once('close', () => rawEarly200Sockets.delete(sock))
+    sock.on('error', () => {})
+    let buf = Buffer.alloc(0)
+    let responded = false
+    let bodyBuf = Buffer.alloc(0)
+    let cl = 0
+    sock.on('data', (chunk) => {
+      if (!responded) {
+        buf = Buffer.concat([buf, chunk])
+        const idx = buf.indexOf('\r\n\r\n')
+        if (idx === -1) return
+        const head = buf.subarray(0, idx).toString('latin1')
+        cl = Number((head.match(/\r\ncontent-length:\s*(\d+)/iu) ?? [])[1] ?? 0)
+        bodyBuf = buf.subarray(idx + 4)
+        responded = true
+        // Reply complete 200 immediately while keeping read side open for the remaining request body.
+        sock.write('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok')
+      } else {
+        bodyBuf = Buffer.concat([bodyBuf, chunk])
+      }
+      if (bodyBuf.length >= cl) {
+        receivedBodies.set('/early-complete-200', bodyBuf.subarray(0, cl).toString('utf8'))
+        sock.end()
+      }
+    })
+  })
+  const rawEarly200Port = await listen(rawEarly200Server)
+
+  const upstream = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', c => chunks.push(c))
+
+    if (req.url === '/node-early-200') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '2' })
+      res.end('ok')
+      req.once('end', () => { receivedBodies.set('/node-early-200', Buffer.concat(chunks)) })
+      return
+    }
+
+    if (req.url === '/node-early-200-expect') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '2' })
+      res.end('ok')
+      req.once('end', () => { receivedBodies.set('/node-early-200-expect', Buffer.concat(chunks)) })
+      return
+    }
+
+    if (req.url === '/streaming-409') {
+      // Emit 409 + first chunk immediately, then wait for the rest of the POST body before finishing.
+      res.writeHead(409, { 'content-type': 'text/plain' })
+      res.write('head:')
+      req.once('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8')
+        receivedBodies.set('/streaming-409', body)
+        res.end(`tail:${body}`)
+      })
+      return
+    }
+
+    if (req.url === '/headers-only-200') {
+      // Flush 200 headers only and wait for the client to finish uploading before writing body.
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.flushHeaders()
+      req.once('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8')
+        receivedBodies.set('/headers-only-200', body)
+        res.end(`echo:${body}`)
+      })
+      return
+    }
+
+    res.writeHead(404).end()
+  })
+  const upstreamPort = await listen(upstream)
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 4000,
+  })
+  const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+
+  try {
+    // 1. Upstream completes 200 immediately while client sends a 1 MiB tail of a POST after receiving 200
+    //    (exercising socket backpressure past the 64 KiB highWaterMark).
+    const tail1m = Buffer.alloc(1024 * 1024, 0x78)
+    const fullPayload1m = Buffer.concat([Buffer.from('1234'), tail1m])
+    const r200 = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'POST',
+        path: `http://127.0.0.1:${String(rawEarly200Port)}/early-complete-200`,
+        headers: {
+          host: `127.0.0.1:${String(rawEarly200Port)}`,
+          'proxy-authorization': bridgeAuth,
+          'content-length': String(fullPayload1m.length),
+          connection: 'keep-alive',
+        },
+      }, (resp) => {
+        const chunks = []
+        resp.on('data', c => chunks.push(c))
+        resp.once('end', () => {
+          setTimeout(() => {
+            req.end(tail1m)
+            resolve({ status: resp.statusCode, body: Buffer.concat(chunks).toString('utf8') })
+          }, 25)
+        })
+        resp.once('error', reject)
+      })
+      req.once('error', reject)
+      req.write('1234')
+    })
+    assert.equal(r200.status, 200)
+    assert.equal(r200.body, 'ok')
+    const deadline200 = Date.now() + 3000
+    while (!receivedBodies.has('/early-complete-200') && Date.now() < deadline200) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    assert.equal(receivedBodies.get('/early-complete-200')?.length, fullPayload1m.length)
+    assert.equal(receivedBodies.get('/early-complete-200'), fullPayload1m.toString('utf8'))
+
+    // 1b. Standard Node http.Server upstream completing 200 early STILL receives all 1,048,580 bytes
+    //     both without Expect and with an impatient Expect: 100-continue client.
+    for (const [path, extraHeaders] of [
+      ['/node-early-200', {}],
+      ['/node-early-200-expect', { expect: '100-continue' }],
+    ]) {
+      const rNode = await new Promise((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port: bridge.port,
+          method: 'POST',
+          path: `http://127.0.0.1:${String(upstreamPort)}${path}`,
+          headers: {
+            host: `127.0.0.1:${String(upstreamPort)}`,
+            'proxy-authorization': bridgeAuth,
+            'content-length': String(fullPayload1m.length),
+            connection: 'keep-alive',
+            ...extraHeaders,
+          },
+        }, (resp) => {
+          const chunks = []
+          resp.on('data', c => chunks.push(c))
+          resp.once('end', () => {
+            setTimeout(() => {
+              req.end(tail1m)
+              resolve({ status: resp.statusCode, body: Buffer.concat(chunks).toString('utf8') })
+            }, 25)
+          })
+          resp.once('error', reject)
+        })
+        req.once('error', reject)
+        req.write('1234')
+      })
+      assert.equal(rNode.status, 200)
+      assert.equal(rNode.body, 'ok')
+      const dl = Date.now() + 3000
+      while (!receivedBodies.has(path) && Date.now() < dl) {
+        await new Promise(r => setTimeout(r, 15))
+      }
+      assert.equal(receivedBodies.get(path)?.length, fullPayload1m.length, `${path} must receive full 1 MiB body`)
+      assert.equal(sha256Hex(receivedBodies.get(path)), sha256Hex(fullPayload1m))
+    }
+
+    // 2. Upstream sends 409 + first chunk and waits for the remaining POST body before ending response.
+    const r409 = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'POST',
+        path: `http://127.0.0.1:${String(upstreamPort)}/streaming-409`,
+        headers: {
+          host: `127.0.0.1:${String(upstreamPort)}`,
+          'proxy-authorization': bridgeAuth,
+          'content-length': '8',
+          connection: 'close',
+        },
+      }, (resp) => {
+        const chunks = []
+        let sentTail = false
+        resp.on('data', (c) => {
+          chunks.push(c)
+          if (!sentTail) {
+            sentTail = true
+            req.end('5678')
+          }
+        })
+        resp.once('end', () => resolve({ status: resp.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+        resp.once('error', reject)
+      })
+      req.once('error', reject)
+      req.write('1234')
+    })
+    assert.equal(r409.status, 409)
+    assert.equal(r409.body, 'head:tail:12345678')
+    assert.equal(receivedBodies.get('/streaming-409'), '12345678')
+
+    // 3. Headers-only 200 flush: client waits for 200 headers before sending tail; upstream waits for tail before sending body.
+    const order = []
+    const rDuplex = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'POST',
+        path: `http://127.0.0.1:${String(upstreamPort)}/headers-only-200`,
+        headers: {
+          host: `127.0.0.1:${String(upstreamPort)}`,
+          'proxy-authorization': bridgeAuth,
+          'content-length': '8',
+          connection: 'close',
+        },
+      }, (resp) => {
+        order.push('client-got-headers')
+        const chunks = []
+        resp.on('data', c => chunks.push(c))
+        resp.once('end', () => {
+          order.push('client-got-body')
+          resolve({ status: resp.statusCode, body: Buffer.concat(chunks).toString('utf8') })
+        })
+        resp.once('error', reject)
+        order.push('client-send-tail')
+        req.end('5678')
+      })
+      req.once('error', reject)
+      req.write('1234')
+    })
+    assert.equal(rDuplex.status, 200)
+    assert.equal(rDuplex.body, 'echo:12345678')
+    assert.deepEqual(order, ['client-got-headers', 'client-send-tail', 'client-got-body'])
+  } finally {
+    for (const s of rawEarly200Sockets) s.destroy()
+    await bridge.close()
+    await closeServer(upstream)
+    await closeServer(rawEarly200Server)
+  }
+})
+
+test('preserves non-chunked Transfer-Encoding codings, distinguishes complete-401-then-upload-RST from mid-response abort, and strictly allowlists 502 log output', async () => {
+  const gzipPayload = zlib.gzipSync(Buffer.from('transfer-encoded-gzip-body'))
+  const openSockets = new Set()
+  let upstreamAbortedClosed = false
+  let complete401ClientSawHeaders = false
+  let complete401ResetSent = false
+  let resolveComplete401Reset = null
+  const complete401ResetPromise = new Promise((resolve) => { resolveComplete401Reset = resolve })
+  let armComplete401Reset = null
+  const rawUpstream = net.createServer({ allowHalfOpen: true }, (sock) => {
+    openSockets.add(sock)
+    sock.once('close', () => openSockets.delete(sock))
+    sock.on('error', () => {})
+    let buf = Buffer.alloc(0)
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      const end = buf.indexOf('\r\n\r\n')
+      if (end === -1) return
+      sock.off('data', onData)
+      const head = buf.subarray(0, end).toString('latin1')
+      const path = (head.split('\r\n')[0] ?? '').split(' ')[1] ?? '/'
+
+      if (path === '/te-gzip') {
+        const chunkHex = gzipPayload.length.toString(16)
+        sock.end(Buffer.concat([
+          Buffer.from('HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nConnection: close\r\n\r\n'),
+          Buffer.from(`${chunkHex}\r\n`),
+          gzipPayload,
+          Buffer.from('\r\n0\r\n\r\n'),
+        ]))
+        return
+      }
+      if (path === '/te-quoted-param') {
+        sock.end('HTTP/1.1 200 OK\r\nTransfer-Encoding: Foo; key="Value, Test", chunked\r\nConnection: close\r\n\r\n2\r\nok\r\n0\r\n\r\n')
+        return
+      }
+      if (path === '/get-then-rst-on-fin') {
+        sock.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+        sock.once('end', () => {
+          if (typeof sock.resetAndDestroy === 'function') sock.resetAndDestroy()
+          else sock.destroy()
+        })
+        return
+      }
+      if (path === '/early-401-keepopen') {
+        // Sends complete 401 without closing so we can verify client upload abort still closes upstream promptly.
+        const body = JSON.stringify({ error: 'abort-check' })
+        sock.write(`HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`)
+        sock.once('end', () => { upstreamAbortedClosed = true; sock.end() })
+        sock.once('close', () => { upstreamAbortedClosed = true })
+        return
+      }
+      if (path === '/complete-401-then-rst') {
+        const body = JSON.stringify({ error: 'auth-failed' })
+        sock.write(
+          `HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\nConnection: close\r\n\r\n${body}`,
+          () => {
+            if (sock.destroyed) return
+            // Wait until the client receives the flushed 401 headers so Windows Winsock's
+            // SO_LINGER(0) RST cannot purge the single small 401 write out of the bridge's
+            // loopback receive buffer, then RST on the next incoming upload chunk.
+            let resetDone = false
+            let fallbackTimer = null
+            const resetNow = () => {
+              if (resetDone) return
+              resetDone = true
+              if (fallbackTimer !== null) clearTimeout(fallbackTimer)
+              if (armComplete401Reset === arm) armComplete401Reset = null
+              if (!sock.destroyed) {
+                complete401ResetSent = true
+                if (typeof sock.resetAndDestroy === 'function') sock.resetAndDestroy()
+                else sock.destroy()
+              }
+              resolveComplete401Reset?.()
+            }
+            const arm = () => {
+              if (resetDone) return
+              if (sock.readableEnded) { resetNow(); return }
+              if (fallbackTimer !== null) return
+              fallbackTimer = setTimeout(resetNow, 200)
+              fallbackTimer.unref?.()
+            }
+            armComplete401Reset = arm
+            if (complete401ClientSawHeaders) arm()
+            sock.on('data', () => {
+              if (complete401ClientSawHeaders) resetNow()
+            })
+            sock.once('end', () => {
+              if (complete401ClientSawHeaders) resetNow()
+            })
+            sock.once('close', () => {
+              if (fallbackTimer !== null) clearTimeout(fallbackTimer)
+              if (armComplete401Reset === arm) armComplete401Reset = null
+              resolveComplete401Reset?.()
+            })
+          },
+        )
+        return
+      }
+      if (path === '/mid-response-abort') {
+        sock.write('HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\npartial-only', () => {
+          setTimeout(() => sock.destroy(), 15)
+        })
+        return
+      }
+      if (path.startsWith('/secret-error-target')) {
+        sock.destroy()
+      }
+    }
+    sock.on('data', onData)
+  })
+  const upstreamPort = await listen(rawUpstream)
+
+  const warnings = []
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 4000,
+    log: { warn: msg => warnings.push(String(msg)) },
+  })
+  const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+
+  try {
+    // 1. Transfer-Encoding: gzip, chunked preserves `gzip` coding and raw gzip bytes.
+    const teRes = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'GET',
+        path: `http://127.0.0.1:${String(upstreamPort)}/te-gzip`,
+        headers: { host: `127.0.0.1:${String(upstreamPort)}`, 'proxy-authorization': bridgeAuth, connection: 'close' },
+      }, (resp) => {
+        const chunks = []
+        resp.on('data', c => chunks.push(c))
+        resp.once('end', () => resolve({ status: resp.statusCode, headers: resp.headers, body: Buffer.concat(chunks) }))
+        resp.once('error', reject)
+      })
+      req.once('error', reject)
+      req.end()
+    })
+    assert.equal(teRes.status, 200)
+    assert.equal(teRes.headers['transfer-encoding'], 'gzip, chunked')
+    assert.equal(zlib.gunzipSync(teRes.body).toString('utf8'), 'transfer-encoded-gzip-body')
+
+    // 1b. Transfer-Encoding with quoted parameters preserves casing and comma inside quotes verbatim.
+    const teQuoted = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'GET',
+        path: `http://127.0.0.1:${String(upstreamPort)}/te-quoted-param`,
+        headers: { host: `127.0.0.1:${String(upstreamPort)}`, 'proxy-authorization': bridgeAuth, connection: 'close' },
+      }, (resp) => {
+        const chunks = []
+        resp.on('data', c => chunks.push(c))
+        resp.once('end', () => resolve({ status: resp.statusCode, headers: resp.headers, body: Buffer.concat(chunks).toString('utf8') }))
+        resp.once('error', reject)
+      })
+      req.once('error', reject)
+      req.end()
+    })
+    assert.equal(teQuoted.status, 200)
+    assert.equal(teQuoted.headers['transfer-encoding'], 'Foo; key="Value, Test", chunked')
+    assert.equal(teQuoted.body, 'ok')
+
+    // 1c. Peer replying TCP RST after bridge FIN following a normal GET 200 must never throw uncaughtException.
+    const uncaught = []
+    const onUncaught = (err) => uncaught.push(err)
+    process.on('uncaughtException', onUncaught)
+    try {
+      const rGet = await new Promise((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1',
+          port: bridge.port,
+          method: 'GET',
+          path: `http://127.0.0.1:${String(upstreamPort)}/get-then-rst-on-fin`,
+          headers: { host: `127.0.0.1:${String(upstreamPort)}`, 'proxy-authorization': bridgeAuth, connection: 'close' },
+        }, (resp) => {
+          const chunks = []
+          resp.on('data', c => chunks.push(c))
+          resp.once('end', () => resolve({ status: resp.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+          resp.once('error', reject)
+        })
+        req.once('error', reject)
+        req.end()
+      })
+      assert.equal(rGet.status, 200)
+      assert.equal(rGet.body, 'ok')
+      await new Promise(r => setTimeout(r, 60))
+      assert.deepEqual(uncaught, [], 'late upstream RST after FIN must be swallowed cleanly')
+    } finally {
+      process.off('uncaughtException', onUncaught)
+    }
+
+    // 1d. Client aborting upload after receiving complete 401 must release the upstream socket immediately.
+    await new Promise((resolve, reject) => {
+      const sock = net.connect(bridge.port, '127.0.0.1', () => {
+        sock.write([
+          `POST http://127.0.0.1:${String(upstreamPort)}/early-401-keepopen HTTP/1.1`,
+          `Host: 127.0.0.1:${String(upstreamPort)}`,
+          `Proxy-Authorization: ${bridgeAuth}`,
+          'Content-Length: 100000',
+          'Connection: keep-alive',
+          '',
+          'head',
+        ].join('\r\n'))
+      })
+      let buf = ''
+      sock.on('data', (c) => {
+        buf += c.toString('latin1')
+        if (buf.includes('abort-check')) {
+          sock.destroy()
+          resolve()
+        }
+      })
+      sock.once('error', reject)
+    })
+    const abortDeadline = Date.now() + 1000
+    while (!upstreamAbortedClosed && Date.now() < abortDeadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    assert.equal(upstreamAbortedClosed, true, 'upstream socket must close promptly when client aborts upload after 401')
+
+    // 2. Complete 401 delivered, then upload-side RST during large streamed POST -> intact 401, never 502.
+    // Use Connection: keep-alive (standard HTTP/1.1 client behavior) so Node's ServerResponse does
+    // not close the client-side socket with unread POST bytes still arriving (which triggers a TCP
+    // RST on Windows Winsock before the client reads the 401). Keep streaming until upstream RST runs.
+    let r401Interval = null
+    let r401Req = null
+    const r401Uncaught = []
+    const onR401Uncaught = (err) => r401Uncaught.push(err)
+    process.on('uncaughtException', onR401Uncaught)
+    let r401
+    try {
+      r401 = await new Promise((resolve, reject) => {
+        const payload = Buffer.alloc(256 * 1024, 0x61)
+        let settled = false
+        let gotResponse = false
+        const finish = (fn, val) => {
+          if (settled) return
+          settled = true
+          fn(val)
+        }
+        const req = http.request({
+          host: '127.0.0.1',
+          port: bridge.port,
+          agent: false,
+          method: 'POST',
+          path: `http://127.0.0.1:${String(upstreamPort)}/complete-401-then-rst`,
+          headers: {
+            host: `127.0.0.1:${String(upstreamPort)}`,
+            'proxy-authorization': bridgeAuth,
+            'content-length': String(payload.length),
+            connection: 'keep-alive',
+          },
+        }, (resp) => {
+          gotResponse = true
+          complete401ClientSawHeaders = true
+          armComplete401Reset?.()
+          const chunks = []
+          resp.on('data', c => chunks.push(c))
+          resp.once('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8')
+            try {
+              finish(resolve, { status: resp.statusCode, body: JSON.parse(text) })
+            } catch (err) {
+              finish(reject, new Error(`step 2 expected JSON for /complete-401-then-rst (HTTP ${String(resp.statusCode)}), got: ${text.slice(0, 120)} (${err.message})`))
+            }
+          })
+          resp.once('error', err => finish(reject, new Error(`step 2 resp error: ${err.message}`, { cause: err })))
+          resp.once('close', () => {
+            if (!resp.complete) finish(reject, new Error(`step 2 response closed before end (HTTP ${String(resp.statusCode)})`))
+          })
+        })
+        r401Req = req
+        req.on('error', (err) => {
+          if (!gotResponse) finish(reject, new Error(`step 2 req error before response: ${err.message}`, { cause: err }))
+        })
+        let off = 0
+        r401Interval = setInterval(() => {
+          if (complete401ResetSent || req.destroyed) { clearInterval(r401Interval); r401Interval = null; return }
+          const next = Math.min(off + 16_384, payload.length)
+          if (next > off) { req.write(payload.subarray(off, next)); off = next }
+          if (off >= payload.length) { clearInterval(r401Interval); r401Interval = null; req.end() }
+        }, 2)
+      })
+      let rstWaitTimer = null
+      try {
+        await Promise.race([
+          complete401ResetPromise,
+          new Promise((_, reject) => {
+            rstWaitTimer = setTimeout(() => reject(new Error('step 2 timed out waiting for upstream RST during active upload')), 2000)
+            rstWaitTimer.unref?.()
+          }),
+        ])
+      } finally {
+        if (rstWaitTimer !== null) clearTimeout(rstWaitTimer)
+      }
+      await new Promise(r => setTimeout(r, 25))
+    } finally {
+      if (r401Interval !== null) { clearInterval(r401Interval); r401Interval = null }
+      r401Req?.destroy()
+      process.off('uncaughtException', onR401Uncaught)
+    }
+    assert.equal(complete401ResetSent, true, 'upstream must actually send TCP RST during the streamed POST')
+    assert.deepEqual(r401Uncaught, [], 'upload-side TCP RST after 401 must not throw uncaughtException')
+    assert.equal(r401.status, 401)
+    assert.deepEqual(r401.body, { error: 'auth-failed' })
+
+    // 3. Mid-response disconnect must deliver 200 + partial body and then surface an error/abort, never clean EOF.
+    let midStatus = 0
+    let midPartial = ''
+    const midAbortOutcome = await new Promise((resolve) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'GET',
+        path: `http://127.0.0.1:${String(upstreamPort)}/mid-response-abort`,
+        headers: { host: `127.0.0.1:${String(upstreamPort)}`, 'proxy-authorization': bridgeAuth, connection: 'close' },
+      }, (resp) => {
+        midStatus = resp.statusCode ?? 0
+        let settled = false
+        const done = (tag) => { if (!settled) { settled = true; resolve(tag) } }
+        resp.on('data', (c) => { midPartial += c.toString('utf8') })
+        resp.once('end', () => done('clean-eof'))
+        resp.once('error', () => done('error'))
+        resp.once('aborted', () => done('aborted'))
+        resp.once('close', () => done('closed-incomplete'))
+      })
+      req.once('error', () => resolve('req-error'))
+      req.end()
+    })
+    assert.equal(midStatus, 200)
+    assert.equal(midPartial, 'partial-only')
+    assert.ok(['error', 'aborted', 'closed-incomplete'].includes(midAbortOutcome), `expected mid-response abort, got ${midAbortOutcome}`)
+
+    // 4. 502 log allowlist never logs query secrets or arbitrary exception text.
+    const r502 = await rawForwardThroughBridge(
+      bridge.port,
+      bridgeAuth,
+      `http://127.0.0.1:${String(upstreamPort)}/secret-error-target?api_key=TOPSECRET_QUERY_999`,
+      { authorization: 'Bearer TOPSECRET_BEARER_999' },
+    )
+    assert.equal(r502.status, 502)
+    assert.ok(warnings.some(line => line.includes('502') && line.includes('upstream connection failed')))
+    for (const line of warnings) {
+      assert.equal(line.includes('TOPSECRET_QUERY_999'), false)
+      assert.equal(line.includes('TOPSECRET_BEARER_999'), false)
+    }
+  } finally {
+    for (const s of openSockets) s.destroy()
+    await bridge.close()
+    await closeServer(rawUpstream)
   }
 })

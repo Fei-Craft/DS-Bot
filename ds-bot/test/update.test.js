@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
-import { cleanVersion, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginUpdate, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { cleanVersion, defaultUpdateChannel, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginUpdate, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const flush = async () => { for (let index = 0; index < 14; index += 1) await Promise.resolve() }
@@ -68,12 +68,18 @@ function start({ source, registries, answers = {}, result = { application: 'rest
     setBundleEnabled: async (name, on) => { enables.push([name, on]); return typeof enable === 'function' ? enable() : enable },
   }
   const profileContext = profile ?? (profileDir ? { dir: profileDir } : undefined)
+  // Pin default channel to 'stable' unless a test explicitly configures or omits it via
+  // `Object.hasOwn(config, 'updateChannel')`, so stable-channel tests stay deterministic
+  // when Alpha CI stamps package.json with a `-alpha.N` prerelease version.
+  const effectiveConfig = Object.hasOwn(config, 'updateChannel')
+    ? config
+    : { updateChannel: 'stable', ...config }
   const rt = {
     ctx: {
       get: name => (name === 'pluginManager' ? pluginManager : name === 'profileContext' ? profileContext : name === 'loader' ? loader : undefined),
       effect: execute => { dispose = execute() },
     },
-    config,
+    config: effectiveConfig,
     home,
     ...(runPluginCommand ? { runPluginCommand } : {}),
     warn: (...args) => warnings.push(args),
@@ -1434,6 +1440,8 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
 })
 
 test('plugin update channel supports alpha dist-tag and guards against same-core rollback', async () => {
+  assert.equal(defaultUpdateChannel('0.4.10'), 'stable')
+  assert.equal(defaultUpdateChannel('0.4.10-alpha.1'), 'alpha')
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'alpha'), true)
   assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), false)
@@ -1467,4 +1475,21 @@ test('plugin update channel supports alpha dist-tag and guards against same-core
   assert.equal(stableView.channel, 'stable')
   assert.equal(stableView.available, false)
   assert.equal(stableFetched.includes(`https://registry.example/${PKG.name}/alpha`), false)
+
+  // Versioned GitHub installs on the alpha channel query the full releases list and pick prereleases.
+  const { rt: ghAlphaRt, fetched: ghAlphaFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': [
+        { tag_name: 'v9.2.0-alpha.1', draft: false, prerelease: true },
+        { tag_name: 'v9.1.0', draft: false, prerelease: false },
+      ],
+    },
+  })
+  const ghAlphaView = await ghAlphaRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaView.channel, 'alpha')
+  assert.equal(ghAlphaView.available, true)
+  assert.equal(ghAlphaView.latest, '9.2.0-alpha.1')
+  assert.deepEqual(ghAlphaFetched, ['https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100'])
 })
