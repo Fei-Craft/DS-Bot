@@ -20,43 +20,99 @@ const SVG_ATTR = /\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)\s*=\s*(?:"([^"]*)"
 // allowed to appear. `url(` may point only into the same file (`#id`), and `image-set(`
 // loads a file from a plain string, so it is refused too.
 const SVG_CSS_ACTIVE = /[&\\]|@import|expression\s*\(|javascript:|image-set\s*\(|url\s*\(\s*(?!['"]?#)/i
+const SVG_DOCTYPE = /[ \t\r\n]*<!DOCTYPE svg [^>[]*>/iy
+const SVG_XML_DECLARATION = /^﻿?\s*<\?xml\s[^>]*\?>/i
+
 // What may come before the root element: the XML declaration (only at the very start, with
 // a space after `xml`, so `<?xml-stylesheet` is not taken for it), comments and one plain
-// DOCTYPE. Anything else starting with `<!` or `<?` is refused.
-const SVG_PROLOG = /^\s*(?:<!--[\s\S]*?-->|<!DOCTYPE svg [^>[]*>)/i
+// DOCTYPE. It is taken off by position, one step at a time and never by a pattern that
+// can backtrack, so a file full of comments costs no more than its size. The DOCTYPE goes
+// before the comments inside the markup do: a quoted `<!--` in its identifiers is not one.
+export function stripSvgProlog(text) {
+  let at = 0
+  const declaration = SVG_XML_DECLARATION.exec(text)
+  if (declaration !== null) at = declaration[0].length
+  else if (text.charCodeAt(0) === 0xFEFF) at = 1
+  let doctype = false
+  for (;;) {
+    while (/\s/.test(text[at] ?? '')) at += 1
+    if (text.startsWith('<!--', at)) {
+      const close = text.indexOf('-->', at + 4)
+      if (close === -1) break
+      at = close + 3
+      continue
+    }
+    SVG_DOCTYPE.lastIndex = at
+    if (!doctype && SVG_DOCTYPE.exec(text) !== null) {
+      at = SVG_DOCTYPE.lastIndex
+      doctype = true
+      continue
+    }
+    break
+  }
+  return text.slice(at)
+}
+
+// The comments inside the markup, or null when one is not closed.
+function withoutComments(text) {
+  let out = ''
+  let at = 0
+  for (;;) {
+    const open = text.indexOf('<!--', at)
+    if (open === -1) return out + text.slice(at)
+    const close = text.indexOf('-->', open + 4)
+    if (close === -1) return null
+    out += text.slice(at, open)
+    at = close + 3
+  }
+}
 
 // The reason an SVG is refused, or null. A prefix such as `s:script` is dropped before the
 // name is looked up, so it cannot hide an element; a link must start with `#`, which also
-// rules out `javascript:` written as character references.
+// rules out `javascript:` written as character references. Inside a <style> element only
+// its closing tag may appear: the browser joins the direct text of the element, so a tag
+// inside it must not be able to split a keyword or hide a second element.
 export function svgProblem(text) {
-  let body = text.replace(/^\uFEFF/, '').replace(/^\s*<\?xml\s[^>]*\?>/i, '')
-  // The DOCTYPE goes before the comments inside the markup do: a quoted `<!--` in its
-  // identifiers is not a comment.
-  while (SVG_PROLOG.test(body)) body = body.replace(SVG_PROLOG, '')
-  body = body.replace(/<!--[\s\S]*?-->/g, '')
+  const body = withoutComments(stripSvgProlog(text))
+  if (body === null) return 'has a comment that is not closed'
   if (body.includes('<!') || body.includes('<?')) return 'has a declaration or processing instruction other than the XML declaration, a plain DOCTYPE or a comment'
+  // A "<" is not allowed inside a tag, an attribute value or text, so one tag that runs into
+  // the next is not well-formed. Checking it first also keeps the tag pattern below linear.
+  if (/<[^<>]*</.test(body)) return 'is not well-formed'
   let bad = false
   let tags = 0
+  let styleFrom = -1
   const styles = []
-  const rest = body.replace(SVG_TAG, (whole, closing, name, attributes) => {
+  for (const match of body.matchAll(SVG_TAG)) {
+    const [whole, closing, name, attributes, selfClosing] = match
     tags += 1
     const local = name.slice(name.indexOf(':') + 1).toLowerCase()
     if (!SVG_ELEMENTS.has(local) && !SVG_FILTER.test(local)) bad = true
-    if (closing === '/') return local === 'style' ? '</style>' : ''
+    if (styleFrom !== -1) {
+      if (closing === '/' && local === 'style' && selfClosing === '' && attributes.trim() === '') {
+        styles.push(body.slice(styleFrom, match.index))
+        styleFrom = -1
+      } else bad = true
+      continue
+    }
+    if (closing === '/') {
+      if (local === 'style') bad = true
+      continue
+    }
     let from = 0
     for (;;) {
       SVG_ATTR.lastIndex = from
-      const match = SVG_ATTR.exec(attributes)
-      if (match === null) break
+      const attribute = SVG_ATTR.exec(attributes)
+      if (attribute === null) break
       from = SVG_ATTR.lastIndex
-      const key = match[1].slice(match[1].indexOf(':') + 1).toLowerCase()
-      const value = match[2] ?? match[3] ?? ''
-      if (key.startsWith('on') || (key === 'href' && !value.startsWith('#')) || value.includes('<') || SVG_CSS_ACTIVE.test(value)) bad = true
+      const key = attribute[1].slice(attribute[1].indexOf(':') + 1).toLowerCase()
+      const value = attribute[2] ?? attribute[3] ?? ''
+      if (key.startsWith('on') || (key === 'href' && !value.startsWith('#')) || SVG_CSS_ACTIVE.test(value)) bad = true
     }
     if (attributes.slice(from).trim() !== '') bad = true
-    return local === 'style' ? '<style>' : ''
-  }).replace(/<style>([\s\S]*?)<\/style>/gi, (whole, css) => { styles.push(css); return '' })
-  if (bad || tags === 0 || styles.some(css => SVG_CSS_ACTIVE.test(css)) || rest.includes('<')) return 'has an element, attribute or link that is not plain drawing markup'
+    if (local === 'style' && selfClosing === '') styleFrom = match.index + whole.length
+  }
+  if (bad || tags === 0 || styleFrom !== -1 || styles.some(css => SVG_CSS_ACTIVE.test(css)) || body.replace(SVG_TAG, '').includes('<')) return 'has an element, attribute or link that is not plain drawing markup'
   return null
 }
 
@@ -97,7 +153,7 @@ export function readIcon(path, warn) {
     return { type: 'image/png', sizes: `${width}x${height}`, bytes }
   }
   const text = bytes.toString('utf8')
-  if (/^(?:\uFEFF)?\s*(?:<\?xml\s[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg [^>[]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
+  if (/^\s*<svg[\s>]/i.test(stripSvgProlog(text))) {
     const problem = svgProblem(text)
     if (problem !== null) return fail(`is an SVG that ${problem}`)
     return { type: 'image/svg+xml', sizes: 'any', bytes }

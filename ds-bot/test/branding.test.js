@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brandHtml, install, readIcon, resolveBrand, svgProblem } from '../src/host/branding.js'
+import { brandHtml, install, readIcon, resolveBrand, stripSvgProlog, svgProblem } from '../src/host/branding.js'
 import { brandLook, brandNameOf, installTitle } from '../src/client/branding.js'
 import { noticeText } from '../src/client/notify.js'
 import { EMPTY_ROSTER } from '../src/client/sources.js'
@@ -447,4 +447,55 @@ test('a quoted comment marker in a DOCTYPE cannot hide an entity declaration', (
   withFiles({ 'trick.svg': trick }, (dir) => {
     assert.equal(readIcon(join(dir, 'trick.svg'), () => {}), null)
   })
+})
+
+test('a style element holds text only, so nothing inside it can hide or split what the browser reads', () => {
+  const inSvg = body => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">${body}<rect width="8" height="8"/></svg>`
+  assert.equal(svgProblem(inSvg('<style>.x{fill:#000}</style>')), null)
+  assert.equal(svgProblem(inSvg('<style/>')), null)
+  assert.equal(svgProblem(inSvg('<style type="text/css">.x{fill:url(#a)}</style>')), null)
+  const refused = {
+    'a style inside a style': inSvg('<style><style></style>@import "other.css";<style/></style>'),
+    'a style inside a style with remote CSS': inSvg('<style><style></style>.x{fill:url(other.svg#a)}<style/></style>'),
+    'a style inside a style with image-set': inSvg('<style><style></style>.x{fill:image-set("other.png" 1x)}<style/></style>'),
+    'a child element that splits a keyword': inSvg('<style>u<title>x</title>rl(other.svg#a)</style>'),
+    'a child element that splits @import': inSvg('<style>@im<desc>x</desc>port "other.css";</style>'),
+    'a self-closing style inside a style': inSvg('<style>@import "other.css";<style/></style>'),
+    'a style that is not closed': inSvg('<style>.x{fill:#000}'),
+    'a closing style tag with nothing open': inSvg('</style>'),
+    'a closing style tag with an attribute': inSvg('<style>.x{}</style a="b">'),
+    'a style with remote CSS after a good one': inSvg('<style>.x{}</style><style>@import "other.css";</style>'),
+  }
+  for (const [what, text] of Object.entries(refused)) assert.notEqual(svgProblem(text), null, what)
+})
+
+test('a file full of comments or broken tags is judged in time and never hangs the start', () => {
+  const quick = (what, run) => {
+    const started = Date.now()
+    run()
+    assert.ok(Date.now() - started < 2000, `${what} took ${Date.now() - started} ms`)
+  }
+  withFiles({
+    'comments.xml': '<!--a-->\n'.repeat(60) + '<html></html>',
+    'many-comments.svg': '<!--a-->'.repeat(50000) + GOOD_SVG,
+    'open-comments.svg': '<svg>' + '<!--'.repeat(100000) + '</svg>',
+    'open-tags.svg': '<svg>' + '<a'.repeat(200000) + '</svg>',
+    'open-doctype.svg': '<!DOCTYPE svg ' + 'x'.repeat(400000),
+  }, (dir) => {
+    for (const name of ['comments.xml', 'many-comments.svg', 'open-comments.svg', 'open-tags.svg', 'open-doctype.svg']) {
+      quick(name, () => readIcon(join(dir, name), () => {}))
+    }
+    assert.equal(readIcon(join(dir, 'comments.xml'), () => {}), null)
+    assert.equal(readIcon(join(dir, 'many-comments.svg'), () => {}).type, 'image/svg+xml')
+    for (const name of ['open-comments.svg', 'open-tags.svg', 'open-doctype.svg']) assert.equal(readIcon(join(dir, name), () => {}), null, name)
+  })
+})
+
+test('the prolog is taken off in order: declaration, comments, one DOCTYPE', () => {
+  const doctype = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+  assert.equal(stripSvgProlog('﻿<?xml version="1.0"?>\n<!-- a -->\n' + doctype + '\n<!-- b -->\n<svg/>'), '<svg/>')
+  assert.equal(stripSvgProlog('<svg/>'), '<svg/>')
+  assert.equal(stripSvgProlog(doctype + doctype + '<svg/>').startsWith('<!DOCTYPE'), true)
+  assert.equal(stripSvgProlog('<?xml-stylesheet href="x"?><svg/>').startsWith('<?xml-stylesheet'), true)
+  assert.equal(stripSvgProlog('<!-- never closed <svg/>').startsWith('<!--'), true)
 })
