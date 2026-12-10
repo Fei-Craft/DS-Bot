@@ -2060,10 +2060,12 @@ export function install(rt) {
     const work = handle.getWork(parentWorkId)
     if (work === undefined || (!isCallerWork(work) && !isCallWork(work))) return
     if (work.status !== 'waiting' && !(work.status === 'queued' && roomClarification(parentWorkId, 'answer') !== undefined)) return
-    const parked = turnEndParkedCallers.get(parentWorkId) ?? {}
-    turnEndParkedCallers.delete(parentWorkId)
+    // A cancelled relay may still have a report wait. Keep its end-of-turn record
+    // until the last obligation closes so that report settlement can recheck it.
     if (openChildWaitsOf(parentWorkId).length > 0 || handle.listWaits({ workId: parentWorkId, status: 'open' }).length > 0) return
     if ((pendingQueuedChildRelays.get(parentWorkId)?.size ?? 0) > 0) return
+    const parked = turnEndParkedCallers.get(parentWorkId) ?? {}
+    turnEndParkedCallers.delete(parentWorkId)
     const room = rt.roomOf(work.roomId)
     if (room === undefined) return
     const member = rt.botOf(work.botId)
@@ -2698,6 +2700,7 @@ export function install(rt) {
   const roomReports = createRoomReports(rt, {
     hasActiveRoomCalls,
     exitMemberRoomCalls: (room, botId) => exitMemberRoomCalls(room, botId),
+    releaseOrphanedCallerWork,
     activeInRoom,
     runningRound: roomId => runningRound(roomId),
     isFinalizing: roomId => finalizing.has(roomId),
@@ -4365,10 +4368,25 @@ export function install(rt) {
     // noted BEFORE the `await` below, so even the wait for a still-starting round (and the
     // save inside this function) never opens a visibility gap.
     noteDequeuedPosts(running, room.id, posts)
+    const abortedBeforeWait = running.abort?.signal.aborted === true
     let round
     try {
       round = running.starting ? await running.ready : running
       if (round === undefined) {
+        if (!abortedBeforeWait && running.abort?.signal.aborted === true) {
+          // Stop happened while these posts were out of the inbox. Keep the user and
+          // draft posts for the next message, and retire the cancelled Bot relays.
+          sweepDequeuedPosts(running)
+          const kept = posts.filter(post => {
+            if (!isBotPendingPost(post)) return true
+            rememberStoppedRelay(post.exchangeId)
+            rememberStoppedRelay(post.reportId)
+            if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+            return false
+          })
+          if (kept.length > 0) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...kept])
+          return
+        }
         const current = runningRound(room.id)
         if (current !== undefined) {
           // Hand the lane to the round the recursion re-notes it under: no leaked entries
@@ -4377,8 +4395,14 @@ export function install(rt) {
           return joinRound(room, current, posts, agent)
         }
         sweepDequeuedPosts(running)
-        if (finalizing.has(room.id)) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
-        else startRound(room, posts, agent ?? await rt.resolveAgent(rt.sessionOfRoom(room)))
+        if (finalizing.has(room.id)) {
+          laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
+          return
+        }
+        const roomAgent = agent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
+        const pending = [...(laterPosts.get(room.id) ?? []), ...posts]
+        laterPosts.delete(room.id)
+        startRound(room, pending, roomAgent)
         return
       }
       if (round.closed || round.abort?.signal.aborted) {
@@ -4565,6 +4589,10 @@ export function install(rt) {
         if (rt.roomProgress.get(key) === holder) {
           rt.roomProgress.delete(key)
           rt.publishFeed?.('live', {})
+          // Stop can mark reports while the opening still makes the room busy.
+          if (controller.signal.aborted && !disposed) {
+            void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+          }
         }
       })
     const runs = roundRuns.get(room.id) ?? new Set()
@@ -4626,7 +4654,12 @@ export function install(rt) {
       post._afterSeq = room.seq + 1
     }
     await rt.save()
-    if (signal.aborted) return
+    if (signal.aborted) {
+      for (const post of posts) {
+        if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+      }
+      return
+    }
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0

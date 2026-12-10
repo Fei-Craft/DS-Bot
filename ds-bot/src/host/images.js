@@ -481,6 +481,8 @@ export function install(rt) {
     const onAbort = () => resolve(undefined)
     signal.addEventListener('abort', onAbort, { once: true })
     try {
+      // The race observes both promises after either settles, so a late reading
+      // rejection is handled and a reading failure before cancellation still propagates.
       return await Promise.race([readGroupImages(attachments, sessionId, signal), aborted])
     } finally {
       signal.removeEventListener('abort', onAbort)

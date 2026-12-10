@@ -99,12 +99,21 @@ test('a group stops waiting for a shared image without cancelling the reading', 
   }
   imagesInstall(rt)
   const attachment = { attachmentId: 'shared-image', name: 'shot.png' }
+  const formatFailure = new Error('attachment label unavailable')
+  const lateFormat = Promise.withResolvers()
+  const brokenLabel = {
+    ...attachment,
+    get name() {
+      lateFormat.resolve()
+      throw formatFailure
+    },
+  }
   const stopped = new AbortController()
   const continuing = new AbortController()
   assert.equal(await rt.imagesForGroup([attachment], 'r0', AbortSignal.abort()), undefined)
   assert.deepEqual(signals, [])
 
-  const first = rt.imagesForGroup([attachment], 'r1', stopped.signal)
+  const first = rt.imagesForGroup([brokenLabel], 'r1', stopped.signal)
   await started.promise
   const second = rt.imagesForGroup([attachment], 'r2', continuing.signal)
   assert.equal(getEventListeners(continuing.signal, 'abort').length, 1)
@@ -119,6 +128,8 @@ test('a group stops waiting for a shared image without cancelling the reading', 
   }
   const [line] = await second
   assert.match(line, /Shared image text/)
+  await lateFormat.promise
+  await assert.rejects(rt.imagesForGroup([brokenLabel], 'r3', continuing.signal), formatFailure)
   assert.equal(getEventListeners(continuing.signal, 'abort').length, 0)
   continuing.abort()
   assert.equal(signals[0].aborted, false)

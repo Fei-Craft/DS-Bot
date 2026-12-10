@@ -5201,6 +5201,133 @@ test('stopping a group image reading saves the rest of the opening batch without
   }
 })
 
+for (const overlapsOpeningSave of [false, true]) test(overlapsOpeningSave
+  ? 'a message sent after Stop takes over while the stopped opening is still saving'
+  : 'a message already waiting for the opening image does not restart a stopped group', async (t) => {
+  const host = await start(t)
+  const reading = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const saving = Promise.withResolvers()
+  const resumeSave = Promise.withResolvers()
+  const openingText = 'The opening image'
+  if (overlapsOpeningSave) {
+    const save = rt.save
+    let held = false
+    rt.save = async (...args) => {
+      if (!held && rt.roomOf('r1').log.some(line => line.text === openingText && line.imageReadingStopped === true)) {
+        held = true
+        saving.resolve()
+        await resumeSave.promise
+      }
+      return save(...args)
+    }
+  }
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = () => { started.resolve(); return reading.promise }
+  const opening = host.round('image-opening', {
+    content: [
+      { type: 'text', text: openingText },
+      { type: 'image', attachment: { attachmentId: 'sha256:stop-opening', mediaType: 'image/png', name: 'shot.png' } },
+    ],
+    source: { kind: 'user' },
+  })
+  let waiting, next
+  try {
+    await started.promise
+    const waitingText = '@Tester Keep the note sent before Stop'
+    waiting = host.round('waiting-before-stop', host.say(waitingText))
+    await settle(() => !rt.roomInbox.has('r1'), SETTLE_MS, 'the waiting message has left the group inbox')
+    assert.equal((await host.call('stop-room-work', { roomId: 'r1' })).value, true)
+    if (overlapsOpeningSave) await saving.promise
+    else await settle(() => !rt.roomActive('r1') || host.agentOf('gc').calls.length > 0)
+    assert.equal(host.agentOf('gc').calls.length, 0, 'the pre-stop message must not wake Tester by itself')
+    if (!overlapsOpeningSave) await waitRound(waiting)
+
+    const nextText = '@Tester Continue with the new note'
+    next = host.round('arrived-after-stop', host.say(nextText))
+    if (overlapsOpeningSave) {
+      await settle(() => !rt.roomInbox.has('r1'), SETTLE_MS, 'the post-stop message reaches the cancelled starter')
+      resumeSave.resolve()
+    }
+    await settle(() => host.agentOf('gc').calls.length === 1)
+    const call = host.begin('gc')
+    assert.match(text(call), /Keep the note sent before Stop/)
+    assert.match(text(call), /Continue with the new note/)
+    host.finish('gc', 'Continued')
+    await settle(() => !rt.roomActive('r1') || host.agentOf('gc').calls.length > 1)
+    assert.equal(host.agentOf('gc').calls.length, 1, 'the deferred and new messages run together exactly once')
+    await waitRound(next)
+    assert.deepEqual(savedLogLines(host).filter(line => [waitingText, nextText].includes(line.text)).map(line => line.text), [waitingText, nextText])
+  } finally {
+    opening.cancel()
+    waiting?.cancel()
+    next?.cancel()
+    resumeSave.resolve()
+    reading.resolve({ finish: { kind: 'aborted' } })
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
+for (const relayInOpening of [true, false]) test(`stopping an opening image releases a cross-group caller whose relay ${relayInOpening ? 'is in the opening batch' : 'is waiting for the opening'}`, async (t) => {
+  const host = await start(t, {}, undefined, {
+    r2: { id: 'r2', name: 'Source', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'ga2', b: 'gb2' }, log: [], seq: 0, seen: {} },
+  })
+  const origin = host.round('source-round', host.say('@Chief Ask Writer to coordinate'), 'r2')
+  await settle(() => host.agentOf('ga2').calls.length === 1)
+  host.begin('ga2')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Coordinate the Ops check' }, 'ga2')
+  host.finish('ga2', '[PASS]')
+  await settle(() => host.agentOf('gb2').calls.length === 1)
+  host.begin('gb2')
+  const caller = activeCallWorks('r2').find(work => work.botId === 'b')
+  assert.ok(caller)
+
+  const reading = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = () => { started.resolve(); return reading.promise }
+  const receipt = await host.tool('post_to_group', { group: 'Ops', intent: 'request', message: '@Tester Check the draft' }, 'gb2')
+  assert.match(receipt, /Posted in "Ops"/)
+  const relay = host.takePost()
+  host.agentOf('r1').inbox.nextTurn.length = 0
+  assert.equal(relay.source.parentWorkId, caller.workId, 'the queued call belongs to the other group')
+  assert.equal(relay.source.route.kind, 'request')
+  host.finish('gb2', '[PASS]')
+  await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+
+  const imagePost = {
+    content: [{ type: 'image', attachment: { attachmentId: 'sha256:stop-child-relay', mediaType: 'image/png', name: 'shot.png' } }],
+    source: { kind: 'user' },
+  }
+  if (relayInOpening) host.emit('r1', 'user/message', imagePost)
+  const opening = host.round('image-opening-with-caller', relayInOpening ? relay : imagePost)
+  let waiting
+  try {
+    await started.promise
+    if (!relayInOpening) {
+      waiting = host.round('cross-group-call-waits-for-opening', relay)
+      await settle(() => !rt.roomInbox.has('r1'), SETTLE_MS, 'the cross-group call has left the group inbox')
+    }
+    assert.equal((await host.call('stop-room-work', { roomId: 'r1' })).value, true)
+    await settle(() => !rt.roomActive('r1') || host.agentOf('gc').calls.length > 0)
+    assert.equal(host.agentOf('gc').calls.length, 0, 'the stopped child relay never wakes Tester')
+    await waitRound(opening)
+    if (waiting !== undefined) await waitRound(waiting)
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped', 5_000, () => {
+      const status = rt.coordDb.getWork(caller.workId)?.status
+      const report = rt.coordDb.getWork(`room-report:${relay.source.reportId}`)?.status
+      return `the cross-group caller leaves waiting (caller: ${status}, report: ${report})`
+    })
+    assert.equal(rt.coordDb.getWork(`room-report:${relay.source.reportId}`)?.status, 'stopped')
+  } finally {
+    origin.cancel()
+    opening.cancel()
+    waiting?.cancel()
+    reading.resolve({ finish: { kind: 'aborted' } })
+    await Promise.allSettled([...rt.roomRounds('r1'), ...rt.roomRounds('r2')])
+  }
+})
+
 test('an aborted image reading still delivers the group text and original image', async (t) => {
   const host = await start(t)
   const attachment = { attachmentId: 'sha256:aborted-image', mediaType: 'image/png', name: 'shot.png' }

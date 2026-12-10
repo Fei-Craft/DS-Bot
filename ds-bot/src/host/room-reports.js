@@ -23,6 +23,7 @@ export function createRoomReports(rt, deps) {
   const {
     hasActiveRoomCalls,
     exitMemberRoomCalls,
+    releaseOrphanedCallerWork,
     activeInRoom,
     runningRound,
     isFinalizing,
@@ -800,6 +801,9 @@ export function createRoomReports(rt, deps) {
       for (const parentId of kickIds) {
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
+      // The scheduler defers group callers to the group relay. A stopped report
+      // can be the last remaining obligation after its queued call was discarded.
+      if (report.stopped === true && report.parentWorkId !== undefined) releaseOrphanedCallerWork?.(report.parentWorkId)
       return
     }
 
