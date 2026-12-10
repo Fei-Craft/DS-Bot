@@ -11,6 +11,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { TERMINAL_WORK_STATUSES } from './coordination-db.js'
+import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
@@ -2073,7 +2074,7 @@ export function install(rt) {
       if (!args.command.trim() || !args.description.trim()) throw new Error('Provide a command and description.')
       if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) throw new Error('timeoutMs must be positive.')
       const nativeTool = process.platform === 'win32' ? 'pwsh' : 'bash'
-      if (!ctx.tools.executable?.(nativeTool, exec.agent, exec.toolSet)) throw new Error('The shell is unavailable in this session.')
+      if (!lookupExecutableTool(ctx.tools, nativeTool, exec)) throw new Error('The shell is unavailable in this session.')
       const shell = serviceOf(ctx, 'shell')
       const directories = serviceOf(ctx, 'workingDirectory')
       const shellEnv = serviceOf(ctx, 'shellEnv')

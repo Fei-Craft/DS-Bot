@@ -31,6 +31,7 @@ import { Side } from '../screens/side.tsx'
 import { BotBrowser } from '../screens/manage.tsx'
 import type { Agent, Bot, Room } from '../connection.ts'
 import { pendingCountOf } from './pending.ts'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { botMarkState } from '../team/mark-state.ts'
 import { activeChatTarget, openChat } from './open-chat.ts'
 import { Sheet, SheetHeader } from './sheet.tsx'
@@ -165,9 +166,63 @@ function Pill({ title, bot, room, agent, bots }: { title: string; bot?: Paramete
   )
 }
 
+// A Bot holding the computer: its state and Stop stay with the title, in reach wherever
+// the chat is scrolled. Mounted per host and bot, so switching computers rebuilds it
+// instead of dragging the old machine's error along.
+function ComputerControl({ botId, team, call }: { botId: string; team: unknown; call: (endpoint: string, payload?: unknown) => Promise<unknown> }) {
+  const { p } = useTheme()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const aliveRef = useRef(true)
+  useEffect(() => () => { aliveRef.current = false }, [])
+  const control = (team as { computerLive?: { bots?: Record<string, { state?: string; app?: string }> } } | null)?.computerLive?.bots?.[botId]
+  const active = control?.state !== undefined && control.state !== 'idle'
+  const app = control?.app ?? ''
+  useEffect(() => {
+    setError('')
+    if (!active) {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [active, app])
+  if (!active) return null
+  const canStop = canCallEndpoint('computer-stop', Platform.OS)
+  const stop = () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError('')
+    call('computer-stop', { botId })
+      .then(() => { if (aliveRef.current) setError('') })
+      .catch((failure: Error) => { if (aliveRef.current) setError(failure?.message ?? String(failure)) })
+      .finally(() => { busyRef.current = false; if (aliveRef.current) setBusy(false) })
+  }
+  return (
+    <View style={styles.computer}>
+      <View style={[styles.pill, { backgroundColor: p.card, borderColor: p.line2, paddingRight: canStop ? 4 : 14 }]}>
+        <Text style={[typeScale.caption, { color: p.ink, flexShrink: 1 }]} numberOfLines={1}>{app !== '' ? `${t('Computer use')} · ${app}` : t('Computer use')}</Text>
+        {canStop ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ busy }} disabled={busy} onPress={stop} hitSlop={6} style={styles.computerStop}>
+            <Text style={[typeScale.caption, { color: p.danger, fontWeight: '600' }]}>{busy ? t('Stopping…') : t('Stop')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {error !== '' ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+          <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, flexShrink: 1 }]}>{error}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('Dismiss')} onPress={() => setError('')} hitSlop={8} style={{ minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={[typeScale.caption, { color: p.ink3 }]}>✕</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  )
+}
+
 function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, onSignIn }: { title: string; bot?: Parameters<typeof Avatar>[0]['bot']; room?: Room; agent?: Agent; bots?: Bot[]; onMenu: () => void; onPill?: () => void; onSide?: () => void; onSignIn?: () => void }) {
   const { p } = useTheme()
-  const { team, online, authError, error } = useTeam()
+  const { team, online, authError, error, call, computer } = useTeam()
   const pending = pendingCountOf(team) > 0
   const insets = useSafeAreaInsets()
   // The link dropped after the team loaded: the screen keeps what it shows and says so.
@@ -191,6 +246,7 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, on
         </Pressable>
       ) : <View style={{ width: 44 }} />}
     </View>
+    {bot !== undefined ? <ComputerControl key={`${computer?.hostDeviceId ?? ''}:${bot.id}`} botId={bot.id} team={team} call={call} /> : null}
     {reconnecting ? (
       authError ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingBottom: 6, paddingHorizontal: 16 }} accessibilityRole="alert">
@@ -499,4 +555,6 @@ const styles = StyleSheet.create({
   noticeCopy: { flex: 1, minWidth: 0 },
   noticeSender: { width: NOTICE_AVATAR, height: NOTICE_AVATAR },
   pill: { flexDirection: 'row', alignItems: 'center', height: 40, borderRadius: 20, paddingHorizontal: 14, borderWidth: 0.5, maxWidth: '100%', ...shadow(1) },
+  computer: { alignItems: 'center', paddingBottom: 6, paddingHorizontal: 16 },
+  computerStop: { minHeight: 32, justifyContent: 'center', paddingHorizontal: 10, marginLeft: 6 },
 })

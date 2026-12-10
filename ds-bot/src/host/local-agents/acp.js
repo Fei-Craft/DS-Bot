@@ -9,7 +9,7 @@ import { stripVTControlCharacters } from 'node:util'
 import { redactSecretsForLog } from '../../shared/secret-mask.js'
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
-import { EFFORT_ORDER, acpMode, isMetaToolCall, sortEfforts } from './engines.js'
+import { EFFORT_ORDER, acpMode, ensureSecureSocketDir, isMetaToolCall, sortEfforts } from './engines.js'
 import { stdioBridgePath } from './mcp-bridge.js'
 
 const CLIENT = { name: 'ds-bot', version: '1' }
@@ -524,6 +524,12 @@ export class AcpEngine {
     const bin = findEngineExecutable(this.engine, name => this.findExecutable(name))
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
     this.bin = bin
+    // A profile's Grok leader socket lives in its own secured folder; login,
+    // logout and this engine share the one recreate-and-verify check so no
+    // pre-existing foreign directory is ever trusted.
+    if (typeof this.engine.socketDir === 'string' && this.engine.socketDir !== '') {
+      ensureSecureSocketDir(this.engine.socketDir)
+    }
     const spawnCwd = this.engine.spawnCwd && existsSync(this.engine.spawnCwd) ? this.engine.spawnCwd : undefined
     let args = this.engine.args ?? []
     if (this.engine.id === 'devin-cli' && args.length === 1 && args[0] === 'acp') {

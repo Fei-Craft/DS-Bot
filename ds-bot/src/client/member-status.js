@@ -7,6 +7,8 @@ import { SPRING_SHAPE, SPRING_TAP, spring, useLinger } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
 import { t } from './i18n.js'
 import { OPEN, STATUS_KEY, taskUrgency } from './task-board.js'
+import { roomApprovals } from './member-model.js'
+export { roomApprovals }
 
 // -------------------------------------------------------------------------
 // What a group's members are doing: above the group's composer, one capsule for the
@@ -18,21 +20,6 @@ const NO_WORK = { bots: {}, rooms: {}, approvals: [] }
 const NO_COMPUTER = { asks: {} }
 const FACES_MAX = 3
 const DOCK_EXIT_MS = 160
-
-// Pending approvals belonging to this group alone: DSH tool approvals and computer
-// app-access consents raised from members' hidden group Sessions, oldest first.
-export function roomApprovals(room, work = NO_WORK, computer = NO_COMPUTER, roster = { byId: {} }) {
-  if (!room) return []
-  const byId = roster?.byId ?? {}
-  const members = new Set(room.members ?? [])
-  const tools = (work?.approvals ?? [])
-    .filter(entry => entry.roomId === room.id && entry.answerable && byId[entry.botId] && members.has(entry.botId))
-    .map(entry => ({ kind: 'tool', id: entry.id, botId: entry.botId, bot: byId[entry.botId], at: entry.at ?? 0, approval: entry }))
-  const apps = Object.values(computer?.asks ?? {})
-    .filter(ask => ask.roomId === room.id && byId[ask.botId] && members.has(ask.botId))
-    .map(ask => ({ kind: 'computer-app', id: ask.id, botId: ask.botId, bot: byId[ask.botId], at: ask.at ?? 0, ask }))
-  return [...tools, ...apps].sort((a, b) => a.at - b.at)
-}
 
 // Only work in this group counts here; work elsewhere shows on the Bot's own chat
 // (its 'in {group}' capsule and sidebar group tag), not in every group it is in (#473).

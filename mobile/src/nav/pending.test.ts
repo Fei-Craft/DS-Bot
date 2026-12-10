@@ -158,8 +158,8 @@ test('distinct group questions preserve separate focus targets and render all as
   }
   const rows = pendingItemsOf(team)
   assert.deepEqual(rows.map(row => chatTargetOf(row)), [
-    { kind: 'room', id: 'r1', focus: 'question-q-chief' },
-    { kind: 'room', id: 'r1', focus: 'question-q-coder' },
+    { kind: 'room', id: 'r1', focus: 'question:r1-b1:q-chief' },
+    { kind: 'room', id: 'r1', focus: 'question:r1-b2:q-coder' },
   ])
   const chatQuestions = questionsForChat(team, { room: baseTeam.rooms![0], sessionId: 'r1' })
   assert.deepEqual(chatQuestions.map(entry => ({ sessionId: entry.sessionId, id: entry.question.id, botName: entry.botName })), [
@@ -190,4 +190,27 @@ test('group computer-access asks route to the room chat instead of the member pr
   assert.deepEqual(roomAsks, [{ id: 'ask-group', botId: 'b2', roomId: 'r1', appName: 'Safari', botName: 'Coder' }])
   const botAsks = computerAsksForChat(team, { bot: baseTeam.bots[1] })
   assert.deepEqual(botAsks, [{ id: 'ask-direct', botId: 'b2', appName: 'Terminal', botName: 'Coder' }])
+})
+
+test('chatFocusKeyOf covers every tail card kind with session-namespaced question and view keys', () => {
+  const chatFocusKeyOf = (item: Parameters<typeof chatTargetOf>[0]): string | undefined => chatTargetOf(item)?.focus
+  assert.equal(chatFocusKeyOf({ kind: 'question', group: 'decide', key: 'x', ref: 'q1', sessionId: 's1', botId: 'b1', summary: '' }), 'question:s1:q1')
+  assert.equal(chatFocusKeyOf({ kind: 'question', group: 'decide', key: 'x', ref: 'q1', botId: 'b1', summary: '' }), 'question::q1')
+  assert.equal(chatFocusKeyOf({ kind: 'view', group: 'decide', key: 'x', ref: 'v1', sessionId: 's1', botId: 'b1', summary: '' }), 'view:s1:v1')
+  assert.equal(chatFocusKeyOf({ kind: 'approval', group: 'decide', key: 'x', ref: 'a1', botId: 'b1', summary: '' }), 'approval:a1')
+  assert.equal(chatFocusKeyOf({ kind: 'secret', group: 'decide', key: 'x', ref: 'sec1', botId: 'b1', summary: '' }), 'secret:sec1')
+  assert.equal(chatFocusKeyOf({ kind: 'connector', group: 'decide', key: 'x', ref: 'c1', botId: 'b1', summary: '' }), 'connector:c1')
+  assert.equal(chatFocusKeyOf({ kind: 'mail', group: 'decide', key: 'x', ref: 'm1', botId: 'b1', summary: '' }), 'mail:m1')
+  assert.equal(chatFocusKeyOf({ kind: 'learning', group: 'suggest', key: 'x', ref: 'p1', botId: 'b1', summary: '' }), 'learning:p1')
+  assert.equal(chatFocusKeyOf({ kind: 'computer', group: 'decide', key: 'x', ref: 'ask-1', botId: 'b1', summary: '' }), 'computer-ask:ask-1')
+  assert.equal(chatFocusKeyOf({ kind: 'blocked', group: 'fix', key: 'x', ref: 'b1', botId: 'b1', summary: '' }), 'blocked')
+  // The two handoffs are told apart: the computer's and the browser's (including through fromInbox).
+  assert.equal(chatFocusKeyOf({ kind: 'handoff', group: 'decide', key: 'x', ref: 'h1', botId: 'b1', summary: '', surface: 'browser' }), 'handoff:browser')
+  assert.equal(chatFocusKeyOf({ kind: 'handoff', group: 'decide', key: 'x', ref: 'h1', botId: 'b1', summary: '', surface: 'computer' }), 'handoff:computer')
+  const inboxHandoffs = pendingItemsOf(inboxTeam([
+    { id: 'handoff:c1', kind: 'handoff', group: 'decide', ref: 'c1', at: 10, botId: 'b1', surface: 'computer' },
+    { id: 'handoff:b1', kind: 'handoff', group: 'decide', ref: 'b1', at: 20, botId: 'b1', surface: 'browser' },
+  ]))
+  assert.deepEqual(inboxHandoffs.map(row => chatTargetOf(row)?.focus), ['handoff:computer', 'handoff:browser'])
+  assert.equal(chatFocusKeyOf({ kind: 'paused', group: 'fix', key: 'x', ref: 'w1', botId: 'b1', summary: '' }), undefined)
 })

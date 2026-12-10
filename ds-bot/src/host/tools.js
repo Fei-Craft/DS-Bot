@@ -194,6 +194,8 @@ const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memor
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
+const FRESH_HIDDEN_TEAM_TOOLS = [...TASK_HIDDEN_TEAM_TOOLS, 'read_own_chat', 'group_schedule_create', 'request_connector']
+const FRESH_HIDDEN_GLOBAL_TOOLS = [...TASK_HIDDEN_GLOBAL_TOOLS, 'mail_send', 'computer_handoff']
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -343,15 +345,24 @@ export function install(rt) {
   const activeSessions = (botId) => {
     const bot = rt.botOf(botId)
     const own = bot === undefined ? [rt.chatOf(botId)] : ownChatSessions(bot)
-    const running = [...new Set([...own, ...rt.groupSessionsOf(botId)])]
+    const fresh = rt.freshDelegationSessionsOf?.(botId) ?? []
+    const running = [...new Set([...own, ...rt.groupSessionsOf(botId), ...fresh])]
       .filter(sessionId => sessionId !== undefined && rt.live.get(sessionId)?.turn !== undefined)
     return { running, idle: running.length === 0 }
   }
   const whereOf = (sessionId) => {
     const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
     if (room) return `group "${room.name}"`
+    if (rt.isFreshDelegationSession?.(sessionId)) return 'an isolated fresh work'
     if (rt.taskOwners?.has(sessionId)) return 'a background task'
     return 'its own chat'
+  }
+  const isFreshWorkSnapshot = (snapshot) => {
+    if (!snapshot) return false
+    if (rt.isFreshDelegationSession?.(snapshot.toSession) === true) return true
+    if (snapshot.work?.meta?.fresh === true) return true
+    const dbWork = snapshot.id ? rt.existingCoordDb?.()?.getWork?.(snapshot.id) : undefined
+    return dbWork?.meta?.fresh === true
   }
   const refuse = (message) => { throw new Error(message) }
 
@@ -589,7 +600,7 @@ export function install(rt) {
   }
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
-  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
+  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', fresh = false, request }) {
     const status = rt.statusOf(target.id)
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
@@ -725,13 +736,14 @@ export function install(rt) {
           returnAddr: senderReturn,
           title: text,
           imOrigin,
-          sessionId: targetChat,
+          ...(fresh ? { deferSessionBind: true } : { sessionId: targetChat }),
           priority: when === 'queue' ? 'background' : 'interactive',
           initialMessage: {
             dedupKey: request?.dedupKey ?? `call:${exchangeId}:request`,
             senderAddress: senderReturn,
             senderBotId: sender.id,
             bodyPreview: oneLine(text, 400),
+            ...(fresh ? { wake: false } : {}),
             payload: {
               role: 'request',
               fromId: sender.id,
@@ -743,16 +755,18 @@ export function install(rt) {
                 senderName: sender.name,
                 ...(fromPart ? { senderPart: fromPart } : {}),
                 ...(follows ? { follows } : {}),
+                ...(fresh ? { fresh: true } : {}),
               },
               ...(long.files?.length ? { files: long.files } : {}),
               ...(long.length !== undefined ? { length: long.length } : {}),
               ...(follows ? { follows } : {}),
               when,
+              ...(fresh ? { fresh: true } : {}),
               exchangeId,
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when },
+          meta: { ...(fromPart ? { fromPart } : {}), when, ...(fresh ? { fresh: true, freshPendingBind: true } : {}) },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {
@@ -766,7 +780,75 @@ export function install(rt) {
         throw error
       }
 
-      const boundSessionId = targetChat
+      let boundSessionId = targetChat
+      let freshSessionId
+      const rollbackFreshSession = async () => {
+        if (freshSessionId === undefined) return
+        const sid = freshSessionId
+        freshSessionId = undefined
+        await rt.closeFreshDelegationSession?.(sid, { botId: target.id, reason: 'fresh-delegation-rollback', immediate: true }).catch(() => {})
+      }
+      const dropFreshWorkIntent = () => {
+        if (fresh && typeof rt.coordDb?.getWork === 'function') {
+          try {
+            const current = rt.coordDb.getWork(created.workId)
+            // If restart/crash reconciliation already claimed cleanup ownership (`freshReconciling`
+            // or `freshReconciled`), or another path already bound a session, leave the work record intact.
+            if (current?.meta?.freshReconciling === true
+              || current?.meta?.freshReconciled === true
+              || (typeof current?.sessionId === 'string' && current.sessionId !== '')) {
+              return
+            }
+          } catch {}
+        }
+        if (fresh && typeof rt.coordDb?.updateWorkMeta === 'function') {
+          try {
+            rt.coordDb.updateWorkMeta(created.workId, (meta) => {
+              const next = { ...meta }
+              delete next.freshPendingBind
+              delete next.pendingSessionBind
+              return next
+            })
+          } catch {}
+        }
+        rt.dropWork?.(created.workId)
+      }
+      if (fresh) {
+        try {
+          if (typeof rt.openFreshDelegationSession !== 'function') {
+            throw new Error('Fresh delegation sessions are not available on this host.')
+          }
+          const opened = await rt.openFreshDelegationSession(target, { workId: created.workId, title: text })
+          freshSessionId = opened.sessionId
+          boundSessionId = freshSessionId
+          rt.coordDb.transaction(() => {
+            const currentWork = rt.coordDb.getWork(created.workId)
+            if (!currentWork || currentWork.status === 'done' || currentWork.status === 'failed' || currentWork.status === 'stopped') {
+              throw new Error('Delegated work ended before its fresh isolated session finished opening.')
+            }
+            if (currentWork.meta?.freshReconciling === true || currentWork.meta?.freshReconciled === true || currentWork.meta?.freshPendingBind !== true) {
+              throw new Error('Delegated work was already claimed or reconciled before its fresh isolated session could bind.')
+            }
+            if (typeof currentWork.sessionId === 'string' && currentWork.sessionId !== '') {
+              throw new Error('Delegated work was already bound to another session before its fresh isolated session could bind.')
+            }
+            rt.coordDb.updateWorkMeta?.(created.workId, (meta) => {
+              const next = { ...meta, fresh: true, freshSessionId }
+              delete next.freshPendingBind
+              return next
+            })
+            rt.coordDb.rebindSession(created.workId, freshSessionId, {
+              enqueue: true,
+              clearPendingBind: true,
+              reason: 'fresh_session_bound',
+            })
+          })
+        } catch (error) {
+          await rollbackFreshSession()
+          dropFreshWorkIntent()
+          throw markUnsent(error)
+        }
+      }
 
       try {
         await rt.recordPairExchange?.({
@@ -784,6 +866,7 @@ export function install(rt) {
           delivered: typeof rt.markPairExchangeDelivered !== 'function',
         })
       } catch (error) {
+        await rollbackFreshSession()
         rt.dropWork?.(created.workId)
         throw markUnsent(error)
       }
@@ -799,6 +882,7 @@ export function install(rt) {
           || w?.status === 'paused'
         if (!transientDispatchError(error) && !heldOrAdopted) {
           if (error?.delivered !== true && w !== undefined && w.status !== 'running' && w.status !== 'needs_verification' && w.activeDeliveryKey === null) {
+            await rollbackFreshSession()
             rt.dropWork?.(created.workId)
             if (error?.sendAttempted !== true) markUnsent(error)
           }
@@ -811,6 +895,7 @@ export function install(rt) {
       if ((finalStatus === 'failed' || finalStatus === 'stopped')
         && dispatchError?.delivered !== true
         && (dispatchError !== undefined || (finalWork?.deliveryAttempt ?? 0) === 0)) {
+        await rollbackFreshSession()
         const fatalErr = dispatchError ?? new Error(finalWork?.error?.message ?? `Could not deliver work to ${target.name}.`)
         if (fatalErr?.sendAttempted !== true) markUnsent(fatalErr)
         throw fatalErr
@@ -819,6 +904,7 @@ export function install(rt) {
       const label = created.workRef ? ` work #${created.workRef}` : ''
       const workNoun = label || ' work'
       const theWork = label || ' the work'
+      const freshContextNote = fresh ? ' in a fresh isolated context' : ''
       const parentResolved = parentWorkId ? rt.resolveWork?.(parentWorkId) : undefined
       const asker = parentResolved !== undefined && rt.ownsWork?.(sender.id, parentWorkId) ? rt.botOf(parentResolved.work.from)?.name : undefined
       const transientIo = transientDispatchError(dispatchError) && dispatchError?.delivered !== true
@@ -836,12 +922,12 @@ export function install(rt) {
         needs_verification: `Delivery of${workNoun} to ${target.name} hit ${ioLabel} and could not be verified, so${theWork} is paused waiting for verification (the user can continue or cancel it from the paused work card once storage recovers). Do not re-send it (to avoid duplicate execution) and do not wait or poll.`,
         queued: when === 'queue'
           ? (transientIo
-            ? `Queued${label} for ${target.name} (kept queued for retry after ${retryReason}; not delivered yet): it will run and return the result once delivered and done. Do not re-send, wait, or poll.`
-            : `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`)
-          : `Delegated${label} to ${target.name} (${queuedReason}). Its result returns automatically and closes${theWork} ${transientIo ? 'once delivered and done; do not re-send, wait, or poll' : 'when done; do not wait or poll'}.`,
+            ? `Queued${label} for ${target.name}${freshContextNote} (kept queued for retry after ${retryReason}; not delivered yet): it will run and return the result once delivered and done. Do not re-send, wait, or poll.`
+            : `Queued${label} for ${target.name}${freshContextNote}: it will run and return the result once done. Do not wait or poll.`)
+          : `Delegated${label} to ${target.name}${freshContextNote} (${queuedReason}). Its result returns automatically and closes${theWork} ${transientIo ? 'once delivered and done; do not re-send, wait, or poll' : 'when done; do not wait or poll'}.`,
         running: when === 'queue'
-          ? `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`
-          : `Delegated${label} to ${target.name}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`,
+          ? `Queued${label} for ${target.name}${freshContextNote}: it will run and return the result once done. Do not wait or poll.`
+          : `Delegated${label} to ${target.name}${freshContextNote}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`,
       }
       const sent = receipts[receiptState]
       const notes = [
@@ -849,11 +935,15 @@ export function install(rt) {
         asker ? `When you have handed on everything, end your turn: each completed sub-work brings you back, and your answer goes to ${asker} once all of it is back.` : '',
       ].filter(Boolean)
       const out = [sent, ...notes].join(' ')
-      const chat = rt.chatOf(target.id)
-      const elsewhere = activeSessions(target.id).running.filter(sessionId => sessionId !== chat)
+      const elsewhere = activeSessions(target.id).running.filter(sessionId => sessionId !== boundSessionId)
       if (elsewhere.length === 0) return out
       const stop = rt.isMain(sender.id) ? ' If it must not go on there, use stop_bot.' : ''
       return `${out} This request does not reach its work in ${elsewhere.map(whereOf).join(' and ')}.${stop}`
+    }
+
+    if (fresh) {
+      if (request !== undefined) request.unsent = true
+      refuse('Not sent: fresh: true requires the coordination runtime.')
     }
 
     // Fallback when `rt.coordDb` / `rt.kickScheduler` are absent (narrow unit tests).
@@ -903,8 +993,11 @@ export function install(rt) {
     if (resolved === undefined) return false
     const snapshot = rt.cancelWork?.(resolved.id, { by: 'user', reason, cascadeChildren: true })
     if (snapshot === undefined) return false
+    const freshWork = isFreshWorkSnapshot(snapshot)
     await rt.abortWorkExecution?.(snapshot, { reason, by: 'user' }).catch(() => {})
-    if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
+    if (freshWork) {
+      await rt.closeFreshDelegationSession?.(snapshot.toSession, { botId: snapshot.to, reason: 'fresh-delegation-cancelled', immediate: true }).catch(() => {})
+    } else if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
       await sendSilentNote({
         senderName: 'The user',
         targetId: snapshot.to,
@@ -938,6 +1031,10 @@ export function install(rt) {
         enum: ['now', 'queue'],
         description: 'Applies to work delegated from a Bot chat that returns to you. "now" (default) delivers promptly when the receiving Bot is available. "queue" schedules the work at background priority.',
       },
+      fresh: {
+        type: 'boolean',
+        description: 'Run in a clean one-shot context instead of the target Bot\'s chat; auto-archives when settled (default false).',
+      },
       request_id: {
         type: 'string',
         description: `Your own name for this request, up to ${NAME_MAX} characters, so a repeat with the same goal is not sent twice. A request_id names one request: with other content it is refused.`,
@@ -963,6 +1060,16 @@ export function install(rt) {
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
       const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
       const when = args.when === 'queue' ? 'queue' : 'now'
+      if (args.fresh !== undefined && typeof args.fresh !== 'boolean') {
+        refuse('Not sent: fresh must be a boolean.')
+      }
+      const fresh = args.fresh === true
+      if (fresh && deliverTo === 'user') {
+        refuse('Not sent: fresh: true runs in an isolated one-shot context that returns its result to you, so it cannot be combined with deliver_to "user". Leave fresh false to answer the user in the Bot\'s own chat.')
+      }
+      if (fresh && room !== undefined) {
+        refuse('Not sent: fresh: true applies to direct Bot-to-Bot delegations that return to you; in a group chat, leave fresh false so members collaborate in the group.')
+      }
       const trigger = rt.live.get(exec.agent?.id)?.info
       const resultRef = trigger?.resultRef ?? (trigger?.role === 'reply' ? trigger.workRef ?? rt.workRefOf?.(trigger.replyTo) ?? trigger.replyTo : undefined)
       const followUp = String(args.follow_up_to ?? '').trim().replace(/^#/, '').toUpperCase()
@@ -975,6 +1082,7 @@ export function install(rt) {
           goal: rawGoal.replace(/\r\n?/g, '\n').trim(),
           deliver_to: deliverTo,
           when,
+          ...(fresh ? { fresh: true } : {}),
           ...(followUp ? { followUp } : {}),
         },
       })
@@ -1048,6 +1156,7 @@ export function install(rt) {
           follows: followUp || undefined,
           toUser,
           when,
+          fresh,
           request,
         })
       }
@@ -1291,9 +1400,12 @@ export function install(rt) {
       for (const item of matches) {
         const snapshot = rt.cancelWork?.(item.id, { by: sender.id, reason, cascadeChildren: true })
         if (snapshot === undefined) continue
+        const freshWork = isFreshWorkSnapshot(snapshot)
         cancelledRefs.push(snapshot.ref ? `#${snapshot.ref}` : snapshot.id)
         await rt.abortWorkExecution?.(snapshot, { reason, by: sender.id }).catch(() => {})
-        if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
+        if (freshWork) {
+          await rt.closeFreshDelegationSession?.(snapshot.toSession, { botId: snapshot.to, reason: 'fresh-delegation-cancelled', immediate: true }).catch(() => {})
+        } else if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
           const note = reason || `Work ${snapshot.ref ? `#${snapshot.ref} ` : ''}was cancelled.`
           await sendSilentNote({
             senderId: sender.id,
@@ -1373,18 +1485,25 @@ export function install(rt) {
       if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
         refuse(`${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.`)
       }
-      const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId))
+      const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId) || rt.isFreshDelegationSession?.(sessionId) === true)
+      const places = nonTaskRunning.map(whereOf)
       const originalTurns = new Map(nonTaskRunning.map(sessionId => [sessionId, rt.live.get(sessionId)?.turn]))
+      const onlyFreshStopped = nonTaskRunning.every(sessionId => rt.isFreshDelegationSession?.(sessionId) === true)
+        && activeTasks.length === 0
+        && openWorks.every(work => work.meta?.fresh === true)
       const why = String(args.reason ?? '').trim() || `Stopped by ${sender.name}; previous turn was ended on purpose.`
       for (const work of openWorks) {
         const snapshot = rt.cancelWork?.(work.workId, { by: sender.id, reason: why, cascadeChildren: true })
         if (snapshot === undefined) continue
+        const freshWork = isFreshWorkSnapshot(snapshot)
         const result = await rt.abortWorkExecution?.(snapshot, { reason: why, by: sender.id }).catch(() => {})
+        if (freshWork) {
+          await rt.closeFreshDelegationSession?.(snapshot.toSession, { botId: target.id, reason: 'fresh-delegation-cancelled', immediate: true }).catch(() => {})
+        }
         for (const { sessionId, turn } of result?.cancelledTurns ?? []) {
           if (originalTurns.get(sessionId) === turn) originalTurns.delete(sessionId)
         }
       }
-      const places = nonTaskRunning.map(whereOf)
       if (activeTasks.length > 0) {
         await rt.stopAllTasksOfBot?.(target, why, { tasks: activeTasks })
         places.push(`${activeTasks.length} background task${activeTasks.length === 1 ? '' : 's'}`)
@@ -1400,15 +1519,20 @@ export function install(rt) {
       if (places.length === 0 && openWorks.length > 0) {
         places.push(`${openWorks.length} open work${openWorks.length === 1 ? '' : 's'}`)
       }
-      await sendSilentNote({
-        senderId: sender.id,
-        senderName: sender.name,
-        senderAddress: rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }),
-        targetId: target.id,
-        role: 'stopped',
-        text: why,
-      }).catch(error => rt.warn?.('ds-bot: silent stop notice failed: %s', error))
+      if (!onlyFreshStopped) {
+        await sendSilentNote({
+          senderId: sender.id,
+          senderName: sender.name,
+          senderAddress: rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }),
+          targetId: target.id,
+          role: 'stopped',
+          text: why,
+        }).catch(error => rt.warn?.('ds-bot: silent stop notice failed: %s', error))
+      }
       void rt.kickScheduler?.().catch(() => {})
+      if (onlyFreshStopped) {
+        return `Stopped ${target.name} in ${places.join(' and ')}. Its isolated fresh work was stopped and archived; ${target.name} was not woken to reply.`
+      }
       return `Stopped ${target.name} in ${places.join(' and ')}. The reason was logged silently; ${target.name} was not woken to reply.`
     },
   }))
@@ -1999,6 +2123,7 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
+      if (rt.isFreshDelegationSession?.(id) === true) return 'Fresh isolated delegations cannot show question cards directly. Call ask_back to ask the calling Bot if input or a decision is needed.'
       if (rt.taskOwners?.has(id)) return 'Background tasks cannot show question cards directly. Put the question in your reply so it goes back to your own chat, where you can ask the user and start a follow-up task if needed.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
@@ -2073,6 +2198,7 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
+      if (rt.isFreshDelegationSession?.(id) === true) return 'Fresh isolated delegations cannot show view cards directly. Return the data in your reply or call ask_back if a decision is needed.'
       if (rt.taskOwners?.has(id)) return 'Background tasks cannot show view cards directly. Report the data or question back to your own chat, where you can show a view to the user.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'View cards only work in your own chat. In a group, ask in your message instead.'
@@ -2146,15 +2272,21 @@ export function install(rt) {
 
   // --- Tool Scoping & Masking ---
 
-  const scopeOf = id => rt.toolScopeForTurn?.(id) ?? {
-    main: rt.isMain(rt.selfOf(id)),
-    hasRooms: Object.keys(state.rooms ?? {}).length > 0,
-    inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
-    isGroup: rt.groupOwners?.has(id) === true,
-    isTask: rt.taskOwners?.has(id) === true,
-    hasTaskRoom: rt.taskOwners?.get(id)?.roomId !== undefined,
-    preserveTaskPrefix: rt.taskOwners?.get(id)?.preservePrefix === true,
-    hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
+  const scopeOf = (id) => {
+    const isFresh = rt.isFreshDelegationSession?.(id) === true
+    const override = rt.toolScopeForTurn?.(id)
+    if (override !== undefined) return { ...override, isTask: override.isTask === true && !isFresh, isFresh }
+    return {
+      main: rt.isMain(rt.selfOf(id)),
+      hasRooms: Object.keys(state.rooms ?? {}).length > 0,
+      inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
+      isGroup: rt.groupOwners?.has(id) === true,
+      isTask: rt.taskOwners?.has(id) === true && !isFresh,
+      isFresh,
+      hasTaskRoom: rt.taskOwners?.get(id)?.roomId !== undefined,
+      preserveTaskPrefix: rt.taskOwners?.get(id)?.preservePrefix === true,
+      hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
+    }
   }
   // Codex caches tools/list and does not listen for the MCP list_changed notification.
   const mainGroupToolsAvailable = (id, scope) => {
@@ -2166,7 +2298,7 @@ export function install(rt) {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.isFresh ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2193,6 +2325,9 @@ export function install(rt) {
       for (const name of TASK_HIDDEN_TEAM_TOOLS) hidden.add(name)
       if (s.hasTaskRoom) hidden.add('delegate_work')
     }
+    if (s.isFresh) {
+      for (const name of FRESH_HIDDEN_TEAM_TOOLS) hidden.add(name)
+    }
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
@@ -2203,7 +2338,9 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
-    if (s.isTask && !s.preserveTaskPrefix) {
+    if (s.isFresh) {
+      for (const name of FRESH_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
+    } else if (s.isTask && !s.preserveTaskPrefix) {
       for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
     }
     return hidden
@@ -2376,7 +2513,8 @@ export function install(rt) {
           }
           if (isTaskGlobalMasked(id) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && TASK_HIDDEN_GLOBAL_TOOLS.includes(name))
+            const hiddenGlobals = rt.isFreshDelegationSession?.(agent.session?.id) === true ? FRESH_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
+            const toDeny = fresh.filter(name => !denied.has(name) && hiddenGlobals.includes(name))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -2433,8 +2571,9 @@ export function install(rt) {
 
   const isTaskGlobalMasked = (id) => {
     if (!rt.isBotSession(id)) return false
+    if (rt.isFreshDelegationSession?.(id) === true) return true
     const override = rt.toolScopeForTurn?.(id)
-    if (override !== undefined) return override.isTask === true && !override.preserveTaskPrefix
+    if (override !== undefined) return override.isFresh === true || (override.isTask === true && !override.preserveTaskPrefix)
     return rt.taskOwners?.has(id) === true && rt.taskOwners?.get(id)?.preservePrefix !== true
   }
 
@@ -2505,6 +2644,7 @@ export function install(rt) {
     if (held?.agent !== undefined) hideBotUnusedTools(held.agent)
   }
   const syncScopedTools = () => {
+    rt.restoreFreshDelegationOwners?.()
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) {
         if (!rt.isBotSession(id) && !isRoomRelaySession(id)) unscope(id)
@@ -3038,7 +3178,8 @@ export function install(rt) {
         for (const name of held.taskGlobalDenied) served.add(name)
       }
       const deny = new Set()
-      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
+      const hiddenGlobals = rt.isFreshDelegationSession?.(agent.session?.id) === true ? FRESH_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
+      for (const name of hiddenGlobals) {
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
       }
       const before = held.taskGlobalDenied ?? new Set()
@@ -3293,6 +3434,14 @@ export function install(rt) {
     // the schema never left the model's list.
     if (botId && isConnectorDeniedTool(botId, exec.name)) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
+    }
+    if (rt.isFreshDelegationSession?.(exec.agent?.id) === true) {
+      if (exec.name === 'read_own_chat') return 'Fresh isolated delegations cannot read the main chat archive. Work strictly from the delegated goal, workspace, and memory, or call ask_back if information is missing.'
+      if (TASK_HIDDEN_TEAM_TOOLS.includes(exec.name) || exec.name === 'request_connector' || exec.name === 'mail_send' || exec.name === 'computer_handoff') {
+        return `Tool "${exec.name}" is unavailable in a fresh isolated delegation. Use ask_back to ask the calling Bot if input or a decision is needed.`
+      }
+      if (exec.name === 'plugin_manager') return 'Fresh isolated delegations cannot manage plugins. Report back to the calling Bot instead.'
+      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create') return 'Fresh isolated delegations cannot create or change schedules on a temporary one-shot session.'
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'

@@ -69,7 +69,7 @@ const { outputFiles } = await build({
         return { path: 'api.js', namespace: 'stub' }
       })
       bundler.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
-        if (args.path === 'api.js') return { contents: 'export const call = (...args) => globalThis.__testCall(...args)\n', loader: 'js' }
+        if (args.path === 'api.js') return { contents: 'export const call = (...args) => globalThis.__testCall(...args)\nexport const callKeepalive = () => {}\n', loader: 'js' }
         return { contents: 'export class Terminal {}\nexport class FitAddon {}\n', loader: 'js' }
       })
     },

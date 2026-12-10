@@ -1,7 +1,10 @@
 // Desktop-only lazy wrapper for learning-card.js (~20 KB).
 import { createElement as h, Suspense, useRef } from 'react'
+import { usePendingLearning } from '../../../../ds-bot/src/client/learning-state.js'
 import { currentPart } from '../../../../ds-bot/src/client/text.js'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
+
+export { usePendingLearning }
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/learning-card.js'),
@@ -19,14 +22,6 @@ function hasLearningItems(roster, sessionId, includeSettled = false) {
   if ((roster.learning?.[bot.id]?.length ?? 0) > 0) return true
   if (includeSettled && (roster.learningSettled?.[bot.id]?.length ?? 0) > 0) return true
   return false
-}
-
-export function usePendingLearning(sessionId, useRoster) {
-  const proposals = useRoster((roster) => {
-    const bot = roster?.byId?.[sessionId]
-    return bot && currentPart(bot) === sessionId ? roster.learning?.[bot.id] ?? [] : []
-  })
-  return { proposals }
 }
 
 export function LearningIslandPod(props) {

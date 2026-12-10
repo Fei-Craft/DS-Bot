@@ -14,6 +14,7 @@ import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
+import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf } from './accounts.js'
 import {
   ENGINES,
   customRoute,
@@ -21,8 +22,11 @@ import {
   engineOf as engineSpecOf,
   cliStartFolder,
   ensureProfileDir,
+  globalProfileDirsFor,
+  grokSocketIsolationAvailable,
   isLocalAgentRoute,
   isValidProfileId,
+  MIN_GROK_SOCKET_VERSION,
   MODES,
   profileRoute,
   signInFor,
@@ -45,6 +49,25 @@ const VERSION_FAIL_TTL_MS = 30_000
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
 const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager']
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+
+const ACCOUNT_CHANNEL_ROUTES = Object.freeze({
+  'local-agent-accounts': { readOnly: true },
+  'local-agent-login-status': { readOnly: true },
+  'local-agent-login-begin': {},
+  'local-agent-login-submit': {},
+  'local-agent-login-cancel': {},
+  'local-agent-logout': {},
+})
+
+export function localAgentAccountRoutes(rt) {
+  return Object.fromEntries(Object.entries(ACCOUNT_CHANNEL_ROUTES).map(([endpoint, options]) => [endpoint, {
+    ...options,
+    handler: async ({ body }) => {
+      await rt.load()
+      return await rt.localAgentsEndpoint(endpoint, body)
+    },
+  }]))
+}
 const FORBIDDEN_WINDOW_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const safeWindowKey = value => typeof value === 'string' && value !== '' && !FORBIDDEN_WINDOW_KEYS.has(value)
 const supportsQuota = (quota, version) => quota !== undefined
@@ -353,6 +376,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     profiles,
     findExecutable,
     spawnEngine,
+    versionForBase: baseRoute => found.get(baseRoute)?.version,
     onQuotaExhausted: (route) => {
       if (disposed || typeof route !== 'string' || route === '') return
       quotaProbes.invalidate(route, { dropLastGood: false })
@@ -516,7 +540,24 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     }
     profileProbes.clear()
     registration?.()
-    await Promise.all([initialScan, quotaProbes.dispose(), adapter.dispose()])
+    // The manager's verdict decides whether shutdown was clean: a login child
+    // or a close-started cleanup that could not be proven finished is a
+    // shutdown failure, not a detail. The other teardowns still run to
+    // completion first — the failure is reported after everything settleable
+    // has settled (Hiro round-3 P1).
+    const [scanResult, managerResult, quotaResult, adapterResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose()])
+    for (const result of [scanResult, quotaResult, adapterResult]) {
+      if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
+    }
+    if (managerResult.status === 'rejected') {
+      rt.warn?.('ds-bot: account manager teardown failed: %s', managerResult.reason)
+      throw managerResult.reason
+    }
+    if (managerResult.value?.settled === false) {
+      const count = managerResult.value.remaining
+      rt.warn?.('ds-bot: %d login child process(es) or cleanup(s) could not be proven finished during shutdown', count)
+      throw new Error(`ds-bot: local agents shutdown incomplete: ${count} login child process(es) or cleanup(s) unproven`)
+    }
   }, 'ds-bot: local agents')
 
   // ---------------------------------------------------------------------------
@@ -803,6 +844,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       }
       case 'local-agent-refresh': {
         adapter.dropModelCache()
+        manager.clearIdentityCache()
         await scan({ force: true })
         await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
@@ -893,6 +935,17 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         if (retiredOrReferencedIds.has(clean.id)) {
           throw invalid(`Profile ID "${clean.id}" for ${ENGINES[clean.baseRoute].name} was previously removed or is still referenced by a Bot; choose a different ID`)
         }
+        // A named Grok account is only as isolated as the `--leader-socket`
+        // flag behind it; creating one on a CLI without the evidence would
+        // build an account whose sessions silently share the global leader.
+        if (clean.baseRoute === 'local-grok-cli') {
+          await scan()
+          await probeVersions()
+          const version = found.get(clean.baseRoute)?.version
+          if (!grokSocketIsolationAvailable(version)) {
+            throw invalid(`A named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`)
+          }
+        }
         const managed = clean.configDir === undefined
         const dir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
         validateProfileDirUnique(clean.baseRoute, dir, store().profiles, { home: rt.home })
@@ -925,45 +978,380 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         validateProfileDirUnique(clean.baseRoute, newDir, store().profiles, { home: rt.home, ignoreId: entry.id })
         const dirChanged = newDir !== prevDir
         const configChanged = dirChanged || JSON.stringify(clean.env ?? {}) !== prevEnv
-        ensureProfileDir(newDir, { managed })
-        entry.name = clean.name
-        if (clean.configDir !== undefined) entry.configDir = clean.configDir
-        else delete entry.configDir
-        if (clean.env !== undefined && Object.keys(clean.env).length > 0) entry.env = clean.env
-        else delete entry.env
-        if (configChanged) {
-          dropPersistedWindows(route)
-          adapter.dropWindows(route)
-          rt.contextRuntime?.clearWindowCache?.()
-          await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
-          if (dirChanged) clearRouteSessions(route)
-          clearProfileProbe(route)
-          await probeProfileSignIn(entry, { force: true })
+        // An active login of this route writes into the configuration being
+        // replaced — and even a name-only edit rewrites the live entry object
+        // the login's completion re-reads. Before anything mutates, the route
+        // is gated (no new model session crosses) and the login is cancelled
+        // with proof its child process is down. A cancel that cannot prove that
+        // stops the whole update — the profile stays unchanged and the cancel
+        // is retryable (Hiro round-2 P1-1).
+        const release = adapter.gateRoute(route)
+        // The mutation is all-or-nothing against ONE persistence point: the
+        // heal of any parked cleanup runs FIRST and persists on its own; the
+        // profile mutation itself is saved exactly once afterwards. A heal
+        // that fails aborts the update before anything is touched — the route
+        // keeps its old profile and its parked gate, and the update is the
+        // retry. Once the heal persisted, the rollback baseline moves with
+        // it: a failed mutation save restores the profile fields, but never
+        // resurrects the sessions the healed cleanup legitimately removed
+        // (they are gone from disk already — restoring them in memory would
+        // fork memory from disk again, Hiro round-5 H4).
+        const snapshot = {
+          name: entry.name,
+          configDir: entry.configDir,
+          hadConfigDir: Object.hasOwn(entry, 'configDir'),
+          env: entry.env,
+          hadEnv: Object.hasOwn(entry, 'env'),
+          sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
         }
-        await rt.catalog?.({ fresh: true })
-        await rt.save()
+        let healed = false
+        try {
+          await manager.cancelLogin(route)
+          try {
+            healed = (await manager.healRoute(route)) === 'healed'
+          } catch (error) {
+            throw Object.assign(
+              new Error(`the profile update cannot start until the earlier session cleanup is saved; retry the update`),
+              { code: 'bot/invalid', cause: error },
+            )
+          }
+          ensureProfileDir(newDir, { managed })
+          entry.name = clean.name
+          if (clean.configDir !== undefined) entry.configDir = clean.configDir
+          else delete entry.configDir
+          if (clean.env !== undefined && Object.keys(clean.env).length > 0) entry.env = clean.env
+          else delete entry.env
+          if (configChanged) {
+            dropPersistedWindows(route)
+            adapter.dropWindows(route)
+            rt.contextRuntime?.clearWindowCache?.()
+            await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
+            if (dirChanged) clearRouteSessions(route)
+            clearProfileProbe(route)
+            manager.clearIdentityCache(route)
+            await probeProfileSignIn(entry, { force: true })
+          }
+          await rt.catalog?.({ fresh: true })
+          await rt.save()
+        } catch (error) {
+          entry.name = snapshot.name
+          if (snapshot.hadConfigDir) entry.configDir = snapshot.configDir
+          else delete entry.configDir
+          if (snapshot.hadEnv) entry.env = snapshot.env
+          else delete entry.env
+          if (!healed) {
+            const sessions = store().sessions
+            for (const sessionId of Object.keys(sessions)) {
+              if (sessions[sessionId]?.route === route) delete sessions[sessionId]
+            }
+            Object.assign(sessions, snapshot.sessions)
+          }
+          throw error
+        } finally {
+          if (typeof release === 'function') release()
+        }
         return profileViewOf(entry)
       }
       case 'local-agent-profile-remove': {
         const { index, entry } = findProfile(body)
         if (index === -1 || entry === undefined) throw new Error('Unknown profile')
         const route = profileRoute(entry.baseRoute, entry.id)
-        store().profiles.splice(index, 1)
-        const retired = store().retiredProfiles
-        if (!retired.includes(route)) retired.push(route)
-        dropPersistedWindows(route)
-        adapter.dropWindows(route)
-        rt.contextRuntime?.clearWindowCache?.()
-        clearProfileProbe(route)
-        await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
-        clearRouteSessions(route)
-        applyRoutes()
-        await rt.catalog?.({ fresh: true })
-        await rt.save()
+        // An active login of the dying route must never write credentials into
+        // a profile that no longer exists. The route is gated first, the login
+        // is cancelled with proof its child process is down, and only then does
+        // the profile leave the store — a cancel that cannot prove the child
+        // dead keeps the profile in place and retryable (Hiro round-2 P1-1). Late
+        // completions are generation-blocked by run.cancelled, and cleanup of
+        // a removed route never goes through spec-dependent resolution.
+        const release = adapter.gateRoute(route)
+        // All-or-nothing exactly like the update: the heal of a parked cleanup
+        // runs FIRST and persists on its own — a removal is the only healing
+        // entry a dying route has left. If the heal fails, nothing is removed
+        // and the retry is the same removal. The mutation itself is then
+        // saved exactly once; a failed save reinserts the profile, drops the
+        // retired marker this operation added and replays the routes. The
+        // sessions are restored only when no heal persisted — once the heal
+        // saved, their teardown is the committed disk state and must not be
+        // resurrected in memory (Hiro round-5 H4).
+        const retiredWasPresent = store().retiredProfiles.includes(route)
+        const snapshot = {
+          sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
+        }
+        let healed = false
+        try {
+          await manager.cancelLogin(route)
+          try {
+            healed = (await manager.healRoute(route)) === 'healed'
+          } catch (error) {
+            throw Object.assign(
+              new Error(`the profile cannot be removed until the earlier session cleanup is saved; retry the removal`),
+              { code: 'bot/invalid', cause: error },
+            )
+          }
+          store().profiles.splice(index, 1)
+          const retired = store().retiredProfiles
+          if (!retired.includes(route)) retired.push(route)
+          dropPersistedWindows(route)
+          adapter.dropWindows(route)
+          rt.contextRuntime?.clearWindowCache?.()
+          clearProfileProbe(route)
+          manager.clearIdentityCache(route)
+          await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
+          clearRouteSessions(route)
+          applyRoutes()
+          await rt.catalog?.({ fresh: true })
+          await rt.save()
+        } catch (error) {
+          if (!store().profiles.includes(entry)) store().profiles.splice(Math.min(index, store().profiles.length), 0, entry)
+          if (!retiredWasPresent) {
+            const retired = store().retiredProfiles
+            const at = retired.indexOf(route)
+            if (at !== -1) retired.splice(at, 1)
+          }
+          if (!healed) {
+            const sessions = store().sessions
+            for (const sessionId of Object.keys(sessions)) {
+              if (sessions[sessionId]?.route === route) delete sessions[sessionId]
+            }
+            Object.assign(sessions, snapshot.sessions)
+          }
+          applyRoutes()
+          throw error
+        } finally {
+          release()
+        }
         return profilesView()
       }
+      case 'local-agent-accounts': {
+        await scan()
+        await Promise.all([probeVersions(), probeSignIns()])
+        return await accountsView()
+      }
+      case 'local-agent-login-begin':
+        return manager.beginLogin(String(body?.route ?? ''))
+      case 'local-agent-login-status':
+        return manager.loginStatus(String(body?.route ?? ''))
+      case 'local-agent-login-submit':
+        return manager.submitLoginCode(String(body?.route ?? ''), body?.code)
+      case 'local-agent-login-cancel':
+        return manager.cancelLogin(String(body?.route ?? ''))
+      case 'local-agent-logout':
+        return manager.logout(String(body?.route ?? ''))
       default:
         throw new Error(`Unknown endpoint ${endpoint}`)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // The account center. Login/logout run through the per-account mutex; the
+  // identity behind a route changing closes the route and drops every persisted
+  // CLI session of it, so the new account never continues the old one's threads.
+
+  // The identity behind this route changed (fresh login completed, or logout):
+  // close live processes with an explicit error and clear the route's persisted
+  // sessions — private, group, task, Classic and restorable archived alike.
+  // `outcome.signedIn` seeds the probe answer with what the login/logout itself
+  // already established, so the view flips immediately instead of waiting on a
+  // probe TTL or re-asking a probe that cannot tell.
+  async function invalidateRouteIdentity(route, outcome) {
+    // Order matters: closing first lets an in-flight turn's rollback rewrite
+    // its persisted record, and the session clear afterwards removes the final
+    // version of it. Clearing first would leave that rollback-written record —
+    // carrying the old account's cliSessionId — behind (Hiro P1-3).
+    await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+    clearRouteSessions(route)
+    manager.clearIdentityCache(route)
+    quotaProbes.invalidate(route, { dropLastGood: true })
+    const split = splitProfileRoute(route)
+    if (split !== null) {
+      clearProfileProbe(route)
+      if (typeof outcome?.signedIn === 'boolean') {
+        profileProbes.set(route, { signedIn: outcome.signedIn, signedInAt: now() })
+      } else {
+        const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
+        if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
+      }
+    } else {
+      // Base routes hold no probe entry beyond the inventory TTL; dropping the
+      // cached answer makes the next view re-probe.
+      const entry = found.get(route)
+      if (entry !== undefined) {
+        delete entry.signedIn
+        if (typeof outcome?.signedIn === 'boolean') {
+          entry.signedIn = outcome.signedIn
+          entry.signedInAt = now()
+        }
+      }
+    }
+    await rt.catalog?.({ fresh: true }).catch(() => {})
+    // The invalidation is not done until the dropped sessions are on disk. The
+    // save's failure propagates to the login/logout that raised it: it must
+    // never publish `complete` or release the route gate while the in-memory
+    // teardown could still be rolled back by a crash (Hiro round-2 P1-2).
+    if (rt.readOnly?.() === undefined) await rt.save()
+  }
+
+  const manager = new AccountManager({
+    findExecutable,
+    scan,
+    specForRoute: route => adapter.specOf(route),
+    executableForBase: baseRoute => found.get(baseRoute)?.path,
+    invalidateRoute: (route, outcome) => invalidateRouteIdentity(route, outcome),
+    // The adapter's identity-change gate: held from the moment a login exits
+    // successfully (or a logout starts) until the invalidation has persisted,
+    // so no model session ever crosses into the old account's threads.
+    holdRoute: route => adapter.gateRoute(route),
+    versionForBase: baseRoute => found.get(baseRoute)?.version,
+    warn: (...args) => rt.warn?.(...args),
+    probeSignIn: checkSignIn,
+  })
+
+  // Every reference a route has: the Bots bound to it (each counts once, however
+  // many private/group/task sessions it owns), the rooms those Bots are in, the
+  // Classic sessions, and the restorable archived sessions that still hold a CLI
+  // thread of it. Counts feed the delete confirmation; they never block removal.
+  function accountRefsOf(route) {
+    const botIds = new Set()
+    for (const bot of Object.values(state.bots ?? {})) {
+      for (const ref of [bot?.model, bot?.appliedModel]) {
+        if (splitRef(ref)?.provider === route) botIds.add(bot.id)
+      }
+    }
+    let rooms = 0
+    for (const room of Object.values(state.rooms ?? {})) {
+      if ((room?.members ?? []).some(id => botIds.has(id))) rooms += 1
+    }
+    const isTeamSession = id => (typeof rt.isTeamSession === 'function'
+      ? rt.isTeamSession(id)
+      : rt.selfOf?.(id) !== undefined
+        || rt.roomOf?.(id) !== undefined
+        || rt.pastOwners?.has?.(id) === true)
+    const privateArchiveIds = new Set()
+    for (const archive of state.privateArchives ?? []) {
+      if (typeof archive?.id === 'string') privateArchiveIds.add(archive.id)
+      for (const sid of archive?.sessionIds ?? []) {
+        if (typeof sid === 'string') privateArchiveIds.add(sid)
+      }
+    }
+    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const restorableArchived = new Set()
+    if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
+      for (const sid of archivedRaw) {
+        if (typeof sid === 'string' && sid !== '' && !isTeamSession(sid) && !privateArchiveIds.has(sid)) {
+          restorableArchived.add(sid)
+        }
+      }
+    }
+    const classicIds = new Set()
+    for (const agent of Object.values(state.agents ?? {})) {
+      for (const sid of agent?.sessions ?? []) {
+        if (typeof sid === 'string' && sid !== '') classicIds.add(sid)
+      }
+    }
+    let classic = 0
+    let archived = 0
+    for (const [sid, record] of Object.entries(store().sessions)) {
+      if (record?.route !== route) continue
+      if (classicIds.has(sid)) classic += 1
+      else if (restorableArchived.has(sid)) archived += 1
+    }
+    const bots = botIds.size
+    // `total` covers every reference class: the delete confirmation reads it as
+    // the size of what removal touches, rooms included even though they derive
+    // from the same bots.
+    return { bots, rooms, classic, archived, total: bots + rooms + classic + archived }
+  }
+
+  function accountLoginStateOf(route) {
+    // A live login run is what the user is watching right now: the row shows
+    // pending until the terminal state settles the probe answer.
+    const run = manager.runs.get(route)
+    if (run !== undefined && !run.done) return 'pending'
+    const split = splitProfileRoute(route)
+    if (split !== null) {
+      if (!found.has(split.baseRoute)) return 'unknown'
+      const probe = profileProbes.get(route)
+      return probe?.signedIn === true ? 'signed-in' : probe?.signedIn === false ? 'signed-out' : 'unknown'
+    }
+    const entry = found.get(route)
+    return entry?.signedIn === true ? 'signed-in' : entry?.signedIn === false ? 'signed-out' : 'unknown'
+  }
+
+  function accountViewOf(route, identity = null) {
+    const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home })
+    if (spec === undefined) return undefined
+    const split = splitProfileRoute(route)
+    const isGlobal = split === null
+    const baseRoute = split?.baseRoute ?? route
+    const baseFound = found.get(baseRoute)
+    const adapterDef = ACCOUNT_ADAPTERS[spec.id]
+    const capabilities = adapterDef !== undefined
+      ? adapterDef.capabilities({ version: baseFound?.version, isGlobal })
+      : {
+          globalLogin: typeof spec.signIn === 'string',
+          namedAccounts: supportsProfiles(baseRoute),
+          loginFlows: [],
+          logout: false,
+          quota: false,
+          notes: [],
+        }
+    const executable = baseFound?.path
+    let configDir = null
+    if (spec.profile === true) configDir = spec.profileDir ?? null
+    else if (executable !== undefined || spec.defaultConfigDir !== undefined) {
+      configDir = globalProfileDirsFor(baseRoute, {})[0] ?? null
+    }
+    const profile = split === null
+      ? undefined
+      : store().profiles.find(entry => entry?.baseRoute === split.baseRoute && entry?.id === split.profileId)
+    const run = manager.runs.get(route)
+    const loginState = accountLoginStateOf(route)
+    return {
+      id: accountIdOf(route),
+      route,
+      baseRoute,
+      cli: ENGINES[baseRoute]?.name ?? spec.name,
+      cliId: spec.id ?? null,
+      profileId: split?.profileId ?? null,
+      label: isGlobal ? 'Global' : profile?.name ?? split?.profileId ?? null,
+      displayName: spec.name,
+      isGlobal,
+      configDir,
+      refs: accountRefsOf(route),
+      loginState,
+      accountLabel: loginState === 'signed-in' ? (identity?.accountLabel ?? null) : null,
+      plan: loginState === 'signed-in' ? (identity?.plan ?? null) : null,
+      capabilities,
+      version: baseFound?.version ?? null,
+      available: Boolean(baseFound && registeredRoutes.has(route)),
+      signIn: signInFor(spec, executable),
+      ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
+    }
+  }
+
+  async function accountsView() {
+    // Every account the user configured is listed, including the named accounts
+    // of a CLI that is currently missing: the row reads unavailable instead of
+    // pretending the account never existed.
+    const routes = []
+    for (const route of Object.keys(ENGINES)) {
+      if (found.has(route)) routes.push(route)
+      for (const profile of store().profiles) {
+        if (profile?.baseRoute !== route || !isValidProfileId(profile?.id)) continue
+        if (!supportsProfiles(route)) continue
+        routes.push(profileRoute(route, profile.id))
+      }
+    }
+    const accounts = (await Promise.all(routes.map(async (route) => {
+      const loginState = accountLoginStateOf(route)
+      const identity = loginState === 'signed-in'
+        ? await manager.readAccountIdentity(route).catch(() => null)
+        : null
+      return accountViewOf(route, identity)
+    }))).filter(Boolean)
+    return {
+      accounts,
+      generatedAt: now(),
     }
   }
 

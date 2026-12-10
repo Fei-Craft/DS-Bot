@@ -9,7 +9,7 @@ import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { splitRef } from './text.js'
-import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE } from './constants.js'
+import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
@@ -21,6 +21,7 @@ import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
 import { telemetryRoutes } from './telemetry.js'
 import { sideAppRoutes } from './side-app.js'
+import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
@@ -730,10 +731,20 @@ export function install(rt) {
   // Explicit single-place composition of domain route tables (#3140 Step 2).
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('sidebar', {
+    'pin-order': {
+      handler: async ({ body }) => {
+        await rt.load()
+        await rt.reorderPinned(body)
+        return view()
+      },
+    },
+  })
   registerChannelRoutes('side-app', sideAppRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
   registerChannelRoutes('xai-plan', xaiPlanRoutes(rt))
   registerChannelRoutes('phone', phoneRoutes(rt))
+  registerChannelRoutes('local-agent-accounts', localAgentAccountRoutes(rt))
   registerChannelRoutes('parts', partsRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
@@ -1664,6 +1675,8 @@ export function install(rt) {
                   },
                   callerRequestId,
                   body.sessionId,
+                  signal,
+                  { remote },
                 )
                 return isConfirmedDurableNow(confirmed)
                   ? ok(true)
@@ -1722,7 +1735,7 @@ export function install(rt) {
           if (delivered?.deferred === true) {
             return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: delivered.requestId ?? requestId })
           }
-          const confirmed = await confirmSendForHttp(delivered, requestId, body.sessionId)
+          const confirmed = await confirmSendForHttp(delivered, requestId, body.sessionId, signal, { remote })
           if (!isConfirmedDurableNow(confirmed)) {
             return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
           }
@@ -2103,7 +2116,7 @@ export function install(rt) {
     if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
       return { hasUserMessage, hasPendingInbox, hasClaimed }
     }
-    const pending = { 'next-turn': [], 'next-step': [] }
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
     const claimed = new Set()
     for (const ev of events) {
       if (ev?.type === 'turn/end') claimed.clear()
@@ -2257,22 +2270,38 @@ export function install(rt) {
     return candidates
   }
 
+  const MAX_TIMER_MS = 2_147_483_647
   const activeHandoffWaiters = new Set()
+  let disposed = false
+  // The fiber may be disposing before this module's own disposer ran.
+  const hostStopped = () => disposed || ctx.fiber?.uid === null
 
-  function waitForHandoffSettlement(deliveredSid, requestId, ref, isInFlight, timeoutMs = 5000) {
+  // Resolves how the wait ended: 'settled', 'timeout', 'aborted' or 'disposed'.
+  function waitForHandoffSettlement(deliveredSid, requestId, ref, isInFlight, timeoutMs = SEND_CONFIRM_CLAIM_WAIT_MS, signal) {
     return new Promise((resolve) => {
       let settled = false
       let offEvent
       let interval
       let timer
-      const finish = () => {
+      const finish = (outcome) => {
         if (settled) return
         settled = true
-        activeHandoffWaiters.delete(finish)
+        activeHandoffWaiters.delete(onHostDispose)
         clearTimeout(timer)
         clearInterval(interval)
-        offEvent?.()
-        resolve()
+        signal?.removeEventListener?.('abort', onAbort)
+        try { offEvent?.() } catch {}
+        resolve(outcome)
+      }
+      const onHostDispose = () => finish('disposed')
+      const onAbort = () => finish('aborted')
+      if (hostStopped()) {
+        finish('disposed')
+        return
+      }
+      if (signal?.aborted === true) {
+        finish('aborted')
+        return
       }
       const hasReplacementEvidence = () => {
         for (const candidateSid of replacementSessionsFor(deliveredSid, ref)) {
@@ -2283,25 +2312,53 @@ export function install(rt) {
         return false
       }
       const check = () => {
-        if (hasReplacementEvidence() || !isInFlight()) finish()
+        try {
+          if (hostStopped()) finish('disposed')
+          else if (hasReplacementEvidence() || !isInFlight()) finish('settled')
+        } catch {
+          finish('settled')
+        }
       }
       if (typeof ctx.on === 'function') {
-        offEvent = ctx.on('session/event', (_evSession, ev) => {
-          if (ev?.type === 'user/message' || ev?.type === 'agent/inbox/spliced' || ev?.type === 'turn/end') check()
-        })
+        // A context that is being disposed refuses new listeners: answer now, before
+        // any timer exists.
+        try {
+          offEvent = ctx.on('session/event', (_evSession, ev) => {
+            if (ev?.type === 'user/message' || ev?.type === 'agent/inbox/spliced' || ev?.type === 'turn/end') check()
+          })
+        } catch {
+          finish('disposed')
+          return
+        }
       }
-      activeHandoffWaiters.add(finish)
+      activeHandoffWaiters.add(onHostDispose)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
       interval = setInterval(check, 25)
       interval.unref?.()
       // Keep the bounded timeout timer ref'd while waiting for an active handoff so
       // in-process callers (and Node 22's test runner) do not exit the event loop early;
       // dispose clears every waiter immediately so host shutdown never hangs.
-      timer = setTimeout(finish, timeoutMs)
+      const clampedTimeoutMs = Number.isFinite(timeoutMs) ? Math.min(Math.max(0, timeoutMs), MAX_TIMER_MS) : 0
+      timer = setTimeout(() => finish('timeout'), clampedTimeoutMs)
       check()
     })
   }
 
-  async function confirmSendDurable(delivered, fallbackRequestId, ref) {
+  // Records why the latest check failed. Fields of an earlier check never carry over.
+  const setTrace = (trace, fields) => {
+    delete trace.errorCode
+    delete trace.sessionId
+    delete trace.waitedMs
+    Object.assign(trace, { checkStage: trace.stage }, fields)
+  }
+
+  const PERSISTED_READ_MS = 5000
+  // Failures of a part that a retry within the same confirmation cannot change.
+  const HARD_CHECK_FAILURES = new Set(['no-flush', 'flush-false', 'flush-threw', 'flush-timeout', 'check-threw', 'persisted-read-threw'])
+
+  // `budget` ({ deadline, signal }) bounds every wait of one confirmation; `trace`
+  // collects why the proof failed, for one diagnostics entry.
+  async function confirmSendDurable(delivered, fallbackRequestId, ref, { budget, trace = {} } = {}) {
     const confirmedRequestId = typeof delivered?.requestId === 'string' && delivered.requestId !== ''
       ? delivered.requestId
       : fallbackRequestId
@@ -2320,8 +2377,33 @@ export function install(rt) {
       }
     }
     if (deliveredSid === undefined || typeof rt.confirmSessionFlushed !== 'function') {
+      trace.reason ??= deliveredSid === undefined ? 'no-session' : 'no-check'
       return { durable: false, requestId: confirmedRequestId }
     }
+    const remaining = () => (budget === undefined ? SEND_CONFIRM_CLAIM_WAIT_MS : Math.max(0, budget.deadline - Date.now()))
+    // The caller went away or the host is shutting down: answer now, without
+    // further flushes or disk reads.
+    const stopped = () => budget?.signal?.aborted === true || hostStopped()
+    const unconfirmed = () => ({ durable: false, requestId: confirmedRequestId })
+    const halt = () => {
+      setTrace(trace, { reason: hostStopped() ? 'disposed' : 'aborted' })
+      return unconfirmed()
+    }
+    // One persisted read, bounded by what is left of the wait and cancelled with it.
+    const readSignal = () => {
+      const ms = Math.min(PERSISTED_READ_MS, remaining())
+      if (stopped() || ms <= 0) return undefined
+      const timeout = AbortSignal.timeout(ms)
+      return budget?.signal instanceof AbortSignal ? AbortSignal.any([budget.signal, timeout]) : timeout
+    }
+    let checks = 0
+    let replacementHardFailed = false
+    const failed = (sid, fields) => {
+      setTrace(trace, { ...fields, ...(sid !== undefined ? { sessionId: sid } : {}) })
+      if (sid !== undefined && sid !== deliveredSid && HARD_CHECK_FAILURES.has(fields.reason)) replacementHardFailed = true
+      return false
+    }
+    const failedWith = (reason, error, sid) => failed(sid, { reason, ...(error !== undefined ? { errorCode: safeSendConfirmErrorCode(error) } : {}) })
 
     let confirmedSid
     let confirmedUserMessage = false
@@ -2338,10 +2420,18 @@ export function install(rt) {
     })
 
     const tryConfirm = async (sid) => {
+      if (stopped()) return false
+      checks += 1
+      const attempt = {}
       try {
-        return await rt.confirmSessionFlushed(sid, confirmedRequestId) === true
-      } catch {
-        return false
+        if (await rt.confirmSessionFlushed(sid, confirmedRequestId, {
+          claimWaitMs: remaining(),
+          signal: budget?.signal,
+          trace: attempt,
+        }) === true) return true
+        return failed(sid, { ...attempt, reason: attempt.reason ?? 'unproven' })
+      } catch (error) {
+        return failedWith('check-threw', error, sid)
       }
     }
 
@@ -2355,18 +2445,19 @@ export function install(rt) {
     const durableEvidenceOnPart = async (sid) => {
       const st = sessionRequestState(sid, confirmedRequestId)
       if (!isSupersededPart(sid)) return recordConfirmed(sid, st.hasUserMessage === true)
-      if (st.live) return st.hasUserMessage === true ? recordConfirmed(sid, true) : false
+      if (st.live) return st.hasUserMessage === true ? recordConfirmed(sid, true) : failedWith('superseded', undefined, sid)
       // Rarely the session detaches right after its flush resolved; fall back to one
       // persisted read and fail closed when it cannot be proven to be a started turn.
-      if (typeof rt.readSessionEvidence !== 'function') return false
+      const signal = typeof rt.readSessionEvidence === 'function' ? readSignal() : undefined
+      if (signal === undefined) return failedWith('superseded', undefined, sid)
       try {
-        const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
-        if (read?.status !== 'ok' || read.persisted !== true) return false
+        const read = await rt.readSessionEvidence(sid, signal, { preferPersisted: true })
+        if (read?.status !== 'ok' || read.persisted !== true) return failedWith('persisted-unverified', undefined, sid)
         return eventsHaveRequestState(read.events, confirmedRequestId).hasUserMessage === true
           ? recordConfirmed(sid, true)
-          : false
-      } catch {
-        return false
+          : failedWith('superseded', undefined, sid)
+      } catch (error) {
+        return failedWith('persisted-read-threw', error, sid)
       }
     }
 
@@ -2380,6 +2471,7 @@ export function install(rt) {
       if (!st.live || !st.hasEvidence) return false
       if (isSupersededPart(sid) && !st.hasUserMessage) return false
       if (await confirmPartDurable(sid)) return true
+      if (stopped() || replacementHardFailed) return false
       // If a part-switch parked the claimed prompt back into this part's inbox while
       // confirmSessionFlushed was waiting for claimed admission, re-confirm once now
       // that it sits in the inbox (still fails closed if flush fails).
@@ -2397,8 +2489,10 @@ export function install(rt) {
 
     const confirmPersistedCold = async (sid) => {
       if (typeof rt.readSessionEvidence !== 'function') return false
+      const signal = readSignal()
+      if (signal === undefined) return false
       try {
-        const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
+        const read = await rt.readSessionEvidence(sid, signal, { preferPersisted: true })
         if (read?.status === 'ok' && read.persisted === true) {
           const disk = eventsHaveRequestState(read.events, confirmedRequestId)
           if (disk.hasUserMessage || (disk.hasPendingInbox && !isSupersededPart(sid))) {
@@ -2408,6 +2502,7 @@ export function install(rt) {
           return false
         }
         if (read?.status !== 'ok' && read?.status !== 'not_found') return false
+        if (stopped()) return false
         // Either `readSessionEvidence` switched to live (or an unverified reader) while
         // awaiting persistence I/O, or the session attached right as `stat` saw not_found.
         // Never treat an unverified/live read as disk evidence: prove durability via
@@ -2418,7 +2513,9 @@ export function install(rt) {
           return await confirmLiveCandidate(sid)
         }
         if (read?.status === 'ok') {
-          const recheck = await rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
+          const again = readSignal()
+          if (again === undefined) return false
+          const recheck = await rt.readSessionEvidence(sid, again, { preferPersisted: true })
           if (recheck?.status === 'ok' && recheck.persisted === true) {
             const disk = eventsHaveRequestState(recheck.events, confirmedRequestId)
             if (disk.hasUserMessage || (disk.hasPendingInbox && !isSupersededPart(sid))) {
@@ -2428,19 +2525,23 @@ export function install(rt) {
           }
         }
         return false
-      } catch {
-        return false
+      } catch (error) {
+        return failedWith('persisted-read-threw', error, sid)
       }
     }
 
     // 1. Primary path: confirm the exact session that accepted the prompt, unless it is
     // already a superseded past part without a logged user/message (whose pre-step will
     // forward the prompt onto its replacement part).
+    trace.stage = 'primary'
+    if (stopped()) return halt()
     const initialDeliveredState = sessionRequestState(deliveredSid, confirmedRequestId)
     if (!isSupersededPart(deliveredSid) || initialDeliveredState.hasUserMessage) {
       if (await confirmPartDurable(deliveredSid)) {
         return durableResult()
       }
+      if (stopped()) return halt()
+      if (remaining() <= 0) return unconfirmed()
       const switchedInPlace = rt.live?.get?.(deliveredSid)?.switched === true
         || rt.live?.get?.(deliveredSid)?.lastSwitched === true
         || rt.isSwitchingPart?.(deliveredSid) === true
@@ -2450,14 +2551,22 @@ export function install(rt) {
           if (await confirmPartDurable(deliveredSid)) {
             return durableResult()
           }
+          if (stopped()) return halt()
+          if (remaining() <= 0) return unconfirmed()
         }
       }
       if (!sessionRequestState(deliveredSid, confirmedRequestId).live && await confirmPersistedCold(deliveredSid)) {
         return durableResult()
       }
-    } else if (!initialDeliveredState.live && await confirmPersistedCold(deliveredSid)) {
-      return durableResult()
+    } else {
+      // A retired part hands what it holds on: the proof belongs on the replacement.
+      setTrace(trace, { reason: 'superseded', sessionId: deliveredSid })
+      if (!initialDeliveredState.live && await confirmPersistedCold(deliveredSid)) {
+        return durableResult()
+      }
     }
+    if (stopped()) return halt()
+    if (remaining() <= 0) return unconfirmed()
 
     // 2. Part-switch / foreground handoff fallback: confirm only a replacement part of the
     // same Bot or Room that actually holds evidence of confirmedRequestId.
@@ -2466,6 +2575,7 @@ export function install(rt) {
         const candidates = replacementSessionsFor(deliveredSid, ref)
         let sawHandoffProgress = false
         for (const candidateSid of candidates) {
+          if (stopped() || replacementHardFailed || remaining() <= 0) return false
           if (candidateSid === deliveredSid) continue
           const st = sessionRequestState(candidateSid, confirmedRequestId)
           if (st.live) {
@@ -2493,35 +2603,65 @@ export function install(rt) {
       return false
     }
 
+    trace.stage = 'replacement'
     if (await tryConfirmReplacements()) {
       return durableResult()
     }
+    if (stopped()) return halt()
+    if (remaining() <= 0) return unconfirmed()
 
-    // 3. In-flight switch / superseded-part forward: wait briefly for handoff settlement
-    // before checking the receiving replacement part (or rolled-back original part).
-    const handoffInFlight = () => {
-      if (rt.isSwitchingPart?.(deliveredSid) === true) {
-        const st = sessionRequestState(deliveredSid, confirmedRequestId)
-        if (!st.hasEvidence || isSupersededPart(deliveredSid)) return true
+    // 3. DS Bot is still moving the request: wait for that work to place it on a part,
+    // then confirm there. Chained switches each take one hop.
+    const agentRunning = sid => ctx.get?.('agents')?.get?.(sid)?.status === 'running'
+    // Work that ends by placing the request on a part: a part switch that is running,
+    // or a retired part's own step handing on what it claimed. A retired part that
+    // only holds it while idle waits for a retry timer instead, and waiting on that
+    // would only delay the honest answer.
+    const movingFrom = (sid, isDelivered) => {
+      const st = sessionRequestState(sid, confirmedRequestId)
+      if (st.hasUserMessage) return false
+      const superseded = isSupersededPart(sid)
+      if (rt.isSwitchingPart?.(sid) === true) {
+        return isDelivered ? (!st.hasEvidence || superseded) : (st.hasEvidence && superseded)
       }
-      if (isSupersededPart(deliveredSid)) {
-        const st = sessionRequestState(deliveredSid, confirmedRequestId)
-        if (st.live && (st.hasPendingInbox || st.hasClaimed)) return true
+      if (!superseded || !st.live) return false
+      return st.hasClaimed || (st.hasPendingInbox && agentRunning(sid))
+    }
+    const handoffInFlight = () => {
+      if (movingFrom(deliveredSid, true)) return true
+      for (const sid of replacementSessionsFor(deliveredSid, ref)) {
+        if (sid !== deliveredSid && movingFrom(sid, false)) return true
       }
       return false
     }
 
-    if (handoffInFlight()) {
-      await waitForHandoffSettlement(deliveredSid, confirmedRequestId, ref, handoffInFlight)
+    // A replacement that failed for good is the answer: waiting again cannot change it.
+    for (let hop = 0; hop < 4 && remaining() > 0 && !replacementHardFailed && handoffInFlight(); hop += 1) {
+      trace.stage = 'handoff'
+      trace.hops = hop + 1
+      const checksBefore = checks
+      const outcome = await waitForHandoffSettlement(deliveredSid, confirmedRequestId, ref, handoffInFlight, remaining(), budget?.signal)
+      if (stopped()) return halt()
+      if (outcome === 'timeout' || remaining() <= 0) {
+        if (handoffInFlight() || trace.reason === undefined) setTrace(trace, { reason: 'handoff-timeout' })
+        break
+      }
       if (await tryConfirmReplacements()) {
         return durableResult()
       }
+      if (stopped()) return halt()
+      if (remaining() <= 0) break
       if (!isSupersededPart(deliveredSid) && await confirmLiveCandidate(deliveredSid)) {
         return durableResult()
       }
+      if (stopped()) return halt()
+      if (remaining() <= 0) break
+      // The move ended without placing the request on any part.
+      if (checks === checksBefore && !handoffInFlight()) setTrace(trace, { reason: 'not-forwarded' })
     }
+    if (handoffInFlight()) trace.handoffInFlight = true
 
-    return { durable: false, requestId: confirmedRequestId }
+    return unconfirmed()
   }
 
   // Synchronous zero-await check called right before returning HTTP `ok(true)` so a
@@ -2535,18 +2675,63 @@ export function install(rt) {
     return sessionRequestState(confirmed.sessionId, confirmed.requestId).hasUserMessage === true
   }
 
+  // How long one send may wait for its proof. A send from the phone must answer
+  // before the phone link gives up on the call.
+  const sendConfirmLimitMs = (remote) => {
+    const override = Number(rt.sendConfirmWaitMs)
+    const limit = Number.isFinite(override) && override > 0 && override <= MAX_TIMER_MS ? override : SEND_CONFIRM_WAIT_MS
+    return remote ? Math.min(limit, SEND_CONFIRM_REMOTE_WAIT_MS) : limit
+  }
+
   // Final guard around `confirmSendDurable`: if a part switch retired the inbox-only
   // confirmed part on the microtask hop between resolution and return, re-verify once
   // against the replacement part (and fail closed if still superseded).
-  async function confirmSendForHttp(delivered, fallbackRequestId, ref) {
-    let confirmed = await confirmSendDurable(delivered, fallbackRequestId, ref)
+  async function confirmSendForHttp(delivered, fallbackRequestId, ref, signal, { remote = false } = {}) {
+    const limitMs = sendConfirmLimitMs(remote === true)
+    const startedAt = Date.now()
+    const budget = { deadline: startedAt + limitMs, signal, limitMs }
+    const trace = {}
+    let confirmed = await confirmSendDurable(delivered, fallbackRequestId, ref, { budget, trace })
     if (confirmed.durable === true && !isConfirmedDurableNow(confirmed)) {
-      confirmed = await confirmSendDurable({ ...delivered, durable: false }, fallbackRequestId, ref)
+      setTrace(trace, { reason: 'superseded-after-check', checkStage: 'final' })
+      confirmed = await confirmSendDurable({ ...delivered, durable: false }, fallbackRequestId, ref, { budget, trace })
     }
     if (confirmed.durable === true && !isConfirmedDurableNow(confirmed)) {
-      return { durable: false, requestId: confirmed.requestId }
+      setTrace(trace, { reason: 'superseded-after-check', checkStage: 'final' })
+      confirmed = { durable: false, requestId: confirmed.requestId }
     }
+    if (confirmed.durable !== true) noteUnconfirmedSend(delivered, confirmed.requestId, trace, { startedAt, budget })
     return confirmed
+  }
+
+  // One diagnostics entry for each send that could not be proven saved: which check
+  // failed and what state the receiving part was in. Never the message or its requestId.
+  function noteUnconfirmedSend(delivered, requestId, trace, { startedAt, budget }) {
+    try {
+      const deliveredSid = typeof delivered?.sessionId === 'string' && delivered.sessionId !== '' ? delivered.sessionId : undefined
+      const st = sessionRequestState(deliveredSid, requestId)
+      const yes = value => (value === true ? 'yes' : 'no')
+      const fields = [
+        `reason=${trace.reason ?? 'unknown'}`,
+        `stage=${trace.checkStage ?? trace.stage ?? 'none'}`,
+        ...(trace.errorCode !== undefined ? [`error=${safeSendConfirmErrorCode(trace.errorCode)}`] : []),
+        ...(trace.stage !== undefined && trace.checkStage !== undefined && trace.stage !== trace.checkStage ? [`reached=${trace.stage}`] : []),
+        ...(trace.sessionId !== undefined && trace.sessionId !== deliveredSid ? ['checked=replacement'] : []),
+        `superseded=${yes(deliveredSid !== undefined && isSupersededPart(deliveredSid))}`,
+        `switching=${yes(deliveredSid !== undefined && rt.isSwitchingPart?.(deliveredSid) === true)}`,
+        `live=${yes(st.live)}`,
+        `pending=${yes(st.hasPendingInbox)}`,
+        `claimed=${yes(st.hasClaimed)}`,
+        ...(trace.hops !== undefined ? [`hops=${trace.hops}`] : []),
+        ...(trace.handoffInFlight === true ? ['handoff=in-flight'] : []),
+        ...(budget.signal?.aborted === true ? ['aborted=yes'] : []),
+        `waited=${Date.now() - startedAt}ms`,
+        `limit=${budget.limitMs}ms`,
+      ]
+      const text = `send not confirmed saved (${fields.join(', ')})`
+      ctx.logger?.warn?.('ds-bot: %s on %s', text, deliveredSid ?? 'no session')
+      rt.noteFailure?.({ level: 'warn', source: 'host', code: 'SEND_UNCONFIRMED', text, sessionId: deliveredSid })
+    } catch {}
   }
 
   async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
@@ -2941,6 +3126,7 @@ export function install(rt) {
     // In-flight side questions abort here; their entries stay answering for the
     // next owner.
     return () => {
+      disposed = true
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       staged.clear()
       stagedFiles.clear()

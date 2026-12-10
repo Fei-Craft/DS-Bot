@@ -2,23 +2,10 @@
 // Keeps pure `roomApprovals` synchronous while loading MemberDock / ApprovalIslandPod
 // only when a group has active member work or pending approvals.
 import { createElement as h, Suspense, useRef } from 'react'
+import { roomApprovals } from '../../../../ds-bot/src/client/member-model.js'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
-const NO_WORK = { bots: {}, rooms: {}, approvals: [] }
-const NO_COMPUTER = { asks: {} }
-
-export function roomApprovals(room, work = NO_WORK, computer = NO_COMPUTER, roster = { byId: {} }) {
-  if (!room) return []
-  const byId = roster?.byId ?? {}
-  const members = new Set(room.members ?? [])
-  const tools = (work?.approvals ?? [])
-    .filter(entry => entry.roomId === room.id && entry.answerable && byId[entry.botId] && members.has(entry.botId))
-    .map(entry => ({ kind: 'tool', id: entry.id, botId: entry.botId, bot: byId[entry.botId], at: entry.at ?? 0, approval: entry }))
-  const apps = Object.values(computer?.asks ?? {})
-    .filter(ask => ask.roomId === room.id && byId[ask.botId] && members.has(ask.botId))
-    .map(ask => ({ kind: 'computer-app', id: ask.id, botId: ask.botId, bot: byId[ask.botId], at: ask.at ?? 0, ask }))
-  return [...tools, ...apps].sort((a, b) => a.at - b.at)
-}
+export { roomApprovals }
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/member-status.js'),

@@ -17,7 +17,7 @@ import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
-import { engineOf, cliMode, localTeamCall, signInFor, sortEfforts } from './engines.js'
+import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
 
@@ -192,6 +192,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     super()
     this.deps = deps
     this.engines = new Map()   // route -> engine driver
+    this.engineSpecs = new Map() // route -> the spec args/env handed to spawnEngine
     this.live = new Map()      // sessionId -> live session
     this.modelCache = new Map()
     this.modelCatalogCwds = new Map()
@@ -201,6 +202,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.globalModelEpoch = 0
     this.modelEpochs = new Map() // route -> monotonic epoch for modelCache writes
     this.closingRoutes = new Map() // route -> in-flight closeRoute promise
+    this.routeGates = new Map() // route -> [{gate, release}] identity-change holds
     this.closingSessions = new Map() // sessionId -> Set<Promise> of in-flight closeSession/closeLive barriers
     this.maintainingSessions = new Map() // sessionId -> Array<{ promise, route, isolated, controller, cancelError, cancel }> FIFO queue
     this.windows = new Map()   // route\0model -> the window the CLI reported for it
@@ -233,11 +235,28 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   engine(route) {
     let driver = this.engines.get(route)
+    if (driver !== undefined) {
+      // The shared engine bakes its spec at spawn. A spec change that arrives
+      // without closeRoute — a profile gaining a Grok leader-socket flag, for
+      // one — must recycle the cached process instead of reusing a process
+      // launched with the old arguments. The comparison reads the spec this
+      // adapter handed to spawnEngine, never the engine's own copy: tests and
+      // the secret-env merge legitimately reshape that one.
+      const spec = this.specOf(route)
+      const baked = this.engineSpecs.get(route)
+      if (spec === undefined || baked === undefined || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})) {
+        this.engines.delete(route)
+        this.engineSpecs.delete(route)
+        void driver.close?.().catch(() => {})
+        driver = undefined
+      }
+    }
     if (driver === undefined) {
       const spec = this.specOf(route)
       if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'NO_ADAPTER')
       driver = this.deps.spawnEngine(spec.kind, route, spec)
       this.engines.set(route, driver)
+      this.engineSpecs.set(route, { args: spec.args ?? [], env: spec.env ?? {} })
     }
     return driver
   }
@@ -366,6 +385,13 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   async askModels(route, epoch = this.modelEpochOf(route), workspace, target, { publishWorkspaceModels } = {}) {
+    // A probe must not spawn its CLI while the route's identity is switching —
+    // but it must NOT wait on the gate either: the invalidation that holds it
+    // itself awaits the catalog, and the catalog of a used local model reaches
+    // back into exactly this probe. Waiting would deadlock the chain; the
+    // empty answer degrades to "models unknown" for the switch's duration,
+    // which is correct — no CLI starts against the identity being replaced.
+    if (this.hasRouteGate(route)) return []
     const engine = this.engine(route)
     const token = { route, engine, epoch }
     const cwd = workspace ?? this.deps.probeCwd()
@@ -519,6 +545,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const engine = this.engines.get(route)
       if (engine !== undefined) {
         this.engines.delete(route)
+        this.engineSpecs.delete(route)
         await engine.close?.().catch(() => {})
       }
     })()
@@ -528,6 +555,46 @@ export class LocalAgentAdapter extends LlmAdapter {
     } finally {
       if (this.closingRoutes.get(route) === run) this.closingRoutes.delete(route)
     }
+  }
+
+  // The account behind a route is switching: no new model session may start on
+  // it until the identity change has fully persisted, because a session begun
+  // in the gap would resume the OLD account's CLI threads. `liveFor` waits for
+  // the gate exactly like it waits for a closing route. The returned release
+  // function is idempotent.
+  gateRoute(route) {
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    let waiters = this.routeGates.get(route)
+    if (waiters === undefined) {
+      waiters = []
+      this.routeGates.set(route, waiters)
+    }
+    let done = false
+    const entry = { gate }
+    waiters.push(entry)
+    entry.release = () => {
+      if (done) return
+      done = true
+      const list = this.routeGates.get(route)
+      if (list !== undefined) {
+        const index = list.indexOf(entry)
+        if (index !== -1) list.splice(index, 1)
+        if (list.length === 0) this.routeGates.delete(route)
+      }
+      release()
+    }
+    return entry.release
+  }
+
+  async gateOfRoute(route) {
+    const waiters = this.routeGates.get(route)
+    if (waiters === undefined || waiters.length === 0) return
+    await Promise.all(waiters.map(entry => entry.gate)).catch(() => {})
+  }
+
+  hasRouteGate(route) {
+    return (this.routeGates.get(route) ?? []).length > 0
   }
 
   registerClosingSession(sessionId, promise) {
@@ -767,8 +834,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         await closing.catch(() => {})
         options.signal?.throwIfAborted()
       }
+      // An identity change in progress bars entry entirely: a turn begun inside
+      // the gap would ride the OLD account's CLI threads. The gate is awaited
+      // first so a re-check below covers everything it waited behind.
+      await this.gateOfRoute(route)
+      options.signal?.throwIfAborted()
       await this.waitForSessionBarriers(sessionId, options.signal, { skipMaintainBarrier })
-      if (this.closingRoutes.get(route) !== undefined || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
+      if (this.closingRoutes.get(route) !== undefined || this.hasRouteGate(route) || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
         continue
       }
       spec = this.specOf(route)
@@ -811,9 +883,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         const needsToolRefresh = canRecycleForTools
           && toolSignature(this.deps.toolsFor?.(options, sessionId)) !== servedSig
         const currentPreset = resolvePreset()
-        if (isDeepStrictEqual(existing.secrets, resolveSecrets()) && isDeepStrictEqual(existing.spec?.env ?? {}, spec.env ?? {})) {
+        if (isDeepStrictEqual(existing.secrets, resolveSecrets()) && isDeepStrictEqual(existing.spec?.env ?? {}, spec.env ?? {}) && isDeepStrictEqual(existing.spec?.args ?? [], spec.args ?? [])) {
           if ((existing.model === options.model && existing.preset === currentPreset && !needsToolRefresh) || existing.state !== 'idle') {
-            if (this.closingRoutes.get(route) !== undefined || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
+            if (this.closingRoutes.get(route) !== undefined || this.hasRouteGate(route) || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
               continue
             }
             mergeCarriedInto(existing)
@@ -857,12 +929,23 @@ export class LocalAgentAdapter extends LlmAdapter {
         // reuse an already-published compatible live instead of clobbering it.
         if (this.live.get(sessionId) !== undefined
           || this.closingRoutes.get(route) !== undefined
+          || this.hasRouteGate(route)
           || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
           continue
         }
         spec = this.specOf(route)
         if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
         if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
+      }
+
+      // A named Grok account only exists on the `--leader-socket` isolation that
+      // version 1.0.97 introduced. Spawning an older CLI would silently share the
+      // global leader — fail closed exactly like the login flow does.
+      if (spec.profile === true && spec.id === 'grok-cli') {
+        const version = this.deps.versionForBase?.(spec.baseRoute)
+        if (!grokSocketIsolationAvailable(version)) {
+          throw new LlmError(`${spec.name} needs Grok ${MIN_GROK_SOCKET_VERSION} or newer to run isolated; this installation cannot isolate the leader socket a named account depends on`, 'LOCAL_AGENT_MISSING')
+        }
       }
 
       const secrets = resolveSecrets()
@@ -1242,16 +1325,33 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (!route || !sourceCliId) return undefined
     const spec = this.specOf(route)
     if (spec === undefined) return undefined
-    if (this.isForkUnsupported(route) || sourceLive?.engine?.forkSupported === false) {
+    // Forking continues the parent's thread chain under the route's account;
+    // during an identity switch that chain belongs to the old account, so the
+    // fork waits exactly like a new session would.
+    await this.gateOfRoute(route)
+    // Everything read above predates the gate. An identity change that landed
+    // while waiting closed the live session and dropped the persisted record:
+    // the source must be re-read afterwards, and a fork whose parent thread no
+    // longer exists (or no longer carries the same CLI session id) falls back
+    // to a fresh session instead of resuming the OLD account's thread under
+    // the new one.
+    const liveNow = this.live.get(fromId)
+    const recordNow = this.deps.record(fromId)
+    const routeNow = liveNow?.route ?? recordNow?.route
+    const cliIdNow = liveNow?.cliSessionId ?? recordNow?.cliSessionId
+    if (routeNow !== route || cliIdNow !== sourceCliId) return undefined
+    const specNow = this.specOf(route)
+    if (specNow === undefined) return undefined
+    if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
       this.forkUnsupportedRoutes.add(route)
       return undefined
     }
-    const resolvedCwd = cwd ?? sourceLive?.cwd ?? sourceRecord?.cwd ?? await this.deps.cwdFor(toId)
-    const resolvedModel = model ?? sourceLive?.model ?? sourceRecord?.model
-    if (spec.kind === 'codex') {
+    const resolvedCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd ?? await this.deps.cwdFor(toId)
+    const resolvedModel = model ?? liveNow?.model ?? recordNow?.model
+    if (specNow.kind === 'codex') {
       // Prefer the live parent session's existing Codex app-server so we neither spawn
       // an extra persistent child process nor miss un-flushed in-memory thread state.
-      const engine = sourceLive?.engine ?? this.engine(route)
+      const engine = liveNow?.engine ?? this.engine(route)
       if (engine.forkSupported === false || typeof engine.fork !== 'function') {
         if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
         return undefined
@@ -1275,7 +1375,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       })
       return forked
     }
-    if (spec.kind === 'claude') {
+    if (specNow.kind === 'claude') {
       // Claude forks lazily on first spawn via `--resume <sourceCliId> --fork-session`,
       // receiving a fresh `cliSessionId` on `system/init`. Retain optional `fallbackContext`
       // only until init succeeds so if `--fork-session` is rejected, we fall back to a
@@ -2082,6 +2182,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       : mergeTextBlocks([{ type: 'text', text: settled }, ...blocks])
     if (live.state !== 'idle') {
       if (live.spec.kind === 'acp') {
+        live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
+        return Promise.resolve()
+      }
+      // A CLI blocked on a tool_result never reads stdin, so a steer written in
+      // that window is silently lost (#1170). Queue the input instead; the drain
+      // sends it as the next prompt when the turn closes, inside the same step —
+      // the design's own fallback for a CLI that cannot take the steer.
+      if (live.engine.steerDropsInput?.(live.engineSession) === true) {
         live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
         return Promise.resolve()
       }
@@ -3163,6 +3271,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     const route = record?.route
     const spec = route === undefined ? undefined : this.specOf(route)
     if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
+    // An identity change in progress bars even an auxiliary one-shot: it would
+    // spawn a CLI against the account being replaced. Waiting is safe here —
+    // unlike askModels, a side-ask never runs inside the invalidation chain.
+    if (route !== undefined) await this.gateOfRoute(route)
+    signal?.throwIfAborted()
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
     const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated }
@@ -3216,6 +3329,13 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async dispose() {
     this.disposed = true
+    // Identity-change gates never outlive the adapter: nothing will lift them
+    // once the account manager is gone, and a liveFor waiting on one would
+    // hang the shutdown.
+    for (const waiters of this.routeGates.values()) {
+      for (const entry of waiters) entry.release?.()
+    }
+    this.routeGates.clear()
     const disposeError = new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
     for (const queue of this.maintainingSessions.values()) {
       for (const item of queue) item.cancel(disposeError)
@@ -3227,6 +3347,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     for (const live of Array.from(this.live.values())) await this.closeLive(live, { forceCloseMcp: true })
     for (const engine of Array.from(this.engines.values())) await engine.close?.().catch(() => {})
     this.engines.clear()
+    this.engineSpecs.clear()
   }
 }
 

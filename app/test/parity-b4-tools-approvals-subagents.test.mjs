@@ -61,6 +61,7 @@ const { outputFiles } = await build({
       bundler.onLoad({ filter: /^client-api$/, namespace: 'b4-stub' }, () => ({
         contents: `
           export const call = (...args) => globalThis.__b4Call(...args)
+          export const callKeepalive = () => {}
           export const hostUrl = p => p
           export const apiBase = () => '/api/bot'
         `,

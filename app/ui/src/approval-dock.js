@@ -8,7 +8,7 @@ const EMPTY_APPROVALS = []
 
 /**
  * Selects pending foreground DM or Classic Agent tool approvals (excludes group &
- * background-task approvals, which `HeaderPill` already owns via `ApprovalIslandPod` / `TaskIslandPod`).
+ * background-task approvals, which `HeaderPill` already owns via `ApprovalIslandPod`).
  */
 export function foregroundApprovalsOf(approvals, botId, sessionId = null, subagentSessionId = null) {
   if (!Array.isArray(approvals) || approvals.length === 0) return EMPTY_APPROVALS

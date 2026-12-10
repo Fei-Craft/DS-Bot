@@ -8,7 +8,7 @@ import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeI
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
-import { goalEventText } from './goal.js'
+import { goalEventText } from './goal-model.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
@@ -1986,6 +1986,7 @@ function groupFailureHint(code) {
     case 'SERVER':
     case 'STREAM_CLOSED':
     case 'EMPTY_RESPONSE':
+    case 'INVALID_TOOL_ARGUMENTS':
     case 'MALFORMED_RESPONSE':
     case 'INTERRUPTED':
     case 'LOCAL_AGENT_EXIT':

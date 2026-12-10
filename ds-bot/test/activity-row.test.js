@@ -343,3 +343,80 @@ test('ActivityIndicator omits retired background button and backgroundActivity r
     unmount()
   }
 })
+
+// Hovering the activity row's live 3D canvas mark must not apply a CSS filter
+// (which forces an offscreen Gaussian-blur RenderPass every frame), and animated
+// shimmer/live-canvas surfaces stay isolated on their own layers so ticks do not
+// repaint the full transcript scroll container.
+test('activity-row avoids hover filter on live marks and isolates shimmer/canvas layers', async () => {
+  const { outputFiles: styleFiles } = await build({
+    stdin: { contents: "export { SHELL_CSS, CONVERSATION_CSS } from './src/client/styles.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const styleMod = { exports: {} }
+  runInNewContext(styleFiles[0].text, {
+    module: styleMod, exports: styleMod.exports,
+    require: () => react,
+  })
+  const styleDom = new JSDOM('<!doctype html><html><head></head><body></body></html>')
+  const shellEl = styleDom.window.document.createElement('style')
+  shellEl.textContent = styleMod.exports.SHELL_CSS
+  const convEl = styleDom.window.document.createElement('style')
+  convEl.textContent = styleMod.exports.CONVERSATION_CSS
+  styleDom.window.document.head.append(shellEl, convEl)
+
+  const flattenRules = (list) => {
+    const out = []
+    for (const rule of list) {
+      out.push(rule)
+      if (rule.cssRules?.length) out.push(...flattenRules(rule.cssRules))
+    }
+    return out
+  }
+  const shellRules = [...shellEl.sheet.cssRules]
+  const convRules = [...convEl.sheet.cssRules]
+  const allRules = [...flattenRules(shellRules), ...flattenRules(convRules)]
+
+  assert.equal(
+    allRules.some(r => r.selectorText?.includes('.bt-typing') && r.selectorText.includes('.bt-mark') && r.selectorText.includes(':hover') && r.style?.getPropertyValue('filter')),
+    false,
+    'hovering .bt-typing .bt-mark must not apply a CSS filter over the live canvas',
+  )
+  assert.equal(
+    allRules.some(r => r.selectorText?.includes('.bt-typing') && r.selectorText.includes('.bt-mark') && r.style?.getPropertyValue('transition')?.includes('filter')),
+    false,
+    '.bt-typing .bt-mark must not transition filter on hover',
+  )
+
+  const typingRule = convRules.find(r => r.selectorText === '.bt-typing')
+  assert.ok(typingRule?.style.getPropertyValue('contain').includes('layout'))
+  assert.ok(typingRule?.style.getPropertyValue('contain').includes('style'))
+  assert.equal(typingRule?.style.getPropertyValue('contain').includes('paint'), false, '.bt-typing must not clip overflowing live avatar canvas')
+
+  const shimmerRule = convRules.find(r => r.selectorText === '.bt-shimmer')
+  assert.equal(shimmerRule?.style.getPropertyValue('display'), 'inline-block')
+  assert.equal(shimmerRule?.style.getPropertyValue('contain'), 'paint')
+  assert.equal(shimmerRule?.style.getPropertyValue('will-change'), 'transform')
+
+  const reducedBlock = convRules.find(r => r.conditionText?.replace(/\s+/g, '') === '(prefers-reduced-motion:reduce)'
+    && [...r.cssRules].some(inner => inner.selectorText === '.bt-shimmer'))
+  const reducedInner = [...(reducedBlock?.cssRules ?? [])]
+  assert.equal(reducedInner.find(r => r.selectorText === '.bt-shimmer')?.style.getPropertyValue('will-change'), 'auto')
+  assert.equal(reducedInner.find(r => r.selectorText === '.bt-typing .bt-mark-live')?.style.getPropertyValue('will-change'), 'auto')
+
+  const effectsOffShimmer = shellRules.find(r => r.selectorText === 'body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-shimmer')
+  assert.equal(effectsOffShimmer?.style.getPropertyValue('will-change'), 'auto')
+  const effectsOffLiveCanvas = shellRules.find(r => r.selectorText === 'body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-typing .bt-mark-live')
+  assert.equal(effectsOffLiveCanvas?.style.getPropertyValue('will-change'), 'auto')
+
+  // Scope canvas layer promotion to the active typing row so idle sidebar marks do not hold GPU layers.
+  const globalLiveCanvas = shellRules.find(r => r.selectorText === '.bt-mark-live')
+  assert.equal(globalLiveCanvas?.style.getPropertyValue('will-change'), '')
+  const typingLiveCanvas = convRules.find(r => r.selectorText === '.bt-typing .bt-mark-live')
+  assert.equal(typingLiveCanvas?.style.getPropertyValue('will-change'), 'transform')
+
+  const composerRule = convRules.find(r => r.selectorText === '[data-bt-composer]')
+  assert.equal(composerRule?.style.getPropertyValue('backdrop-filter'), '')
+  assert.equal(composerRule?.style.getPropertyValue('-webkit-backdrop-filter'), '')
+})

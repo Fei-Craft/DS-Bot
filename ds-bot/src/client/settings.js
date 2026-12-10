@@ -23,6 +23,7 @@ import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
+import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import {
   AboutPage,
   ApiPage,
@@ -557,6 +558,15 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
+  // Warm host and client local-agent quota caches as soon as Settings opens so Models →
+  // Local agents and Usage show readings with zero wait.
+  useEffect(() => {
+    if (leaving) {
+      closeActiveQuotaPopover()
+      return
+    }
+    if (actions.providers !== undefined) warmClientQuotas()
+  }, [leaving, actions.providers])
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [paletteFailures, setPaletteFailures] = useState(0)
@@ -584,6 +594,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const paletteRef = useRef(palette)
   paletteRef.current = palette
   const startTour = useCallback((mode) => {
+    closeActiveQuotaPopover()
     setPalette(false)
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
@@ -593,6 +604,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     setTour(null)
   }, [])
   const openPalette = useCallback(() => {
+    closeActiveQuotaPopover()
     if (tourRef.current) dismissTour()
     setPalette(true)
   }, [dismissTour])
