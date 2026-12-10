@@ -568,6 +568,8 @@ export interface HostRuntime {
   findAdmittedForSend: any
   /** @owner src/host/store.js */
   findBot: any
+  /** @owner src/host/groups.js */
+  findRoomLedgerRpc: any
   /** @owner src/host/store.js */
   findRooms: any
   /** @owner src/host/groups.js */
@@ -871,6 +873,8 @@ export interface HostRuntime {
   /** @owner src/host/store.js */
   isRetiring: any
   /** @owner src/host/groups.js */
+  isRoomIdentityCancelled: any
+  /** @owner src/host/groups.js */
   isRoomMemberActive: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
@@ -886,6 +890,8 @@ export interface HostRuntime {
   isTeamSession: any
   /** @owner src/host/models.js */
   isUsable: any
+  /** @owner src/host/bot-tasks.js */
+  isUserMessageDurable: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/groups.js */
@@ -1050,6 +1056,8 @@ export interface HostRuntime {
   notePendingDelivery: any
   /** @owner src/host/models.js */
   noteProviderStreamDispatch: any
+  /** @owner src/host/bot-tasks.js */
+  noteRoomLedgerRpcDurable: any
   /** @owner src/host/room-reports.js */
   noteRoomRelayQueued: any
   /** @owner src/host/bot-tasks.js */
@@ -1232,6 +1240,8 @@ export interface HostRuntime {
   providerGateSnapshot: any
   /** @owner src/host/providers.js */
   providersView: any
+  /** @owner src/host/groups.js */
+  pruneCommittedRoomInbox: any
   /** @owner src/host/local-agents/index.js */
   pruneLocalAgentSessions: any
   /** @owner src/host/memory.js */
@@ -1314,6 +1324,8 @@ export interface HostRuntime {
   recoverMissingSession: any
   /** @owner src/host/parts.js */
   recoverNewPart: any
+  /** @owner src/host/groups.js */
+  recoverPendingRoomLedgerDispatches: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */
@@ -1458,6 +1470,8 @@ export interface HostRuntime {
   roomHasImOrigin: any
   /** @owner src/host/turns.js */
   roomInbox: any
+  /** @owner src/host/groups.js */
+  roomLedgerGen: any
   /** @owner src/host/mobile.js */
   roomLineAdded: any
   /** @owner src/host/threads.js */
@@ -1488,6 +1502,8 @@ export interface HostRuntime {
   roomsOf: any
   /** @owner src/host/groups.js */
   roomStepText: any
+  /** @owner src/host/groups.js */
+  roomStopGenOf: any
   /** @owner src/host/turns.js */
   roomWaiters: any
   /** @owner src/host/turns.js */

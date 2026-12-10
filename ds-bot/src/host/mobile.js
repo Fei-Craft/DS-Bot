@@ -251,6 +251,10 @@ const ROOM_SIGNAL_MS = 150
 const LIVE_SIGNAL_MS = 50
 const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
 const POST_HEADER = /^\[Group post from [^\r\n]*\]\r?\n/
+// Distinguishes user items projected from DSH session `user/message` events from
+// user rows projected from the group ledger (`rowsOf(range)` -> `replyItem`), without
+// adding private properties to wire payloads.
+const sessionUserItems = new WeakSet()
 
 const flat = text => String(text ?? '').replace(/\s+/g, ' ').trim()
 const noticeText = (text) => {
@@ -308,7 +312,22 @@ function replyItem(reply, id, extra = {}) {
   const who = { ...(reply.botId ? { botId: reply.botId } : {}), ...(reply.name ? { name: reply.name } : {}), ...(reply.color ? { color: reply.color } : {}) }
   const time = Number.isFinite(reply.time) ? reply.time : null
   const mentions = reply.mentionRefs === undefined ? {} : { mentionRefs: reply.mentionRefs }
-  if (reply.kind === 'user') return { id, kind: 'user', text: String(reply.text ?? ''), time, ...mentions, ...extra }
+  if (reply.kind === 'user') {
+    const requestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
+      ? reply.requestId.trim()
+      : (typeof reply.rpcId === 'string' && reply.rpcId.trim() !== '' ? reply.rpcId.trim() : '')
+    const durable = extra.live !== true && requestId !== '' && reply.durable === true
+    return {
+      id,
+      kind: 'user',
+      text: String(reply.text ?? ''),
+      time,
+      ...mentions,
+      ...(requestId !== '' ? { requestId } : {}),
+      ...(durable ? { durable: true } : {}),
+      ...extra,
+    }
+  }
   if (reply.kind === undefined) {
     const files = presentedFileRefs(reply.presented)
     return { id, kind: 'bot', ...who, text: String(reply.text ?? ''), time, ...mentions, ...roomMessageId(reply.roomSeq), ...(Number.isFinite(reply.duration) ? { duration: reply.duration } : {}), ...(reply.claims ? { claims: reply.claims } : {}), ...(reply.changes ? { changes: reply.changes } : {}), ...(files.length > 0 ? { files } : {}), ...extra }
@@ -322,6 +341,65 @@ function replyItem(reply, id, extra = {}) {
     ...(reply.requestId ? { requestId: reply.requestId } : {}),
     time, ...extra,
   }
+}
+
+function dedupeRoomUserItems(items, open) {
+  if (!Array.isArray(items) || items.length < 2) return items
+  // Defense-in-depth for two-path group history (DSH native user/message + group_relay ledger):
+  // if the same requestId appears in both streams, keep one deterministic row (preferring the
+  // native session user/message) and preserve durable confirmation when either side is durable.
+  const chosen = new Map()
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    if (item?.kind !== 'user') continue
+    const rid = typeof item.requestId === 'string' ? item.requestId.trim() : ''
+    if (rid === '') continue
+    const isSession = sessionUserItems.has(item)
+    const prev = chosen.get(rid)
+    if (prev === undefined) {
+      chosen.set(rid, { index: i, isSession })
+    } else if (!prev.isSession && isSession) {
+      if (items[prev.index].durable === true && item.durable !== true) item.durable = true
+      chosen.set(rid, { index: i, isSession: true })
+    } else if (item.durable === true && items[prev.index].durable !== true) {
+      items[prev.index].durable = true
+    }
+  }
+  if (chosen.size === 0) return items
+  const keepIndex = new Set()
+  for (const entry of chosen.values()) keepIndex.add(entry.index)
+  let hasDuplicate = false
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    const rid = item?.kind === 'user' && typeof item.requestId === 'string' ? item.requestId.trim() : ''
+    if (rid !== '' && !keepIndex.has(i)) {
+      hasDuplicate = true
+      break
+    }
+  }
+  if (!hasDuplicate) return items
+  const out = []
+  const shiftAt = Array.from({ length: items.length + 1 })
+  let removed = 0
+  for (let i = 0; i < items.length; i += 1) {
+    shiftAt[i] = i - removed
+    const item = items[i]
+    const rid = item?.kind === 'user' && typeof item.requestId === 'string' ? item.requestId.trim() : ''
+    if (rid !== '' && !keepIndex.has(i)) {
+      removed += 1
+      continue
+    }
+    out.push(item)
+  }
+  shiftAt[items.length] = items.length - removed
+  if (Array.isArray(open)) {
+    for (const entry of open) {
+      if (Number.isInteger(entry?.at) && entry.at >= 0 && entry.at <= items.length) {
+        entry.at = shiftAt[entry.at]
+      }
+    }
+  }
+  return out
 }
 
 // A group chat's own Session as display items, oldest first. The Session holds the
@@ -347,14 +425,19 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         const imageRefs = imageBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, mime: mediaOf(block.attachment), name: block.attachment.name }))
         const fileBlocks = content.filter(block => block?.type === 'file' && block.attachment !== undefined)
         const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
-        items.push({
+        const requestId = typeof source.rpcId === 'string' && source.rpcId.trim() !== '' ? source.rpcId.trim() : ''
+        const userItem = {
           id: `${seq}`, kind: 'user', text: textOf(content),
+          ...(requestId !== '' ? { requestId } : {}),
+          ...(requestId !== '' && event.durable === true ? { durable: true } : {}),
           ...mentions,
           ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
           ...(fileBlocks.length > 0 ? { fileRefs } : {}),
           time: event.time ?? null,
           ...anchor,
-        })
+        }
+        sessionUserItems.add(userItem)
+        items.push(userItem)
       } else if (source?.kind === 'schedule') {
         const text = textOf(content)
         items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
@@ -407,7 +490,9 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
   }
   // Relays whose result is not in these events yet: still running, or answered on the
   // next page.
-  return { items, open: [...relays.entries()].map(([callId, at]) => ({ callId, at })) }
+  const open = [...relays.entries()].map(([callId, at]) => ({ callId, at }))
+  const deduped = dedupeRoomUserItems(items, open)
+  return { items: deduped, open }
 }
 
 // Totals of usage rows, [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls].
@@ -593,6 +678,7 @@ export function install(rt) {
     const currentSeq = headThroughSeq ?? -1
     const turnAt = (session, events) => openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
     const currentRoomSeq = Number.isInteger(room.seq) ? room.seq : 0
+    const currentLedgerGen = rt.roomLedgerGen?.(room.id) ?? 0
 
     const collectOpenCounts = (entries) => {
       const counts = {}
@@ -606,6 +692,24 @@ export function install(rt) {
       for (const item of items) {
         if (!item || typeof item !== 'object') continue
         if (item.sessionId === undefined) item.sessionId = sessionId
+        if (item.kind === 'user') {
+          if (item.live === true) {
+            // Running-round live rows (before relay tool/result settles) never confirm durability.
+            delete item.durable
+          } else if (sessionUserItems.has(item)) {
+            if (typeof item.requestId === 'string' && item.requestId.trim() !== '' && typeof rt.isUserMessageDurable === 'function') {
+              if (rt.isUserMessageDurable(sessionId, item.requestId.trim(), { liveFrame: false }) === true) {
+                item.durable = true
+              } else {
+                delete item.durable
+              }
+            }
+          } else if (item.durable !== true) {
+            // Group ledger rows derive durability strictly from the ledger's own persisted write
+            // state (`rowsView` -> `replyItem`), never from prior DSH inbox confirmation.
+            delete item.durable
+          }
+        }
         if (typeof item.text === 'string') {
           const text = rt.redactGroupVault?.(sessionId, item.text) ?? item.text
           if (text !== item.text) {
@@ -622,6 +726,7 @@ export function install(rt) {
       part: index,
       seq: currentSeq,
       roomSeq: currentRoomSeq,
+      ledgerGen: currentLedgerGen,
       openCounts,
     })
 
@@ -661,7 +766,8 @@ export function install(rt) {
           break
         }
       }
-      if (openCompatible && currentSeq === after.seq && currentRoomSeq === after.roomSeq) {
+      const ledgerGenMatches = after.ledgerGen === undefined || after.ledgerGen === currentLedgerGen
+      if (openCompatible && ledgerGenMatches && currentSeq === after.seq && currentRoomSeq === after.roomSeq) {
         const unchanged = running.length === prevCallIds.length
           && running.every(([callId]) => nextOpenCounts[callId] === prevOpenCounts[callId])
         if (unchanged) {
@@ -708,7 +814,7 @@ export function install(rt) {
             if (roomSeqCovered && running.every(([callId]) => splicedCalls.has(callId))) {
               return {
                 roomId: room.id,
-                items: deltaItems,
+                items: dedupeRoomUserItems(deltaItems),
                 incremental: true,
                 tip: makeTip(nextOpenCounts),
                 running: running.length > 0,
@@ -826,7 +932,7 @@ export function install(rt) {
     return {
       roomId: room.id,
       ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)) } : {}),
-      items,
+      items: dedupeRoomUserItems(items),
       cursor: nextCursor,
       running: running.length > 0,
       speaking,

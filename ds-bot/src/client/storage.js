@@ -16,6 +16,7 @@ export const STORAGE = Object.freeze({
   browsers: 'ds-bot.browser.v2',
   drafts: 'ds-bot:drafts',
   rescuedDrafts: 'ds-bot:rescued-drafts',
+  failedSends: 'ds-bot:failed-sends',
   language: 'ds-bot:language',
   notify: 'ds-bot:notify',
   settingsTour: 'ds-bot:settings-tour-v1',

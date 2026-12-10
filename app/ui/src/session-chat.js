@@ -9,16 +9,13 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { BtwTurnTail } from '../../../ds-bot/src/client/btw.js'
 import { AgentActivityRow, Bubbles, EarlierParts, NewDivider, PartLine, ThinkingRow, ToolCell, isBotTool, unseenSince } from '../../../ds-bot/src/client/cells.js'
 import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
-import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
-import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
-import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
-import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
+import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { noHover } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
 import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
@@ -27,19 +24,17 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
-import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
-import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
-import { DeliveredImage } from './delivered-image.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
+import { CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventRow, TurnErrorRow, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
 import { buildSessionRowParts, extractTurnFacts, groupClassicTurnRows, resolvePendingInboxUsers } from './session-transcript.js'
 import { CHAT_NODE_SLOT, SlotErrorBoundary, SlotOutlet, slots as defaultSlots, useSlotEntries } from './slots.js'
 import { UserMessageText, copyableUserText } from './user-text.js'
@@ -70,16 +65,12 @@ const PAGE_SIZE = 40
 const MAX_SESSION_LOG_CACHE = 6
 const MAX_CACHED_SESSION_EVENTS = 250
 const MAX_SESSION_LOG_CACHE_BYTES = 16 * 1024 * 1024
-const SESSION_CHANGES_CACHE_MAX = 128
 const SEPARATOR_GAP_MS = 30 * 60 * 1000
 const EMPTY_OBJ = {}
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const NO_OBJECT_HOOK = selector => selector(EMPTY_OBJ)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_HELD_CARDS_HOOK = () => undefined
-
-const sessionChangesCache = new Map()
-const sessionChangesInflight = new Map()
 
 function estimateValueBytes(value, depth = 0) {
   if (value === null || value === undefined) return 8
@@ -212,15 +203,46 @@ function userMessageSummary(data) {
   const { text, attachments } = contentParts(data?.content)
   let images = 0
   let files = 0
+  const imageList = []
+  const fileList = []
   for (const block of attachments) {
-    if (block?.type === 'image') images += 1
-    else if (block?.type === 'file') files += 1
+    if (block?.type === 'image') {
+      images += 1
+      imageList.push({
+        name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+        mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+        bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+      })
+    } else if (block?.type === 'file') {
+      files += 1
+      fileList.push({
+        name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+        mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+        bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+      })
+    }
   }
-  return { text, images, files, id: data?.id, requestId: data?.source?.rpcId }
+  const requestId = typeof data?.source?.rpcId === 'string' && data.source.rpcId.trim() !== ''
+    ? data.source.rpcId.trim()
+    : undefined
+  return {
+    text,
+    images,
+    files,
+    imageList,
+    fileList,
+    ...(data?.id !== undefined ? { id: data.id } : {}),
+    ...(requestId ? { requestId } : {}),
+  }
 }
 
-function userSummaryOf(event) {
-  return userMessageSummary(event?.data)
+function userSummaryOf(event, sessionId) {
+  return {
+    ...userMessageSummary(event?.data),
+    ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
+    ...(Number.isSafeInteger(event?.seq) ? { seq: event.seq } : {}),
+    ...(event?.durable === true ? { durable: true } : {}),
+  }
 }
 
 function collectUserEvents(events) {
@@ -350,6 +372,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
   const openedRef = useRef(false)
   const resyncRef = useRef(false)
   const seenUserSeqsRef = useRef(new Set())
+  const seenDurableUserSeqsRef = useRef(new Set())
   const seenInboxKeysRef = useRef(new Set())
   const pendingIdsSigRef = useRef('')
   const readOnlyUpdatedAtRef = useRef(readOnlyUpdatedAt)
@@ -392,6 +415,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     const initialThinkingAt = cached ? cached.thinkingAt : {}
     const initialQuietSeq = cached ? cached.quietSeq : -1
     seenUserSeqsRef.current = new Set()
+    seenDurableUserSeqsRef.current = new Set()
     seenInboxKeysRef.current = new Set()
     logRef.current = initialLog
     thinkingAtRef.current = initialThinkingAt
@@ -462,12 +486,23 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     }
     syncPendingIds(cached ? resolvePendingInboxUsers(cached.log) : [])
 
-    const notifyUserEvents = (events, isInitial) => {
+    const notifyUserEvents = (events, isInitial, eventSessionId) => {
+      const sid = eventSessionId ?? logRef.current?.header?.id ?? sessionId
       for (const userEv of collectUserEvents(events)) {
-        if (seenUserSeqsRef.current.has(userEv.seq)) continue
+        const alreadySeen = seenUserSeqsRef.current.has(userEv.seq)
+        const newlyDurable = userEv.durable === true && !seenDurableUserSeqsRef.current.has(userEv.seq)
+        if (alreadySeen && !newlyDurable) continue
         seenUserSeqsRef.current.add(userEv.seq)
-        const summary = userSummaryOf(userEv)
-        onUserRef.current?.(summary.text, userEv.time, isInitial, { ...summary, committed: true })
+        if (userEv.durable === true) seenDurableUserSeqsRef.current.add(userEv.seq)
+        const summary = userSummaryOf(userEv, sid)
+        onUserRef.current?.(
+          summary.text,
+          userEv.time,
+          isInitial,
+          alreadySeen
+            ? { ...summary, committed: true, pendingAlreadyCleared: true }
+            : { ...summary, committed: true },
+        )
       }
     }
 
@@ -541,7 +576,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         flushFramesRef.current?.()
         const cur = logRef.current
         const gapEvents = pages.flat().filter(ev => ev.seq > prevLastSeq && ev.seq < openingFirstSeq)
-        notifyUserEvents(gapEvents, false)
+        notifyUserEvents(gapEvents, false, cur.header?.id ?? sessionId)
         const head = cur.events.filter(ev => ev.seq <= prevLastSeq)
         const tail = cur.events.filter(ev => ev.seq >= openingFirstSeq)
         const spliced = { ...cur, events: [...head, ...gapEvents, ...tail], revision: cur.revision + 1 }
@@ -647,11 +682,11 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           anySnapshot = true
           const initial = !openedRef.current
           openedRef.current = true
-          notifyUserEvents(data.records?.map(record => record.event), initial)
+          notifyUserEvents(data.records?.map(record => record.event), initial, data.header?.id ?? logRef.current?.header?.id ?? sessionId)
           notifyPendingInbox(next.log, initial)
         } else if (!next.reopen && data?.type === 'event') {
           const evType = data.event?.type
-          if (evType === 'user/message') notifyUserEvents([data.event], false)
+          if (evType === 'user/message') notifyUserEvents([data.event], false, logRef.current?.header?.id ?? sessionId)
           if (evType === 'agent/inbox/spliced' || pendingIdsSigRef.current !== '') notifyPendingInbox(next.log, false)
         }
         if (reloaded) anyReloaded = true
@@ -1138,210 +1173,6 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText })))
 })
 
-const CompactionRow = memo(function CompactionRow({ row }) {
-  const [open, setOpen] = useState(false)
-  const hasSummary = typeof row.summary === 'string' && row.summary !== ''
-  const label = Number.isInteger(row.shadowedItemCount) && row.shadowedItemCount > 0
-    ? t('{count} earlier messages compacted', { count: row.shadowedItemCount })
-    : t('Conversation compacted')
-  return h('div', { className: 'dsb-compaction', role: 'separator', 'data-open': open || undefined },
-    h('div', { className: 'dsb-compaction-bar' },
-      hasSummary
-        ? h('button', {
-          type: 'button',
-          className: 'dsb-compaction-pill',
-          'aria-expanded': open,
-          onClick: () => setOpen(value => !value),
-        },
-        h('span', null, label),
-        h('span', { className: 'dsb-compaction-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
-        : h('span', { className: 'dsb-compaction-pill', 'data-static': '' }, label)),
-    open && hasSummary
-      ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
-          h('div', { className: 'dsb-compaction-summary-text' }, row.summary))
-      : null)
-})
-
-const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions }) {
-  switch (row.eventKind) {
-    case 'update': return h('div', { className: 'bt-event' }, t('Profile updated'))
-    case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
-    case 'retry': return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
-    case 'continue': return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
-    case 'schedule': {
-      const label = row.text ? t('Scheduled task: {text}', { text: row.text }) : t('Routine started')
-      const body = typeof row.fullText === 'string' ? row.fullText.trim() : ''
-      if (body === '') return h('div', { className: 'bt-event' }, label)
-      return h('details', { className: 'dsb-trigger-row dsb-schedule-trigger', 'data-turn-trigger': 'schedule' },
-        h('summary', { className: 'dsb-trigger-head' },
-          h('span', { className: 'dsb-trigger-title' }, label),
-          Number.isFinite(row.time) ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
-          h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-        h('div', { className: 'dsb-trigger-body' }, body))
-    }
-    case 'report': {
-      const room = roster.roomsById?.[row.roomId]
-      return h('div', { className: 'bt-event' },
-        h('span', null, t('Replies from')),
-        room ? h('button', { type: 'button', onClick: () => actions.openSession(room.id) }, h(RoomAvatar, { room, roster, size: 16 }), room.name) : h('span', null, t('a group chat')))
-    }
-    case 'request':
-    case 'reply':
-    case 'stopped':
-    case 'cancelled':
-    case 'note':
-    case 'ask_back':
-    case 'answer': {
-      const sender = roster.byId?.[row.botId] ?? { id: row.botId, name: row.name ?? t('a Bot'), color: 'gray' }
-      const prefix = {
-        stopped: t('Stopped by'),
-        cancelled: t('Cancelled by'),
-        note: t('Note from'),
-        ask_back: t('Question from'),
-        answer: t('Answer from'),
-        reply: t('Reply from'),
-      }[row.eventKind] ?? t('Message from')
-      return h('div', { className: 'bt-event' },
-        h('button', { type: 'button', className: 'bt-event-whole', title: sender.name, onClick: () => { if (selfId && sender.id) actions.openExchange(selfId, sender.id) } },
-          h('span', null, prefix), h(BotMark, { bot: sender, size: 16 }), h('span', { className: 'bt-event-name' }, sender.name)))
-    }
-    default: return null
-  }
-})
-
-function triggerTitle(row) {
-  switch (row.triggerKind) {
-    case 'continue': return t('Continued')
-    case 'goal': return t('Goal update')
-    case 'github': return t('GitHub event')
-    case 'webhook': return t('Webhook event')
-    case 'job': return t('Background job update')
-    case 'plugin': return t('Plugin trigger')
-    case 'team': return t('Team message')
-    case 'agent': return t('Agent message')
-    case 'subagent': {
-      switch (row.stopReason) {
-        case 'completed': return t('Subagent completed')
-        case 'aborted': return t('Subagent stopped')
-        case 'error': return t('Subagent failed')
-        case 'max-tokens': return t('Subagent reached output limit')
-        case 'refusal': return t('Subagent refused')
-        default: return t('Subagent finished')
-      }
-    }
-    default: return t('Triggered turn')
-  }
-}
-
-const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
-  const title = triggerTitle(row)
-  if (row.compact) {
-    return h('div', { className: 'dsb-trigger-compact', 'data-turn-trigger': row.triggerKind, role: 'status' }, title)
-  }
-  const body = typeof row.text === 'string' ? row.text.trim() : ''
-  const hasTime = Number.isFinite(row.time)
-  return h('details', { className: 'dsb-trigger-row', 'data-turn-trigger': row.triggerKind },
-    h('summary', { className: 'dsb-trigger-head' },
-      h('span', { className: 'dsb-trigger-title' }, title),
-      hasTime ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
-      h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-    body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
-})
-
-const ContextInjectionRow = memo(function ContextInjectionRow({ row }) {
-  const role = row.producer?.role === 'recall' ? 'recall' : 'inject'
-  const label = row.producer?.label || row.source?.kind || ''
-  const title = role === 'recall' ? t('Recalled context') : t('Injected context')
-  const body = typeof row.text === 'string' ? row.text.trim() : ''
-  return h('details', { className: 'dsb-ctx-row', 'data-context-role': role, 'data-context-source': label || undefined },
-    h('summary', { className: 'dsb-ctx-head' },
-      h('span', { className: 'dsb-ctx-lead', 'aria-hidden': true },
-        h('span', { className: 'dsb-ctx-ico' }, h(LayersIcon)),
-        h('span', { className: 'dsb-trigger-chev' }, h(ChevronRightIcon))),
-      h('span', { className: 'dsb-ctx-title' }, title),
-      label ? h('span', { className: 'dsb-ctx-sep', 'aria-hidden': true }) : null,
-      label ? h('span', { className: 'dsb-ctx-source' }, label) : null),
-    body !== '' ? h('div', { className: 'dsb-ctx-body' }, body) : null)
-})
-
-const TurnStatusRow = memo(function TurnStatusRow({ row }) {
-  if (row.statusKind === 'max-tokens') {
-    return h('div', { className: 'dsb-turn-status is-warn', 'data-turn-status': 'max-tokens', role: 'status' },
-      h('span', { className: 'dsb-turn-status-dot', 'aria-hidden': true }),
-      h('span', { className: 'dsb-turn-status-text' }, t('Output token limit reached — send "continue" to resume')))
-  }
-  if (row.statusKind === 'aborted') {
-    return h('div', { className: 'dsb-turn-status is-stopped', 'data-turn-status': 'aborted', role: 'status' },
-      h('span', { className: 'dsb-turn-status-dot', 'aria-hidden': true }),
-      h('span', { className: 'dsb-turn-status-text' }, t('Stopped')))
-  }
-  return null
-})
-
-function retrySeconds(ms) {
-  return Math.max(1, Math.ceil(Math.max(0, ms) / 1000))
-}
-
-function sanitizedRetryFailure(failure) {
-  if (!failure || typeof failure !== 'object') return typeof failure === 'string' ? failure : ''
-  if (failure.code === 'AUTH') return t('Authentication failed')
-  return failure.message || failure.code || ''
-}
-
-const ModelRetryRow = memo(function ModelRetryRow({ row }) {
-  const current = row.current ?? row.attempts?.[row.attempts.length - 1]
-  const delayMs = Number.isFinite(current?.delayMs) ? Math.max(0, current.delayMs) : 0
-  const active = current?.retryState === 'scheduled'
-  const deadline = useMemo(
-    () => (Number.isFinite(current?.nextAt) ? current.nextAt : Date.now() + delayMs),
-    [current?.nextAt, delayMs, current?.seq],
-  )
-  const [remainingSeconds, setRemainingSeconds] = useState(() => retrySeconds(deadline - Date.now()))
-
-  useEffect(() => {
-    setRemainingSeconds(retrySeconds(deadline - Date.now()))
-    if (!active) return undefined
-    const tickCountdown = () => {
-      const next = retrySeconds(deadline - Date.now())
-      setRemainingSeconds(prev => (prev === next ? prev : next))
-      return next
-    }
-    if (tickCountdown() <= 1) return undefined
-    const timer = setInterval(() => {
-      if (tickCountdown() <= 1) clearInterval(timer)
-    }, 250)
-    return () => clearInterval(timer)
-  }, [active, deadline])
-
-  if (!current) return null
-  const attempt = current.retry ?? 1
-  const maxLabel = current.mode === 'normal' && Number.isInteger(current.maxRetries) ? String(current.maxRetries) : '∞'
-  const seconds = active ? remainingSeconds : retrySeconds(delayMs)
-  const summaryText = active
-    ? t('Retrying ({attempt}/{max}) in {seconds}s…', { attempt, max: maxLabel, seconds })
-    : current.retryState === 'cancelled'
-      ? t('Retry cancelled ({attempt}/{max})', { attempt, max: maxLabel })
-      : t('Retried ({attempt}/{max}) after {seconds}s', { attempt, max: maxLabel, seconds })
-  const failureDetail = sanitizedRetryFailure(current.failure)
-
-  return h('details', {
-    className: 'dsb-retry-row',
-    'data-active': active ? '' : undefined,
-    'data-retry-state': current.retryState,
-  },
-  h('summary', { className: 'dsb-retry-summary' },
-    h('span', { className: 'dsb-retry-dot', 'aria-hidden': true }),
-    h('span', { className: 'dsb-retry-text', role: 'status' }, summaryText),
-    h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-  h('div', { className: 'dsb-retry-details' },
-    h('div', { className: 'dsb-retry-detail' },
-      h('span', { className: 'dsb-retry-label' }, t('Delay')),
-      h('span', null, `${Math.round(delayMs)} ms`)),
-    failureDetail ? h('div', { className: 'dsb-retry-detail' },
-      h('span', { className: 'dsb-retry-label' }, t('Reason')),
-      h('span', null, failureDetail)) : null))
-})
-
 function SpeakerHead({ bot, time }) {
   return h('div', { className: 'bt-group-name' },
     h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
@@ -1565,24 +1396,6 @@ const AssistantRow = memo(function AssistantRow({
         : null) : null)
 })
 
-const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, useRoster, useTurnClock, actions }) {
-  if (typeof useRoster === 'function' && typeof useTurnClock === 'function') {
-    return h(FailureCell, {
-      node: { data: { ...row.error, turn: row.turn } },
-      sessionId,
-      useRoster,
-      useTurnClock,
-      actions,
-    })
-  }
-  const code = row.error?.code ?? ''
-  const text = failureText(code, { name: bot?.name ?? t('This Bot'), provider: t('The model service'), status: row.error?.status })
-  const title = isAuthLikeFailure(code, row.error?.status) ? code : (row.error?.message || code || undefined)
-  return h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', title },
-    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)))
-})
-
-
 // Returns true if the tool call tree (root or any nested PTC sub-call) contains a
 // Bot-level tool rendered by DS Bot's `ToolCell`.
 function hasBotToolInTree(block) {
@@ -1697,100 +1510,6 @@ const SessionToolRow = memo(function SessionToolRow({
  * tool call cards via `tool.call.toolview` / DS Bot `ToolCell` / `GenericToolCard`,
  * compaction checkpoints, Bot/schedule events, and failed turns).
  */
-const COLLAPSED_DELIVERABLES = 4
-
-const OpenExternalDeliverableIcon = () => h('svg', {
-  width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
-  strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-}, h('path', { d: 'M11 4h5v5' }), h('path', { d: 'M16 4l-7 7' }), h('path', { d: 'M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9' }))
-
-const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, cwd, onOpenFile, onRevealFolder, actions }) {
-  const files = Array.isArray(row.files) ? row.files : []
-  if (files.length === 0) return null
-
-  const openExternal = (filePath) => {
-    if (!sessionId || !filePath) return
-    void call('workspace-open', {
-      sessionId,
-      path: filePath,
-      action: 'open',
-      ...(cwd ? { expectedRoot: cwd } : {}),
-    }).catch(() => { actions?.notice?.(t('Could not open this file')) })
-  }
-
-  const revealInFolder = (filePath) => {
-    if (!filePath) return
-    if (sessionId) {
-      void call('workspace-open', {
-        sessionId,
-        path: filePath,
-        action: 'reveal',
-        ...(cwd ? { expectedRoot: cwd } : {}),
-      }).catch(() => {
-        if (typeof onRevealFolder === 'function') onRevealFolder(filePath)
-        else actions?.notice?.(t('Could not reveal this file'))
-      })
-      return
-    }
-    onRevealFolder?.(filePath)
-  }
-
-  const items = files.map((file, index) => {
-    const fileIndex = Number.isInteger(file.index) ? file.index : index
-    const name = String(file.path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || file.path
-    const actionUrl = sessionId && Number.isInteger(row.seq)
-      ? `present://file?sessionId=${encodeURIComponent(sessionId)}&seq=${row.seq}&index=${fileIndex}`
-      : ''
-    return {
-      key: `${sessionId}:${row.seq}:${fileIndex}:${file.path}`,
-      name,
-      path: file.path,
-      description: file.description || '',
-      actionUrl,
-      image: Boolean(actionUrl && /\.(?:png|jpe?g|gif|webp)$/i.test(name)),
-    }
-  })
-
-  const rowActions = (item) => [
-    (sessionId || typeof onRevealFolder === 'function')
-      ? {
-          key: 'reveal',
-          dataAction: 'reveal',
-          label: t('Reveal in folder'),
-          icon: h(FolderIcon),
-          onClick: () => revealInFolder(item.path),
-        }
-      : null,
-    sessionId
-      ? {
-          key: 'open-external',
-          dataAction: 'open-external',
-          label: t('Open externally'),
-          icon: h(OpenExternalDeliverableIcon),
-          onClick: () => openExternal(item.path),
-        }
-      : null,
-    item.actionUrl
-      ? { key: 'save', render: () => h(SaveFileAction, { actionUrl: item.actionUrl }) }
-      : null,
-  ]
-
-  return h(DeepViewFileRows, {
-    files: items,
-    collapseAt: COLLAPSED_DELIVERABLES,
-    ariaLabel: t('Delivered files'),
-    onOpen: typeof onOpenFile === 'function' ? item => onOpenFile(item.path) : null,
-    actions: rowActions,
-    renderImage: (item, card) => h(DeliveredImage, {
-      key: item.key,
-      card,
-      actionUrl: item.actionUrl,
-      name: item.name,
-      description: item.description,
-    }),
-  })
-})
-
 function turnFactsSignature(facts) {
   if (!facts?.turns && !Array.isArray(facts?.userMessages)) return ''
   const parts = [`open:${facts.openTurn ?? ''}`]
@@ -1805,70 +1524,6 @@ function turnFactsSignature(facts) {
   }
   return parts.join('|')
 }
-
-function readCachedSessionChanges(key) {
-  if (!sessionChangesCache.has(key)) return undefined
-  const value = sessionChangesCache.get(key)
-  sessionChangesCache.delete(key)
-  sessionChangesCache.set(key, value)
-  return value
-}
-
-function writeCachedSessionChanges(key, value) {
-  if (sessionChangesCache.has(key)) sessionChangesCache.delete(key)
-  sessionChangesCache.set(key, value)
-  if (sessionChangesCache.size > SESSION_CHANGES_CACHE_MAX) {
-    const oldest = sessionChangesCache.keys().next().value
-    if (oldest !== undefined) sessionChangesCache.delete(oldest)
-  }
-}
-
-const SessionChangesRow = memo(function SessionChangesRow({ row, sessionId, actions }) {
-  const cacheKey = sessionId && Number.isInteger(row.seq) ? `${sessionId}:${row.seq}` : ''
-  const [changes, setChanges] = useState(() => (cacheKey ? (readCachedSessionChanges(cacheKey) ?? null) : null))
-  useEffect(() => {
-    if (!cacheKey) return undefined
-    const cached = readCachedSessionChanges(cacheKey)
-    if (cached !== undefined) {
-      setChanges(cached)
-      return undefined
-    }
-    let alive = true
-    let pending = sessionChangesInflight.get(cacheKey)
-    if (!pending) {
-      pending = Promise.resolve(call('workspace-changes', { sessionId, seq: row.seq }))
-        .then((res) => {
-          if (!Array.isArray(res?.files) || res.files.length === 0) return null
-          return {
-            sessionId,
-            seq: row.seq,
-            turn: res.turn,
-            total: res.total,
-            added: res.added,
-            deleted: res.deleted,
-            files: res.files.map((file, idx) => ({
-              index: Number.isInteger(file.index) ? file.index : idx,
-              path: file.display ?? file.path,
-              rawPath: file.path,
-              added: file.added,
-              deleted: file.deleted,
-              ...(file.binary === true ? { binary: true } : {}),
-              ...(file.oversized === true ? { oversized: true } : {}),
-            })),
-          }
-        })
-        .catch(() => null)
-        .finally(() => { sessionChangesInflight.delete(cacheKey) })
-      sessionChangesInflight.set(cacheKey, pending)
-    }
-    void pending.then((next) => {
-      if (next !== null) writeCachedSessionChanges(cacheKey, next)
-      if (alive && next !== null) setChanges(next)
-    })
-    return () => { alive = false }
-  }, [cacheKey, sessionId, row.seq])
-  return changes ? h(ChangesCard, { changes, actions }) : null
-})
 
 const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions }) {
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
