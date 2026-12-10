@@ -45,7 +45,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'goal-draft', 'goal-control', 'task-note', 'task-cancel',
   'stop-chat', 'stop-agent', 'stop-subagent', 'dismiss-question', 'dismiss-view',
   'secret-set', 'secret-allow', 'secret-cancel', 'secret-update', 'secret-delete', 'secret-store', 'secret-unlock', 'secret-encrypt', 'secret-decrypt', 'secret-refresh-external',
-  'connector-connect', 'connector-disconnect', 'connector-retry', 'connector-sign-in-code', 'connector-cancel', 'connector-client', 'connector-set', 'connector-add', 'connector-remove', 'connector-import-scan', 'connector-import', 'connector-request-cancel',
+  'connector-connect', 'connector-disconnect', 'connector-retry', 'connector-sign-in-code', 'connector-cancel', 'connector-client', 'connector-set', 'connector-add', 'connector-update', 'connector-remove', 'connector-import-scan', 'connector-import', 'connector-request-cancel',
   'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code',
   'api-set', 'api-token-create', 'api-token-update', 'api-token-revoke', 'api-audit', 'api-audit-clear',
   'capability-save', 'capability-delete', 'capability-approve', 'bot-capability',
@@ -1517,6 +1517,7 @@ export function install(rt) {
         case 'connector-client':
         case 'connector-set':
         case 'connector-add':
+        case 'connector-update':
         case 'connector-remove':
         case 'connector-import-scan':
         case 'connector-import':

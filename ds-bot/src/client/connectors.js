@@ -158,6 +158,32 @@ export const openSignIn = (win, id, view) => {
   win.close()
 }
 
+// Edit form for an added (custom) connector: prefilled from the row the host
+// answers with, saved through `connector-update` (same id, so per-bot access and
+// tool names survive). The transport kind is fixed at add time.
+function EditPanel({ connector, actions, run, onDone }) {
+  const custom = connector.custom ?? {}
+  const isUrl = custom.url !== undefined
+  const [name, setName] = useState(custom.name ?? '')
+  const [target, setTarget] = useState(isUrl ? custom.url ?? '' : custom.command ?? '')
+  const ready = name.trim() !== '' && target.trim() !== ''
+  const save = () => {
+    const patch = { name: name.trim() }
+    if (isUrl) patch.url = target.trim()
+    else patch.command = target.trim()
+    void run(actions.connectorUpdate(connector.id, patch), onDone)
+  }
+  return h('div', { className: 'bt-connector-form' },
+    h('input', { key: 'name', className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name'), value: name, spellCheck: false, onChange: e => setName(e.target.value) }),
+    isUrl
+      ? h('input', { key: 'url', className: 'bt-input', 'aria-label': t('Server address'), placeholder: 'https://…', value: target, spellCheck: false, onChange: e => setTarget(e.target.value) })
+      : h('input', { key: 'cmd', className: 'bt-input', 'aria-label': t('Command'), placeholder: t('Command, e.g. npx -y some-mcp'), value: target, spellCheck: false, onChange: e => setTarget(e.target.value) }),
+    h('span', { className: 'bt-set-hint' }, t('Editing keeps this connector and its per-Bot access; only the name and address/command change.')),
+    h('div', { className: 'bt-connector-form-row' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save changes'))))
+}
+
 export function ConnectorRow({ connector, actions, readOnly = false }) {
   const [form, setForm] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -184,11 +210,12 @@ export function ConnectorRow({ connector, actions, readOnly = false }) {
     return undefined
   }
   const button = (label, onClick) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) onClick() } }, label)
+  const edit = connector.custom && form !== 'edit' ? button(t('Edit'), () => setForm('edit')) : null
   let actionsNode = null
   if (pending || form || connector.state === 'needs-client') actionsNode = null
-  else if (connector.state === 'needs-sign-in') actionsNode = [button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
-  else if (connector.state === 'error') actionsNode = [button(t('Try again'), () => void run(actions.connectorRetry(connector.id))), button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
-  else if (on) actionsNode = button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))
+  else if (connector.state === 'needs-sign-in') actionsNode = [edit, button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
+  else if (connector.state === 'error') actionsNode = [edit, button(t('Try again'), () => void run(actions.connectorRetry(connector.id))), button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
+  else if (on) actionsNode = [edit, button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
   else {
     actionsNode = [
       connector.auth?.kind === 'oauth' && connector.auth.token === true && connector.auth.client?.id
@@ -196,6 +223,7 @@ export function ConnectorRow({ connector, actions, readOnly = false }) {
         : null,
       h('button', { key: 'connect', type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: connect }, busy ? t('Connecting…') : t('Connect')),
       // An added server that has no sign-in token yet still needs a way to be removed.
+      connector.custom ? h('button', { key: 'edit', type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) setForm('edit') } }, t('Edit')) : null,
       connector.custom ? h('button', { key: 'remove', type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked, onClick: () => { if (!readOnly) void run(actions.connectorDisconnect(connector.id)) } }, t('Remove')) : null,
     ]
   }
@@ -210,6 +238,7 @@ export function ConnectorRow({ connector, actions, readOnly = false }) {
       h(SwitchRow, { label: t('Read-only'), on: connector.readOnly === true, disabled: readOnly, onChange: checked => { if (!readOnly) void run(actions.connectorSet(connector.id, { readOnly: checked })) } })) : null,
     h(SignInPanel, { connector, actions, run, onUseToken: () => { if (!readOnly) setForm('token') } }),
     !readOnly && connector.state === 'needs-client' && !pending?.kind ? h(ClientPanel, { connector, actions, run }) : null,
+    !readOnly && form === 'edit' ? h(EditPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
     !readOnly && form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
     error ? h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(error)) : null)
 }

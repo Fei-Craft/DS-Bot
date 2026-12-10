@@ -1240,7 +1240,12 @@ export function install(rt) {
       ...(remote && connected && (entry.auth.kind === 'oauth' || entry.auth.kind === 'key' || (entry.custom !== undefined && entry.auth.kind === 'custom')) ? { readOnly: saved?.readOnly === true } : {}),
       offFor: saved?.offFor ?? [],
       tools: gateways.gw?.toolCount?.(entry.id) ?? 0,
-      ...(entry.custom !== undefined ? { custom: true } : {}),
+      // Custom entries carry their editable fields so the client's edit form can
+      // prefill them; the connector id (and with it per-bot authorization and the
+      // mcp__<id>__* tool prefix) is unchanged by an edit.
+      ...(entry.custom !== undefined
+        ? { custom: { name: entry.custom.name, ...(entry.custom.url !== undefined ? { url: entry.custom.url } : {}), ...(entry.custom.command !== undefined ? { command: entry.custom.command } : {}), ...(entry.custom.args !== undefined ? { args: entry.custom.args } : {}), ...(entry.custom.env !== undefined ? { env: entry.custom.env } : {}), ...(entry.custom.headers !== undefined ? { headers: entry.custom.headers } : {}), ...(entry.custom.oauth !== undefined ? { oauth: entry.custom.oauth } : {}) } }
+        : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       // The client form shows this address: the service's app must answer on it.
       ...(pendings.get(entry.id)?.redirectUri !== undefined ? { redirectUri: pendings.get(entry.id).redirectUri } : {}),
@@ -1429,6 +1434,53 @@ export function install(rt) {
         : { name, command, args: Array.isArray(body.args) ? body.args.map(String) : [], env: body.env && typeof body.env === 'object' ? body.env : {} }
       await saveState(id, { custom, connectedAt: Date.now() })
       CONNECTOR_IDS.add(id)
+      await sync(true)
+      return connectorsView()
+    },
+    async 'connector-update'(body) {
+      // Edit an added (custom) connector in place. The id is never touched, so
+      // per-bot authorization (state.connectors[id].offFor) and the mcp__<id>__*
+      // tool prefix survive an edit; only the transport kind is fixed at add time
+      // (an address stays an address, a command stays a command), and a sign-in
+      // flag cannot be toggled here — use disconnect + add for that.
+      const entry = known(body.id)
+      if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
+      if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
+      const custom = { ...entry.custom }
+      if (body.name !== undefined) {
+        const name = String(body.name ?? '').trim()
+        if (name === '') throw new Error('Name the connector')
+        custom.name = name
+      }
+      if (entry.custom.url !== undefined) {
+        if (body.url !== undefined) {
+          const url = String(body.url ?? '').trim()
+          if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
+          custom.url = url
+        }
+        if (body.headers !== undefined) {
+          if (body.headers === null || typeof body.headers !== 'object' || Array.isArray(body.headers)) throw new Error('Headers must be an object')
+          custom.headers = body.headers
+          for (const val of Object.values(custom.headers)) rejectSecretRefText(String(val))
+        }
+      } else {
+        if (body.command !== undefined) {
+          const command = String(body.command ?? '').trim()
+          if (command === '') throw new Error('Enter a command')
+          custom.command = command
+        }
+        if (body.args !== undefined) {
+          if (!Array.isArray(body.args)) throw new Error('Arguments must be a list')
+          custom.args = body.args.map(String)
+          for (const arg of custom.args) rejectSecretRefText(arg)
+        }
+        if (body.env !== undefined) {
+          if (body.env === null || typeof body.env !== 'object' || Array.isArray(body.env)) throw new Error('Environment variables must be an object')
+          custom.env = body.env
+          for (const val of Object.values(custom.env)) rejectSecretRefText(String(val))
+        }
+      }
+      await saveState(entry.id, { custom })
       await sync(true)
       return connectorsView()
     },
