@@ -8,7 +8,6 @@ import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-prim
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, StopIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
-import { MemberDock } from '../../../ds-bot/src/client/member-status.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { PasteCard, foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
@@ -71,7 +70,6 @@ const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 
-const MemoMemberDock = memo(MemberDock)
 const MemoDesktopQueueDock = memo(DesktopQueueDock)
 const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
 
@@ -2662,7 +2660,6 @@ export const ComposerArea = memo(function ComposerArea({
 }) {
   const useWork = hooks.useWork ?? NO_WORK_HOOK
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
-  const useComputer = hooks.useComputer ?? NO_OBJ_HOOK
 
   const subagentContinuable = Boolean(viewingSubagent && viewingSubagent.mode === 'continuable')
   const subagentReadOnly = Boolean(viewingSubagent && !subagentContinuable)
@@ -2715,9 +2712,6 @@ export const ComposerArea = memo(function ComposerArea({
   }, element)
 
   return h('div', { ref: composerRootRef, className: 'dsb-composer-root' },
-    !viewingSubagent
-      ? dock('member', h(MemoMemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions }))
-      : null,
     !subagentReadOnly ? dock('queue', h(MemoDesktopQueueDock, {
       sessionId: composerSessionId,
       running,

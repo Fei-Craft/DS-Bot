@@ -17,7 +17,6 @@
     "desktopComposerRoot": {
       "component:Composer": 1,
       "component:MemoSubagentReadOnlyBar": 1,
-      "dock:member:component:MemoMemberDock": 1,
       "dock:queue:component:MemoDesktopQueueDock": 1
     },
     "desktopComposerWrap": {
@@ -33,7 +32,6 @@
       "usage:Nothing": 1
     },
     "dshInputDock": {
-      "bot-members:MemberDock": 1,
       "bot-tail:PluginTail": 1,
       "queue:SessionQueueDock": 1
     }

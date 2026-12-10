@@ -286,8 +286,8 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 
 | 交互族 | 唯一载体模块 | 导出组件 |
 |---|---|---|
-| **顶部弹窗 / 通知 / 状态胶囊** | `ui/island.js` | `DynamicIsland`、`IslandNotice`、`IslandPod`、`IslandPanel`、`IslandPager`（含 `ComputerIslandPod`、`TodoIslandPod`、`ClassicGoalIslandPod`、`LearningIslandPod`、`ApprovalIslandPod` 与带 action 的 `ErrorToast`） |
-| **所有卡片与行卡（请求 / 审批 / 确认 / 表单 / 发送失败 / 完成态 / 工具行）** | `ui/deep-view.js`（`deep-view-blueprint.js` 装配 `show_view` 蓝图） | **`DeepView`**、**`DeepViewRow`**、**`BlueprintSlot`**：全产品唯一卡片与行卡骨架，零业务依赖、零 `deep-view` 静态依赖。提问、审批、密钥、连接器、交接、应用授权、模型选择、学习提案、经典计划/提问、发送失败恢复、旁白（`/btw`）、压缩摘要都走 `DeepView`；通用工具行、变更卡、经典计划行、侧边应用卡、群失败事件都走 `DeepViewRow`。全部待处理卡留在对话流尾部（`RequestTail` + 无卸载稳定宿主 `IntoTranscript`），输入框上方只留群成员状态行与排队消息 |
+| **顶部弹窗 / 通知 / 状态胶囊** | `ui/island.js` | `DynamicIsland`、`IslandNotice`、`IslandPod`、`IslandPanel`、`IslandPager`（含 `ComputerIslandPod`、`MemberWorkIslandPod`、`TodoIslandPod`、`ClassicGoalIslandPod`、`LearningIslandPod`、`ApprovalIslandPod` 与带 action 的 `ErrorToast`） |
+| **所有卡片与行卡（请求 / 审批 / 确认 / 表单 / 发送失败 / 完成态 / 工具行）** | `ui/deep-view.js`（`deep-view-blueprint.js` 装配 `show_view` 蓝图） | **`DeepView`**、**`DeepViewRow`**、**`BlueprintSlot`**：全产品唯一卡片与行卡骨架，零业务依赖、零 `deep-view` 静态依赖。提问、审批、密钥、连接器、交接、应用授权、模型选择、学习提案、经典计划/提问、发送失败恢复、旁白（`/btw`）、压缩摘要都走 `DeepView`；通用工具行、变更卡、经典计划行、侧边应用卡、群失败事件都走 `DeepViewRow`。全部待处理卡留在对话流尾部（`RequestTail` + 无卸载稳定宿主 `IntoTranscript`），输入框上方只留排队消息 |
 | **声明式卡片块原语** | `ui/deep-view-blocks.js` | `DeepViewOptions`（平铺/分组/多选/自填 + 单卡字母快捷键 `useOptionKeys`）、`DeepViewFields`（含 `MaskedInput` 密码管理器防护）、`DeepViewCode`、`DeepViewDiff`、`DeepViewActions`（含异步锁 `useCardAction`）、`DeepViewFileRows`（统一群聊交付文件、DM 交付文件与变更文件列表） |
 | **统一请求注册表与尾宿主** | `request-registry.js` / `transcript-tail.js` | `defineRequestKinds`、`visibleKinds`、`makeTailContext`、`RequestTail`（每类独立错误边界）、`IntoTranscript`（单一持久 `display:contents` 宿主节点，blank→flow 迁移不卸载状态、不跨列全局查找、无 `.bt-tail-blank` 孤儿）。DSH 侧 `plugin-tail.js` 与桌面端 `chat-tail.js` 各自薄装配 |
 | **工具审批 / 应用授权** | `approval-card.js` / `approval-match.js` | `ToolApprovalCard`、`AppAccessCard`（基于 `DeepView` + `DeepViewCode` + `useCardAction`）；`approvalViewOf` / `interactionApprovalOf` 单点适配 `tool`/`toolName` 与双 key（`callId`/`id`）防双渲染（缺 `callId` 时 fail-open 画出） |
@@ -302,7 +302,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 - **设置总控台**（详见 [设置总控台](../plans/2026-11-22-settings-console.md)）：左侧 212px 分组导航 + 顶部搜索触发（`⌘K` / `Ctrl+K` 唤起 `SettingsPalette`）；默认打开 **Overview** 概览页；多子页大类在同一滚动页内以顶部锚点跳转；**Appearance** 带实时预览；页内统一采用「分区标题 `h3` + `.bt-set-card` + `.bt-set-row`」结构。
 - **连接器页**：搜索 + 自定义入口 + 已连接计数，分类胶囊与两列网格卡片；未连接图标置灰，首次连接成功时褪色转彩、图标轻弹并掠过一道淡光（打开页面时已连接行不重复播动画）。
 - **右侧面板**：详情（320px）与浏览器（默认 520px，可拖）共用右栏；顶部 52px 标签条与左栏顶行、中栏顶部胶囊共享同一水平中轴线（`y = 26px`），配 `useGlide` 滑块，依次放 Bot 详情、任务标签、浏览器页签与侧边对话页签。
-- **顶部胶囊（灵动岛）**：高 40 胶囊，承载当前会话身份、记忆更新通知、电脑操控租约（`ComputerIslandPod`）、后台任务进度、会话待办清单（`TodoIslandPod`）、经典模式目标状态（`ClassicGoalIslandPod`）与待审批/追问展开（支持卡片左右切换）；语音听写提示与缺模型引导走带动作按钮的岛下 `ErrorToast`；严禁在输入框上方新增状态、进度或业务卡 Dock（由 `composer-slot-guard` 与 `ui-architecture-guard` 强制拦截）。
+- **顶部胶囊（灵动岛）**：高 40 胶囊，承载当前会话身份、记忆更新通知、电脑操控租约（`ComputerIslandPod`）、后台任务进度、群成员与跨群工作状态（`MemberWorkIslandPod`）、会话待办清单（`TodoIslandPod`）、经典模式目标状态（`ClassicGoalIslandPod`）与待审批/追问展开（支持卡片左右切换）；语音听写提示与缺模型引导走带动作按钮的岛下 `ErrorToast`；严禁在输入框上方新增状态、进度或业务卡 Dock（由 `composer-slot-guard` 与 `ui-architecture-guard` 强制拦截）。
 - **单卡字母快捷键语义（`useOptionKeys`）**：当页面同时存在多张待处理选项卡（如收件箱或并排卡片）时，单字母快捷键（`A`–`Z`）仅在当前只有一个活跃租约时生效，避免按键串卡；`deep-view-blueprint.js` 双向桥接 `ui/deep-view-blocks.js` 与 `deep-view/react` 的快捷键计数，保证普通选项卡与 `show_view` 蓝图卡共享同一租约。
 - **侧栏**：支持折叠分组（微缩角色簇与待处理状态透出）、分组头拖动排序、置顶区拖动排序、拖拽归组、88px 窄栏吸附与置顶图钉；无单 Bot 会话切换列表。
 - **对话与反馈**：气泡圆角 12（连续堆叠内侧圆角 4）、输入框最小高 44 圆角 22、动作行高 36、长回复阅读胶囊 `.bt-reading` 高 28；报错按位置分流为行内 `.bt-error`、全局 `.bt-toast` 与空状态 `.bt-empty`。
@@ -338,3 +338,4 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 | 2026-12-05 | 卡片只剩一个：`ViewCard` | show_view 蓝图改为在与提问、审批、密钥等同一个卡片外框里画内容；`ActionCard` / `SettledCard` / 手写 `.bt-q` 外框 / 私有卡片壳全部收进 `ViewCard`，门禁按「零存量」拦截第二种卡片；工具审批与应用授权在所有入口共用 `approval-card.js` |
 | 2026-12-05 | 待办清单与经典目标收口进灵动岛 | 移除输入框上方的 `TodoDock` / `ClassicGoalDock`，改为灵动岛内 `TodoIslandPod` / `ClassicGoalIslandPod`（复用 `IslandPod` + `IslandPanel`），并在 `ui-architecture-guard` 增设 `composerStatusDocks` 零存量门禁 |
 | 2026-12-08 | 真 Deep View 声明式内核与对话尾统一架构 | `ui/card.js` 升级为纯骨架 `ui/deep-view.js` + 声明式块原语 `ui/deep-view-blocks.js`，蓝图装配隔离到 `deep-view-blueprint.js`（首屏零 eager 加载 `deep-view`）；所有待处理业务卡经 `request-registry.js` + `RequestTail` + 无卸载持久宿主 `IntoTranscript` 落入对话流尾部，彻底清空输入框上方 15 个业务 dock（仅留群成员状态行与排队消息），`ComputerIndicator` 进灵动岛、听写提示进 toast、`ui-architecture-debt.json` 中 `cards` 归零 |
+| 2026-12-10 | 群成员与跨群工作状态收口进灵动岛 | 移除输入框上方的 `MemberDock`（桌面端与 DSH 插件端），改为灵动岛内 `MemberWorkIslandPod`（单条直跳、多条展开面板，并与群审批 Pod 去重），同步收缩 `composer-slot-allowlist.json` |

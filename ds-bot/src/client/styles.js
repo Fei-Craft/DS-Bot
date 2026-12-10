@@ -1045,7 +1045,12 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-cloud-provider-btn{display:inline-flex;align-items:center;gap:6px}
 .bt-cloud-icon{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px}
 .bt-cloud-icon svg{width:15px;height:15px}
-.bt-cloud-error{padding:0 12px 12px}
+.bt-cloud-code-hint{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}
+.bt-cloud-code{font-family:var(--bt-mono);font-size:12px;font-weight:600;letter-spacing:.08em;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);user-select:all}
+.bt-cloud-manual-toggle{padding:10px 16px 12px}
+.bt-cloud-manual{display:flex;align-items:center;gap:8px;padding:12px 16px}
+.bt-cloud-manual-input{flex:1;min-width:0}
+.bt-cloud-error{font-size:12px;line-height:16px;color:var(--bt-danger);padding:10px 16px 12px}
 .bt-api{display:flex;flex-direction:column;gap:16px}
 .bt-api-bind{gap:10px;align-items:flex-end}
 .bt-api-bind-fields{display:flex;flex:1;gap:10px;min-width:0}

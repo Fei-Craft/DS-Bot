@@ -220,6 +220,8 @@ export interface HostRuntime {
   canMoveForeground: any
   /** @owner src/host/schedules.js */
   canScheduleInGroup: any
+  /** @owner src/host/schedules.js */
+  canScriptSchedule: any
   /** @owner src/host/models.js */
   canStopEffortReplay: any
   /** @owner src/host/turns.js */
@@ -1500,6 +1502,8 @@ export interface HostRuntime {
   scopeCodeMode: any
   /** @owner src/host/tools.js */
   scopedToolsOf: any
+  /** @owner src/host/schedules.js */
+  scriptSchedules: any
   /** @owner src/host/groups.js */
   scrubGroupVaultPosts: any
   /** @owner src/host/groups.js */

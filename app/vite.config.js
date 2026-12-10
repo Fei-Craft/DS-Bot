@@ -24,6 +24,42 @@ const scaleAppCss = {
     return { code: scaleCss(code), map: null }
   },
 }
+
+// The window's Markdown pipeline only parses (mdast → hast → React); nothing ever
+// serializes mdast back to Markdown source. `remark-gfm`/`remark-math` register their
+// toMarkdown extensions through single-file plugin entry points, which defeats tree
+// shaking and drags the whole mdast-util-to-markdown serialization chain (plus the gfm
+// serializer helpers) into the eager vendor chunk as dead weight. Rewriting the two
+// plugin modules to skip the toMarkdown registration lets rolldown shake that entire
+// subtree; parsing behavior is unchanged because the registrations are only ever read
+// by unified's stringify path, which no plugin in this build uses. The guard fails the
+// build loudly if an upstream upgrade reshapes these files so the strip is re-reviewed
+// instead of silently breaking or silently no-oping.
+const REMARK_PARSE_ONLY_STRIPS = new Map([
+  [/node_modules\/remark-gfm\/lib\/index\.js$/, 'toMarkdownExtensions.push(gfmToMarkdown(settings))'],
+  [/node_modules\/remark-math\/lib\/index\.js$/, 'toMarkdownExtensions.push(mathToMarkdown(settings))'],
+])
+const markdownParseOnly = {
+  name: 'ds-bot-markdown-parse-only',
+  enforce: 'pre',
+  transform(code, id) {
+    const norm = id.replaceAll('\\', '/')
+    for (const [pattern, line] of REMARK_PARSE_ONLY_STRIPS) {
+      if (!pattern.test(norm)) continue
+      if (!code.includes(line)) {
+        throw new Error(
+          `markdownParseOnly: expected ${JSON.stringify(line)} in ${norm}; ` +
+          'the upstream plugin layout changed, re-review this tree-shaking strip.',
+        )
+      }
+      // Dropping the registration leaves the plugin's `gfmToMarkdown`/`mathToMarkdown`
+      // import unreferenced, so rolldown shakes the serialization export — and with it
+      // the whole mdast-util-to-markdown dependency subtree.
+      return { code: code.replace(line, ''), map: null }
+    }
+    return null
+  },
+}
 const appResolved = new Map([
   ['@deepseek-ai/dsh-llm/assistant-stream', fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))],
   ['@deepseek-ai/dsh-util-values', fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))],
@@ -268,7 +304,7 @@ const ownPrimitives = {
 export default defineConfig({
   root: fileURLToPath(new URL('./ui', import.meta.url)),
   base: './',
-  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss],
+  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.
   resolve: { dedupe: ['react', 'react-dom'] },

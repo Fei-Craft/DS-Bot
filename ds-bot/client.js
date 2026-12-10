@@ -2177,6 +2177,20 @@ var init_zh = __esm({
       "Scheduled tasks are locked by your configuration.": "定时任务已被当前配置锁定。",
       "Could not turn on scheduled tasks.": "无法开启定时任务。",
       "New task": "新建任务",
+      "Check script": "检查脚本",
+      "No action needed · 0 tokens": "无需处理 · 0 Token",
+      "Would wake Bot": "将唤醒 Bot",
+      "Woke Bot": "已唤醒 Bot",
+      "Check is already running": "检查正在运行",
+      "Checked {checked} · Woke {triggered}": "已检 {checked} 次 · 唤醒 {triggered} 次",
+      "Paused after repeated errors": "连续出错已暂停",
+      "Last check": "上次检查",
+      "Last error": "上次报错",
+      "Run check now": "立即检查",
+      "Check CI status": "检查 CI 状态",
+      "Fallback prompt": "默认提示词",
+      "Optional, used if script returns true": "可选，脚本返回 true 时发送",
+      "Test check": "测试脚本",
       "No scheduled tasks yet.": "还没有定时任务。",
       "No scheduled tasks yet. Add one": "还没有定时任务，去添加",
       "Automation tasks are off in DSH": "DSH 的「自动化任务」没有打开",
@@ -3871,6 +3885,15 @@ var init_zh = __esm({
       "Sign-in failed. Please try again.": "登录失败，请重试。",
       "Sign-in timed out. Try again.": "登录超时，请重试。",
       "Could not finish signing in. Check your network and try again.": "无法完成登录，请检查网络后重试。",
+      "Enter this code in your browser": "在浏览器中输入此验证码",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "该链接与本次登录不匹配，请从浏览器地址栏复制完整的回调地址后重试。",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "该链接缺少授权码，请从浏览器地址栏复制完整的回调地址后重试。",
+      "Missing authorization code.": "缺少授权码。",
+      "This sign-in provider is not available.": "该登录方式当前不可用。",
+      "Could not reach the authentication server. Check your network and try again.": "无法连接认证服务器，请检查网络后重试。",
+      "Could not start remote sign-in. Try again.": "无法启动远程登录，请重试。",
+      "Authentication server returned an invalid sign-in response.": "认证服务器返回的登录信息无效。",
+      "No browser callback sign-in is currently pending.": "当前没有等待回调的登录流程。",
       "DS Bot account is managed on the computer": "DS Bot 账号只能在电脑端管理",
       "Official relay": "官方中转",
       "Custom relay": "自定义中转",
@@ -6072,6 +6095,20 @@ var init_ja = __esm({
       "Scheduled tasks are locked by your configuration.": "定期タスクは設定によってロックされています。",
       "Could not turn on scheduled tasks.": "定期タスクをオンにできませんでした。",
       "New task": "新しいタスク",
+      "Check script": "チェックスクリプト",
+      "No action needed · 0 tokens": "対応不要 · 0 トークン",
+      "Would wake Bot": "Bot を起動します",
+      "Woke Bot": "Bot を起動しました",
+      "Check is already running": "チェックは実行中です",
+      "Checked {checked} · Woke {triggered}": "確認 {checked} 回 · 起動 {triggered} 回",
+      "Paused after repeated errors": "連続エラーで一時停止",
+      "Last check": "前回チェック",
+      "Last error": "前回エラー",
+      "Run check now": "今すぐチェック",
+      "Check CI status": "CI の状態を確認",
+      "Fallback prompt": "代替プロンプト",
+      "Optional, used if script returns true": "任意（スクリプトが true を返した時に使用）",
+      "Test check": "テスト実行",
       "No scheduled tasks yet.": "定期タスクはまだありません。",
       "No scheduled tasks yet. Add one": "定期タスクはまだありません。追加する",
       "Automation tasks are off in DSH": "DSH の「自動化タスク」がオフになっています",
@@ -7549,6 +7586,15 @@ var init_ja = __esm({
       "Sign-in failed. Please try again.": "サインインに失敗しました。もう一度お試しください。",
       "Sign-in timed out. Try again.": "サインインがタイムアウトしました。もう一度お試しください。",
       "Could not finish signing in. Check your network and try again.": "サインインを完了できませんでした。ネットワークを確認して再試行してください。",
+      "Enter this code in your browser": "ブラウザーでこのコードを入力してください",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "このリンクは現在のサインインと一致しません。ブラウザーからコールバック URL 全体をコピーして再試行してください。",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "このリンクには認証コードがありません。ブラウザーからコールバック URL 全体をコピーして再試行してください。",
+      "Missing authorization code.": "認証コードがありません。",
+      "This sign-in provider is not available.": "このサインインプロバイダーは現在利用できません。",
+      "Could not reach the authentication server. Check your network and try again.": "認証サーバーに接続できませんでした。ネットワークを確認して再試行してください。",
+      "Could not start remote sign-in. Try again.": "リモートサインインを開始できませんでした。もう一度お試しください。",
+      "Authentication server returned an invalid sign-in response.": "認証サーバーから無効なサインイン応答が返されました。",
+      "No browser callback sign-in is currently pending.": "コールバック待機中のサインインはありません。",
       "DS Bot account is managed on the computer": "DS Bot アカウントはコンピューターで管理されます",
       "Network": "ネットワーク",
       "Proxy": "プロキシ",
@@ -10559,6 +10605,20 @@ var init_ko = __esm({
       "Scheduled tasks are locked by your configuration.": "예약 작업이 설정으로 잠겨 있습니다.",
       "Could not turn on scheduled tasks.": "예약 작업을 켤 수 없습니다.",
       "New task": "새 작업",
+      "Check script": "검사 스크립트",
+      "No action needed · 0 tokens": "조치 필요 없음 · 0 토큰",
+      "Would wake Bot": "Bot을 깨웁니다",
+      "Woke Bot": "Bot을 깨웠습니다",
+      "Check is already running": "검사가 이미 실행 중입니다",
+      "Checked {checked} · Woke {triggered}": "검사 {checked}회 · 깨움 {triggered}회",
+      "Paused after repeated errors": "반복 오류로 일시 중지됨",
+      "Last check": "마지막 검사",
+      "Last error": "마지막 오류",
+      "Run check now": "지금 검사 실행",
+      "Check CI status": "CI 상태 확인",
+      "Fallback prompt": "기본 프롬프트",
+      "Optional, used if script returns true": "선택 사항, 스크립트가 true를 반환할 때 사용",
+      "Test check": "테스트 실행",
       "No scheduled tasks yet.": "아직 예약 작업이 없습니다.",
       "No scheduled tasks yet. Add one": "아직 예약 작업이 없습니다. 추가하기",
       "Automation tasks are off in DSH": 'DSH에서 "자동화 작업"이 꺼져 있습니다',
@@ -12038,6 +12098,15 @@ var init_ko = __esm({
       "Sign-in failed. Please try again.": "로그인에 실패했습니다. 다시 시도하세요.",
       "Sign-in timed out. Try again.": "로그인 시간이 초과되었습니다. 다시 시도하세요.",
       "Could not finish signing in. Check your network and try again.": "로그인을 완료할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
+      "Enter this code in your browser": "브라우저에서 이 코드를 입력하세요",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "이 링크는 현재 로그인 시도와 일치하지 않습니다. 브라우저 주소창에서 전체 콜백 URL을 복사해 다시 시도하세요.",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "이 링크에 인증 코드가 없습니다. 브라우저 주소창에서 전체 콜백 URL을 복사해 다시 시도하세요.",
+      "Missing authorization code.": "인증 코드가 없습니다.",
+      "This sign-in provider is not available.": "이 로그인 공급자는 현재 사용할 수 없습니다.",
+      "Could not reach the authentication server. Check your network and try again.": "인증 서버에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
+      "Could not start remote sign-in. Try again.": "원격 로그인을 시작할 수 없습니다. 다시 시도하세요.",
+      "Authentication server returned an invalid sign-in response.": "인증 서버가 잘못된 로그인 응답을 반환했습니다.",
+      "No browser callback sign-in is currently pending.": "대기 중인 브라우저 콜백 로그인이 없습니다.",
       "DS Bot account is managed on the computer": "DS Bot 계정은 컴퓨터에서 관리됩니다",
       "Network": "네트워크",
       "Proxy": "프록시",
@@ -15049,6 +15118,20 @@ var init_es = __esm({
       "Scheduled tasks are locked by your configuration.": "Las tareas programadas están bloqueadas por tu configuración.",
       "Could not turn on scheduled tasks.": "No se pudieron activar las tareas programadas.",
       "New task": "Nueva tarea",
+      "Check script": "Script de comprobación",
+      "No action needed · 0 tokens": "Sin cambios · 0 tokens",
+      "Would wake Bot": "Despertaría al Bot",
+      "Woke Bot": "Bot activado",
+      "Check is already running": "La comprobación ya está en curso",
+      "Checked {checked} · Woke {triggered}": "Comprobado {checked} · Activado {triggered}",
+      "Paused after repeated errors": "Pausado por errores repetidos",
+      "Last check": "Última comprobación",
+      "Last error": "Último error",
+      "Run check now": "Comprobar ahora",
+      "Check CI status": "Comprobar estado de CI",
+      "Fallback prompt": "Indicación de respaldo",
+      "Optional, used if script returns true": "Opcional, se usa si el script devuelve true",
+      "Test check": "Probar script",
       "No scheduled tasks yet.": "Aún no hay tareas programadas.",
       "No scheduled tasks yet. Add one": "Aún no hay tareas programadas. Añade una",
       "Automation tasks are off in DSH": "Las tareas de automatización están desactivadas en DSH",
@@ -16528,6 +16611,15 @@ var init_es = __esm({
       "Sign-in failed. Please try again.": "No se pudo iniciar sesión. Inténtalo de nuevo.",
       "Sign-in timed out. Try again.": "Se agotó el tiempo de inicio de sesión. Inténtalo de nuevo.",
       "Could not finish signing in. Check your network and try again.": "No se pudo completar el inicio de sesión. Comprueba tu red e inténtalo de nuevo.",
+      "Enter this code in your browser": "Introduce este código en tu navegador",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "Este enlace no coincide con el inicio de sesión actual. Copia la URL de callback completa del navegador e inténtalo de nuevo.",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "A este enlace le falta el código de autorización. Copia la URL de callback completa del navegador e inténtalo de nuevo.",
+      "Missing authorization code.": "Falta el código de autorización.",
+      "This sign-in provider is not available.": "Este proveedor de inicio de sesión no está disponible.",
+      "Could not reach the authentication server. Check your network and try again.": "No se pudo conectar con el servidor de autenticación. Comprueba tu red e inténtalo de nuevo.",
+      "Could not start remote sign-in. Try again.": "No se pudo iniciar la sesión remota. Inténtalo de nuevo.",
+      "Authentication server returned an invalid sign-in response.": "El servidor de autenticación devolvió una respuesta no válida.",
+      "No browser callback sign-in is currently pending.": "No hay ningún inicio de sesión pendiente de callback.",
       "DS Bot account is managed on the computer": "La cuenta de DS Bot se administra en la computadora",
       "Network": "Red",
       "Proxy": "Proxy",
@@ -19497,6 +19589,20 @@ var init_fr = __esm({
       "Scheduled tasks are locked by your configuration.": "Les tâches planifiées sont verrouillées par votre configuration.",
       "Could not turn on scheduled tasks.": "Impossible d’activer les tâches planifiées.",
       "New task": "Nouvelle tâche",
+      "Check script": "Script de contrôle",
+      "No action needed · 0 tokens": "Aucune action · 0 token",
+      "Would wake Bot": "Réveillerait le Bot",
+      "Woke Bot": "Bot réveillé",
+      "Check is already running": "Le contrôle est déjà en cours",
+      "Checked {checked} · Woke {triggered}": "Vérifié {checked} · Réveillé {triggered}",
+      "Paused after repeated errors": "En pause après erreurs répétées",
+      "Last check": "Dernier contrôle",
+      "Last error": "Dernière erreur",
+      "Run check now": "Lancer le contrôle",
+      "Check CI status": "Vérifier le statut CI",
+      "Fallback prompt": "Prompt de secours",
+      "Optional, used if script returns true": "Optionnel, utilisé si le script renvoie true",
+      "Test check": "Tester le script",
       "No scheduled tasks yet.": "Aucune tâche planifiée pour le moment.",
       "No scheduled tasks yet. Add one": "Aucune tâche planifiée. En ajouter une",
       "Automation tasks are off in DSH": "Les « Tâches d’automatisation » sont désactivées dans DSH",
@@ -20974,6 +21080,15 @@ var init_fr = __esm({
       "Sign-in failed. Please try again.": "Échec de la connexion. Veuillez réessayer.",
       "Sign-in timed out. Try again.": "Délai de connexion dépassé. Réessayez.",
       "Could not finish signing in. Check your network and try again.": "Impossible de terminer la connexion. Vérifiez votre réseau et réessayez.",
+      "Enter this code in your browser": "Saisissez ce code dans votre navigateur",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "Ce lien ne correspond pas à la connexion en cours. Copiez l’URL de redirection complète depuis votre navigateur et réessayez.",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "Le code d’autorisation est absent de ce lien. Copiez l’URL de redirection complète depuis votre navigateur et réessayez.",
+      "Missing authorization code.": "Code d’autorisation manquant.",
+      "This sign-in provider is not available.": "Ce fournisseur de connexion n’est pas disponible.",
+      "Could not reach the authentication server. Check your network and try again.": "Impossible de joindre le serveur d’authentification. Vérifiez votre réseau et réessayez.",
+      "Could not start remote sign-in. Try again.": "Impossible de démarrer la connexion à distance. Réessayez.",
+      "Authentication server returned an invalid sign-in response.": "Le serveur d’authentification a renvoyé une réponse invalide.",
+      "No browser callback sign-in is currently pending.": "Aucune connexion par redirection de navigateur n’est en attente.",
       "DS Bot account is managed on the computer": "Le compte DS Bot est géré sur l’ordinateur",
       "Network": "Réseau",
       "Proxy": "Proxy",
@@ -23984,6 +24099,20 @@ var init_de = __esm({
       "Scheduled tasks are locked by your configuration.": "Geplante Aufgaben sind durch deine Konfiguration gesperrt.",
       "Could not turn on scheduled tasks.": "Geplante Aufgaben konnten nicht aktiviert werden.",
       "New task": "Neue Aufgabe",
+      "Check script": "Prüfskript",
+      "No action needed · 0 tokens": "Keine Aktion nötig · 0 Token",
+      "Would wake Bot": "Würde Bot wecken",
+      "Woke Bot": "Bot geweckt",
+      "Check is already running": "Prüfung läuft bereits",
+      "Checked {checked} · Woke {triggered}": "Geprüft {checked} · Geweckt {triggered}",
+      "Paused after repeated errors": "Nach wiederholten Fehlern pausiert",
+      "Last check": "Letzte Prüfung",
+      "Last error": "Letzter Fehler",
+      "Run check now": "Jetzt prüfen",
+      "Check CI status": "CI-Status prüfen",
+      "Fallback prompt": "Standard-Prompt",
+      "Optional, used if script returns true": "Optional, falls das Skript true zurückgibt",
+      "Test check": "Skript testen",
       "No scheduled tasks yet.": "Noch keine geplanten Aufgaben.",
       "No scheduled tasks yet. Add one": "Noch keine geplanten Aufgaben. Jetzt hinzufügen",
       "Automation tasks are off in DSH": "„Automatisierungsaufgaben“ ist in DSH deaktiviert",
@@ -25463,6 +25592,15 @@ var init_de = __esm({
       "Sign-in failed. Please try again.": "Anmeldung fehlgeschlagen. Bitte versuche es erneut.",
       "Sign-in timed out. Try again.": "Zeitüberschreitung bei der Anmeldung. Bitte erneut versuchen.",
       "Could not finish signing in. Check your network and try again.": "Anmeldung konnte nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
+      "Enter this code in your browser": "Gib diesen Code im Browser ein",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "Dieser Link passt nicht zur aktuellen Anmeldung. Kopiere die vollständige Callback-URL aus dem Browser und versuche es erneut.",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "In diesem Link fehlt der Autorisierungscode. Kopiere die vollständige Callback-URL aus dem Browser und versuche es erneut.",
+      "Missing authorization code.": "Autorisierungscode fehlt.",
+      "This sign-in provider is not available.": "Dieser Anmeldeanbieter ist derzeit nicht verfügbar.",
+      "Could not reach the authentication server. Check your network and try again.": "Authentifizierungsserver nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
+      "Could not start remote sign-in. Try again.": "Remote-Anmeldung konnte nicht gestartet werden. Bitte erneut versuchen.",
+      "Authentication server returned an invalid sign-in response.": "Der Authentifizierungsserver hat eine ungültige Antwort zurückgegeben.",
+      "No browser callback sign-in is currently pending.": "Derzeit wartet keine Browser-Callback-Anmeldung.",
       "DS Bot account is managed on the computer": "Das DS Bot-Konto wird auf dem Computer verwaltet",
       "Network": "Netzwerk",
       "Proxy": "Proxy",
@@ -26921,14 +27059,15 @@ var init_mentions = __esm({
 });
 
 // src/shared/assistant-text.js
-var DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
+var DSML_NAME, DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
 var init_assistant_text = __esm({
   "src/shared/assistant-text.js"() {
-    DSML_CLOSING_TAG = /<\/DSML\s+(?:invoke|calls)\s*>/i;
-    DSML_EDGE_TOP = /^(?:[ \t]*<\/DSML\s+(?:invoke|calls)\s*>[ \t]*(?:\r?\n|$))+/i;
-    DSML_EDGE_END = /(?:\r?\n[ \t]*<\/DSML\s+(?:invoke|calls)\s*>[ \t]*)+$/i;
-    DSML_TAG_LINE = /\r?\n[ \t]*<\/DSML\s+(?:invoke|calls)\s*>[ \t]*(?=\r?\n)/gi;
-    DSML_TAG_INLINE = /[ \t]*<\/DSML\s+(?:invoke|calls)\s*>[ \t]*/gi;
+    DSML_NAME = "(?:\\uFF5C\\uFF5C)?DSML(?:\\uFF5C\\uFF5C)?";
+    DSML_CLOSING_TAG = new RegExp(`<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>`, "i");
+    DSML_EDGE_TOP = new RegExp(`^(?:[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?:\\r?\\n|$))+`, "i");
+    DSML_EDGE_END = new RegExp(`(?:\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*)+$`, "i");
+    DSML_TAG_LINE = new RegExp(`\\r?\\n[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?=\\r?\\n)`, "gi");
+    DSML_TAG_INLINE = new RegExp(`[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*`, "gi");
     stripLongNote = (text) => typeof text === "string" ? text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\n/, "") : "";
     stripToolCallTags = (text) => {
       const value = String(text ?? "");
@@ -36798,7 +36937,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     phoneProbe: () => after(call2("phone-probe")),
     phoneTest: (server) => call2("phone-test", server === void 0 ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call2("cloud-auth-status", { refresh }),
-    cloudAuthStart: (provider) => after(call2("cloud-auth-start", { provider })),
+    cloudAuthStart: (provider, opts) => after(call2("cloud-auth-start", {
+      provider,
+      ...opts?.remote ? { remote: true } : {},
+      ...opts?.mode ? { mode: opts.mode } : {}
+    })),
+    cloudAuthComplete: (callbackUrl) => after(call2("cloud-auth-complete", { callbackUrl })),
     cloudAuthCancel: () => after(call2("cloud-auth-cancel")),
     cloudAuthSignOut: () => after(call2("cloud-auth-signout")),
     apiSet: (settings) => after(call2("api-set", settings)),
@@ -36838,6 +36982,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     scheduleCreate: (task) => call2("schedule-create", task),
     scheduleDelete: (sessionId, id) => call2("schedule-delete", { sessionId, id }),
     schedulePause: (sessionId, id, active) => call2("schedule-pause", { sessionId, id, active }),
+    scheduleRun: (id, dryRun = false) => call2("schedule-run", { id, dryRun }),
+    scheduleTest: (draft) => call2("schedule-test", draft),
     exchange: (a, b2) => call2("exchange", { a, b: b2 }).catch(() => []),
     exchangeText: (id, a, b2) => call2("exchange-text", { id, ...a !== void 0 && b2 !== void 0 ? { a, b: b2 } : {} }).catch(() => void 0),
     fileText: (file) => call2("file-text", { file }).catch(() => void 0),
@@ -40660,7 +40806,12 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-cloud-provider-btn{display:inline-flex;align-items:center;gap:6px}
 .bt-cloud-icon{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px}
 .bt-cloud-icon svg{width:15px;height:15px}
-.bt-cloud-error{padding:0 12px 12px}
+.bt-cloud-code-hint{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}
+.bt-cloud-code{font-family:var(--bt-mono);font-size:12px;font-weight:600;letter-spacing:.08em;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);user-select:all}
+.bt-cloud-manual-toggle{padding:10px 16px 12px}
+.bt-cloud-manual{display:flex;align-items:center;gap:8px;padding:12px 16px}
+.bt-cloud-manual-input{flex:1;min-width:0}
+.bt-cloud-error{font-size:12px;line-height:16px;color:var(--bt-danger);padding:10px 16px 12px}
 .bt-api{display:flex;flex-direction:column;gap:16px}
 .bt-api-bind{gap:10px;align-items:flex-end}
 .bt-api-bind-fields{display:flex;flex:1;gap:10px;min-width:0}
@@ -54398,11 +54549,39 @@ var nextText = (task) => {
 };
 var lateOnce = (task) => (task.kind === "at" || task.kind === "after") && Date.parse(task.scheduledAt) <= Date.now();
 var canPauseTask = (task) => (task.status === "active" || task.status === "paused") && !lateOnce(task);
+function formatCheckOutcome(result) {
+  if (!result) return "";
+  const ms = Number.isFinite(result.durationMs) ? ` · ${result.durationMs} ms` : "";
+  if (result.outcome === "noop") {
+    return `${t("No action needed · 0 tokens")}${result.summary ? ` · ${result.summary}` : ""}${ms}`;
+  }
+  if (result.outcome === "triggered") {
+    const label = result.dryRun ? t("Would wake Bot") : t("Woke Bot");
+    return `${label}${result.summary ? `: ${result.summary}` : ""}${ms}`;
+  }
+  if (result.outcome === "busy") return t("Check is already running");
+  if (result.error) return hostText(result.error);
+  return "";
+}
+function scriptHintParts(task) {
+  if (task.mode !== "script") return [];
+  const parts = [];
+  if ((task.checkCount ?? 0) > 0) {
+    parts.push(t("Checked {checked} · Woke {triggered}", { checked: task.checkCount, triggered: task.triggerCount ?? 0 }));
+  }
+  if (task.pausedReason === "error_limit") {
+    parts.push(t("Paused after repeated errors"));
+  }
+  return parts;
+}
 function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
   const readOnly = Boolean(roster?.readOnly);
+  const isScript = task.mode === "script";
   const [confirming, setConfirming] = (0, import_react37.useState)(false);
   const [expanded, setExpanded] = (0, import_react37.useState)(false);
   const [busy, setBusy] = (0, import_react37.useState)(false);
+  const [running, setRunning] = (0, import_react37.useState)(false);
+  const [runNote, setRunNote] = (0, import_react37.useState)(null);
   (0, import_react37.useEffect)(() => {
     if (!confirming) return void 0;
     const timer3 = setTimeout(() => setConfirming(false), 3e3);
@@ -54432,8 +54611,28 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
       });
     });
   };
-  const pausable = canPause && canPauseTask(task);
+  const runNow = () => {
+    if (readOnly || !isScript || running || typeof actions.scheduleRun !== "function") return;
+    setRunning(true);
+    setFailed("");
+    setRunNote(null);
+    void actions.scheduleRun(task.id, false).then((payload) => {
+      setRunning(false);
+      if (payload?.view !== void 0) onView(payload.view);
+      const outcome = payload?.result;
+      if (outcome?.outcome === "error") {
+        setFailed(formatCheckOutcome(outcome));
+      } else if (outcome) {
+        setRunNote({ kind: outcome.outcome, text: formatCheckOutcome(outcome) });
+      }
+    }, (failure) => {
+      setRunning(false);
+      setFailed(hostText(failure?.message ?? String(failure)));
+    });
+  };
+  const pausable = (canPause || isScript) && canPauseTask(task);
   const room2 = task.roomId ? roster.roomsById[task.roomId] : void 0;
+  const hintLine = [timingText(task), room2 ? t("in {name}", { name: room2.name }) : "", ...scriptHintParts(task)].filter(Boolean).join(" · ");
   return (0, import_react37.createElement)(
     import_react37.Fragment,
     null,
@@ -54444,11 +54643,24 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
       (0, import_react37.createElement)(
         "button",
         { type: "button", className: "bt-set-copy bt-task-copy", "aria-expanded": expanded || void 0, onClick: () => setExpanded((open) => !open) },
-        (0, import_react37.createElement)("span", { className: "bt-task-title" }, task.title),
-        (0, import_react37.createElement)("span", { className: "bt-set-hint" }, [timingText(task), room2 ? t("in {name}", { name: room2.name }) : ""].filter(Boolean).join(" · ")),
-        task.prompt && task.prompt !== task.title ? (0, import_react37.createElement)("span", { className: "bt-task-prompt", "data-open": expanded || void 0 }, task.prompt) : null
+        (0, import_react37.createElement)(
+          "span",
+          { className: "bt-task-title-line" },
+          (0, import_react37.createElement)("span", { className: "bt-task-title" }, task.title),
+          isScript ? (0, import_react37.createElement)("span", { className: "bt-task-badge" }, (0, import_react37.createElement)(CodeIcon), t("Check script")) : null
+        ),
+        (0, import_react37.createElement)("span", { className: "bt-set-hint" }, hintLine),
+        isScript ? !expanded ? task.lastError ? (0, import_react37.createElement)("span", { className: "bt-danger bt-task-prompt" }, task.lastError.split(/\r?\n/, 1)[0]) : task.lastSummary ? (0, import_react37.createElement)("span", { className: "bt-task-prompt" }, task.lastSummary) : null : null : task.prompt && task.prompt !== task.title ? (0, import_react37.createElement)("span", { className: "bt-task-prompt", "data-open": expanded || void 0 }, task.prompt) : null
       ),
-      (0, import_react37.createElement)("span", { className: "bt-task-next", "data-state": task.state === "overdue" ? "overdue" : void 0 }, nextText(task)),
+      (0, import_react37.createElement)("span", { className: "bt-task-next", "data-state": task.state === "overdue" || task.pausedReason === "error_limit" ? "overdue" : void 0 }, nextText(task)),
+      isScript && typeof actions.scheduleRun === "function" ? (0, import_react37.createElement)("button", {
+        type: "button",
+        className: "bt-mini bt-task-remove bt-task-run",
+        disabled: busy || running || readOnly,
+        "aria-label": t("Run check now"),
+        title: t("Run check now"),
+        onClick: runNow
+      }, (0, import_react37.createElement)(RefreshIcon)) : null,
       pausable ? (0, import_react37.createElement)("button", {
         type: "button",
         className: "bt-mini bt-task-remove bt-task-pause",
@@ -54467,6 +54679,14 @@ function TaskRow({ task, actions, onView, showBot, roster, canPause }) {
         onClick: remove
       }, confirming ? t("Delete") : (0, import_react37.createElement)(TrashIcon))
     ),
+    isScript && expanded ? (0, import_react37.createElement)(
+      "div",
+      { className: "bt-set-row bt-task-script-detail" },
+      task.lastSummary ? (0, import_react37.createElement)("span", { className: "bt-set-hint" }, `${t("Last check")}: ${task.lastSummary}`) : null,
+      task.lastError ? (0, import_react37.createElement)("span", { className: "bt-danger bt-set-hint" }, `${t("Last error")}: ${task.lastError}`) : null,
+      task.script ? (0, import_react37.createElement)("pre", { className: "bt-task-code-preview" }, task.script) : null
+    ) : null,
+    runNote ? (0, import_react37.createElement)("div", { className: "bt-set-row bt-task-outcome", "data-kind": runNote.kind }, (0, import_react37.createElement)("span", { className: "bt-set-hint" }, runNote.text)) : null,
     failed ? (0, import_react37.createElement)("div", { className: "bt-set-row bt-task-failed", role: "alert" }, (0, import_react37.createElement)("span", { className: "bt-danger bt-set-hint" }, failed)) : null
   );
 }
@@ -54478,25 +54698,46 @@ function inAnHour() {
 }
 var KINDS = [["at", "Once"], ["daily", "Every day"], ["weekly", "Every week"], ["every", "Repeat"]];
 var UNITS = [["minutes", 1, "minutes"], ["hours", 60, "hours"], ["days", 1440, "days"]];
-function TaskForm({ roster, actions, start, onDone, onCancel }) {
+var SCRIPT_PLACEHOLDER = 'const res = await tools.web_fetch({ url: "https://example.com/status" });\nif (!res.body.content.includes("ERROR")) return null;\nreturn "Service check failed — inspect latest status.";';
+function TaskForm({ roster, actions, start, canPrompt = true, canScript = false, onDone, onCancel }) {
+  const [mode, setMode] = (0, import_react37.useState)(() => !canPrompt && canScript ? "script" : "prompt");
   const [target, setTarget] = (0, import_react37.useState)(start ?? roster.bots[0]?.id ?? "");
   const [title, setTitle] = (0, import_react37.useState)("");
   const [prompt, setPrompt] = (0, import_react37.useState)("");
-  const [kind, setKind] = (0, import_react37.useState)("daily");
+  const [script, setScript] = (0, import_react37.useState)("");
+  const [kind, setKind] = (0, import_react37.useState)(() => !canPrompt && canScript ? "every" : "daily");
+  const [kindTouched, setKindTouched] = (0, import_react37.useState)(false);
   const [at2, setAt] = (0, import_react37.useState)(inAnHour);
   const [time, setTime] = (0, import_react37.useState)("09:00");
   const [weekdays, setWeekdays] = (0, import_react37.useState)([1, 2, 3, 4, 5]);
-  const [count, setCount] = (0, import_react37.useState)(1);
-  const [unit, setUnit] = (0, import_react37.useState)("hours");
+  const [count, setCount] = (0, import_react37.useState)(() => !canPrompt && canScript ? 5 : 1);
+  const [unit, setUnit] = (0, import_react37.useState)(() => !canPrompt && canScript ? "minutes" : "hours");
   const [busy, setBusy] = (0, import_react37.useState)(false);
+  const [testing, setTesting] = (0, import_react37.useState)(false);
+  const [testResult, setTestResult] = (0, import_react37.useState)(null);
   const [error, setError] = (0, import_react37.useState)("");
   const formRef = (0, import_react37.useRef)(null);
   (0, import_react37.useEffect)(() => {
     formRef.current?.scrollIntoView?.({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
   }, []);
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError("");
+    setTestResult(null);
+    if (!kindTouched) {
+      if (nextMode === "script") {
+        setKind("every");
+        setCount(5);
+        setUnit("minutes");
+      } else {
+        setKind("daily");
+      }
+    }
+  };
   const validAt = kind !== "at" || at2 !== "" && Number.isFinite(Date.parse(at2));
   const validDays = kind !== "weekly" || weekdays.length > 0;
   const validEvery = kind !== "every" || Number.isFinite(Number(count)) && Number(count) >= 1;
+  const validBody = mode === "script" ? script.trim() !== "" : prompt.trim() !== "";
   const timing = () => {
     if (kind === "at") {
       const parsed = new Date(at2);
@@ -54511,6 +54752,25 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
     if (kind === "weekly" && weekdays.length === 0) throw new Error("pick a day");
     return { kind, time, timeZone: localZone(), ...kind === "weekly" ? { weekdays } : {} };
   };
+  const testScript = () => {
+    if (testing || !target || script.trim() === "" || typeof actions.scheduleTest !== "function") return;
+    setTesting(true);
+    setError("");
+    setTestResult(null);
+    void actions.scheduleTest({ target, title: title.trim() || "Check draft", script, prompt }).then((payload) => {
+      setTesting(false);
+      const outcome = payload?.result;
+      if (!outcome) return;
+      if (outcome.outcome === "error") {
+        setError(formatCheckOutcome(outcome));
+      } else {
+        setTestResult({ kind: outcome.outcome, text: formatCheckOutcome({ ...outcome, dryRun: true }) });
+      }
+    }, (failure) => {
+      setTesting(false);
+      setError(hostText(failure?.message ?? String(failure)));
+    });
+  };
   const submit = (event) => {
     event.preventDefault();
     if (busy) return;
@@ -54524,7 +54784,8 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
       setBusy(false);
       return;
     }
-    void actions.scheduleCreate({ target, title, prompt, when: when3 }).then(onDone, (failure) => {
+    const payload = mode === "script" ? { mode: "script", target, title, script, prompt, when: when3 } : { target, title, prompt, when: when3 };
+    void actions.scheduleCreate(payload).then(onDone, (failure) => {
       setError(hostText(failure?.message ?? String(failure)));
       setBusy(false);
     });
@@ -54533,6 +54794,15 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
   return (0, import_react37.createElement)(
     "form",
     { ref: formRef, className: "bt-set-card bt-task-form", onSubmit: submit },
+    canPrompt && canScript ? (0, import_react37.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row" },
+      (0, import_react37.createElement)("span", { className: "bt-set-copy" }, (0, import_react37.createElement)("span", { className: "bt-bs-label" }, t("Mode"))),
+      (0, import_react37.createElement)(Segmented, { label: t("Mode"), value: mode }, [
+        (0, import_react37.createElement)("button", { key: "prompt", type: "button", "aria-pressed": mode === "prompt", onClick: () => switchMode("prompt") }, t("Prompt")),
+        (0, import_react37.createElement)("button", { key: "script", type: "button", "aria-pressed": mode === "script", onClick: () => switchMode("script") }, t("Check script"))
+      ])
+    ) : null,
     (0, import_react37.createElement)(
       "div",
       { className: "bt-set-row bt-bs-row" },
@@ -54552,9 +54822,31 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
       "label",
       { className: "bt-set-row bt-bs-row" },
       (0, import_react37.createElement)("span", { className: "bt-set-copy" }, (0, import_react37.createElement)("span", { className: "bt-bs-label" }, t("Name"))),
-      (0, import_react37.createElement)("input", { className: "bt-bs-input", value: title, maxLength: 120, placeholder: t("Morning briefing"), autoFocus: true, onChange: (event) => setTitle(event.target.value) })
+      (0, import_react37.createElement)("input", { className: "bt-bs-input", value: title, maxLength: 120, placeholder: mode === "script" ? t("Check CI status") : t("Morning briefing"), autoFocus: true, onChange: (event) => setTitle(event.target.value) })
     ),
-    (0, import_react37.createElement)(
+    mode === "script" ? (0, import_react37.createElement)(
+      import_react37.Fragment,
+      null,
+      (0, import_react37.createElement)(
+        "label",
+        { className: "bt-set-row bt-bs-row bt-bs-stack" },
+        (0, import_react37.createElement)("span", { className: "bt-set-copy" }, (0, import_react37.createElement)("span", { className: "bt-bs-label" }, t("Check script"))),
+        (0, import_react37.createElement)("textarea", {
+          className: "bt-bs-input bt-bs-area bt-task-code",
+          value: script,
+          rows: 5,
+          spellCheck: false,
+          placeholder: SCRIPT_PLACEHOLDER,
+          onChange: (event) => setScript(event.target.value)
+        })
+      ),
+      (0, import_react37.createElement)(
+        "label",
+        { className: "bt-set-row bt-bs-row" },
+        (0, import_react37.createElement)("span", { className: "bt-set-copy" }, (0, import_react37.createElement)("span", { className: "bt-bs-label" }, t("Fallback prompt"))),
+        (0, import_react37.createElement)("input", { className: "bt-bs-input", value: prompt, placeholder: t("Optional, used if script returns true"), onChange: (event) => setPrompt(event.target.value) })
+      )
+    ) : (0, import_react37.createElement)(
       "label",
       { className: "bt-set-row bt-bs-row bt-bs-stack" },
       (0, import_react37.createElement)("span", { className: "bt-set-copy" }, (0, import_react37.createElement)("span", { className: "bt-bs-label" }, t("What to do"))),
@@ -54564,7 +54856,10 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
       "div",
       { className: "bt-set-row bt-bs-row bt-bs-stack" },
       (0, import_react37.createElement)("span", { className: "bt-set-copy" }, (0, import_react37.createElement)("span", { className: "bt-bs-label" }, t("When"))),
-      (0, import_react37.createElement)(Segmented, { label: t("When"), value: kind }, KINDS.map(([id, label]) => (0, import_react37.createElement)("button", { key: id, type: "button", "aria-pressed": kind === id, onClick: () => setKind(id) }, t(label)))),
+      (0, import_react37.createElement)(Segmented, { label: t("When"), value: kind }, KINDS.map(([id, label]) => (0, import_react37.createElement)("button", { key: id, type: "button", "aria-pressed": kind === id, onClick: () => {
+        setKindTouched(true);
+        setKind(id);
+      } }, t(label)))),
       (0, import_react37.createElement)(
         "div",
         { key: kind, className: "bt-task-when bt-veil" },
@@ -54592,12 +54887,14 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
         ) : null
       )
     ),
+    testResult ? (0, import_react37.createElement)("div", { className: "bt-set-row bt-task-outcome", "data-kind": testResult.kind }, (0, import_react37.createElement)("span", { className: "bt-set-hint" }, testResult.text)) : null,
     error ? (0, import_react37.createElement)("div", { className: "bt-set-row" }, (0, import_react37.createElement)("span", { className: "bt-danger bt-set-hint" }, error)) : null,
     (0, import_react37.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
+      mode === "script" && typeof actions.scheduleTest === "function" ? (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || testing || !target || script.trim() === "", onClick: testScript }, testing ? t("Testing…") : t("Test check")) : null,
       (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onCancel }, t("Cancel")),
-      (0, import_react37.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy || !target || title.trim() === "" || prompt.trim() === "" || !validAt || !validDays || !validEvery }, busy ? t("Creating…") : t("Create task"))
+      (0, import_react37.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy || !target || title.trim() === "" || !validBody || !validAt || !validDays || !validEvery }, busy ? t("Creating…") : t("Create task"))
     )
   );
 }
@@ -54688,7 +54985,8 @@ function SchedulesPage({ roster, actions, start }) {
     }
     return (0, import_react37.createElement)("div", { className: "bt-set-hint" }, t("Loading…"));
   }
-  if (!view.available) {
+  const hasAnyService = view.available === true || view.scriptAvailable === true || (view.tasks?.length ?? 0) > 0;
+  if (!hasAnyService) {
     if (view.pending === true) return (0, import_react37.createElement)("div", { className: "bt-set-hint" }, t("Starting scheduled tasks…"));
     return (0, import_react37.createElement)(AutomationOff, { view, actions, readOnly, onEnabled: publish, onRetry: retry });
   }
@@ -54700,16 +54998,27 @@ function SchedulesPage({ roster, actions, start }) {
     ...roster.bots.map((bot) => [bot.id, (0, import_react37.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter((task) => task.botId === bot.id)]),
     ...roster.rooms.map((room2) => [room2.id, (0, import_react37.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, view.tasks.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner));
+  const canCreate = view.available === true || view.scriptAvailable === true;
   const addBar = adding ? null : (0, import_react37.createElement)(
     "div",
     { className: "bt-actions" },
-    (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-task", disabled: readOnly, onClick: () => {
+    canCreate ? (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-task", disabled: readOnly, onClick: () => {
       if (!readOnly) setAdding(true);
-    } }, (0, import_react37.createElement)(PlusIcon), t("New task")),
+    } }, (0, import_react37.createElement)(PlusIcon), t("New task")) : null,
     owner !== null ? (0, import_react37.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwner(null) }, t("Show all")) : null
   );
   return [
-    adding && !readOnly ? (0, import_react37.createElement)(TaskForm, { key: "form", roster, actions, start: owner ?? (filter ? void 0 : start), onDone: shown, onCancel: () => setAdding(false) }) : null,
+    !view.available && !adding ? (0, import_react37.createElement)(AutomationOff, { key: "off", view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
+    adding && canCreate && !readOnly ? (0, import_react37.createElement)(TaskForm, {
+      key: "form",
+      roster,
+      actions,
+      start: owner ?? (filter ? void 0 : start),
+      canPrompt: view.available === true,
+      canScript: view.scriptAvailable === true,
+      onDone: shown,
+      onCancel: () => setAdding(false)
+    }) : null,
     byChat.length === 0 ? !adding ? (0, import_react37.createElement)(
       "section",
       { key: "none", className: "bt-set-section" },
@@ -54728,12 +55037,13 @@ function BotSchedules({ bot, roster, actions }) {
   const [enabling, setEnabling] = (0, import_react37.useState)(false);
   const [enableError, setEnableError] = (0, import_react37.useState)("");
   if (view === null) return null;
-  const tasks = view.available ? view.tasks.filter((task) => task.botId === bot.id) : [];
+  const hasAnyService = view.available === true || view.scriptAvailable === true || (view.tasks?.length ?? 0) > 0;
+  const tasks = hasAnyService ? view.tasks.filter((task) => task.botId === bot.id) : [];
   const readOnly = Boolean(roster?.readOnly);
-  const restartRequired = !view.available && view.restartRequired === true;
-  const pending = !view.available && view.pending === true;
-  const canEnable = !view.available && !restartRequired && !pending && view.canEnable === true && typeof actions.scheduleEnable === "function";
-  const lockedDisabled = !view.available && !restartRequired && !pending && !canEnable && view.reason === "disabled";
+  const restartRequired = !hasAnyService && view.restartRequired === true;
+  const pending = !hasAnyService && view.pending === true;
+  const canEnable = !hasAnyService && !restartRequired && !pending && view.canEnable === true && typeof actions.scheduleEnable === "function";
+  const lockedDisabled = !hasAnyService && !restartRequired && !pending && !canEnable && view.reason === "disabled";
   const enable = () => {
     if (enabling || !canEnable || readOnly) return;
     setEnabling(true);
@@ -54754,7 +55064,7 @@ function BotSchedules({ bot, roster, actions }) {
     (0, import_react37.createElement)(
       "div",
       { className: "bt-set-card" },
-      !view.available ? [
+      !hasAnyService ? [
         (0, import_react37.createElement)(
           "div",
           { key: "off", className: "bt-set-row bt-bs-row" },
@@ -54777,16 +55087,17 @@ function BotSchedules({ bot, roster, actions }) {
 }
 function ScheduleSummary({ bot, actions }) {
   const view = useSchedules(actions);
-  const tasks = view?.available ? view.tasks.filter((task) => task.botId === bot.id && task.status === "active") : [];
+  const hasAnyService = view?.available === true || view?.scriptAvailable === true || (view?.tasks?.length ?? 0) > 0;
+  const tasks = hasAnyService ? view.tasks.filter((task) => task.botId === bot.id && task.status === "active") : [];
   const offLabel = view?.pending ? t("Starting scheduled tasks…") : view?.restartRequired ? t("Restart DS Bot for scheduled tasks to take effect.") : view?.canEnable || view?.reason === "disabled" ? t("Scheduled tasks are off") : view?.reason === "error" ? t("Scheduled tasks failed to start") : t("Switch on Automation tasks on the Plugins page in Settings.");
   return (0, import_react37.createElement)(
     "div",
     null,
     (0, import_react37.createElement)("div", { className: "bt-section-title" }, tasks.length === 0 ? t("Scheduled tasks") : t("Scheduled tasks · {count}", { count: tasks.length })),
-    tasks.length === 0 ? (0, import_react37.createElement)("button", { type: "button", className: "bt-more", onClick: () => actions.openSettings("schedules", bot.id) }, view?.available === false ? offLabel : t("No scheduled tasks yet. Add one")) : (0, import_react37.createElement)("div", { className: "bt-task-list" }, tasks.slice(0, 3).map((task) => (0, import_react37.createElement)(
+    tasks.length === 0 ? (0, import_react37.createElement)("button", { type: "button", className: "bt-more", onClick: () => actions.openSettings("schedules", bot.id) }, view !== null && !hasAnyService ? offLabel : t("No scheduled tasks yet. Add one")) : (0, import_react37.createElement)("div", { className: "bt-task-list" }, tasks.slice(0, 3).map((task) => (0, import_react37.createElement)(
       "button",
       { key: task.id, type: "button", className: "bt-task-line", onClick: () => actions.openSettings("schedules", `bot:${bot.id}`) },
-      (0, import_react37.createElement)(ClockIcon),
+      task.mode === "script" ? (0, import_react37.createElement)(CodeIcon) : (0, import_react37.createElement)(ClockIcon),
       (0, import_react37.createElement)("span", { className: "bt-task-line-title" }, task.title),
       (0, import_react37.createElement)("span", { className: "bt-task-line-when" }, timingText(task))
     )))
@@ -54796,7 +55107,15 @@ var SCHEDULE_CSS = `
 .bt-task{gap:10px}
 .bt-task[data-done]{opacity:.6}
 .bt-task[data-busy]{opacity:.4}
+.bt-task-title-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .bt-task-title{font-size:13px;line-height:18px;font-weight:500;overflow-wrap:anywhere}
+.bt-task-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:15px;font-weight:500;white-space:nowrap}
+.bt-task-badge svg{width:11px;height:11px;flex:none}
+.bt-task-code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:17px}
+.bt-task-script-detail{flex-direction:column;align-items:stretch;gap:6px;padding-top:6px;padding-bottom:10px}
+.bt-task-code-preview{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;user-select:text}
+.bt-task-outcome{padding-top:6px;padding-bottom:8px}
+.bt-task-outcome[data-kind=triggered] .bt-set-hint{color:var(--bt-ink)}
 .bt-task-prompt{font-size:12px;line-height:16px;color:var(--bt-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .bt-task-prompt[data-open]{display:block;-webkit-line-clamp:unset;overflow:visible;overflow-wrap:anywhere;white-space:pre-wrap}
 .bt-task-copy{padding:0;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
@@ -70840,6 +71159,13 @@ var FALLBACK_PROVIDERS = [
   { id: "github", label: "GitHub" },
   { id: "zhihu", label: "Zhihu" }
 ];
+function isRemoteBrowser() {
+  if (typeof window === "undefined" || !window.location) return false;
+  const { protocol, hostname } = window.location;
+  if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
+  const lower = hostname.toLowerCase();
+  return lower !== "127.0.0.1" && lower !== "localhost" && lower !== "[::1]" && lower !== "::1";
+}
 function GoogleIcon() {
   return (0, import_react68.createElement)(
     "svg",
@@ -70875,7 +71201,11 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
   const [busy, setBusy] = (0, import_react68.useState)(false);
   const [error, setError] = (0, import_react68.useState)("");
   const [copied, setCopied] = (0, import_react68.useState)(false);
+  const [copiedCode, setCopiedCode] = (0, import_react68.useState)(false);
+  const [showManual, setShowManual] = (0, import_react68.useState)(() => Boolean(initial?.pending?.manualCallback));
+  const [callbackUrl, setCallbackUrl] = (0, import_react68.useState)("");
   const copyTimer = (0, import_react68.useRef)(null);
+  const copyCodeTimer = (0, import_react68.useRef)(null);
   const live = (0, import_react68.useRef)(false);
   (0, import_react68.useEffect)(() => {
     if (!roster?.cloudAuth) return;
@@ -70894,6 +71224,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
       return () => {
         live.current = false;
         clearTimeout(copyTimer.current);
+        clearTimeout(copyCodeTimer.current);
       };
     }
     void actions.cloudAuthStatus().then((next) => {
@@ -70906,11 +71237,21 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     return () => {
       live.current = false;
       clearTimeout(copyTimer.current);
+      clearTimeout(copyCodeTimer.current);
     };
   }, [actions]);
+  const signedIn = Boolean(status?.signedIn && status?.user);
   const pending = status?.pending ?? null;
+  const pendingKey = pending ? `${pending.startedAt ?? ""}:${pending.authorizeUrl ?? ""}` : "";
+  const pendingManual = Boolean(pending?.manualCallback);
   (0, import_react68.useEffect)(() => {
-    if (!pending) return void 0;
+    setCallbackUrl("");
+    setShowManual(pendingManual);
+    setCopiedCode(false);
+    setError("");
+  }, [pendingKey, pendingManual, signedIn]);
+  (0, import_react68.useEffect)(() => {
+    if (!pendingKey) return void 0;
     let cancelled = false;
     const timer3 = setInterval(() => {
       void actions.cloudAuthStatus?.().then((next) => {
@@ -70922,17 +71263,32 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
       cancelled = true;
       clearInterval(timer3);
     };
-  }, [pending, actions]);
+  }, [pendingKey, actions]);
   const start = async (providerId) => {
     if (readOnly || busy) return;
     setBusy(true);
     setError("");
     try {
-      const next = await actions.cloudAuthStart(providerId);
+      const remote = isRemoteBrowser();
+      const next = remote ? await actions.cloudAuthStart(providerId, { remote: true }) : await actions.cloudAuthStart(providerId);
       if (live.current && next) setStatus(next);
       if (typeof next?.authorizeUrl === "string" && next.authorizeUrl !== "") {
         window.open(next.authorizeUrl, "_blank", "noopener,noreferrer");
       }
+    } catch (failure) {
+      if (live.current) setError(hostText(failure?.message ?? String(failure)));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
+  const completeManual = async () => {
+    const trimmed2 = callbackUrl.trim();
+    if (readOnly || busy || !trimmed2 || typeof actions?.cloudAuthComplete !== "function") return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await actions.cloudAuthComplete(trimmed2);
+      if (live.current && next) setStatus(next);
     } catch (failure) {
       if (live.current) setError(hostText(failure?.message ?? String(failure)));
     } finally {
@@ -70972,19 +71328,42 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
       return;
     }
     void task.then(() => {
+      if (!live.current) return;
       setCopied(true);
       clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopied(false), 2e3);
+      copyTimer.current = setTimeout(() => {
+        if (live.current) setCopied(false);
+      }, 2e3);
     }, () => {
-      setError(t("Clipboard is not available"));
+      if (live.current) setError(t("Clipboard is not available"));
     });
   };
-  const signedIn = Boolean(status?.signedIn && status?.user);
+  const copyCode2 = (code) => {
+    const task = navigator.clipboard?.writeText(code);
+    if (!task) {
+      setError(t("Clipboard is not available"));
+      return;
+    }
+    void task.then(() => {
+      if (!live.current) return;
+      setCopiedCode(true);
+      clearTimeout(copyCodeTimer.current);
+      copyCodeTimer.current = setTimeout(() => {
+        if (live.current) setCopiedCode(false);
+      }, 2e3);
+    }, () => {
+      if (live.current) setError(t("Clipboard is not available"));
+    });
+  };
   const user = status?.user ?? null;
   const hasServerProviders = Array.isArray(status?.providers) && status?.providersReachable !== false;
   const loadingProviders = !statusReady && !hasServerProviders;
   const providers = hasServerProviders ? status.providers : FALLBACK_PROVIDERS;
   const displayError = error || (status?.error ? hostText(status.error) : "");
+  const isDevicePending = pending?.mode === "device";
+  const canManualCallback = Boolean(
+    pending && !isDevicePending && typeof actions?.cloudAuthComplete === "function"
+  );
   return (0, import_react68.createElement)(
     "div",
     { className: "bt-cloud-account" },
@@ -71016,34 +71395,83 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
           disabled: busy || readOnly,
           onClick: signOut
         }, t("Sign out"))
-      ) : pending ? (0, import_react68.createElement)(
-        Row4,
-        {
-          label: t("Signing in with {provider}", { provider: providerLabel(pending.provider) }),
-          hint: t("Complete sign-in in your browser")
-        },
+      ) : pending ? [
         (0, import_react68.createElement)(
-          "div",
-          { className: "bt-cloud-actions" },
-          (0, import_react68.createElement)("a", {
-            className: "bt-send bt-soft-sm",
-            href: pending.authorizeUrl,
-            target: "_blank",
-            rel: "noopener noreferrer"
-          }, t("Open browser")),
-          (0, import_react68.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
-            onClick: () => copyUrl(pending.authorizeUrl)
-          }, copied ? t("Copied") : t("Copy link")),
-          (0, import_react68.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
+          Row4,
+          {
+            key: "pending-row",
+            label: t("Signing in with {provider}", { provider: providerLabel(pending.provider) }),
+            hint: isDevicePending && pending.userCode ? (0, import_react68.createElement)(
+              "span",
+              { className: "bt-cloud-code-hint" },
+              t("Enter this code in your browser"),
+              (0, import_react68.createElement)("code", { className: "bt-cloud-code" }, pending.userCode),
+              (0, import_react68.createElement)("button", {
+                type: "button",
+                className: "bt-connector-link",
+                onClick: () => copyCode2(pending.userCode)
+              }, copiedCode ? t("Copied") : t("Copy"))
+            ) : t("Complete sign-in in your browser")
+          },
+          (0, import_react68.createElement)(
+            "div",
+            { className: "bt-cloud-actions" },
+            (0, import_react68.createElement)("a", {
+              className: "bt-send bt-soft-sm",
+              href: pending.authorizeUrl,
+              target: "_blank",
+              rel: "noopener noreferrer"
+            }, t("Open browser")),
+            (0, import_react68.createElement)("button", {
+              type: "button",
+              className: "bt-soft bt-soft-sm",
+              onClick: () => copyUrl(pending.authorizeUrl)
+            }, copied ? t("Copied") : t("Copy link")),
+            (0, import_react68.createElement)("button", {
+              type: "button",
+              className: "bt-soft bt-soft-sm",
+              disabled: busy || readOnly,
+              onClick: cancel
+            }, t("Cancel"))
+          )
+        ),
+        canManualCallback ? showManual ? (0, import_react68.createElement)(
+          "form",
+          {
+            key: "manual-form",
+            className: "bt-cloud-manual",
+            onSubmit: (e) => {
+              e.preventDefault();
+              void completeManual();
+            }
+          },
+          (0, import_react68.createElement)("input", {
+            type: "text",
+            className: "bt-input bt-cloud-manual-input",
+            "aria-label": t("Paste the address you land on"),
+            placeholder: t("Paste the address you land on"),
+            value: callbackUrl,
+            spellCheck: false,
+            autoComplete: "off",
             disabled: busy || readOnly,
-            onClick: cancel
-          }, t("Cancel"))
-        )
-      ) : (0, import_react68.createElement)(
+            onChange: (e) => setCallbackUrl(e.target.value)
+          }),
+          (0, import_react68.createElement)("button", {
+            type: "submit",
+            className: "bt-soft bt-soft-sm",
+            disabled: busy || readOnly || callbackUrl.trim() === ""
+          }, t("Finish sign-in"))
+        ) : (0, import_react68.createElement)(
+          "div",
+          { key: "manual-toggle", className: "bt-cloud-manual-toggle" },
+          (0, import_react68.createElement)("button", {
+            type: "button",
+            className: "bt-connector-link",
+            disabled: busy || readOnly,
+            onClick: () => setShowManual(true)
+          }, t("Did not come back here?"))
+        ) : null
+      ] : (0, import_react68.createElement)(
         Row4,
         {
           label: t("Sign in"),
@@ -71062,7 +71490,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
           }, (0, import_react68.createElement)(ProviderIcon, { id: entry.id }), (0, import_react68.createElement)("span", null, providerLabel(entry.id, entry.label))))
         )
       ),
-      displayError ? (0, import_react68.createElement)("div", { className: "bt-connector-error bt-cloud-error", role: "alert" }, displayError) : null
+      displayError ? (0, import_react68.createElement)("div", { className: "bt-cloud-error", role: "alert" }, displayError) : null
     )
   );
 }
@@ -89690,12 +90118,13 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen;
   const hasGoalRow = composing || view !== null;
   const pods = [
-    ...extraPods,
+    ...extraPods.filter((p) => p && p.placement !== "after"),
     hasApprovals ? { id: "approvals", node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: "tasks", node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: "goal", node: (0, import_react99.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null
+    hasGoalRow ? { id: "goal", node: (0, import_react99.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
+    ...extraPods.filter((p) => p && p.placement === "after")
   ].filter(Boolean);
-  const extraKey = extraPods.map((p) => `${p.id}:${p.open ? "1" : "0"}`).join(",");
+  const extraKey = extraPods.map((p) => `${p.id}:${p.open ? `1:${p.count ?? ""}` : "0"}`).join(",");
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? "goal" : composing ? "compose" : `closed:${extraKey}`;
   const close = () => {
     if (composing) actions.closeGoalCompose?.();
@@ -90374,6 +90803,29 @@ function roomApprovals(room2, work = NO_WORK2, computer = NO_COMPUTER, roster = 
   const apps = Object.values(computer?.asks ?? {}).filter((ask) => ask.roomId === room2.id && byId[ask.botId] && members.has(ask.botId)).map((ask) => ({ kind: "computer-app", id: ask.id, botId: ask.botId, bot: byId[ask.botId], at: ask.at ?? 0, ask }));
   return [...tools, ...apps].sort((a, b2) => a.at - b2.at);
 }
+function memberWorkCount({ room: room2, bot, roomWork = [], roomApprovalsRaw = [], roomComputerAsksRaw = [], botAwayWork = [], roster = { byId: {} } }) {
+  if (room2) {
+    const byId = roster?.byId ?? {};
+    const seen = /* @__PURE__ */ new Set();
+    let count = 0;
+    for (const id of room2.members ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (!byId[id]) continue;
+      const approvals = roomApprovalsRaw.filter((entry) => entry.botId === id && entry.roomId === room2.id);
+      const computerAsks = roomComputerAsksRaw.filter((ask) => ask.botId === id && ask.roomId === room2.id);
+      if (approvals.length > 0 || computerAsks.length > 0) {
+        if (approvals.some((item) => !item.answerable)) count += 1;
+        continue;
+      }
+      const local = roomWork.find((entry) => entry.botId === id);
+      if (local && local.speaking !== true) count += 1;
+    }
+    return count;
+  }
+  if (bot) return botAwayWork.length;
+  return 0;
+}
 
 // src/client/member-status.js
 var import_react103 = require("react");
@@ -90381,18 +90833,22 @@ init_i18n();
 var NO_WORK3 = { bots: {}, rooms: {}, approvals: [] };
 var NO_COMPUTER2 = { asks: {} };
 var FACES_MAX2 = 3;
-var DOCK_EXIT_MS = 160;
 function memberWork(room2, work = NO_WORK3, computer = NO_COMPUTER2) {
   const here = work.rooms?.[room2.id] ?? [];
   const asks = Object.values(computer?.asks ?? {});
-  return room2.members.map((id) => {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const id of room2.members ?? []) {
+    if (seen.has(id)) continue;
+    seen.add(id);
     const approvals = (work.approvals ?? []).filter((entry) => entry.botId === id && (entry.roomId === void 0 || entry.roomId === room2.id));
     const computerAsks = asks.filter((ask) => ask.botId === id && ask.roomId === room2.id);
     const local = here.find((entry) => entry.botId === id);
     const doing = local ? { ...local, roomId: room2.id } : void 0;
     const waiting = approvals.length > 0 || computerAsks.length > 0;
-    return { id, approvals, computerAsks, doing, here: local !== void 0, state: waiting ? "ask" : doing ? "work" : "idle" };
-  });
+    out.push({ id, approvals, computerAsks, doing, here: local !== void 0, state: waiting ? "ask" : doing ? "work" : "idle" });
+  }
+  return out;
 }
 function busyMembers(room2, work, roster, computer = NO_COMPUTER2) {
   const busy = memberWork(room2, work, computer).filter((entry) => entry.state !== "idle" && roster.byId[entry.id]);
@@ -90416,46 +90872,67 @@ function summaryText(busy) {
   const doing = first ? `${first.bot.name} · ${workPhrase(first.doing)}…${workers.length > 1 ? ` +${workers.length - 1}` : ""}` : "";
   return { waiting, doing };
 }
-function dockModel(sessionId, roster, work, computer) {
-  const room2 = roster.roomsById[sessionId];
+function roomIslandEntries(room2, work, roster, computer) {
+  const roomOnlyWork = { ...work, approvals: (work?.approvals ?? []).filter((entry) => entry.roomId === room2.id) };
+  const busy = dockMembers(busyMembers(room2, roomOnlyWork, roster, computer));
+  if (busy.length === 0) return [];
+  return busy.filter((entry) => {
+    if (entry.state !== "ask") return true;
+    return entry.approvals.some((item) => !item.answerable);
+  });
+}
+function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = NO_COMPUTER2, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork }) {
+  const room2 = roster?.roomsById?.[sessionId];
   if (room2) {
-    const busy = dockMembers(busyMembers(room2, work, roster, computer));
-    if (busy.length === 0) return null;
-    const { waiting, doing } = summaryText(busy);
-    const hasRoomApproval = roomApprovals(room2, work, computer, roster).length > 0;
-    return {
-      open: hasRoomApproval ? { approval: room2.id, details: room2.id } : { details: room2.id },
-      activity: !hasRoomApproval && busy.length === 1 && busy[0].here ? { roomId: room2.id, botId: busy[0].bot.id, since: busy[0].doing?.since, switching: busy[0].doing?.switching === true } : void 0,
-      faces: busy.slice(0, FACES_MAX2).map((entry) => ({ id: entry.id, ask: entry.state === "ask", state: workState(entry.doing) })),
+    const scopedWork = roomWork !== void 0 || roomApprovalsRaw !== void 0 ? { bots: {}, rooms: { [room2.id]: roomWork ?? [] }, approvals: roomApprovalsRaw ?? [] } : work;
+    const scopedComputer = roomComputerAsksRaw !== void 0 ? { asks: roomComputerAsksRaw } : computer;
+    const items = roomIslandEntries(room2, scopedWork, roster, scopedComputer);
+    if (items.length === 0) return null;
+    const asks = items.filter((entry) => entry.state === "ask");
+    const workers = items.filter((entry) => entry.state === "work");
+    const waiting = asks.length > 0 ? summaryText(asks).waiting : "";
+    const firstWorker = workers[0];
+    const doing2 = firstWorker ? `${firstWorker.bot.name} · ${workPhrase(firstWorker.doing)}…` : "";
+    const expandable2 = items.length > 1;
+    const first2 = items[0];
+    const ariaLabel = [
       waiting,
-      doing
+      firstWorker ? `${firstWorker.bot.name} · ${workPhrase(firstWorker.doing)}…${workers.length > 1 ? ` +${workers.length - 1}` : ""}` : ""
+    ].filter(Boolean).join(" · ");
+    return {
+      kind: "room",
+      room: room2,
+      items,
+      expandable: expandable2,
+      dotTone: asks.length > 0 ? "star" : "green",
+      waiting,
+      doing: doing2,
+      count: expandable2 ? items.length : null,
+      ariaLabel,
+      faces: items.slice(0, FACES_MAX2).map((entry) => ({ bot: entry.bot, ask: entry.state === "ask", state: workState(entry.doing) })),
+      activity: !expandable2 && first2.state === "work" && first2.here ? { roomId: room2.id, botId: first2.bot.id, since: first2.doing?.since, switching: first2.doing?.switching === true } : void 0
     };
   }
-  const bot = roster.byId[sessionId];
-  if (!bot || work.bots?.[bot.id] !== void 0 && work.bots[bot.id].roomId === void 0) return null;
-  const groups = botGroupWork(bot.id, work, roster);
+  const bot = roster?.byId?.[sessionId];
+  if (!bot) return null;
+  if (botAwayWork === void 0 && work?.bots?.[bot.id] !== void 0 && work.bots[bot.id].roomId === void 0) return null;
+  const groups = botAwayWork ?? botGroupWork(bot.id, work, roster);
   if (groups.length === 0) return null;
   const [first] = groups;
+  const expandable = groups.length > 1;
+  const doing = `${t("in {name}", { name: first.room.name })} · ${workPhrase(first.doing)}…`;
   return {
-    open: { session: first.room.id },
-    faces: [{ id: bot.id, ask: false, state: workState(first.doing) }],
+    kind: "dm",
+    bot,
+    groups,
+    expandable,
+    dotTone: "green",
     waiting: "",
-    doing: `${t("in {name}", { name: first.room.name })} · ${workPhrase(first.doing)}…${groups.length > 1 ? ` +${groups.length - 1}` : ""}`
+    doing,
+    count: expandable ? groups.length : null,
+    ariaLabel: `${doing}${groups.length > 1 ? ` +${groups.length - 1}` : ""}`,
+    faces: []
   };
-}
-function Face({ bot, ask, state }) {
-  return (0, import_react103.createElement)(
-    "span",
-    { className: "bt-mw-face", "data-ask": ask || void 0 },
-    (0, import_react103.createElement)(BotMark, { bot, size: 20, state: ask ? "alert" : state })
-  );
-}
-function useFitWidth(inner, key) {
-  const [width, setWidth] = (0, import_react103.useState)(null);
-  (0, import_react103.useLayoutEffect)(() => {
-    setWidth(key && inner.current ? inner.current.offsetWidth : null);
-  }, [key]);
-  return width;
 }
 function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
   const [busy, setBusy] = (0, import_react103.useState)(false);
@@ -90475,41 +90952,158 @@ function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
     }]
   });
 }
-function MemberDock({ sessionId, useRoster, useWork, useComputer, actions }) {
-  const roster = useRoster((value) => value);
-  const work = useWork((value) => value);
-  const computer = useComputer?.((value) => value) ?? NO_COMPUTER2;
-  const live = dockModel(sessionId, roster, work, computer);
-  const [kept, leaving] = useLinger(live ? JSON.stringify(live) : null, DOCK_EXIT_MS);
-  const model = kept ? JSON.parse(kept) : null;
-  const inner = (0, import_react103.useRef)(null);
-  const width = useFitWidth(inner, kept);
-  const partCards = partSwitchPauses(roster, sessionId).map(({ owner, partId, failure }) => (0, import_react103.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly: roster.readOnly, actions }));
-  if (!model) return partCards.length === 0 ? null : (0, import_react103.createElement)(import_react103.Fragment, null, partCards);
-  const faces = model.faces.map((face) => ({ ...face, bot: roster.byId[face.id] })).filter((face) => face.bot);
-  const label = [model.waiting, model.doing].filter(Boolean).join(" · ");
-  const open = () => model.activity && actions.openGroupActivity ? actions.openGroupActivity(model.activity.roomId, model.activity.botId, model.activity.since, model.activity.switching) : model.open.approval && typeof actions.openApproval === "function" ? actions.openApproval(model.open.approval) : model.open.details ? actions.showDetails(model.open.details) : actions.openSession(model.open.session);
-  const capsule3 = (0, import_react103.createElement)(
-    "div",
-    { className: "bt-mw-dock", "data-leaving": leaving || void 0 },
-    (0, import_react103.createElement)(
-      "button",
-      { type: "button", className: "bt-mw-pill", "aria-label": label, onClick: open, disabled: leaving, style: width ? { width } : void 0 },
-      (0, import_react103.createElement)(
-        "span",
-        { ref: inner, className: "bt-mw-pill-in" },
-        (0, import_react103.createElement)("span", { className: "bt-mw-faces", "aria-hidden": true }, faces.map((face) => (0, import_react103.createElement)(Face, { key: face.id, ...face }))),
-        (0, import_react103.createElement)(
-          "span",
-          { key: label, className: "bt-mw-label", "aria-hidden": true },
-          model.waiting ? (0, import_react103.createElement)("span", { className: "bt-mw-ask" }, model.waiting) : null,
-          model.waiting && model.doing ? (0, import_react103.createElement)("span", { className: "bt-mw-dot" }, "·") : null,
-          model.doing ? (0, import_react103.createElement)("span", { className: "bt-mw-doing" }, (0, import_react103.createElement)(Shimmer, null, model.doing)) : null
-        )
-      )
+function PartSwitchPauseIslandPod({ pauses, readOnly, open, onToggle, actions }) {
+  const [first] = pauses;
+  if (!first) return null;
+  const label = [first.owner.name, hostText(first.failure.message)].filter(Boolean).join(" · ");
+  return (0, import_react103.createElement)(IslandPod, {
+    dotTone: "star",
+    label,
+    count: pauses.length > 1 ? pauses.length : null,
+    open,
+    onClick: onToggle,
+    barAttrs: { "aria-label": label },
+    panel: (0, import_react103.createElement)(
+      IslandPanel,
+      { label },
+      pauses.map(({ owner, partId, failure }) => (0, import_react103.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly, actions }))
     )
-  );
-  return partCards.length === 0 ? capsule3 : (0, import_react103.createElement)(import_react103.Fragment, null, capsule3, partCards);
+  });
+}
+function MemberWorkIslandPod({
+  sessionId,
+  roster,
+  work = NO_WORK3,
+  computer = NO_COMPUTER2,
+  roomWork,
+  roomApprovalsRaw,
+  roomComputerAsksRaw,
+  botAwayWork,
+  open = false,
+  onToggle,
+  onClose,
+  actions = {}
+}) {
+  const model = memberWorkIslandModel({ sessionId, roster, work, computer, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork });
+  if (!model) return null;
+  const openMember = (entry) => {
+    onClose?.();
+    if (entry.state === "work" && entry.here && typeof actions.openGroupActivity === "function") {
+      actions.openGroupActivity(model.room.id, entry.bot.id, entry.doing?.since, entry.doing?.switching === true);
+    } else {
+      actions.showDetails?.(model.room.id);
+    }
+  };
+  const openRoom = (roomId) => {
+    onClose?.();
+    actions.openSession?.(roomId);
+  };
+  const onBarClick = () => {
+    if (model.expandable) {
+      onToggle?.();
+      return;
+    }
+    if (model.kind === "dm") {
+      actions.openSession?.(model.groups[0].room.id);
+      return;
+    }
+    if (model.activity && typeof actions.openGroupActivity === "function") {
+      actions.openGroupActivity(model.activity.roomId, model.activity.botId, model.activity.since, model.activity.switching);
+    } else {
+      actions.showDetails?.(model.room.id);
+    }
+  };
+  const labelNode = model.waiting && model.doing ? (0, import_react103.createElement)(
+    "span",
+    { className: "bt-mw-bar-text" },
+    (0, import_react103.createElement)("span", { className: "bt-mw-ask" }, model.waiting),
+    (0, import_react103.createElement)("span", { className: "bt-mw-dot" }, "·"),
+    (0, import_react103.createElement)("span", { className: "bt-mw-doing" }, (0, import_react103.createElement)(Shimmer, null, model.doing))
+  ) : model.waiting ? (0, import_react103.createElement)("span", { className: "bt-mw-ask" }, model.waiting) : (0, import_react103.createElement)(Shimmer, null, model.doing);
+  const facesNode = model.faces.length > 0 ? (0, import_react103.createElement)(
+    "span",
+    { className: "bt-goal-faces", "aria-hidden": true },
+    model.faces.map((face) => (0, import_react103.createElement)(
+      "span",
+      { key: face.bot.id, className: "bt-goal-face" },
+      (0, import_react103.createElement)(BotMark, { bot: face.bot, size: 18, state: face.ask ? "alert" : face.state })
+    ))
+  ) : null;
+  const panel = model.expandable ? (0, import_react103.createElement)(
+    IslandPanel,
+    {
+      label: model.kind === "dm" ? t("Group chats · {count}", { count: model.groups.length }) : t("Members · {count}", { count: model.items.length }),
+      className: "bt-mw-island-panel"
+    },
+    (0, import_react103.createElement)(
+      "div",
+      { className: "bt-mw-island-list", role: "list" },
+      model.kind === "dm" ? model.groups.map((item) => (0, import_react103.createElement)(
+        "div",
+        { key: item.room.id, className: "bt-mw-island-row", role: "listitem" },
+        (0, import_react103.createElement)(
+          "button",
+          { type: "button", className: "bt-mw-island-btn", onClick: () => openRoom(item.room.id) },
+          (0, import_react103.createElement)(RoomAvatar, { room: item.room, roster, size: 22 }),
+          (0, import_react103.createElement)(
+            "span",
+            { className: "bt-mw-island-text" },
+            (0, import_react103.createElement)("span", { className: "bt-mw-island-name" }, item.room.name),
+            (0, import_react103.createElement)(
+              "span",
+              { className: "bt-mw-island-sub" },
+              (0, import_react103.createElement)("span", { className: "bt-member-what" }, (0, import_react103.createElement)(Shimmer, null, `${workPhrase(item.doing)}…`)),
+              typeof item.since === "number" ? (0, import_react103.createElement)(Elapsed, { at: item.since, className: "bt-member-time" }) : null
+            )
+          ),
+          (0, import_react103.createElement)("span", { className: "bt-mw-go", "aria-hidden": true }, (0, import_react103.createElement)(ChevronRightIcon))
+        )
+      )) : model.items.map((entry) => {
+        const at2 = entry.state === "ask" ? entry.approvals?.[0]?.at ?? entry.computerAsks?.[0]?.at : entry.doing?.since;
+        return (0, import_react103.createElement)(
+          "div",
+          { key: entry.id, className: "bt-mw-island-row", role: "listitem" },
+          (0, import_react103.createElement)(
+            "button",
+            { type: "button", className: "bt-mw-island-btn", onClick: () => openMember(entry) },
+            (0, import_react103.createElement)(BotMark, { bot: entry.bot, size: 20, state: entry.state === "ask" ? "alert" : workState(entry.doing) }),
+            (0, import_react103.createElement)(
+              "span",
+              { className: "bt-mw-island-text" },
+              (0, import_react103.createElement)("span", { className: "bt-mw-island-name", style: { color: inkText(colorOf(entry.bot)) } }, entry.bot.name),
+              (0, import_react103.createElement)(
+                "span",
+                { className: entry.state === "ask" ? "bt-mw-island-sub bt-mw-ask" : "bt-mw-island-sub" },
+                (0, import_react103.createElement)(
+                  "span",
+                  { className: "bt-member-what" },
+                  entry.state === "ask" ? t("Waiting for your approval") : (0, import_react103.createElement)(Shimmer, null, `${workPhrase(entry.doing)}…`)
+                ),
+                typeof at2 === "number" ? (0, import_react103.createElement)(Elapsed, { at: at2, className: "bt-member-time" }) : null
+              )
+            )
+          ),
+          (0, import_react103.createElement)(StopMemberWork, { entry, bot: entry.bot, room: model.room, actions })
+        );
+      })
+    )
+  ) : null;
+  return (0, import_react103.createElement)(IslandPod, {
+    dotTone: model.dotTone,
+    label: labelNode,
+    count: model.count,
+    faces: facesNode,
+    action: !model.expandable ? (0, import_react103.createElement)("span", { className: "bt-mw-go", "aria-hidden": true }, (0, import_react103.createElement)(ChevronRightIcon)) : null,
+    open: model.expandable && open,
+    expandable: model.expandable,
+    onClick: onBarClick,
+    barClassName: "bt-mw-island-bar",
+    barAttrs: {
+      "aria-label": model.ariaLabel,
+      "data-member-island": model.kind
+    },
+    panel
+  });
 }
 var stateLine = (className, at2, what, after = null) => (0, import_react103.createElement)(
   "span",
@@ -90658,25 +91252,30 @@ function useMemberWork(room2, useWork, useComputer) {
   return { entries: room2 ? memberWork(room2, work, computer) : [] };
 }
 var MEMBER_CSS = `
-.bt-mw-dock{display:flex;justify-content:center;margin:0 auto 8px;pointer-events:none}
-.bt-mw-pill{pointer-events:auto;position:relative;display:inline-flex;align-items:center;flex:none;box-sizing:border-box;height:32px;max-width:100%;padding:0;border:0;border-radius:999px;overflow:hidden;background:var(--bt-main);box-shadow:0 0 0 .5px var(--bt-line-2),0 2px 8px -2px rgba(0,0,0,.12);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;animation:bt-mw-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .18s ease-out backwards;transition:background-color .12s ease,${spring(SPRING_SHAPE, "width")},${spring(SPRING_TAP, "scale")}}
-.bt-mw-pill:hover{background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main))}
-.bt-mw-pill:active{scale:.97}
-.bt-mw-dock[data-leaving] .bt-mw-pill{animation:bt-mw-out .16s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
-.bt-mw-pill-in{display:inline-flex;align-items:center;gap:8px;flex:none;padding:0 13px 0 6px;white-space:nowrap}
-.bt-mw-faces{display:inline-flex;align-items:center;flex:none;line-height:0}
-.bt-mw-face{position:relative;display:inline-flex;flex:none;border-radius:50%;corner-shape:round;background:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main);animation:bt-mw-seat .26s cubic-bezier(.34,1.56,.64,1) backwards}
-.bt-mw-face+.bt-mw-face{margin-left:-5px}
-.bt-mw-face[data-ask]::after{content:"";position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-star);box-shadow:0 0 0 1.5px var(--bt-main)}
-.bt-mw-label{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:min(420px,58vw);animation:bt-mw-swap .22s ease-out backwards}
-.bt-mw-label>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-mw-ask{color:var(--bt-warn);flex:none}
+.bt-mw-island-bar{min-height:30px;padding:4px 14px;font-size:12px;line-height:16px}
+.bt-mw-island-bar .bt-island-pod-dot{width:8px;height:8px}
+.bt-mw-island-bar .bt-island-pod-label{font-weight:400;color:var(--bt-ink-2)}
+.bt-mw-island-bar .bt-goal-faces{margin-left:0}
+.bt-mw-island-bar[aria-expanded=true] .bt-goal-faces{display:none}
+.bt-mw-bar-text{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%}
+.bt-mw-bar-text>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-mw-ask{color:var(--bt-warn)}
+.bt-mw-bar-text>.bt-mw-ask{flex:0 1 auto}
 .bt-mw-dot{flex:none;color:var(--bt-ink-3)}
 .bt-mw-doing{flex:0 1 auto}
-@keyframes bt-mw-in{from{transform:translateY(8px) scale(.94)}}
-@keyframes bt-mw-out{to{opacity:0;transform:translateY(6px) scale(.96);filter:var(--bt-fx-blur-3,blur(3px))}}
-@keyframes bt-mw-seat{from{opacity:0;scale:.6}}
-@keyframes bt-mw-swap{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px))}}
+.bt-mw-go{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:color .12s ease}
+.bt-mw-island-bar:hover .bt-mw-go,.bt-mw-island-btn:hover .bt-mw-go{color:var(--bt-ink-2)}
+.bt-mw-island-panel .bt-island-panel-body{gap:2px;padding:6px 8px 8px}
+.bt-mw-island-list{display:flex;flex-direction:column;gap:2px}
+.bt-mw-island-row{display:flex;align-items:center;gap:8px;min-width:0;border-radius:10px;padding:0 6px;transition:background-color .12s ease}
+.bt-mw-island-row:hover{background:var(--bt-hover)}
+.bt-mw-island-btn{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:6px 2px;border:0;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;border-radius:8px}
+.bt-mw-island-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-mw-island-btn>.bt-mark{flex:none}
+.bt-mw-island-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.bt-mw-island-name{font-size:13px;line-height:18px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-mw-island-sub{display:flex;align-items:center;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-mw-island-sub.bt-mw-ask{color:var(--bt-warn)}
 .bt-members{display:flex;flex-direction:column;gap:2px;margin:0 -8px}
 .bt-members-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
 .bt-members-head>.bt-section-title{margin:0}
@@ -90708,7 +91307,7 @@ var MEMBER_CSS = `
 .bt-approval .bt-mw-head{gap:4px}
 .bt-approval .bt-mw-time{margin-left:0}
 .bt-mw-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
-@media (prefers-reduced-motion:reduce){.bt-mw-pill,.bt-mw-dock[data-leaving] .bt-mw-pill,.bt-mw-face,.bt-mw-label,.bt-member{animation:none}.bt-mw-pill{transition:background-color .12s ease}.bt-member-stop{transition:opacity .12s ease,background-color .12s ease,color .12s ease}}
+@media (prefers-reduced-motion:reduce){.bt-member{animation:none}.bt-member-stop{transition:opacity .12s ease,background-color .12s ease,color .12s ease}}
 `;
 
 // src/client/todo-island.js
@@ -90917,6 +91516,26 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     return list && list.length > 0 ? JSON.stringify(list) : "";
   }) ?? "";
   const roomWork = (0, import_react105.useMemo)(() => room2 && roomWorkKey ? JSON.parse(roomWorkKey) : [], [room2, roomWorkKey]);
+  const botAwayWorkKey = useWork?.((work) => {
+    if (!bot || room2) return "";
+    if (work.bots?.[bot.id] !== void 0 && work.bots[bot.id].roomId === void 0) return "";
+    const rooms = work.rooms;
+    if (!rooms) return "";
+    const matched = [];
+    for (const [roomId, entries2] of Object.entries(rooms)) {
+      if (!Array.isArray(entries2)) continue;
+      const entry = entries2.find((item) => item.botId === bot.id);
+      if (entry) matched.push([roomId, entry]);
+    }
+    return matched.length > 0 ? JSON.stringify(matched) : "";
+  }) ?? "";
+  const botAwayWork = (0, import_react105.useMemo)(() => {
+    if (!bot || room2 || !botAwayWorkKey) return [];
+    return JSON.parse(botAwayWorkKey).map(([roomId, doing2]) => {
+      const targetRoom = roster.roomsById?.[roomId];
+      return targetRoom ? { room: targetRoom, doing: doing2, since: doing2.since } : null;
+    }).filter(Boolean);
+  }, [bot, room2, botAwayWorkKey, roster]);
   const workApprovalsKey = useWork?.((work) => {
     const list = work.approvals;
     if (!list || list.length === 0) return "";
@@ -90935,6 +91554,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     const matched = Object.values(comp.asks).filter((ask) => ask.roomId === room2.id);
     return matched.length > 0 ? JSON.stringify(matched) : "";
   }) ?? "";
+  const roomApprovalsRaw = (0, import_react105.useMemo)(() => room2 && workApprovalsKey ? JSON.parse(workApprovalsKey) : [], [room2, workApprovalsKey]);
+  const roomComputerAsksRaw = (0, import_react105.useMemo)(() => room2 && computerAsksKey ? JSON.parse(computerAsksKey) : [], [room2, computerAsksKey]);
   const drawnApprovalKeys = useCards?.((state) => {
     if (!state || !sessionId) return "";
     const keys = /* @__PURE__ */ new Set();
@@ -90957,11 +91578,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }) ?? "";
   const approvals = (0, import_react105.useMemo)(() => {
     if (room2) {
-      if (!workApprovalsKey && !computerAsksKey) return [];
+      if (roomApprovalsRaw.length === 0 && roomComputerAsksRaw.length === 0) return [];
       return roomApprovals(
         room2,
-        { approvals: workApprovalsKey ? JSON.parse(workApprovalsKey) : [] },
-        { asks: computerAsksKey ? JSON.parse(computerAsksKey) : [] },
+        { approvals: roomApprovalsRaw },
+        { asks: roomComputerAsksRaw },
         roster
       );
     }
@@ -90979,7 +91600,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       }).map((entry) => ({ kind: "tool", id: entry.id, bot, approval: entry, at: entry.at ?? 0 }));
     }
     return [];
-  }, [room2, bot, sessionId, workApprovalsKey, computerAsksKey, drawnApprovalKeys, pendingApprovalKey, roster]);
+  }, [room2, bot, sessionId, roomApprovalsRaw, roomComputerAsksRaw, workApprovalsKey, drawnApprovalKeys, pendingApprovalKey, roster]);
   const view = goal ? goalView(goal, { roster, roomWork }) : null;
   const goalShown = room2 !== void 0 && !away && goal !== void 0;
   const subjectId = bot?.id ?? room2?.id ?? sessionId;
@@ -91032,34 +91653,43 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const sessionTodos = useSessions((list) => list.projectionsBySession?.[sessionId]?.values?.todos ?? list.byId?.[sessionId]?.projectionValues?.todos);
   const resolvedTodos = todos !== void 0 ? todos : sessionTodos;
   const showTodos = !away && room2 === void 0 && hasActiveTodos(resolvedTodos);
+  const memberWorkItems = away ? 0 : memberWorkCount({ room: room2, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster });
+  const showMemberWork = memberWorkItems > 0;
+  const memberWorkExpandable = memberWorkItems > 1;
+  const partPauses = away ? [] : partSwitchPauses(roster, sessionId);
+  const showPartPause = partPauses.length > 0;
   const hasComputerLeases = useComputer?.((live) => computerLeasesOf(live).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
   const [openExtraPod, setOpenExtraPod] = (0, import_react105.useState)(null);
+  const externalPodOpen = goalOpen || goalCompose || approvalOpen;
+  const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
   (0, import_react105.useEffect)(() => {
-    setOpenExtraPod(null);
-  }, [sessionId]);
+    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
+  }, [openExtraPod, sessionId]);
   (0, import_react105.useEffect)(() => {
-    if (openExtraPod === "learning" && !showLearning) setOpenExtraPod(null);
-    else if (openExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
-    else if (openExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
-  }, [openExtraPod, showLearning, showTodos, showComputer]);
+    if (activeExtraPod === "learning" && !showLearning) setOpenExtraPod(null);
+    else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
+    else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
+    else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
+    else if (activeExtraPod === "part-switch-pause" && !showPartPause) setOpenExtraPod(null);
+  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable, showPartPause]);
   (0, import_react105.useEffect)(() => {
-    if (goalOpen || goalCompose || approvalOpen) setOpenExtraPod(null);
-  }, [goalOpen, goalCompose, approvalOpen]);
+    if (externalPodOpen) setOpenExtraPod(null);
+  }, [externalPodOpen]);
   const toggleExtraPod = (id) => {
-    setOpenExtraPod((prev) => {
-      const next = prev === id ? null : id;
-      if (next !== null) {
-        if (goalCompose) actions.closeGoalCompose?.();
-        if (goalOpen) actions.closeGoal?.();
-        if (approvalOpen) actions.closeApproval?.();
-      }
-      return next;
-    });
+    const next = activeExtraPod === id ? null : id;
+    if (next !== null) {
+      if (goalCompose) actions.closeGoalCompose?.();
+      if (goalOpen) actions.closeGoal?.();
+      if (approvalOpen) actions.closeApproval?.();
+    }
+    setOpenExtraPod(next === null ? null : { sessionId, id: next });
   };
-  const learningOpen = openExtraPod === "learning" && showLearning;
-  const todoOpen = openExtraPod === "todo" && showTodos;
-  const computerOpen = openExtraPod === "computer" && showComputer;
+  const learningOpen = activeExtraPod === "learning" && showLearning;
+  const todoOpen = activeExtraPod === "todo" && showTodos;
+  const computerOpen = activeExtraPod === "computer" && showComputer;
+  const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const partPauseOpen = activeExtraPod === "part-switch-pause" && showPartPause;
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react105.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showComputer ? {
@@ -91083,7 +91713,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         onFailure: learning.onFailure,
         onResolved: learning.onResolved
       }),
-      open: learningOpen
+      open: learningOpen,
+      count: learning.proposals.length
     } : null,
     showTodos ? {
       id: "todo",
@@ -91093,9 +91724,40 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         onToggle: () => toggleExtraPod("todo")
       }),
       open: todoOpen
+    } : null,
+    showPartPause ? {
+      id: "part-switch-pause",
+      placement: "after",
+      node: (0, import_react105.createElement)(PartSwitchPauseIslandPod, {
+        pauses: partPauses,
+        readOnly: roster.readOnly,
+        open: partPauseOpen,
+        onToggle: () => toggleExtraPod("part-switch-pause"),
+        actions
+      }),
+      open: partPauseOpen,
+      count: partPauses.length
+    } : null,
+    showMemberWork ? {
+      id: "member-work",
+      placement: "after",
+      node: (0, import_react105.createElement)(MemberWorkIslandPod, {
+        sessionId,
+        roster,
+        roomWork,
+        roomApprovalsRaw,
+        roomComputerAsksRaw,
+        botAwayWork,
+        open: memberWorkOpen,
+        onToggle: () => toggleExtraPod("member-work"),
+        onClose: () => setOpenExtraPod(null),
+        actions
+      }),
+      open: memberWorkOpen,
+      count: memberWorkItems
     } : null
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen;
+  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen || partPauseOpen;
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react105.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
@@ -103872,7 +104534,6 @@ ${rules.join("\n")}` : rules.join("\n");
       priority: BOT_PRIORITY,
       select: (owner) => owner.pendingInteraction?.kind === "question" || owner.pendingInteraction?.kind === "approval" ? owner.pendingInteraction : null
     }, SuppressTakeover),
-    () => shadow("conversation.input.dock", { id: "bot-members", order: -120, inject: face }, MemberDock),
     () => shadow("conversation.input.dock", { id: "bot-tail", order: -100, priority: BOT_PRIORITY, inject: face }, PluginTail),
     // The shell's own queue dock lists every queued inbox row as the user's
     // drafts — including the team's relayed mail. Reusing its id puts ours in

@@ -41,7 +41,7 @@ export const TEAM_ENDPOINTS = new Set([
   'providers', 'push-register', 'push-unregister', 'pin-order', 'remove-agent',
   'repo-stars', 'recover-session', 'resume', 'resume-room-pause', 'resume-work',
   'room-chat', 'room-progress', 'room-todo', 'run-stats',
-  'schedule-create', 'schedule-delete', 'schedule-pause', 'schedules',
+  'schedule-create', 'schedule-delete', 'schedule-pause', 'schedule-run', 'schedules',
   'secret-allow', 'secret-cancel', 'secret-decrypt', 'secret-delete',
   'secret-encrypt', 'secret-refresh-external', 'secret-set', 'secret-store',
   'secret-unlock', 'secret-update', 'section-delete', 'section-order',
@@ -85,6 +85,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'side-app-bytes',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
+  // Dry-runs an arbitrary unsaved draft check script; stays on this computer.
+  'schedule-test',
   // The CLI account center exposes this computer's config directories and runs
   // the official CLIs' login flows; neither may leak to a paired device.
   'local-agent-accounts',

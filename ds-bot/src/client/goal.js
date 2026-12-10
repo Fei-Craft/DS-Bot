@@ -195,12 +195,13 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen
   const hasGoalRow = composing || view !== null
   const pods = [
-    ...extraPods,
+    ...extraPods.filter(p => p && p.placement !== 'after'),
     hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
     hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
+    ...extraPods.filter(p => p && p.placement === 'after'),
   ].filter(Boolean)
-  const extraKey = extraPods.map(p => `${p.id}:${p.open ? '1' : '0'}`).join(',')
+  const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
   const close = () => {
     if (composing) actions.closeGoalCompose?.()

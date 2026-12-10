@@ -12,7 +12,8 @@ const { outputFiles } = await build({
       export { ShortcutsDialog } from './ui/src/shortcuts-dialog.js'
       export { ShortcutsPage } from '../ds-bot/src/client/shortcuts-page.js'
       export { createShortcutStore } from '../ds-bot/src/client/shortcuts-model.js'
-      export { ApprovalCard as MemberApprovalCard, ApprovalIslandPod } from '../ds-bot/src/client/member-status.js'
+      export { ApprovalCard as MemberApprovalCard, ApprovalIslandPod, memberWorkCount } from '../ds-bot/src/client/member-status.js'
+      export { memberWorkCount as lazyMemberWorkCount } from './ui/src/lazy-client/member-status-lazy.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
@@ -431,5 +432,31 @@ test('foregroundApprovalsOf and ApprovalTail surface and answer Classic Agent su
     assert.deepEqual(calls, [{ id: 'ap-sub-1', choice: 'allow' }])
   } finally {
     inst.unmount()
+  }
+})
+
+test('lazy member-status wrapper memberWorkCount stays in exact parity with member-status.js', () => {
+  const { exports: { memberWorkCount, lazyMemberWorkCount } } = loadHarness()
+  const roster = {
+    byId: {
+      a: { id: 'a', name: 'Anvil' },
+      b: { id: 'b', name: 'Flint' },
+      c: { id: 'c', name: 'Prism' },
+    },
+  }
+  const room = { id: 'r1', members: ['a', 'b', 'c', 'missing', 'a'] }
+  const cases = [
+    { room, roomWork: [], roomApprovalsRaw: [], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a', speaking: true }], roomApprovalsRaw: [], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }, { botId: 'b', speaking: true }], roomApprovalsRaw: [], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [{ id: 't1', botId: 'a', roomId: 'r1', answerable: true }], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [{ id: 't2', botId: 'a', roomId: 'r1', answerable: false }], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [{ id: 't3', botId: 'a', answerable: true }], roomComputerAsksRaw: [], roster },
+    { room, roomWork: [{ botId: 'a' }], roomApprovalsRaw: [], roomComputerAsksRaw: [{ id: 'c1', botId: 'a', roomId: 'r1' }], roster },
+    { bot: roster.byId.a, botAwayWork: [{ room, doing: { tool: 'glob' }, since: 1 }], roster },
+    { bot: roster.byId.a, botAwayWork: [], roster },
+  ]
+  for (const input of cases) {
+    assert.equal(lazyMemberWorkCount(input), memberWorkCount(input))
   }
 })

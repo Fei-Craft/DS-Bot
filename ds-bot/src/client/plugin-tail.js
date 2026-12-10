@@ -2,7 +2,7 @@
 //
 // Assembles all DSH-visible request kinds via `defineRequestKinds` and renders them
 // inside `IntoTranscript` (unmount-free persistent DOM portal host into `[data-bt-flow]`),
-// so `conversation.input.dock` shrinks to 3 entries (`bot-members`, `bot-tail`, `queue`)
+// so `conversation.input.dock` shrinks to 2 entries (`bot-tail`, `queue`)
 // and `conversation.composer` never mounts business UI above the composer.
 import { createElement as h } from 'react'
 import { ToolApprovalCard } from './approval-card.js'

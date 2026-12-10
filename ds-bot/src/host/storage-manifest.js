@@ -225,6 +225,23 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Code Mode scheduled tasks ---
+  entry({
+    name: 'script-schedules.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/script-schedules.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Serialized temp+replaceFile store fenced by assertTeamWriteLease; holds Code Mode check-script scheduled tasks and bounded per-task KV cursors.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
   // --- Conversation ledger ---
   entry({
     name: 'ledger',
