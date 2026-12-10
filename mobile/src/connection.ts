@@ -49,6 +49,8 @@ export interface Bot {
   tasks?: BotTask[]
   waiting?: boolean
   pinned?: boolean
+  pinOrder?: number
+  sectionId?: string
   hidden?: boolean
   createdAt?: number
   lastAt?: number
@@ -71,6 +73,8 @@ export interface Room {
   named?: boolean
   sessionId?: string
   pinned?: boolean
+  pinOrder?: number
+  sectionId?: string
   hidden?: boolean
   createdAt?: number
 }
@@ -130,6 +134,12 @@ export interface Approval {
 export interface SecretRequest {
   id: string
   name?: string
+  // fill: the vault has no value and the user types one; allow: a value exists and
+  // the user only approves the Bot's use of it (host secrets.js).
+  kind?: 'fill' | 'allow'
+  purpose?: string
+  roomId?: string
+  sessionId?: string
   scope?: string | string[]
   status?: string
 }
@@ -201,7 +211,8 @@ export interface TeamState {
   // Per-Bot own-chat tail updates carried on live() for unchanged-revision polls.
   botTails?: Record<string, { lastAt?: number; lastBotAt?: number; latestTurn?: number; preview?: string }>
   exchangeTurns?: Record<string, number[]>
-  prefs?: { theme?: string; accent?: string; layout?: string; width?: number; flatWidth?: number; enterToSend?: boolean; motion?: string; effects?: string; usageModelColors?: Record<string, string> }
+  sections?: { id: string; name?: string; collapsed?: boolean; color?: string }[]
+  prefs?: { theme?: string; accent?: string; themes?: Record<string, unknown>; layout?: string; width?: number; flatWidth?: number; enterToSend?: boolean; motion?: string; effects?: string; usageModelColors?: Record<string, string> }
 }
 
 /** A card as the computer keeps it: `view` is the root node of the blueprint. */
@@ -221,6 +232,16 @@ export interface MailRequest {
   status?: string
 }
 
+export interface OpenLinkOptions {
+  /** Aborting closes a dial in flight at once, because a newer one has taken over. */
+  signal?: AbortSignal
+  /**
+   * How long each handshake (the Server's control channel, then the encrypted one with the
+   * computer) may take. Omitted keeps the transports' 10 s default.
+   */
+  handshakeTimeoutMs?: number
+}
+
 function openAndroidRelaySocket(url: string): WebSocket {
   // React Native extends the browser constructor with native request headers.
   const NativeWebSocket = WebSocket as new (url: string, protocols: undefined, options: { headers: Record<string, string> }) => WebSocket
@@ -232,9 +253,9 @@ export async function openLink(
   computer: SavedComputer,
   identity: PhoneIdentity,
   pairingCode?: string,
-  options?: { signal?: AbortSignal },
+  options: OpenLinkOptions = {},
 ): Promise<RpcClient> {
-  const signal = options?.signal
+  const { signal, handshakeTimeoutMs } = options
   const throwIfAborted = () => {
     if (signal?.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
@@ -265,9 +286,11 @@ export async function openLink(
       ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
       ...(expectedIssuer ? { getAccountToken: () => getCloudAccessToken({ issuer: expectedIssuer, forceRefresh }) } : {}),
       targetDeviceId: computer.hostDeviceId,
+      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
     })
     const secure = new SecureTransport(relay, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
       hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
+      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
     })
     const client = new RpcClient(secure)
     const onAbort = () => { void client.close().catch(() => {}) }

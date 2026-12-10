@@ -163,14 +163,17 @@ const chatgptGates = new WeakMap()
 let webFetch
 let proxyBridge
 let appFetch
+let updateFetch
 let proxyPrefs
 let proxyChromiumAuth = null
 const proxyAuthTriedAt = new Map()
 let cachedEnvProxy = { key: null, value: null }
 let updaterLoginBound = false
+const UPDATE_HEADERS_TIMEOUT_MS = 15_000
 const proxyPrefsFile = () => join(app.getPath('userData'), 'proxy-prefs.json')
 const currentProxyPrefs = () => (proxyPrefs ??= readProxyPrefs(proxyPrefsFile()))
 const routedFetch = (...args) => (appFetch ?? globalThis.fetch)(...args)
+const routedUpdateFetch = (...args) => (updateFetch ?? appFetch ?? globalThis.fetch)(...args)
 
 function getCachedEnvProxy() {
   const envFile = places?.dataDir ? join(places.dataDir, '.env') : undefined
@@ -601,6 +604,7 @@ async function prepare() {
             log: console,
           })
           appFetch = proxyBridge.createFetch()
+          updateFetch = proxyBridge.createFetch({ headersTimeoutMs: UPDATE_HEADERS_TIMEOUT_MS })
         } finally {
           await applyProxyToAllSessions().catch((error) => { console.error('DS Bot: proxy session setup failed:', error) })
         }
@@ -1997,7 +2001,7 @@ function startUpdates() {
         appPath: bundle.appPath,
         stagingRoot: join(app.getPath('userData'), 'mac-updates'),
         logFile: join(app.getPath('userData'), 'logs', 'mac-updater.log'),
-        fetch: routedFetch,
+        fetch: routedUpdateFetch,
         channel,
         quit: () => { app.quit() },
         onWillQuit: (fn) => { app.once('will-quit', fn) },
@@ -2010,7 +2014,7 @@ function startUpdates() {
     }
     console.log(`DS Bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
     return watchReleases({
-      current: currentVersion, arch: process.arch, channel, feed, fetch: routedFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
     })
   }
   // electron-updater's Linux updater works only from inside an AppImage (APPIMAGE is set there);
@@ -2019,7 +2023,7 @@ function startUpdates() {
   if (process.platform === 'linux' && process.env.APPIMAGE === undefined) {
     const debArch = { x64: 'amd64', arm64: 'arm64' }[process.arch] ?? process.arch
     return watchReleases({
-      current: currentVersion, arch: process.arch, channel, feed, fetch: routedFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
       asset: version => `DS-Bot-${version}-linux-${debArch}.deb`,
     })
   }

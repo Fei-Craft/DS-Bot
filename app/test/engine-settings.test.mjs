@@ -62,7 +62,7 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'engine-settings-stubs',
     setup(bundler) {
-      bundler.onResolve({ filter: /(src\/client\/(cells|api)|ui\/src\/primitives)\.js$|^\.\/primitives\.js$/ }, (args) => {
+      bundler.onResolve({ filter: /(src\/client\/(cells|api)|ui\/src\/primitives)\.js$|^\.\.?\/primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name, namespace: 'es-stub' }
       })

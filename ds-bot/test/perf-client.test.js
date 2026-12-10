@@ -970,67 +970,6 @@ test('activity-row useRowEntrances does NOT mark 0-height placeholders seen duri
 })
 
 // -------------------------------------------------------------------------
-// bot-tasks.js: TaskReaderView does NOT drop final refresh when task finishes during in-flight poll
-
-test('bot-tasks TaskReaderView runs follow-up final refresh when task completes while quiet poll is in flight', async () => {
-  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
-  Object.defineProperty(dom.window.document, 'hidden', { configurable: true, value: false })
-  const intervals = new Map()
-  let nextInterval = 0
-  const { exports, resetRender, flushEffects, unmount } = await loadClientModule('bot-tasks.js', {
-    window: dom.window,
-    document: dom.window.document,
-    setInterval: (fn, ms) => { const id = ++nextInterval; intervals.set(id, { fn, ms }); return id },
-    clearInterval: (id) => { intervals.delete(id) },
-  })
-
-  let pollResolve
-  const reads = []
-  const readTask = async (botId, taskId) => {
-    const seq = reads.length + 1
-    reads.push({ seq, botId, taskId })
-    if (seq === 1) return { items: [{ seq: 1, kind: 'bot', text: 'initial' }], cursor: null }
-    if (seq === 2) {
-      await new Promise(resolve => { pollResolve = resolve })
-      return { items: [{ seq: 1, kind: 'bot', text: 'stale-mid-run' }], cursor: null }
-    }
-    return { items: [{ seq: 1, kind: 'bot', text: 'stale-mid-run' }, { seq: 2, kind: 'bot', text: 'final answer' }], cursor: null }
-  }
-
-  let task = { id: 't1', status: 'running', title: 'Job' }
-  const bot = { id: 'b1', name: 'Worker' }
-  const render = () => {
-    resetRender()
-    const tree = exports.TaskReaderView({ bot, task, actions: { readTask } })
-    flushEffects()
-    return tree
-  }
-
-  // Initial mount loads seq 1.
-  render()
-  await tick()
-  assert.equal(reads.length, 1)
-
-  // Trigger the 2.5s quiet poll (seq 2), which stays in-flight!
-  const pollEntry = [...intervals.values()].find(t => t.ms === 2500)
-  assert.ok(pollEntry, 'active task must register 2500ms poll interval')
-  pollEntry.fn()
-  assert.equal(reads.length, 2)
-
-  // Task transitions active: true -> false WHILE seq 2 is still in flight!
-  task = { id: 't1', status: 'completed', title: 'Job' }
-  render()
-  assert.equal(reads.length, 2, 'must wait for in-flight poll rather than overlapping it')
-
-  // Now resolve the stale in-flight poll: TaskReaderView must immediately execute seq 3!
-  pollResolve()
-  await tick()
-  await tick()
-  assert.equal(reads.length, 3, 'final completion refresh must NOT be dropped when a quiet poll was in flight')
-  unmount()
-})
-
-// -------------------------------------------------------------------------
 // bot-browsers.js: live=false guard + silent readyOnce + 1x event deduplication
 
 test('bot-browsers handles change.live=false without overwriting live or calling preview, and prevents dom-ready double-fire after silent update', async () => {

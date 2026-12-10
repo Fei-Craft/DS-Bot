@@ -3,7 +3,7 @@
 // Terminal, and `sidebar.right.pane.tab` plugin slot support.
 import { createElement as h, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { call } from '../../../ds-bot/src/client/api.js'
+import { call, callKeepalive } from '../../../ds-bot/src/client/api.js'
 import { fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
@@ -11,6 +11,7 @@ import { CanvasIcon, ReaderIcon } from '../../../ds-bot/src/client/side-app-icon
 import { fileAppForPath } from '../../../ds-bot/src/client/side-apps.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { ChangesReview } from './changes-review.js'
 import { FilePreview, OpenInAppMenu } from './file-preview.js'
 import { defaultSlots, RIGHT_PANE_TAB_SLOT, SlotErrorBoundary, useSlotEntries } from './slots.js'
@@ -703,7 +704,7 @@ function WorkspaceRootMenu({ open, anchorRef, roots, activeRoot, onSelect, onClo
   return target ? createPortal(node, target) : node
 }
 
-const AUTO_REFRESH_STORAGE_KEY = 'dsb.preview.autoRefresh'
+const AUTO_REFRESH_STORAGE_KEY = STORAGE.previewAutoRefresh
 
 function readSavedAutoRefresh() {
   try { return globalThis.localStorage?.getItem(AUTO_REFRESH_STORAGE_KEY) === '1' } catch { return false }
@@ -1195,16 +1196,8 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
 
     const onUnload = () => {
       const toClose = activeWatchId ?? watchIdRef.current
-      if (!toClose || typeof fetch !== 'function') return
-      try {
-        void fetch('api/bot', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ endpoint: 'workspace-unwatch', payload: { watchId: toClose } }),
-          keepalive: true,
-        })
-      } catch { /* unload best-effort */ }
+      if (!toClose) return
+      callKeepalive('workspace-unwatch', { watchId: toClose })
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', onUnload)

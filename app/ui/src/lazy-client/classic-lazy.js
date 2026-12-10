@@ -1,6 +1,6 @@
 // Desktop-only lazy wrappers for Classic Agent UI modules so Bot-mode cold start never
 // downloads or parses classic-sidebar, classic-controls, classic-questions, or tool views.
-import { createElement as h, Suspense, useRef } from 'react'
+import { createElement as h, Suspense, useId, useRef, useState } from 'react'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 export { FEEDBACK_CATEGORIES, feedbackErrorMessage, useSessionFeedback } from '../classic-feedback-state.js'
 
@@ -28,6 +28,10 @@ const loadClassicFeedback = createChunkLoader(
   () => import('../classic-feedback.js'),
   /\/classic-feedback(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
+const loadClassicSessionUi = createChunkLoader(
+  () => import('../classic-session-ui.js'),
+  /\/classic-session-ui(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 
 const LazyClassicSidebar = createRetryableLazy(loadClassicSidebar, m => m.ClassicSidebar)
 const LazyClassicHeader = createRetryableLazy(loadClassicSidebar, m => m.ClassicHeader)
@@ -41,6 +45,9 @@ const LazyClassicGoalIslandPod = createRetryableLazy(loadClassicGoalIsland, m =>
 const LazyClassicFeedbackActions = createRetryableLazy(loadClassicFeedback, m => m.ClassicFeedbackActions)
 const LazyClassicFeedbackDialog = createRetryableLazy(loadClassicFeedback, m => m.ClassicFeedbackDialog)
 const LazyClassicSessionFeedbackDialog = createRetryableLazy(loadClassicFeedback, m => m.ClassicSessionFeedbackDialog)
+const LazyClassicSessionBar = createRetryableLazy(loadClassicSessionUi, m => m.ClassicSessionBar)
+const LazyClassicPromptTrace = createRetryableLazy(loadClassicSessionUi, m => m.ClassicPromptTrace)
+const LazyClassicStatsFooter = createRetryableLazy(loadClassicSessionUi, m => m.ClassicStatsFooter)
 
 export const isComputerToolName = name => name === 'cua' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
 
@@ -137,4 +144,26 @@ export function ClassicQuestionDock(props) {
   const hasQuestion = useQuestions(list => Array.isArray(list) && list.some(q => q?.sessionId === props.sessionId && q?.kind !== 'plan-review'))
   if (!hasQuestion) return null
   return h(Suspense, { fallback: null }, h(LazyClassicQuestionDock, props))
+}
+
+export function useClassicTab() {
+  const id = useId()
+  const [tab, setTab] = useState('conversation')
+  return {
+    id, tab, setTab,
+    panelProps: panel => ({
+      id: `${id}-panel-${panel}`,
+      role: 'tabpanel',
+      'aria-labelledby': `${id}-tab-${panel}`,
+    }),
+  }
+}
+export function ClassicSessionBar(props) {
+  return h(Suspense, { fallback: null }, h(LazyClassicSessionBar, props))
+}
+export function ClassicPromptTrace(props) {
+  return h(Suspense, { fallback: null }, h(LazyClassicPromptTrace, props))
+}
+export function ClassicStatsFooter(props) {
+  return h(Suspense, { fallback: null }, h(LazyClassicStatsFooter, props))
 }

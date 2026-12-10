@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTurnFacts } from './btw.js'
-import { agentEditRows, answerFailure, answerKeepsCard, lineDiff, proposalCards, proposalPlacement, withoutEntry } from './learning-card-model.js'
+import { agentEditRows, answerFailure, lineDiff, proposalCards, proposalPlacement, withoutEntry } from './learning-card-model.js'
 import { currentPart } from './text.js'
 import { t } from './i18n.js'
 import { CheckIcon, MemoryIcon, PencilIcon } from './icons.js'
@@ -8,29 +8,8 @@ import { spring, SPRING_TAP, useLinger } from './motion.js'
 import { useEscape } from './overlay-hooks.js'
 import { ViewCard } from './ui/card.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
-import { lruGet, lruSet } from './lru.js'
-
-// One entry per proposal still waiting for another try, kept across remounts.
-const failedAnswers = new Map()
-const MAX_FAILED_ANSWERS = 128
-
-const recordFailedAnswer = (proposal, failure) => {
-  if (answerKeepsCard(failure)) lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS)
-  else failedAnswers.delete(proposal.id)
-}
-const clearFailedAnswer = id => { failedAnswers.delete(id) }
-
-export function usePendingLearning(sessionId, useRoster) {
-  const roster = useRoster(value => value)
-  const bot = roster.byId?.[sessionId]
-  const proposals = bot && currentPart(bot) === sessionId ? roster.learning?.[bot.id] ?? [] : []
-  const settledIds = (bot === undefined ? [] : roster.learningSettled?.[bot.id] ?? []).map(entry => entry.id)
-  useEffect(() => {
-    if (settledIds.length === 0) return
-    for (const id of settledIds) failedAnswers.delete(id)
-  }, [settledIds.join('|')])
-  return { proposals, onFailure: recordFailedAnswer, onResolved: clearFailedAnswer }
-}
+import { clearFailedAnswer, failedAnswerError, failedAnswers, recordFailedAnswer, usePendingLearning } from './learning-state.js'
+export { usePendingLearning }
 
 // Learning proposals rendered as a native pod + panel inside DynamicIsland.
 export function LearningIslandPod({ proposals, open, onToggle, actions, onFailure = recordFailedAnswer, onResolved = clearFailedAnswer }) {
@@ -46,7 +25,7 @@ export function LearningIslandPod({ proposals, open, onToggle, actions, onFailur
       proposals.map(proposal => h(ProposalCard, {
         key: proposal.id,
         proposal,
-        initialError: lruGet(failedAnswers, proposal.id)?.error,
+        initialError: failedAnswerError(proposal.id),
         onFailure,
         onResolved,
         actions,
@@ -80,7 +59,7 @@ function PendingLearningPanel({ proposals, actions, onFailure, onResolved, close
     proposals.map(proposal => h(ProposalCard, {
       key: proposal.id,
       proposal,
-      initialError: lruGet(failedAnswers, proposal.id)?.error,
+      initialError: failedAnswerError(proposal.id),
       onFailure,
       onResolved,
       actions,
@@ -229,18 +208,17 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
   // so a retry cannot work and leaving it up only pins a dead card. Every other failure —
   // network, a host error, a skill of that name already existing — keeps it for another go.
   const onFailure = (proposal, failure) => {
-    if (answerKeepsCard(failure)) lruSet(failedAnswers, proposal.id, { proposal, error: failure?.message ?? String(failure) }, MAX_FAILED_ANSWERS)
-    else failedAnswers.delete(proposal.id)
+    recordFailedAnswer(proposal, failure)
     setFailed(current => answerFailure(current, proposal, failure))
   }
   const onResolved = id => setFailed(current => {
-    failedAnswers.delete(id)
+    clearFailedAnswer(id)
     return withoutEntry(current, id)
   })
   return h('div', { className: dock ? 'bt-learning-stack bt-learning-dock' : 'bt-learning-stack' }, cards.map(proposal => h('div', { className: 'bt-q-inline', key: proposal.id },
     h(ProposalCard, {
       proposal,
-      initialError: failed[proposal.id]?.error ?? lruGet(failedAnswers, proposal.id)?.error,
+      initialError: failed[proposal.id]?.error ?? failedAnswerError(proposal.id),
       onFailure,
       onResolved,
       actions,

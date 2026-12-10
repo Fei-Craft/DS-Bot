@@ -138,8 +138,20 @@ export class CodeModeExecutor {
       dispose() {},
       view(scope) {
         if (scope !== input.agent) return new Map()
-        const admitted = input.toolSet?.view(scope) ?? new Map(tools.definitions(scope)
-          .filter(tool => tools.executable(tool.name, scope) === tool).map(tool => [tool.name, tool]))
+        let admitted = input.toolSet?.view(scope)
+        if (admitted === undefined) {
+          // DSH 0.2.2 fallback when `input.toolSet` is omitted. DSH 0.2.3 replaces
+          // `definitions`/`executable`/`toolSet` with composable roots and `toolStep`,
+          // where `tools.getAll(scope)` returns only the selected root's model-facing
+          // entries (e.g. `run_code`), not program bindings. Fail closed rather than
+          // approximating bindings from `getAll()` until code-mode migrates to 0.2.3 roots.
+          if (typeof tools?.definitions !== 'function' || typeof tools?.executable !== 'function') {
+            return new Map()
+          }
+          admitted = new Map(tools.definitions(scope)
+            .filter(tool => tools.executable(tool.name, scope) === tool)
+            .map(tool => [tool.name, tool]))
+        }
         let entries = [...admitted]
         if (hybrid) entries = entries.filter(([, tool]) => isProgramTool(tool))
         if (filterTools !== undefined) {

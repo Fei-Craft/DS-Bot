@@ -72,7 +72,7 @@ test('guard detectors catch disallowed patterns and allow canonical carriers', (
   assert.deepEqual(checks.cardFrames('app/ui/src/foo.js', "h('div', { className: 'dv-q dv-view' })"), ["className:'dv-q'"])
   assert.deepEqual(checks.cardFrames('app/ui/src/foo.js', "h('div', { className: 'dsb-approval-dock' })"), [])
   assert.deepEqual(checks.cardFrames('ds-bot/src/client/ui/card.js', "h('div', { className: 'bt-q' })"), [])
-  assert.deepEqual(checks.approvalCards('ds-bot/src/client/bot-tasks.js', "h('button', null, t('Allow once'))"), ['Allow once'])
+  assert.deepEqual(checks.approvalCards('ds-bot/src/client/foo.js', "h('button', null, t('Allow once'))"), ['Allow once'])
   assert.deepEqual(checks.approvalCards('ds-bot/src/client/approval-card.js', "label: t('Allow once')"), [])
   assert.deepEqual(checks.switches('ds-bot/src/client/foo.js', "h('button', { role: 'switch' })"), ["role:'switch'"])
   assert.deepEqual(checks.switches('ds-bot/src/client/ui/controls.js', "h('button', { role: 'switch' })"), [])
