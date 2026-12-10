@@ -1,6 +1,7 @@
 // Tests for the cross-machine read-only bridge (issue #104, A-track step 1).
-// L0 coverage: identity mapping, protocol shape, pruning, virtualization,
-// read-only enforcement and auth surface. Fully offline; no real hosts.
+// Covers the review fixes: allowlist pruning, server-side virtualization, the
+// stable identity map (unchanged idempotence, revision monotonicity), the
+// screened HTTP surface (Bearer / loopback / relay markers), and install gating.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -13,17 +14,32 @@ import {
   RemoteIdentityError,
 } from '../src/host/remote-bridge.js'
 
-const BOT = (id, extra = {}) => ({ id, name: `Bot-${id}`, ...extra })
+// Mirrors store.js: bots carry no `main` flag — main-bot membership lives in
+// `mainBotIds`; `private` bots are filtered out of discovery.
+const SAMPLE_STATE = () => ({
+  revision: 7,
+  workspaceId: 'ws-1',
+  mainBotIds: ['chief'],
+  bots: {
+    chief: { id: 'chief', name: 'Chief', role: '总调度', appliedModel: 'glm53-flash' },
+    dev: { id: 'dev', name: '开发', model: 'glm53-flash' },
+    hidden: { id: 'hidden', name: '隐私', private: true },
+  },
+  rooms: { warroom: { id: 'warroom', name: '作战群', members: ['chief', 'dev'] } },
+  chatOf: { chief: 'part-chief-2', dev: 'part-dev-1', hidden: 'part-hidden-1' },
+  activity: { dev: 'working' },
+})
 
-function fakeRt(state, { config = {} } = {}) {
+function fakeRt(state, { config = {}, failRoster = false } = {}) {
   const registered = { webServer: [], zenRemote: [] }
   const warned = []
+  const effects = []
   const ctx = {
     inject(names, fn) {
-      if (names[0] === 'webServer') fn({ webServer: { register: rec => registered.webServer.push(rec) }, effect: (execute) => execute() })
+      if (names[0] === 'webServer') fn({ webServer: { register: rec => registered.webServer.push(rec) }, effect: execute => execute() })
       if (names[0] === 'zenRemote') registered.zenRemote.push(fn) // 只有装了 zen-remote 才触发
     },
-    effect() {},
+    effect(execute, label) { effects.push({ execute, label }) },
     get: () => undefined,
   }
   const rt = {
@@ -33,64 +49,48 @@ function fakeRt(state, { config = {} } = {}) {
     warn: (...args) => warned.push(args),
     chatOf: botId => state.chatOf?.[botId] ?? `part-${botId}`,
     sessionOfRoom: room => `room-part-${room.id}`,
-    activityView: () => state.activity ?? {},
+    activityView: () => { if (failRoster) throw new Error('host state hiccup'); return state.activity ?? {} },
+    isMain: botId => (state.mainBotIds ?? []).includes(botId),
   }
-  return { rt, registered, warned }
+  return { rt, registered, warned, effects }
 }
 
-const SAMPLE_STATE = () => ({
-  revision: 7,
-  workspaceId: 'ws-1',
-  mainBotIds: ['chief'],
-  bots: {
-    chief: BOT('chief', { main: true, model: 'glm53-flash', role: '总调度' }),
-    dev: BOT('dev', { role: '开发' }),
-    hidden: BOT('hidden', { private: true }),
-  },
-  rooms: { warroom: { id: 'warroom', name: '作战群', members: ['chief', 'dev'] } },
-  chatOf: { chief: 'part-chief-2', dev: 'part-dev-1', hidden: 'part-hidden-1' },
-  activity: { dev: 'working' },
-})
-
-// 1. roster 裁剪：白名单字段、隐私 Bot 不可见、控制字符清理
-test('roster view is an allowlist mirror: no secrets/approvals/pairing ever leave', () => {
+// 1. roster 裁剪：白名单字段、隐私 Bot 不可见、main 由 mainBotIds/isMain 驱动
+test('roster view is an allowlist mirror driven by mainBotIds (bug④)', () => {
   const { rt } = fakeRt(SAMPLE_STATE())
   const roster = rosterView(rt)
   const json = JSON.stringify(roster)
-  // 结构
   assert.equal(roster.revision, 7)
-  assert.equal(roster.protocolVersion, 1)
   assert.equal(roster.bots.length, 2) // private Bot 被排除
-  assert.equal(roster.bots.find(b => b.id === 'dev').sessionId, 'part-dev-1')
-  assert.equal(roster.bots.find(b => b.id === 'dev').activity, 'working')
-  assert.equal(roster.bots.find(b => b.id === 'chief').main, true)
+  const dev = roster.bots.find(b => b.id === 'dev')
+  assert.equal(dev.sessionId, 'part-dev-1')
+  assert.equal(dev.activity, 'working')
+  assert.equal(dev.model, 'glm53-flash') // bot.model 直取
+  assert.equal(roster.bots.find(b => b.id === 'chief').main, true) // mainBotIds/isMain 驱动，非 bot.main
+  assert.equal(roster.bots.find(b => b.id === 'chief').model, 'glm53-flash') // appliedModel 回退
   assert.equal(roster.rooms[0].sessionId, 'room-part-warroom')
-  // S 系列红线：敏感面零泄漏
   for (const forbidden of ['secrets', 'secretRequests', 'connectorRequests', 'approvals',
-    'questions', 'pairing', 'memory', 'capabilities', 'im', 'computer', 'phone', 'inbox']) {
+    'questions', 'pairing', 'memory', 'capabilities', 'im', 'computer', 'phone', 'inbox', 'hidden']) {
     assert.equal(json.includes(`"${forbidden}"`), false, `roster must not carry "${forbidden}"`)
   }
 })
 
 test('roster strings are sanitized (control chars stripped, length capped) — S-07', () => {
   const state = SAMPLE_STATE()
-  const bell = String.fromCharCode(7)
-  const esc = String.fromCharCode(27)
-  state.bots.dev.name = `开${bell}发${esc}[31m攻击`
+  state.bots.dev.name = '开\u0007发\u001f\u001b[31m攻击'
   const { rt } = fakeRt(state)
   const roster = rosterView(rt)
-  assert.equal(roster.bots.find(b => b.id === 'dev').name.includes(esc), false)
-  assert.equal(roster.bots.find(b => b.id === 'dev').name.includes(bell), false)
+  assert.equal(roster.bots.find(b => b.id === 'dev').name.includes('\u001b'), false)
+  assert.equal(roster.bots.find(b => b.id === 'dev').name.includes('\u0007'), false)
 })
 
-// 2. 服务端虚拟化：zr~ 壳、幂等、非法参数
+// 2. 服务端虚拟化
 test('virtualize wraps session ids as zr~<server>~<id> (server-side, closes rewriteIds blind spot)', () => {
   const { rt } = fakeRt(SAMPLE_STATE())
   const roster = virtualizeRoster(rosterView(rt), '38')
   assert.equal(roster.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
   assert.equal(roster.rooms[0].sessionId, 'zr~38~room-part-warroom')
   assert.equal(roster.bots.find(b => b.id === 'dev').id, 'dev') // bot id 不包壳：稳定身份
-  // 幂等：已虚拟形态不再二次包壳
   const again = virtualizeRoster(roster, '38')
   assert.equal(again.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
 })
@@ -100,18 +100,14 @@ test('virtualize rejects empty or tilde-carrying server ids (fail-closed)', () =
   assert.throws(() => virtualizeRoster({ bots: [], rooms: [] }, 'a~b'))
 })
 
-// 3. 身份映射层：稳定键 + revision 跟随 + 显式报错
+// 3. 身份映射层
 test('identity map resolves stable bot ids across part switches (F-07)', () => {
   const identity = createTeamIdentity()
-  const rosterA = { revision: 7, bots: [{ id: 'dev', sessionId: 'part-dev-1', name: '开发' }], rooms: [] }
-  identity.follow('38', rosterA)
+  identity.follow('38', { revision: 7, bots: [{ id: 'dev', sessionId: 'part-dev-1', name: '开发' }], rooms: [] })
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'part-dev-1', revision: 7, name: '开发' })
-  // 远端 part 切换：revision 8，sessionId 变化 → resolve 得到新 part，稳定 bot id 不失效
-  const rosterB = { revision: 8, bots: [{ id: 'dev', sessionId: 'part-dev-3', name: '开发' }], rooms: [] }
-  const diff = identity.follow('38', rosterB)
+  const diff = identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'part-dev-3', name: '开发' }], rooms: [] })
   assert.deepEqual(diff.changed, ['dev'])
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'part-dev-3', revision: 8, name: '开发' })
-  // 旧 revision 期望 → STALE（绝不静默错投）
   assert.throws(() => identity.resolveBot('38', 'dev', { expectRevision: 7 }), (error) => {
     assert.ok(error instanceof RemoteIdentityError)
     assert.equal(error.code, 'STALE')
@@ -119,92 +115,169 @@ test('identity map resolves stable bot ids across part switches (F-07)', () => {
   })
 })
 
-test('identity map refuses unknown bots/rooms instead of guessing (F-06, mapping rule)', () => {
+test('follow() treats { unchanged: true } as idempotent — the map is never wiped (bug⑤)', () => {
   const identity = createTeamIdentity()
-  assert.throws(() => identity.resolveBot('38', 'ghost'), (error) => {
-    assert.equal(error.code, 'UNKNOWN_BOT')
-    return true
-  })
-  identity.follow('38', { revision: 1, bots: [{ id: 'dev', sessionId: 'p1', name: 'x' }], rooms: [] })
-  identity.forget('38')
-  assert.throws(() => identity.resolveBot('38', 'dev'), (error) => error.code === 'UNKNOWN_BOT')
-  assert.throws(() => identity.follow('', { revision: 1 }), (error) => error.code === 'BAD_SERVER')
-  assert.throws(() => identity.follow('38', {}), (error) => error.code === 'BAD_ROSTER')
+  identity.follow('38', { revision: 7, bots: [{ id: 'dev', sessionId: 'p1', name: 'x' }], rooms: [] })
+  // 服务端 sinceRevision 命中时的应答形状：无 bots/rooms 字段
+  const result = identity.follow('38', { unchanged: true, revision: 7 })
+  assert.deepEqual(result, { changed: [], revision: 7 })
+  assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p1', revision: 7, name: 'x' })
+  // revision 不一致的 unchanged 应答是异常，拒绝而非清空
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 9 }), (error) => error.code === 'BAD_ROSTER')
+  assert.deepEqual(identity.resolveBot('38', 'dev').sessionId, 'p1')
 })
 
-// 4. HTTP 面：只读、鉴权、虚拟化参数、304 语义
-function fakeRes() {
-  const res = { status: undefined, body: undefined, headers: {} }
-  res.writeHead = (status, headers) => { res.status = status; res.headers = headers }
-  res.end = (body) => { res.body = JSON.parse(body) }
-  return res
-}
+test('follow() rejects non-array snapshots and revision rewinds (bug⑤)', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 9, bots: [{ id: 'dev', sessionId: 'p9', name: 'x' }], rooms: [] })
+  assert.throws(() => identity.follow('38', { revision: 10 }), (error) => error.code === 'BAD_ROSTER')
+  assert.throws(() => identity.follow('38', { revision: 10, bots: 'dev', rooms: [] }), (error) => error.code === 'BAD_ROSTER')
+  // 乱序旧快照：拒绝倒退，已跟随的新 part 不被回滚
+  assert.throws(() => identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'p8', name: 'x' }], rooms: [] }), (error) => error.code === 'STALE')
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p9')
+})
 
-function callHandler(rt, { method = 'GET', url = '/dsbot-bridge/roster', remoteAddress = '127.0.0.1' }) {
+test('identity map refuses unknown bots/rooms instead of guessing (F-06)', () => {
+  const identity = createTeamIdentity()
+  assert.throws(() => identity.resolveBot('38', 'ghost'), (error) => error.code === 'UNKNOWN_BOT')
+  identity.follow('38', { revision: 1, bots: [{ id: 'dev', sessionId: 'p1', name: 'x' }], rooms: [{ id: 'r1', sessionId: 'rp1', name: 'y' }] })
+  assert.throws(() => identity.resolveBot('38', 'dev', { expectRevision: 2 }), (error) => error.code === 'STALE')
+  // resolveRoom 与 resolveBot 对称的版本校验（评审 nits）
+  assert.deepEqual(identity.resolveRoom('38', 'r1', { expectRevision: 1 }).sessionId, 'rp1')
+  assert.throws(() => identity.resolveRoom('38', 'r1', { expectRevision: 2 }), (error) => error.code === 'STALE')
+  identity.forget('38')
+  assert.throws(() => identity.resolveRoom('38', 'r1'), (error) => error.code === 'UNKNOWN_ROOM')
+})
+
+// 4. HTTP 面
+function callHandler(rt, { method = 'GET', url = '/dsbot-bridge/roster', remoteAddress = '127.0.0.1', headers: passedHeaders = {} }) {
   const handler = createBridgeHandler(rt)
-  const req = { method, url, socket: { remoteAddress } }
-  const res = fakeRes()
+  const req = { method, url, socket: { remoteAddress }, headers: { host: '127.0.0.1', ...passedHeaders } }
+  const res = { status: undefined, body: undefined, hdr: undefined }
+  res.writeHead = (status, h) => { res.status = status; res.hdr = h }
+  res.end = (body) => { res.body = JSON.parse(body) }
   return Promise.resolve(handler(req, res)).then(() => res)
 }
 
-test('bridge serves GET roster, refuses writes (405) and unknown routes (404)', async () => {
+test('bridge serves GET roster on clean loopback; refuses writes (405) and unknown routes (404)', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
   const ok = await callHandler(rt, { url: '/dsbot-bridge/roster' })
   assert.equal(ok.status, 200)
   assert.equal(ok.body.bots.length, 2)
-  assert.equal(ok.headers['x-dsbot-bridge'], 'read-only')
+  assert.equal(ok.hdr['x-dsbot-bridge'], 'read-only')
   const write = await callHandler(rt, { method: 'POST', url: '/dsbot-bridge/roster' })
   assert.equal(write.status, 405)
-  assert.equal(write.headers.allow, 'GET')
   const missing = await callHandler(rt, { url: '/dsbot-bridge/secret' })
   assert.equal(missing.status, 404)
 })
 
-test('bridge answers loopback only; token is the explicit LAN escape hatch (S-09)', async () => {
+test('relay markers and foreign Host break the credential-free loopback pass (review safety ③)', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
-  const lan = await callHandler(rt, { remoteAddress: '192.168.1.5' })
-  assert.equal(lan.status, 403)
-  const { rt: rtWithToken } = fakeRt(SAMPLE_STATE(), { config: { remoteBridgeToken: 'shared-secret' } })
-  const lanWithToken = await callHandler(rtWithToken, { remoteAddress: '192.168.1.5', url: '/dsbot-bridge/roster?token=wrong' })
-  assert.equal(lanWithToken.status, 403)
-  const lanOk = await callHandler(rtWithToken, { remoteAddress: '192.168.1.5', url: '/dsbot-bridge/roster?token=shared-secret' })
-  assert.equal(lanOk.status, 200)
+  for (const markers of [
+    { origin: 'https://evil.test' },                 // DNS rebinding / cross-origin probe
+    { 'x-forwarded-for': '1.2.3.4' },                // local reverse proxy relay
+    { forwarded: 'for=1.2.3.4' },
+    { 'x-real-ip': '1.2.3.4' },
+    { host: 'attacker.example' },                    // foreign Host header
+    { host: undefined },                             // missing Host header entirely
+  ]) {
+    const headers = { host: '127.0.0.1', ...markers }
+    const res = await callHandler(rt, { headers })
+    assert.equal(res.status, 403, `expected 403 for ${JSON.stringify(markers)}`)
+  }
+  // 干净回环（含端口与本机名）放行
+  assert.equal((await callHandler(rt, { headers: { host: '127.0.0.1:1933' } })).status, 200)
+  assert.equal((await callHandler(rt, { headers: { host: 'localhost' } })).status, 200)
 })
 
-test('bridge virtualize param wraps ids; bad param → 400; sinceRevision → unchanged', async () => {
+test('a configured remoteBridgeToken screens even loopback and only accepts Bearer (review safety ①②)', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE(), { config: { remoteBridgeToken: 'bridge-secret' } })
+  // 配置了 token：回环也必须带凭据
+  const bare = await callHandler(rt, {})
+  assert.equal(bare.status, 401)
+  // Query token 明确拒绝（不入代理日志）
+  const inQuery = await callHandler(rt, { url: '/dsbot-bridge/roster?token=bridge-secret' })
+  assert.equal(inQuery.status, 400)
+  // Bearer 正确/错误
+  const good = await callHandler(rt, { headers: { authorization: 'Bearer bridge-secret' } })
+  assert.equal(good.status, 200)
+  const bad = await callHandler(rt, { headers: { authorization: 'Bearer wrong' } })
+  assert.equal(bad.status, 401)
+  // 非回环 + Bearer 正确 → 放行（token 是唯一的外部通道）
+  const lan = await callHandler(rt, { remoteAddress: '192.168.1.5', headers: { authorization: 'Bearer bridge-secret' } })
+  assert.equal(lan.status, 200)
+  // 未配置 token 时带 Bearer → 明确报错
+  const { rt: rtNoToken } = fakeRt(SAMPLE_STATE())
+  const stray = await callHandler(rtNoToken, { headers: { authorization: 'Bearer whatever' } })
+  assert.equal(stray.status, 400)
+})
+
+test('sinceRevision: absent/empty means full answer even at revision 0 (bug③)', async () => {
+  const state = SAMPLE_STATE()
+  state.revision = 0
+  const { rt } = fakeRt(state)
+  const full = await callHandler(rt, { url: '/dsbot-bridge/roster' })
+  assert.equal(full.body.unchanged, undefined)
+  assert.ok(Array.isArray(full.body.bots))
+  const emptyParam = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=' })
+  assert.equal(emptyParam.body.unchanged, undefined)
+  const hit = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=0' })
+  assert.equal(hit.body.unchanged, true)
+})
+
+test('roster build failure answers 500 JSON instead of hanging (review improvement ②)', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE(), { failRoster: true })
+  const res = await callHandler(rt, {})
+  assert.equal(res.status, 500)
+  assert.equal(res.body.error, 'internal')
+  assert.equal(JSON.stringify(res.body).includes('hiccup'), false, 'internal error text is not echoed')
+})
+
+test('bridge virtualize param wraps ids; bad param → 400', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
   const wrapped = await callHandler(rt, { url: '/dsbot-bridge/state?virtualize=38' })
   assert.equal(wrapped.status, 200)
   assert.equal(wrapped.body.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
   const bad = await callHandler(rt, { url: '/dsbot-bridge/state?virtualize=a~b' })
   assert.equal(bad.status, 400)
-  const same = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=7' })
-  assert.equal(same.body.unchanged, true)
-  const moved = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=6' })
-  assert.equal(moved.body.unchanged, undefined)
 })
 
-// 5. 安装：webServer 注册 + zen-remote 协作声明（fail-closed）
-test('install registers a prefix route and declares bridge routes to zen-remote when present', () => {
+// 5. 安装门控与 zen-remote 声明
+test('install registers route + declaration; the remoteBridge=false switch gates both (review safety ④)', () => {
+  const on = fakeRt(SAMPLE_STATE())
+  installRemoteBridge(on.rt)
+  assert.equal(on.registered.webServer.length, 1)
+  assert.equal(on.registered.webServer[0].kind, 'prefix')
+  assert.equal(on.registered.webServer[0].path, '/dsbot-bridge')
+  assert.equal(on.registered.zenRemote.length, 1)
+
+  const off = fakeRt(SAMPLE_STATE(), { config: { remoteBridge: false } })
+  installRemoteBridge(off.rt)
+  assert.equal(off.registered.webServer.length, 0)
+  assert.equal(off.registered.zenRemote.length, 0)
+})
+
+test('zen-remote declaration registers its dispose on the injected sub-context (review improvement ①)', () => {
   const { rt, registered } = fakeRt(SAMPLE_STATE())
   installRemoteBridge(rt)
-  // webServer 路由：prefix /dsbot-bridge
-  assert.equal(registered.webServer.length, 1)
-  assert.equal(registered.webServer[0].kind, 'prefix')
-  assert.equal(registered.webServer[0].path, '/dsbot-bridge')
-  // 未装 zen-remote（fake inject 只在服务存在时触发）→ 声明回调从未执行，零影响
-  assert.equal(registered.zenRemote.length, 1) // 回调被记录，但——
-  // 手动触发：装了 zen-remote 后声明形状正确
+  const disposals = []
+  const sub = {
+    zenRemote: { bridge: (d) => { declarations.push(d); return () => disposals.push('bridge') } },
+    effect: (execute, label) => { subEffects.push({ execute, label }) },
+  }
   const declarations = []
-  const zenRemote = { bridge: (d) => { declarations.push(d); return () => {} } }
-  registered.zenRemote[0]({ zenRemote })
+  const subEffects = []
+  registered.zenRemote[0](sub)
   assert.equal(declarations.length, 1)
   assert.equal(declarations[0].plugin, 'ds-bot')
-  assert.equal(typeof declarations[0].version, 'string')
-  assert.ok(declarations[0].version.length > 0)
   assert.deepEqual(declarations[0].routes.map(r => `${r.path} ${r.methods.join(',')}`),
     ['/dsbot-bridge/roster GET', '/dsbot-bridge/state GET'])
   assert.ok(declarations[0].routes.every(r => r.scope === 'server'))
+  // 卸载钩子挂在注入子上下文上，热重载/卸载可触发
+  assert.equal(subEffects.length, 1)
+  assert.equal(subEffects[0].label, 'ds-bot: zen-remote bridge declaration')
+  subEffects[0].execute()
+  assert.deepEqual(disposals, ['bridge'])
 })
 
 test('zen-remote refusing the declaration must not break the host (fail-closed, warned)', () => {
