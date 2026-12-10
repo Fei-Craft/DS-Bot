@@ -30,8 +30,10 @@ export function renderActionButton(item, index) {
       ]
   return h('button', {
     key: item.key ?? index,
+    ref: item.ref,
     type: item.type ?? 'button',
     className: cls,
+    style: item.style,
     disabled: Boolean(item.disabled || item.busy),
     'aria-busy': item.busy || undefined,
     'aria-label': item.ariaLabel,

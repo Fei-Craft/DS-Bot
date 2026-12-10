@@ -32,6 +32,8 @@ import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
+import { HoverTip, createHoverGroup } from './ui/hover.js'
+import { measureScrollFade } from './ui/scroll-fade.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
 import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
@@ -276,6 +278,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
 }, sameBubble, 'Bubble')
 
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
+// Shared warm-up group across message hover toolbars so moving between adjacent action
+// icons shows tooltips with 0ms delay once warmed up.
+const MSG_TOOLS_HOVER_GROUP = createHoverGroup()
 // Half the reaction strip: six 32px buttons at 2px gaps plus its own padding and
 // the 8px margin it keeps from the screen edge.
 const STRIP_HALF = (REACTIONS.length * 34 + 10) / 2 + 8
@@ -355,9 +360,12 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   }
   const item = (label, Icon, run) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { close(true); run() } }, h(Icon), label)
   return h('div', { ref: tools, className: 'bt-tools', 'data-open': panel !== null || tapped || undefined },
-    react ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), title: t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon)) : null,
-    sessionId ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply'), title: t('Reply'), onClick: () => actions.quote(sessionId, text) }, h(ReplyIcon)) : null,
-    h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('More message actions'), title: t('More'), 'aria-haspopup': 'menu', 'aria-expanded': panel?.kind === 'more', onClick: event => open('more', event) }, copied ? h(CheckIcon) : h(DotsIcon)),
+    react ? h(HoverTip, { label: t('Add reaction'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
+      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon))) : null,
+    sessionId ? h(HoverTip, { label: t('Reply'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
+      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply'), onClick: () => actions.quote(sessionId, text) }, h(ReplyIcon))) : null,
+    h(HoverTip, { label: copied ? t('Copied') : t('More'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
+      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('More message actions'), 'aria-haspopup': 'menu', 'aria-expanded': panel?.kind === 'more', onClick: event => open('more', event) }, copied ? h(CheckIcon) : h(DotsIcon))),
     panel?.kind === 'react' ? createPortal(h('div', { ref: pop, className: 'bt-react-strip', role: 'menu', 'aria-label': t('Reactions'), style: place, onKeyDown: onMenuKeyDown },
       REACTIONS.map(emoji => h('button', { key: emoji, type: 'button', role: 'menuitem', 'aria-label': emoji, onClick: () => { close(true); react(emoji) } }, emoji))), popupRoot) : null,
     panel?.kind === 'more' ? createPortal(h('div', { ref: pop, className: 'bt-menu', role: 'menu', 'aria-label': t('Message actions'), style: place, onKeyDown: onMenuKeyDown },
@@ -423,7 +431,7 @@ export function thinkingPreviewLine(text) {
 
 const MAX_ROW_VIEWS = 200
 export const rowViews = new Map()
-export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
+function useDisclosureBox(viewKey, contentDep) {
   const box = useRef(null)
   const view = useRef(lruGet(rowViews, viewKey))
   const atEnd = useRef(view.current?.atEnd ?? true)
@@ -435,8 +443,7 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
     if (!el) return
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
     remember({ atEnd: atEnd.current, top: el.scrollTop })
-    const above = el.scrollTop > 0
-    setFade(above && !atEnd.current ? 'both' : above ? 'top' : !atEnd.current ? 'bottom' : undefined)
+    setFade(measureScrollFade(el, 'y', 2) || undefined)
   }
   const toggle = event => {
     const next = event.currentTarget.open
@@ -453,7 +460,11 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
     if (atEnd.current) el.scrollTop = el.scrollHeight
     else if (restore?.top !== undefined) el.scrollTop = restore.top
     measure()
-  }, [text, open])
+  }, [contentDep, open])
+  return { box, open, fade, measure, toggle }
+}
+export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
+  const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text)
   const title = live ? t('Thinking') : t('Thought it through')
   const preview = useMemo(() => (open ? '' : thinkingPreviewLine(text)), [open, text])
   const safeText = typeof text === 'string' ? text : ''
@@ -469,37 +480,8 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
 // Local-agent CLI actions for a Turn, collapsed by default under the same quiet
 // disclosure styling as ThinkingRow so raw CLI steps never flood the chat.
 export function AgentActivityRow({ lines, viewKey }) {
-  const box = useRef(null)
-  const view = useRef(lruGet(rowViews, viewKey))
-  const atEnd = useRef(view.current?.atEnd ?? true)
-  const [open, setOpen] = useState(view.current?.open ?? false)
-  const [fade, setFade] = useState(undefined)
-  const remember = patch => { if (viewKey !== undefined) lruSet(rowViews, viewKey, { ...rowViews.get(viewKey), ...patch }, MAX_ROW_VIEWS) }
-  const measure = () => {
-    const el = box.current
-    if (!el) return
-    atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
-    remember({ atEnd: atEnd.current, top: el.scrollTop })
-    const above = el.scrollTop > 0
-    setFade(above && !atEnd.current ? 'both' : above ? 'top' : !atEnd.current ? 'bottom' : undefined)
-  }
-  const toggle = event => {
-    const next = event.currentTarget.open
-    if (next) atEnd.current = true
-    remember({ open: next })
-    setOpen(next)
-  }
   const signature = lines.join('\n')
-  useLayoutEffect(() => {
-    if (!open) return
-    const el = box.current
-    if (!el) return
-    const restore = view.current
-    view.current = undefined
-    if (atEnd.current) el.scrollTop = el.scrollHeight
-    else if (restore?.top !== undefined) el.scrollTop = restore.top
-    measure()
-  }, [signature, open])
+  const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature)
   const title = lines.length === 1 ? t('1 action') : t('{count} actions', { count: lines.length })
   return h('details', { className: 'bt-think bt-agent-acts', open, onToggle: toggle },
     h('summary', null, title),

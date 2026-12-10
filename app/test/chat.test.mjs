@@ -1649,6 +1649,7 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
   }
   try {
     let tree = view.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-classic-subagents').length, 0, 'subagent picker stays hidden when session has no subagents')
     await tick()
     sse.get('agent-s1')?.push('frame', {
       type: 'snapshot',
@@ -1689,16 +1690,44 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
 
     assert.equal(new URL(sse.get('agent-s1').url, 'http://localhost').searchParams.get('stats'), '1')
     assert.equal(calls.some(([endpoint]) => endpoint === 'session-trace'), false, 'trace is loaded on demand')
+    const emptyStats = all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats')[0]
+    assert.equal(all(emptyStats, n => n.props?.['data-classic-stat'] !== undefined).length, 0, 'empty stats dock renders no pills')
+
+    // Malformed ttftSteps without finite ttftMs must never produce a NaN or blank-label activity pill.
+    sse.get('agent-s1').push('classic-stats', { kind: 'snapshot', sessionId: 'agent-s1', asOfSeq: 3,
+      values: { sessionStats: { turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftSteps: 2 } } })
+    await tick()
+    tree = view.render()
+    assert.equal(all(tree, n => n.props?.['data-classic-stat'] !== undefined).length, 0, 'non-finite ttftMs yields no empty pill')
+
     sse.get('agent-s1').push('classic-stats', { kind: 'snapshot', sessionId: 'agent-s1', asOfSeq: 4,
       values: { tokenUsage: { outputTokens: 12 }, contextPressure: { percent: 32 } } })
     sse.get('agent-s1').push('classic-stats', { kind: 'delta', sessionId: 'agent-s1', asOfSeq: 5,
       values: { tokenUsage: { outputTokens: 25 } } })
     await tick()
     tree = view.render()
-    const stats = all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats')[0]
-    assert.ok(all(stats, n => n.type === 'dd').some(n => n.props.children[0] === '25'))
-    assert.ok(all(stats, n => n.type === 'dd').some(n => n.props.children[0] === '32%'))
-    assert.doesNotMatch(JSON.stringify(stats), /cost|currency/i)
+    const stats = () => all(tree, n => n.type === 'footer' && n.props.className === 'dsb-classic-stats')[0]
+    const statPill = id => all(stats(), n => n.props?.['data-classic-stat'] === id)[0]
+    assert.ok(statPill('activity'), 'activity pill renders in composer dock')
+    assert.ok(statPill('usage'), 'usage pill renders in composer dock')
+    assert.equal(all(stats(), n => n.type === 'dd').length, 0, 'breakdown stays hidden until a pill is clicked')
+    assert.doesNotMatch(JSON.stringify(stats()), /cost|currency/i)
+    all(statPill('usage'), n => n.type === 'button')[0].props.onClick()
+    tree = view.render()
+    assert.ok(all(stats(), n => n.type === 'dd').some(n => n.props.children[0] === '25'))
+    assert.doesNotMatch(JSON.stringify(stats()), /cost|currency/i)
+    all(statPill('activity'), n => n.type === 'button')[0].props.onClick()
+    tree = view.render()
+    assert.ok(all(stats(), n => n.type === 'dd').some(n => n.props.children[0] === '32%'))
+    // Session stats with turns/steps/speed use official DSH activity format without duplicating context% in the pill label.
+    sse.get('agent-s1').push('classic-stats', { kind: 'delta', sessionId: 'agent-s1', asOfSeq: 6,
+      values: { sessionStats: { turns: 1, steps: 3, llmMs: 21800, toolMs: 5500, decodeMs: 2000, decodeTokens: 100 } } })
+    await tick()
+    tree = view.render()
+    assert.equal(all(statPill('activity'), n => n.props?.className === 'dsb-classic-stat-label')[0].props.children[0], '1 turn 3 steps · 50.0 tok/s')
+    all(statPill('activity'), n => n.type === 'button')[0].props.onClick()
+    tree = view.render()
+    assert.equal(all(stats(), n => n.type === 'dd').length, 0, 'clicking the active pill closes the popover')
 
     const conversation = () => all(tree, n => n.props?.className === 'dsb-classic-conversation')[0]
     const transcript = () => all(conversation(), n => n.props?.className === 'dsb-scroll')[0]
@@ -1766,6 +1795,19 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
       view.render()
       tree = view.render()
     }
+    // Leaving the Prompt trace tab disables the step menu, which closes its portal automatically.
+    assert.equal(stepSelector().props.disabled, false)
+    selectTab('Conversation')
+    view.render()
+    tree = view.render()
+    assert.equal(stepSelector().props.disabled, true, 'inactive trace step menu disables so its portal closes')
+    selectTab('Prompt trace')
+    view.render()
+    await tick()
+    tree = view.render()
+    assert.equal(stepSelector().props.disabled, false)
+
+    // Select explicit step 2:1 (the second option after the Latest step entry, which shares the label while on latest).
     stepSelector().props.onChange('2:1')
     view.render()
     await tick()
@@ -1829,7 +1871,7 @@ test('DSH Agent blank session renders AgentEmptyHero with workspace folder and f
     assert.equal(option('201:1').length, 1)
     assert.equal(option('')[0].label, 'Latest step')
     assert.equal(hasModel('turn-1'), 1)
-    chooseStep('')
+    stepSelector().props.onChange('')
     tree = view.render()
     assert.equal(loadingTrace(), 1)
     assert.equal(hasModel('turn-1'), 0)

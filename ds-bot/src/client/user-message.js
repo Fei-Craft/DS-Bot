@@ -18,6 +18,7 @@ import { messagePopupRoot } from './popup-ownership.js'
 import { clockLabel, clockTime, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
+import { HoverTip } from './ui/hover.js'
 
 const EMPTY_REVEALED_SECRETS = new Set()
 
@@ -383,7 +384,9 @@ function CopyButton({ text }) {
   const copy = () => {
     void navigator.clipboard?.writeText(text)?.then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) })
   }
-  return h('button', { type: 'button', className: 'bt-tool', 'aria-label': copied ? t('Copied') : t('Copy'), title: copied ? t('Copied') : t('Copy'), onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon))
+  const label = copied ? t('Copied') : t('Copy')
+  return h(HoverTip, { label },
+    h('button', { type: 'button', className: 'bt-tool', 'aria-label': label, onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon)))
 }
 
 const clock = time => (typeof time === 'number' ? clockTime(time) : undefined)

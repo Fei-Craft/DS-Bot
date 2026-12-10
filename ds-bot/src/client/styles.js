@@ -579,10 +579,11 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-heading{flex:none;padding:14px 10px 4px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-settings-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-settings-chip{flex:none;font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;background:var(--bt-accent-soft);color:var(--bt-ink)}
-/* Scroll-spy anchors under the title for multi-part domains. */
-.bt-settings-anchors{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 22px;border-bottom:.5px solid var(--bt-line);overflow-x:auto;scrollbar-width:none}
+/* Scroll-spy anchors under the title for multi-part domains. Outer wrap holds the hairline divider so inner scroll masks never fade it. */
+.bt-settings-anchors-wrap{flex:none;border-bottom:.5px solid var(--bt-line)}
+.bt-settings-anchors{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 22px;scroll-padding-inline:22px;overflow-x:auto;scrollbar-width:none}
 .bt-settings-anchors::-webkit-scrollbar{display:none}
-.bt-settings-anchors>.bt-thumb{top:auto;bottom:-.5px;height:2px;border-radius:999px;background:var(--bt-ink)}
+.bt-settings-anchors>.bt-thumb{top:auto;bottom:0;height:2px;border-radius:999px;background:var(--bt-ink)}
 .bt-anchor{position:relative;z-index:1;flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 6px;margin:0 4px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
 .bt-anchor:hover,.bt-anchor:is([aria-selected=true],[aria-current=location]){color:var(--bt-ink)}
 .bt-anchor:is([aria-selected=true],[aria-current=location]){font-weight:500}
@@ -970,8 +971,10 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-la-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:10px}
 .bt-la-hover-quota>.bt-la-row,.bt-la-hover-detail>.bt-la-row{cursor:pointer;transition:background-color .12s ease}
 .bt-la-hover-quota>.bt-la-row:hover,.bt-la-hover-detail>.bt-la-row:hover,.bt-la-item[data-pinned]>.bt-la-row{background:var(--bt-hover)}
-.bt-la-q-pop{position:fixed;z-index:var(--bt-z-popover);width:min(360px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 24px));overflow-y:auto;box-sizing:border-box;padding:10px 12px;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);animation:bt-veil-in .12s ease-out}
-.bt-la-q-pop[data-paths-only]{width:max-content;max-width:min(340px,calc(100vw - 24px));padding:8px 11px;pointer-events:none}
+.bt-la-q-pop{position:fixed;z-index:var(--bt-z-popover);display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 24px));overflow:visible;box-sizing:border-box;border-radius:12px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);animation:bt-veil-in .12s ease-out}
+.bt-la-q-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;border-radius:inherit;box-sizing:border-box;padding:10px 12px}
+.bt-la-q-pop[data-paths-only]{width:max-content;max-width:min(340px,calc(100vw - 24px));pointer-events:none}
+.bt-la-q-pop[data-paths-only]>.bt-la-q-body{padding:8px 11px}
 .bt-la-q-pop[data-paths-only][data-pinned]{pointer-events:auto}
 .bt-la-pop-paths{display:flex;flex-direction:column;gap:2px;font-family:var(--bt-mono);font-size:11.5px;line-height:16px;color:var(--bt-ink-2);word-break:break-all;user-select:text}
 .bt-la-pop-paths-sep{margin-top:8px;padding-top:8px;border-top:.5px solid var(--bt-line)}
@@ -1244,12 +1247,12 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
 .bt-tool:active{background:var(--bt-active)}
 .bt-tool:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-react-strip{position:fixed;z-index:var(--bt-z-float);pointer-events:auto;display:flex;gap:2px;padding:4px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);transform:translate(-50%,-100%);transform-origin:bottom center;animation:bt-pop-lift ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .14s ease-out}
-.bt-react-strip button{width:32px;height:32px;border:0;border-radius:50%;background:none;font-size:18px;line-height:1;cursor:pointer;transition:background-color .12s ease,${spring(SPRING_POP, 'transform')};animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
+.bt-react-strip button{width:32px;height:32px;border:0;border-radius:50%;background:none;font-size:18px;line-height:1;cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SLIDE, 'transform')};animation:bt-check-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards}
 .bt-react-strip button:nth-child(2){animation-delay:20ms}
 .bt-react-strip button:nth-child(3){animation-delay:40ms}
 .bt-react-strip button:nth-child(4){animation-delay:60ms}
 .bt-react-strip button:nth-child(n+5){animation-delay:80ms}
-.bt-react-strip button:hover{background:var(--bt-hover);transform:scale(1.15)}
+.bt-react-strip button:hover{background:var(--bt-hover)}
 .bt-react-strip button:active{transform:scale(.92)}
 .bt-reacts{display:flex;gap:4px;margin-top:4px}
 .bt-react{height:22px;min-width:30px;padding:0 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);font-size:13px;line-height:20px;cursor:pointer;animation:bt-react-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing};transition:background-color .12s ease,${spring(SPRING_TAP, 'scale')}}
@@ -1716,8 +1719,45 @@ body[data-ds-dark-theme] .bt-rn-sponsor-setup:hover:not(:disabled){background:co
 .bt-rn-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
 .bt-rn-ok{flex:none;white-space:nowrap;height:36px;padding:0 20px;font-size:14px;line-height:20px;font-weight:500}
 @media (prefers-reduced-motion:reduce){.bt-rn-dialog,.bt-ui-dialog-mask[data-leaving]>.bt-rn-dialog{animation:none}}
-body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-app,.bt-us):not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-app,.bt-us) *:not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-app,.bt-us)::before,body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-app,.bt-us)::after,body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-app,.bt-us) *::before,body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-app,.bt-us) *::after{animation:none!important;transition:none!important}
+body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-hover-tip,.bt-app,.bt-us):not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-hover-tip,.bt-app,.bt-us) *:not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-hover-tip,.bt-app,.bt-us)::before,body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-hover-tip,.bt-app,.bt-us)::after,body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-hover-tip,.bt-app,.bt-us) *::before,body[data-bt-effects=off] :is(.bt-ui-dialog-mask,.bt-ui-dialog,.bt-panel,.bt-dialog,.bt-scrim,.bt-menu,.bt-drop,.bt-toast,.bt-avedit,.bt-react-strip,.bt-hover-tip,.bt-app,.bt-us) *::after{animation:none!important;transition:none!important}
 body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-spin){animation-timing-function:steps(8)!important;transition:none!important}
+/* Canonical popover scroll wrapper, lightweight HoverTip, and copy-safe MiddleEllipsis. */
+.bt-menu:has(>.bt-menu-scroll){padding:0;overflow:hidden}
+.bt-menu-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:6px;display:flex;flex-direction:column;gap:2px;box-sizing:border-box}
+.bt-tip-wrap{display:inline-flex;align-items:center}
+.bt-hover-tip{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;max-width:min(240px,calc(100vw - 24px));padding:4px 8px;border-radius:6px;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:450;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateX(-50%);transform-origin:bottom center;animation:bt-tip-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-veil-in .12s ease-out}
+.bt-hover-tip[data-side=bottom]{transform-origin:top center;animation-name:bt-tip-in-down,bt-veil-in}
+.bt-hover-tip[data-warm]{animation:none}
+.bt-hover-tip[data-leaving]{animation:bt-tip-out .09s ease-out forwards}
+@keyframes bt-tip-in{from{opacity:0;translate:0 3px;scale:.95}}
+@keyframes bt-tip-in-down{from{opacity:0;translate:0 -3px;scale:.95}}
+@keyframes bt-tip-out{to{opacity:0;scale:.96}}
+@media (prefers-reduced-motion:reduce){.bt-hover-tip,.bt-hover-tip[data-side=bottom]{animation:bt-fade .08s ease-out}.bt-hover-tip[data-leaving]{animation:none;opacity:0}}
+.bt-mid-ellipsis{display:inline-flex;align-items:baseline;max-width:100%;min-width:0;vertical-align:bottom}
+.bt-mid-head{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-mid-tail{flex:none;white-space:pre}
+/* Hover bridge over the exact 6px gap (+1px subpixel overlap) between a local-agent row and its floating quota card. */
+.bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
+.bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
+/* Scroll-edge fade masks for overflowed inner scroll layers. */
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+.bt-settings-anchors[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
+.bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
+.bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
+/* CJK and multilingual typography refinements (progressively enhanced). */
+:is(.bt-settings-head h2,.bt-part-head,.bt-subhead-title,.bt-q-title,.bt-empty,.bt-hint,.bt-palette-empty){text-wrap:balance}
+:is(.bt-bubble,.bt-ububble,.bt-q-detail,.bt-q-desc,.bt-set-hint,.bt-note,.bt-empty){text-wrap:pretty;text-autospace:normal;text-spacing-trim:trim-start}
+:is(.bt-bubble,.bt-ububble,.bt-md,.bt-q-detail,.bt-q-desc,.bt-set-hint,.bt-note,.bt-empty) :is(pre,code,kbd,samp),.bt-secret-name{text-autospace:no-autospace;text-spacing-trim:space-all}
+:is(.bt-mini,.bt-q-submit,.bt-q-btn,.bt-ov-link,.bt-more){white-space:nowrap}
+/* Peer-consistent parent-hover icon micro-motions, strictly scoped to standalone direct-action buttons (zero overshoot, never leaking into menus, nav rails, or tight multi-icon toolbars). */
+@media (hover:hover) and (prefers-reduced-motion:no-preference){
+  body:not([data-bt-effects=reduced]):not([data-bt-effects=off]) :is(.bt-ico-send,.bt-ico-reset,.bt-ico-copy-front){transform-box:fill-box;transform-origin:center;transition:color .14s ease,${spring(SPRING_SLIDE, 'transform')}}
+  body:not([data-bt-effects=reduced]):not([data-bt-effects=off]) :is(.dsb-send,.bt-nc-send,.bt-side-send,.bt-mem-send,.bt-btask-send):not(:disabled):not([aria-disabled=true]):hover .bt-ico-send{transform:translateY(-1.5px)}
+  body:not([data-bt-effects=reduced]):not([data-bt-effects=off]) :is(.bt-slider-reset,.bt-effort-reset,.bt-la-q-refresh,.bt-us-card-btn):not(:disabled):not([aria-disabled=true]):not([data-spinning]):hover .bt-ico-reset{transform:rotate(-32deg)}
+  body:not([data-bt-effects=reduced]):not([data-bt-effects=off]) :is(.bt-fail-copy,.bt-sapp-end):not(:disabled):not([aria-disabled=true]):hover .bt-ico-copy-front{transform:translate(.65px,-.65px)}
+}
 `
 
 export const CONVERSATION_CSS = `

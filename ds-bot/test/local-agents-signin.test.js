@@ -218,7 +218,7 @@ test('an agent that is already signed in shows Signed in without a Sign in butto
   const hoverRow = collect(n => String(n.props?.className ?? '').includes('bt-la-item'))[0]
   assert.ok(hoverRow?.props?.onMouseEnter, 'hover handler reveals unified detail popover')
   hoverRow.props.onMouseEnter({ target: { closest: () => null } })
-  await new Promise(resolve => setTimeout(resolve, 180))
+  await new Promise(resolve => setTimeout(resolve, 500))
   const tip = collect(n => String(n.props?.className ?? '').includes('bt-la-q-pop'))[0]
   assert.ok(tip, 'unified detail popover renders on hover')
   assert.equal(text(tip), '/bench/bin/devin')

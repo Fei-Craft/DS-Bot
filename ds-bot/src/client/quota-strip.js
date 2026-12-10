@@ -13,6 +13,8 @@ import { call } from './api.js'
 import { dateLocale, t } from './i18n.js'
 import { ResetIcon } from './icons.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { HOVER_TIMING, createHoverGroup, useHoverIntent } from './ui/hover.js'
+import { useScrollFade } from './ui/scroll-fade.js'
 
 const AUTO_REFRESH_MS = 120_000
 const RETURN_REFETCH_MS = 60_000
@@ -466,11 +468,10 @@ export function collectQuotaTargets(view, accountsView = null) {
   return items
 }
 
-const HOVER_OPEN_MS = 140
-const HOVER_CLOSE_MS = 120
 const POPOVER_MAX_WIDTH = 360
 const PATHS_POPOVER_MAX_WIDTH = 340
 const POPOVER_MAX_HEIGHT = 340
+const QUOTA_HOVER_GROUP = createHoverGroup()
 
 // Shared active-popover coordinator:
 // - Hovering another row immediately replaces a hover-opened card so lower rows stay unobstructed.
@@ -502,7 +503,7 @@ function quotaVisible(result, loading) {
 }
 
 function computePopoverPlace(rect, pathsOnly = false) {
-  if (!rect || (rect.width === 0 && rect.height === 0)) return { right: 16, top: 16 }
+  if (!rect || (rect.width === 0 && rect.height === 0)) return { style: { right: 16, top: 16 }, side: 'bottom' }
   const vw = typeof window === 'undefined' ? 1280 : window.innerWidth
   const vh = typeof window === 'undefined' ? 800 : window.innerHeight
   const width = Math.max(0, Math.min(pathsOnly ? PATHS_POPOVER_MAX_WIDTH : POPOVER_MAX_WIDTH, vw - 24))
@@ -517,8 +518,8 @@ function computePopoverPlace(rect, pathsOnly = false) {
   const avail = openBelow ? below : above
   const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(0, Math.floor(avail - 16)))
   return openBelow
-    ? { left, top: rect.bottom + 4, maxHeight }
-    : { left, bottom: vh - rect.top + 4, maxHeight }
+    ? { style: { left, top: rect.bottom + 4, maxHeight }, side: 'bottom' }
+    : { style: { left, bottom: vh - rect.top + 4, maxHeight }, side: 'top' }
 }
 
 // Wraps a Local agents row so:
@@ -540,8 +541,7 @@ export function QuotaHoverRow({
   const popId = useId()
   const anchorRef = useRef(null)
   const popRef = useRef(null)
-  const openTimer = useRef(null)
-  const closeTimer = useRef(null)
+  const popBodyRef = useRef(null)
   const mounted = useRef(true)
   const seededInitial = useRef(null)
   const [place, setPlace] = useState(null)
@@ -553,29 +553,41 @@ export function QuotaHoverRow({
   openRef.current = open
   const pinnedRef = useRef(pinned)
   pinnedRef.current = pinned
+  const closeNowRef = useRef(null)
+  const openNowRef = useRef(null)
 
-  const clearTimers = useCallback(() => {
-    if (openTimer.current !== null) { clearTimeout(openTimer.current); openTimer.current = null }
-    if (closeTimer.current !== null) { clearTimeout(closeTimer.current); closeTimer.current = null }
-  }, [])
-
-  const closeNow = useCallback(() => {
-    clearTimers()
-    releaseHoverSlot(closeNow)
+  const clearOpenState = useCallback(() => {
+    releaseHoverSlot(closeNowRef.current)
     if (mounted.current) {
       setPinned(false)
       setPlace(null)
     }
-  }, [clearTimers])
+  }, [])
+
+  const hover = useHoverIntent({
+    group: QUOTA_HOVER_GROUP,
+    openDelay: HOVER_TIMING.CARD_OPEN_MS,
+    closeDelay: HOVER_TIMING.CARD_LEAVE_MS,
+    disabled,
+    onOpen: (reason) => {
+      if (reason !== 'pin') openNowRef.current?.(false)
+    },
+    onClose: clearOpenState,
+  })
+
+  const closeNow = useCallback(() => {
+    hover.closeNow('close', { cool: false })
+    clearOpenState()
+  }, [hover, clearOpenState])
+  closeNowRef.current = closeNow
 
   useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
-      clearTimers()
       releaseHoverSlot(closeNow)
     }
-  }, [clearTimers, closeNow])
+  }, [closeNow])
 
   useEffect(() => {
     if (managed) return undefined
@@ -618,15 +630,21 @@ export function QuotaHoverRow({
   const pathsOnly = !hasQuota && hasPaths
   const openNow = useCallback((pin = false) => {
     if (!canOpen) return
-    clearTimers()
+    if (!pin && otherPinned(closeNow)) {
+      hover.closeNow('pinned', { cool: false })
+      return
+    }
+    if (pin && !hover.isOpen()) {
+      hover.openNow('pin')
+    } else {
+      hover.cancelClose()
+    }
     claimHoverSlot(closeNow, pin)
     const rect = anchorRef.current?.getBoundingClientRect?.()
     setPlace(computePopoverPlace(rect, pathsOnly))
     if (pin) setPinned(true)
     if (supportsQuota && route) check(false)
-  }, [canOpen, clearTimers, closeNow, pathsOnly, supportsQuota, route, check])
-
-  const openNowRef = useRef(openNow)
+  }, [canOpen, closeNow, hover, pathsOnly, supportsQuota, route, check])
   openNowRef.current = openNow
 
   const isRowInteractive = (event) => {
@@ -639,35 +657,21 @@ export function QuotaHoverRow({
   const scheduleOpen = (event) => {
     if (!canOpen || isRowInteractive(event)) return
     if (pinnedRef.current || otherPinned(closeNow)) return
-    if (closeTimer.current !== null) { clearTimeout(closeTimer.current); closeTimer.current = null }
-    // Entering this row immediately clears any sibling row's still-open hover card.
-    if (activeHover && activeHover.close !== closeNow) activeHover.close()
-    if (openRef.current) return
-    if (openTimer.current !== null) return
-    openTimer.current = setTimeout(() => {
-      openTimer.current = null
-      if (mounted.current && !otherPinned(closeNow)) openNowRef.current(false)
-    }, HOVER_OPEN_MS)
+    hover.scheduleOpen(false)
   }
 
   const scheduleClose = () => {
-    if (openTimer.current !== null) { clearTimeout(openTimer.current); openTimer.current = null }
     // Pinned cards ignore mouse-leave so users can freely move around to read or copy.
-    if (pinnedRef.current || !openRef.current || closeTimer.current !== null) return
+    if (pinnedRef.current) return
     // Path-only hover cards have pointer-events:none so they need zero linger delay.
     if (!hasQuota) {
-      closeNow()
+      hover.scheduleClose(0)
       return
     }
-    closeTimer.current = setTimeout(() => {
-      closeTimer.current = null
-      if (!pinnedRef.current) closeNow()
-    }, HOVER_CLOSE_MS)
+    hover.scheduleClose()
   }
 
-  const cancelClose = () => {
-    if (closeTimer.current !== null) { clearTimeout(closeTimer.current); closeTimer.current = null }
-  }
+  const cancelClose = () => hover.cancelClose()
 
   const onRowClick = (event) => {
     if (!canOpen) return
@@ -696,6 +700,7 @@ export function QuotaHoverRow({
   }
 
   const showPopover = open && canShow
+  useScrollFade(popBodyRef, { axis: 'y', active: showPopover })
 
   // Pinned cards participate in the shared Escape layer stack above SettingsDialog (0)
   // and below Tour (5), Palette (10), Menu (15), ModalChild (30), and SelectMenu (35),
@@ -766,20 +771,21 @@ export function QuotaHoverRow({
       ref: popRef,
       id: popId,
       className: 'bt-la-q-pop',
+      'data-side': place.side,
       'data-paths-only': pathsOnly ? 'true' : undefined,
       'data-pinned': pinned ? 'true' : undefined,
       role: hasQuota || pinned ? 'region' : 'tooltip',
       'aria-label': hasQuota ? t('Quotas') : undefined,
-      style: place,
+      style: place.style,
       ...(passThrough ? {} : {
         onMouseEnter: (event) => { event?.stopPropagation?.(); cancelClose() },
         onMouseMove: (event) => { event?.stopPropagation?.() },
         onMouseLeave: (event) => { event?.stopPropagation?.(); scheduleClose() },
       }),
-    },
-    hasQuota ? h(QuotaStrip, { result, loading, onRefresh: () => check(true), compact: true }) : null,
-    hasPaths ? h('div', { className: hasQuota ? 'bt-la-pop-paths bt-la-pop-paths-sep' : 'bt-la-pop-paths' },
-      paths.map((item, idx) => h('div', { key: idx, className: 'bt-la-pop-path' }, item))) : null)
+    }, h('div', { ref: popBodyRef, className: 'bt-la-q-body' },
+      hasQuota ? h(QuotaStrip, { result, loading, onRefresh: () => check(true), compact: true }) : null,
+      hasPaths ? h('div', { className: hasQuota ? 'bt-la-pop-paths bt-la-pop-paths-sep' : 'bt-la-pop-paths' },
+        paths.map((item, idx) => h('div', { key: idx, className: 'bt-la-pop-path' }, item))) : null))
     : null
 
   const portal = popNode === null
@@ -799,12 +805,12 @@ export function QuotaHoverRow({
     onMouseMove: (event) => {
       if (pinnedRef.current || otherPinned(closeNow)) return
       if (isRowInteractive(event)) {
-        if (openTimer.current !== null) { clearTimeout(openTimer.current); openTimer.current = null }
         if (openRef.current) scheduleClose()
+        else hover.closeNow('button', { cool: true })
         return
       }
       cancelClose()
-      if (!openRef.current && openTimer.current === null) scheduleOpen(event)
+      if (!openRef.current) scheduleOpen(event)
     },
     onMouseLeave: scheduleClose,
   }, children, portal)

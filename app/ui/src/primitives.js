@@ -22,6 +22,7 @@ import { FileRefChip, isInlineCodeFilePath, matchFileMention, parseLocalFileHref
 import { fileSizeText } from './image-cache.js'
 import { MarkdownImage, MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from './markdown-image.js'
 import { MathExpression, escapeCurrencyDollars, normalizeMathDelimiters, remarkCjkFriendlyStrong, remarkGuardCurrencyMath, serializeMathCopySelection } from './math-render.js'
+import { MarkdownFenceOutlet } from './slots.js'
 
 // Official DeepSeek Harness FishLogo geometry (@deepseek-ai/dsh-client-ui-primitives).
 export const FISH_LOGO_VIEWBOX = { width: 23.16, height: 17.04 }
@@ -373,9 +374,11 @@ function plainChildrenText(node) {
   return ''
 }
 
-function extractFenceMeta(children) {
+const MarkdownFenceContext = createContext({ streaming: false, sessionId: undefined })
+
+function extractFenceMeta(children, preNode) {
   const child = Array.isArray(children) ? children.find(isValidElement) : (isValidElement(children) ? children : null)
-  if (!child) return { className: '', rawLang: '', isMath: false, codeText: plainChildrenText(children) }
+  if (!child) return { className: '', rawLang: '', isMath: false, codeText: plainChildrenText(children), meta: undefined }
   const className = typeof child.props?.className === 'string' ? child.props.className : ''
   const classes = className.split(/\s+/).filter(Boolean)
   const langClass = classes.find(cls => cls.startsWith('language-')) ?? ''
@@ -383,60 +386,76 @@ function extractFenceMeta(children) {
   const isMath = classes.includes('math-display') || rawLang.toLowerCase() === 'math'
   const rawText = plainChildrenText(child.props?.children)
   const codeText = rawText.endsWith('\n') ? rawText.slice(0, -1) : rawText
-  return { className, rawLang, isMath, codeText }
+  const codeNode = preNode?.children?.find?.(node => node?.tagName === 'code') ?? preNode?.children?.[0]
+  const rawMeta = codeNode?.data?.meta ?? child.props?.node?.data?.meta
+  const meta = typeof rawMeta === 'string' && rawMeta !== '' ? rawMeta : undefined
+  return { className, rawLang, isMath, codeText, meta }
 }
 
-function CodeBlock({ children, labels, startLine }) {
+function CodeBlock({ children, labels, startLine, preNode }) {
   const [copied, setCopied] = useState(false)
   const [wrapped, setWrapped] = useState(false)
   const block = useRef(null)
   const tailState = useContext(StreamingTailContext)
-  const { className, rawLang, isMath, codeText } = extractFenceMeta(children)
+  const fenceContext = useContext(MarkdownFenceContext)
+  const { className, rawLang, isMath, codeText, meta } = extractFenceMeta(children, preNode)
   const isUnclosedFence = tailState !== null && tailState.unclosedFenceLine !== null && startLine === tailState.unclosedFenceLine
   const isUnclosedMath = isMath && (isUnclosedFence || (tailState !== null && tailState.unclosedMathLine !== null && startLine === tailState.unclosedMathLine))
   const highlighted = useHighlightedCode(isMath || isUnclosedFence ? '' : codeText, isMath || isUnclosedFence ? '' : rawLang)
+  const langLabel = rawLang ? rawLang.trim().toLowerCase() : ''
   const highlightedNodes = useMemo(() => (highlighted !== null ? renderHighlightedBlock(highlighted) : null), [highlighted])
 
+  let defaultBlock
   if (isMath) {
-    if (isUnclosedMath) {
-      return h('pre', { className: 'dsb-math-block dsb-math-fallback', 'data-math-display': '' }, h('code', null, codeText.trim()))
+    defaultBlock = isUnclosedMath
+      ? h('pre', { className: 'dsb-math-block dsb-math-fallback', 'data-math-display': '' }, h('code', null, codeText.trim()))
+      : h(MathExpression, { tex: codeText.trim(), display: true })
+  } else {
+    const copy = (event) => {
+      // The hover-only action hides when the pointer leaves. Windows Chromium can keep the
+      // button :focus-visible after a mouse activation, so it stayed painted beside the card
+      // even off-hover; release focus for pointer activations (detail > 0). A keyboard click
+      // (detail 0) keeps focus so Tab users do not lose their place.
+      if (event?.detail > 0) event.currentTarget?.blur?.()
+      const text = codeText !== '' ? codeText : (block.current?.innerText ?? '')
+      void writeClipboard(text).then((ok) => {
+        if (!ok) return
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1000)
+      })
     }
-    return h(MathExpression, { tex: codeText.trim(), display: true })
+    const wrapLabel = wrapped ? t('Disable word wrap') : t('Wrap lines')
+    defaultBlock = h('div', { className: 'md-code', 'data-has-lang': langLabel ? '' : undefined, 'data-wrap': wrapped ? '' : undefined },
+      h('div', { className: 'md-code-bar' },
+        langLabel ? h('span', { className: 'md-code-lang' }, langLabel) : null,
+        h('div', { className: 'md-code-actions' },
+          h('button', {
+            type: 'button',
+            className: 'md-wrap',
+            'aria-pressed': wrapped,
+            'aria-label': wrapLabel,
+            title: wrapLabel,
+            onClick: () => setWrapped(value => !value),
+          }, t('Wrap')),
+          h('button', { type: 'button', className: 'md-copy', onClick: copy }, copied ? (labels?.code?.copiedLabel ?? t('Copied')) : (labels?.code?.copyLabel ?? t('Copy'))))),
+      h(InPreContext.Provider, { value: true },
+        h('pre', { ref: block },
+          highlightedNodes !== null
+            ? h('code', { className: className ? `${className} hljs` : 'hljs' }, highlightedNodes)
+            : children)))
   }
 
-  const copy = (event) => {
-    // The hover-only action hides when the pointer leaves. Windows Chromium can keep the
-    // button :focus-visible after a mouse activation, so it stayed painted beside the card
-    // even off-hover; release focus for pointer activations (detail > 0). A keyboard click
-    // (detail 0) keeps focus so Tab users do not lose their place.
-    if (event?.detail > 0) event.currentTarget?.blur?.()
-    const text = codeText !== '' ? codeText : (block.current?.innerText ?? '')
-    void writeClipboard(text).then((ok) => {
-      if (!ok) return
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1000)
+  if (langLabel !== '') {
+    return h(MarkdownFenceOutlet, {
+      lang: langLabel,
+      code: codeText,
+      streaming: Boolean(isUnclosedFence || fenceContext.streaming),
+      meta,
+      sessionId: fenceContext.sessionId,
+      fallback: defaultBlock,
     })
   }
-  const langLabel = rawLang ? rawLang.toLowerCase() : ''
-  const wrapLabel = wrapped ? t('Disable word wrap') : t('Wrap lines')
-  return h('div', { className: 'md-code', 'data-has-lang': langLabel ? '' : undefined, 'data-wrap': wrapped ? '' : undefined },
-    h('div', { className: 'md-code-bar' },
-      langLabel ? h('span', { className: 'md-code-lang' }, langLabel) : null,
-      h('div', { className: 'md-code-actions' },
-        h('button', {
-          type: 'button',
-          className: 'md-wrap',
-          'aria-pressed': wrapped,
-          'aria-label': wrapLabel,
-          title: wrapLabel,
-          onClick: () => setWrapped(value => !value),
-        }, t('Wrap')),
-        h('button', { type: 'button', className: 'md-copy', onClick: copy }, copied ? (labels?.code?.copiedLabel ?? t('Copied')) : (labels?.code?.copyLabel ?? t('Copy'))))),
-    h(InPreContext.Provider, { value: true },
-      h('pre', { ref: block },
-        highlightedNodes !== null
-          ? h('code', { className: className ? `${className} hljs` : 'hljs' }, highlightedNodes)
-          : children)))
+  return defaultBlock
 }
 
 const INLINE_CODE_URL_RE = /^https?:\/\/[^\s<>"]+$/i
@@ -533,7 +552,7 @@ const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
     return h(InLinkContext.Provider, { value: true }, h('a', props, children))
   },
   table: ({ node: _node, children, ...props }) => h('div', { className: 'md-table-wrap', tabIndex: 0 }, h('table', props, children)),
-  pre: ({ node, children }) => h(CodeBlock, { labels, startLine: node?.position?.start?.line }, children),
+  pre: ({ node, children }) => h(CodeBlock, { labels, startLine: node?.position?.start?.line, preNode: node }, children),
   code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions }),
 })
 
@@ -630,6 +649,10 @@ export const MarkdownText = memo(function MarkdownText({ text, labels, variant, 
     () => (resolvedSessionId ? { sessionId: resolvedSessionId, botId: resolvedBotId, baseDir: resolvedBaseDir } : null),
     [resolvedSessionId, resolvedBotId, resolvedBaseDir],
   )
+  const fenceContextValue = useMemo(
+    () => ({ streaming: Boolean(streaming), sessionId: resolvedSessionId ?? undefined }),
+    [streaming, resolvedSessionId],
+  )
   const workspaceImages = imageCtx !== null
   const urlTransform = workspaceImages
     ? (linkFiles ? linkedWorkspaceImageUrlTransform : workspaceImageUrlTransform)
@@ -722,19 +745,20 @@ export const MarkdownText = memo(function MarkdownText({ text, labels, variant, 
     return nextBlocks
   }, [isPlainParagraph, streaming, raw])
   const split = blocks !== null && blocks.length >= 2
-  const content = h('div', { className: variant === 'compact' ? 'md_markdown bt-md md-compact' : 'md_markdown bt-md', onCopy },
-    isPlainParagraph
-      ? h('p', null, raw.trim())
-      : split
-        ? blocks.map((block, index) => h(MarkdownBlock, {
-          key: index,
-          text: block,
-          components,
-          linkFiles,
-          urlTransform,
-          streaming: streaming && index === blocks.length - 1,
-        }))
-        : h(MarkdownBlock, { key: 0, text: raw, components, linkFiles, urlTransform, streaming }))
+  const content = h(MarkdownFenceContext.Provider, { value: fenceContextValue },
+    h('div', { className: variant === 'compact' ? 'md_markdown bt-md md-compact' : 'md_markdown bt-md', onCopy },
+      isPlainParagraph
+        ? h('p', null, raw.trim())
+        : split
+          ? blocks.map((block, index) => h(MarkdownBlock, {
+            key: index,
+            text: block,
+            components,
+            linkFiles,
+            urlTransform,
+            streaming: streaming && index === blocks.length - 1,
+          }))
+          : h(MarkdownBlock, { key: 0, text: raw, components, linkFiles, urlTransform, streaming })))
 
   const needsProvider = imageCtx !== null && (
     outerImageCtx?.sessionId !== imageCtx.sessionId
