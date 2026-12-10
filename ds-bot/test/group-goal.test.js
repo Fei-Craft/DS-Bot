@@ -971,6 +971,125 @@ for (const oldUnavailable of [false, true]) {
   })
 }
 
+for (const window of ['budget save', 'room session lookup']) {
+  test(`goal check defers when member work starts during ${window}`, async (t) => {
+    const host = await start(t)
+    await startGoal(host)
+    const { rt } = host
+    const room = rt.roomOf('r1')
+    const priorNudges = GOAL_IDLE_NUDGES - 1
+    room.goal.nudges = priorNudges
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const save = rt.save
+    const resolveAgent = rt.resolveAgent
+    let held = false
+    const waitOnce = async () => {
+      if (held) return
+      held = true
+      entered.resolve()
+      await release.promise
+    }
+    if (window === 'budget save') {
+      rt.save = async (...args) => {
+        if (room.goal.nudges === GOAL_IDLE_NUDGES) await waitOnce()
+        return save(...args)
+      }
+    } else {
+      rt.resolveAgent = async (id) => {
+        if (id === 'r1') await waitOnce()
+        return resolveAgent(id)
+      }
+    }
+    const sending = rt.goalSettled(room)
+    try {
+      await Promise.race([entered.promise, sending])
+      assert.equal(held, true, 'the intended asynchronous window was held')
+      host.emit('gb', 'turn/start', { turn: 1 })
+      assert.deepEqual(rt.workingInRoom(room).map(member => member.bot.id), ['b'])
+    } finally {
+      release.resolve()
+      await sending
+      rt.save = save
+      rt.resolveAgent = resolveAgent
+    }
+
+    const checks = () => host.agentOf('r1').calls.filter(message => message.source?.goal === 'nudge')
+    assert.deepEqual(checks(), [], 'the member must finish before the room receives a goal check')
+    assert.equal(rt.goalCheckPending(room, room.goal.id), false, 'the unsent relay registration is gone')
+    assert.notEqual(room.goal.idle, true, 'the goal is still eligible to wake')
+    assert.equal(room.goal.nudges, priorNudges, 'the unsent check refunded exactly one attempt')
+    await settle(() => goal(host).nudges === priorNudges)
+
+    host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await settle(() => checks().length > 0, 2_000)
+    await Promise.all([rt.goalSettled(room, { deferredOnly: true }), rt.goalSettled(room)])
+    assert.equal(checks().length, 1)
+    assert.match(text(checks()[0]), /^\[Goal check\]$/)
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES, 'only the delivered check spends the attempt')
+    assert.notEqual(room.goal.idle, true)
+  })
+}
+
+test('goal check wakes from a background job that settles during the refund save', async (t) => {
+  const job = { id: 'last-job', owner: 'gb', status: 'completed' }
+  const host = await start(t, {}, { jobs: { list: id => id === job.owner ? [job] : [] } })
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const priorNudges = GOAL_IDLE_NUDGES - 1
+  room.goal.nudges = priorNudges
+  const resolving = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const refundStarted = Promise.withResolvers()
+  const finishRefund = Promise.withResolvers()
+  t.after(finishRefund.resolve)
+  const resolveAgent = rt.resolveAgent
+  let held = false
+  rt.resolveAgent = async (id) => {
+    if (id === 'r1' && !held) {
+      held = true
+      resolving.resolve()
+      await release.promise
+    }
+    return resolveAgent(id)
+  }
+  const checks = () => host.agentOf('r1').calls.filter(message => message.source?.goal === 'nudge')
+  const save = rt.save
+  let wake
+  const sending = rt.goalSettled(room)
+  try {
+    await Promise.race([resolving.promise, sending])
+    assert.equal(held, true)
+    job.status = 'running'
+    rt.save = (...args) => {
+      if (wake === undefined && room.goal.nudges === priorNudges) {
+        job.status = 'completed'
+        wake = rt.goalJobSettled(job.owner)
+        refundStarted.resolve()
+        return finishRefund.promise.then(() => save(...args))
+      }
+      return save(...args)
+    }
+    release.resolve()
+    await Promise.race([refundStarted.promise, sending])
+    assert.ok(wake, 'the unsent check was withdrawn and its refund started')
+    assert.deepEqual(checks(), [], 'no original check was sent while the job ran')
+    assert.equal(rt.goalCheckPending(room, room.goal.id), false)
+    finishRefund.resolve()
+    await wake
+    assert.equal(checks().length, 1, 'job settlement sees the deferred wake even during the refund save')
+    assert.equal(room.goal.nudges, GOAL_IDLE_NUDGES)
+    assert.notEqual(room.goal.idle, true)
+  } finally {
+    release.resolve()
+    finishRefund.resolve()
+    await sending
+    rt.save = save
+    rt.resolveAgent = resolveAgent
+  }
+})
+
 test('R3 goal refunds an undelivered check when the current room part cannot resolve', async (t) => {
   const host = await start(t)
   await startGoal(host)

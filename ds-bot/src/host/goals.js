@@ -597,6 +597,9 @@ export function install(rt) {
         }
         if (!canSend()) return
         if (nudge && rt.sessionOfRoom(room) !== targetSession) continue
+        // Save and session lookup can both yield to member work. Record the
+        // deferral before finally withdraws and refunds this unsent relay.
+        if (nudge && deferGoalCheckIfBusy(room, goal)) return
         agent.followup(createUserMessage({
           content: [{ type: 'text', text }],
           source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal: kind, goalId: goal?.id, exchangeId, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
@@ -747,6 +750,21 @@ export function install(rt) {
 
   const goalDrives = new WeakMap()
 
+  function deferGoalCheckIfBusy(room, goal) {
+    const jobOwners = runningJobOwners(room)
+    const busy = (rt.workingInRoom?.(room) ?? []).length > 0
+      || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
+      || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
+      || rt.roomBatchPending?.(room.id) === true
+      || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
+      || jobOwners.size > 0
+    if (!busy) return false
+    const previousOwners = deferredGoalChecks.get(goal)
+    if (previousOwners === undefined) deferredGoalChecks.set(goal, jobOwners)
+    else for (const owner of jobOwners) previousOwners.add(owner)
+    return true
+  }
+
   function goalDrive(room, round, { deferredOnly = false } = {}) {
     const goal = room.goal
     if (!canDriveGoal(room, goal)) return Promise.resolve()
@@ -774,18 +792,9 @@ export function install(rt) {
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (rt.goalCheckPending?.(room, goal.id)) return
     const passedCheck = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
-    const jobOwners = runningJobOwners(room)
-    if ((rt.workingInRoom?.(room) ?? []).length > 0
-      || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
-      || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
-      || rt.roomBatchPending?.(room.id) === true
-      || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
-      || jobOwners.size > 0) {
+    if (deferGoalCheckIfBusy(room, goal)) {
       // A check that ended while the room was busy did not use an idle attempt.
       if (passedCheck) goal.nudges = Math.max(0, (goal.nudges ?? 0) - 1)
-      const previousOwners = deferredGoalChecks.get(goal)
-      if (previousOwners === undefined) deferredGoalChecks.set(goal, jobOwners)
-      else for (const owner of jobOwners) previousOwners.add(owner)
       return
     }
     deferredGoalChecks.delete(goal)
