@@ -555,6 +555,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     connectorSet: (id, patch) => after(call('connector-set', { id, ...patch })),
     connectorAdd: spec => after(call('connector-add', spec)),
     connectorUpdate: (id, patch) => after(call('connector-update', { id, ...patch })),
+    connectorDetail: id => call('connector-detail', { id }),
     connectorRemove: id => after(call('connector-remove', { id })),
     connectorImportScan: () => call('connector-import-scan', {}),
     connectorImport: items => after(call('connector-import', { items })),

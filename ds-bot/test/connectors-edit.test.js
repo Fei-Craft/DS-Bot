@@ -1,6 +1,8 @@
 // Editing an added (custom) connector in place: the id — and with it per-bot
 // authorization (offFor) and the mcp__<id>__* tool prefix — never changes.
-// Catalog connectors with accounts and the transport kind are off limits.
+// The edit form prefills from the protected `connector-detail` read; the public
+// row keeps the `custom: true` boolean contract and never carries plaintext
+// headers/env. An address rewrite drops credentials pinned to the old upstream.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,12 +24,13 @@ const teamHome = (extra = {}) => {
 }
 
 const ROW = async (rt, id) => (await rt.connectorsView()).connectors.find(entry => entry.id === id)
+const rmHome = home => rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 
 test('editing renames and rewrites a command connector, keeping id and per-bot access', async (t) => {
   const home = teamHome()
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false })
-  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
   await rt.load()
 
   const view = await rt.connectorEndpoint('connector-add', { name: 'SSH 38', command: 'python D:/tools/ssh-mcp/server.py' })
@@ -43,24 +46,27 @@ test('editing renames and rewrites a command connector, keeping id and per-bot a
   })
   const row = updated.connectors.find(entry => entry.id === id)
   assert.ok(row, 'the connector keeps its id after an edit')
-  assert.equal(row.custom.name, 'SSH 38 · fixed')
-  assert.equal(row.custom.command, 'python D:/tools/ssh-mcp/server.py --port 1933')
+  assert.equal(row.custom, true, 'the public row keeps the boolean custom contract')
   assert.equal(rt.state.connectors[id].custom.name, 'SSH 38 · fixed')
+  assert.equal(rt.state.connectors[id].custom.command, 'python D:/tools/ssh-mcp/server.py --port 1933')
   // per-bot authorization survives (id-keyed), and no duplicate row appeared.
   assert.deepEqual(row.offFor, [])
-  assert.equal(updated.connectors.filter(entry => entry.custom?.name === 'SSH 38 · fixed').length, 1)
+  assert.equal(updated.connectors.filter(entry => entry.custom === true && entry.name === 'SSH 38 · fixed').length, 1)
+  // The protected detail read backs the edit form prefill.
+  const detail = await rt.connectorEndpoint('connector-detail', { id })
+  assert.equal(detail.custom.command, 'python D:/tools/ssh-mcp/server.py --port 1933')
 })
 
 test('an address connector edits its url and headers but cannot switch kind', async (t) => {
   const home = teamHome()
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false })
-  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
   await rt.load()
 
   await rt.connectorEndpoint('connector-add', { name: 'Box', url: 'https://box.test/mcp' })
   // "Box" also names a catalog entry (box.com); the added one is the custom row.
-  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Box' && row.custom).id
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Box' && row.custom === true).id
   // The catalog twin refuses edits — account connectors stay out of scope.
   await assert.rejects(
     () => rt.connectorEndpoint('connector-update', { id: 'box', name: 'Mine' }),
@@ -69,12 +75,14 @@ test('an address connector edits its url and headers but cannot switch kind', as
 
   await rt.connectorEndpoint('connector-update', { id, url: 'https://box2.test/mcp', headers: { 'X-Team': 'two' } })
   const row = await ROW(rt, id)
-  assert.equal(row.custom.url, 'https://box2.test/mcp')
-  assert.deepEqual(row.custom.headers, { 'X-Team': 'two' })
+  assert.equal(row.custom, true)
+  const detail = await rt.connectorEndpoint('connector-detail', { id })
+  assert.equal(detail.custom.url, 'https://box2.test/mcp')
+  assert.deepEqual(detail.custom.headers, { 'X-Team': 'two' })
 
   await assert.rejects(
     () => rt.connectorEndpoint('connector-update', { id, command: 'npx -y some-mcp' }),
-    /cannot|kind|address/i,
+    /transport kind cannot change/,
   )
   await assert.rejects(
     () => rt.connectorEndpoint('connector-update', { id, url: 'http://insecure.test/mcp' }),
@@ -84,11 +92,38 @@ test('an address connector edits its url and headers but cannot switch kind', as
   assert.equal(rt.state.connectors[id].custom.oauth, undefined)
 })
 
-test('catalog connectors with accounts refuse edits; empty names are refused', async (t) => {
+test('rewriting the address of a signed-in custom server drops its pinned credentials', async (t) => {
   const home = teamHome()
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home, github: false })
-  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+
+  await rt.connectorEndpoint('connector-add', { name: 'OAuthed', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'OAuthed' && row.custom === true).id
+  // Simulate a completed sign-in: pinned token/refresh secrets + the saved state fields.
+  await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${id.toUpperCase()}_TOKEN`, value: 'AT-OLD', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${id.toUpperCase()}_REFRESH`, value: 'RT-OLD', scope: [] })
+  rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old', tokenExpiresAt: Date.now() + 60_000 }
+  await rt.save()
+
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
+  const detail = await rt.connectorEndpoint('connector-detail', { id })
+  assert.equal(detail.custom.url, 'https://server-b.test/mcp')
+  // Old grant is gone: no token secret, no pinned oauth state fields.
+  assert.equal(rt.secretValue(`CONNECTOR_${id.toUpperCase()}_TOKEN`), undefined, 'old access token must be dropped')
+  assert.equal(rt.secretValue(`CONNECTOR_${id.toUpperCase()}_REFRESH`), undefined, 'old refresh token must be dropped')
+  const saved = rt.state.connectors[id]
+  assert.equal(saved.oauth, undefined)
+  assert.equal(saved.account, undefined)
+  assert.equal(saved.tokenExpiresAt, undefined)
+})
+
+test('catalog connectors with accounts refuse edits; empty names are refused; no-op edits stay no-ops', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
   await rt.load()
 
   await assert.rejects(
@@ -96,12 +131,25 @@ test('catalog connectors with accounts refuse edits; empty names are refused', a
     /Only added connectors can be edited/,
   )
   await rt.connectorEndpoint('connector-add', { name: 'Keep', command: 'npx -y keep' })
-  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Keep').id
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Keep' && row.custom === true).id
   await assert.rejects(
     () => rt.connectorEndpoint('connector-update', { id, name: '  ' }),
-    /Name the connector/,
+    /Name must not be empty/,
+  )
+  // A one-time secret-ref handle pasted into an edited value is refused (the
+  // client consumes handles; the host must never accept a second-layer one).
+  let debugCapture
+  try { await rt.connectorEndpoint('connector-update', { id, command: 'npx -y keep --key secret-ref:0123456789abcdef0123456789abcdef' }) } catch (e) { debugCapture = e }
+  console.log('[debug secret-ref]', debugCapture === undefined ? 'NO REJECTION' : debugCapture.message)
+  await assert.rejects(
+    () => rt.connectorEndpoint('connector-update', { id, command: 'npx -y keep --key secret-ref:0123456789abcdef0123456789abcdef' }),
+    /secret-ref handles can only be consumed by Bot host tools/i,
   )
   // The prefill shape the client edit form reads back.
-  const row = await ROW(rt, id)
-  assert.deepEqual(row.custom, { name: 'Keep', command: 'npx -y keep', args: [], env: {} })
+  const detail = await rt.connectorEndpoint('connector-detail', { id })
+  assert.deepEqual(detail.custom, { name: 'Keep', command: 'npx -y keep', args: [], env: {} })
+  // A no-op edit answers the view without touching the mount bookkeeping.
+  const mountsBefore = rt.connectorsInternals.mounts.get(id)?.fp
+  await rt.connectorEndpoint('connector-update', { id, name: 'Keep', command: 'npx -y keep' })
+  assert.equal(rt.connectorsInternals.mounts.get(id)?.fp, mountsBefore)
 })

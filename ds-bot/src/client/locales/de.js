@@ -1,4 +1,4 @@
-// German (de) localization for DS Bot client and DSH settings namespaces.
+﻿// German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
   'Starting': 'Wird gestartet',
@@ -498,6 +498,7 @@ export const DE = {
   Approved: 'Freigegeben',
   Declined: 'Abgelehnt',
   'Save changes': 'Änderungen speichern',
+  'Editing keeps this connector and its per-Bot access; only the name and address/command change.': 'Die Bearbeitung behält diesen Connector samt Bot-Zugriffen bei; geändert werden nur Name und Adresse/Befehl.',
   Edit: 'Bearbeiten',
   'Click again to delete.': 'Zum Löschen erneut klicken.',
   Ready: 'Bereit',

@@ -1,4 +1,4 @@
-// Japanese (ja) localization for DS Bot client and DSH settings namespaces.
+﻿// Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
   'Starting': '開始中',
@@ -495,7 +495,8 @@ export const JA = {
   "Approved": "承認済み",
   "Declined": "却下済み",
   "Save changes": "変更を保存",
-  "Edit": "編集",
+  Edit: "編集",
+  "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "編集してもコネクターの ID と Bot ごとのアクセス設定は変わりません。変更されるのは名前とアドレス/コマンドのみです。",
   "Click again to delete.": "もう一度クリックすると削除します。",
   "Ready": "準備完了",
   "Needs approval": "承認が必要",

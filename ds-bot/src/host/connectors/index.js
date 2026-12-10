@@ -1240,12 +1240,10 @@ export function install(rt) {
       ...(remote && connected && (entry.auth.kind === 'oauth' || entry.auth.kind === 'key' || (entry.custom !== undefined && entry.auth.kind === 'custom')) ? { readOnly: saved?.readOnly === true } : {}),
       offFor: saved?.offFor ?? [],
       tools: gateways.gw?.toolCount?.(entry.id) ?? 0,
-      // Custom entries carry their editable fields so the client's edit form can
-      // prefill them; the connector id (and with it per-bot authorization and the
-      // mcp__<id>__* tool prefix) is unchanged by an edit.
-      ...(entry.custom !== undefined
-        ? { custom: { name: entry.custom.name, ...(entry.custom.url !== undefined ? { url: entry.custom.url } : {}), ...(entry.custom.command !== undefined ? { command: entry.custom.command } : {}), ...(entry.custom.args !== undefined ? { args: entry.custom.args } : {}), ...(entry.custom.env !== undefined ? { env: entry.custom.env } : {}), ...(entry.custom.headers !== undefined ? { headers: entry.custom.headers } : {}), ...(entry.custom.oauth !== undefined ? { oauth: entry.custom.oauth } : {}) } }
-        : {}),
+      // The boolean contract stays: `state`/`connectorsView()` reach browser-paired
+      // remotes, which must never see a stdio command's plaintext headers/env. The
+      // editable fields travel through the protected `connector-detail` read only.
+      ...(entry.custom !== undefined ? { custom: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       // The client form shows this address: the service's app must answer on it.
       ...(pendings.get(entry.id)?.redirectUri !== undefined ? { redirectUri: pendings.get(entry.id).redirectUri } : {}),
@@ -1446,49 +1444,111 @@ export function install(rt) {
       const entry = known(body.id)
       if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
       if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
-      const custom = { ...entry.custom }
-      if (body.name !== undefined) {
-        const name = String(body.name ?? '').trim()
-        if (name === '') throw new Error('Name the connector')
-        custom.name = name
+      const cleanMap = (input, label) => {
+        if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${label} must be an object`)
+        const out = {}
+        for (const [key, val] of Object.entries(input)) {
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+          rejectSecretRefText(key)
+          rejectSecretRefText(String(val))
+          out[key] = String(val)
+        }
+        return out
       }
+      const cleanText = (value, label) => {
+        const text = String(value ?? '').trim()
+        if (text === '') throw new Error(`${label} must not be empty`)
+        rejectSecretRefText(text)
+        return text
+      }
+      const custom = { ...entry.custom }
+      if (body.name !== undefined) custom.name = cleanText(body.name, 'Name')
+      let transportChanged = false
       if (entry.custom.url !== undefined) {
         if (body.command !== undefined || body.args !== undefined || body.env !== undefined) {
           throw new Error('This connector was added with an address; the transport kind cannot change in an edit')
         }
         if (body.url !== undefined) {
-          const url = String(body.url ?? '').trim()
+          const url = cleanText(body.url, 'Address')
           if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
+          transportChanged ||= url !== custom.url
           custom.url = url
         }
         if (body.headers !== undefined) {
-          if (body.headers === null || typeof body.headers !== 'object' || Array.isArray(body.headers)) throw new Error('Headers must be an object')
-          custom.headers = body.headers
-          for (const val of Object.values(custom.headers)) rejectSecretRefText(String(val))
+          const headers = cleanMap(body.headers, 'Headers')
+          transportChanged ||= JSON.stringify(headers) !== JSON.stringify(custom.headers ?? {})
+          custom.headers = headers
         }
       } else {
         if (body.url !== undefined || body.headers !== undefined) {
           throw new Error('This connector was added with a command; it has no address or headers to edit')
         }
         if (body.command !== undefined) {
-          const command = String(body.command ?? '').trim()
-          if (command === '') throw new Error('Enter a command')
+          const command = cleanText(body.command, 'Command')
+          transportChanged ||= command !== custom.command
           custom.command = command
         }
         if (body.args !== undefined) {
           if (!Array.isArray(body.args)) throw new Error('Arguments must be a list')
-          custom.args = body.args.map(String)
-          for (const arg of custom.args) rejectSecretRefText(arg)
+          const args = body.args.map(arg => { rejectSecretRefText(String(arg)); return String(arg) })
+          transportChanged ||= JSON.stringify(args) !== JSON.stringify(custom.args ?? [])
+          custom.args = args
         }
         if (body.env !== undefined) {
-          if (body.env === null || typeof body.env !== 'object' || Array.isArray(body.env)) throw new Error('Environment variables must be an object')
-          custom.env = body.env
-          for (const val of Object.values(custom.env)) rejectSecretRefText(String(val))
+          const env = cleanMap(body.env, 'Environment variables')
+          transportChanged ||= JSON.stringify(env) !== JSON.stringify(custom.env ?? {})
+          custom.env = env
         }
       }
-      await saveState(entry.id, { custom })
-      await sync(true)
+      // No-op edits skip the write and the remount bookkeeping entirely.
+      const unchanged = JSON.stringify(custom) === JSON.stringify(entry.custom)
+      if (unchanged) return connectorsView()
+      // An address change invalidates whatever the old upstream was trusted with:
+      // an OAuth/token grant pinned to server-a must never be presented to server-b.
+      const urlRewritten = custom.url !== undefined && custom.url !== entry.custom.url
+      if (transportChanged && urlRewritten) {
+        await endPending(entry.id)
+        for (const name of [tokenSecretOf(entry.id), refreshSecretOf(entry.id), clientSecretOf(entry.id)]) {
+          if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
+        }
+      }
+      // Serialize against concurrent credential commits/refreshes, then remount
+      // only this connector: a forced full sync would bounce every unrelated
+      // server, and the gateway fingerprint for a proxied address never sees
+      // `custom.url`, so a plain sync() would keep the stale mount alive.
+      await mutateConnector(entry.id, async () => {
+        await saveState(entry.id, {
+          custom,
+          ...(urlRewritten ? { account: undefined, oauth: undefined, client: undefined, connectedAt: undefined, tokenExpiresAt: undefined, credentialsTainted: undefined } : {}),
+        })
+      })
+      if (transportChanged) {
+        gateways.gw?.forget(entry.id)
+        if (hasCredential(entry.id)) await restartMount(entry.id)
+        else await unmount(entry.id, { invalidate: true })
+      }
       return connectorsView()
+    },
+    async 'connector-detail'(body) {
+      // Protected read backing the client edit form: the editable fields of an
+      // added connector. Deliberately NOT part of connectorsView()/state — those
+      // reach browser-paired remotes, which must not see a stdio command's
+      // plaintext headers/env. Catalog entries have nothing editable here.
+      const entry = known(body.id)
+      if (entry.custom === undefined) throw new Error('Only added connectors can be read this way')
+      if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
+      return {
+        id: entry.id,
+        custom: {
+          name: entry.custom.name,
+          ...(entry.custom.url !== undefined ? { url: entry.custom.url } : {}),
+          ...(entry.custom.command !== undefined ? { command: entry.custom.command } : {}),
+          ...(entry.custom.args !== undefined ? { args: entry.custom.args } : {}),
+          ...(entry.custom.env !== undefined ? { env: entry.custom.env } : {}),
+          ...(entry.custom.headers !== undefined ? { headers: entry.custom.headers } : {}),
+          ...(entry.custom.oauth !== undefined ? { oauth: entry.custom.oauth } : {}),
+        },
+      }
     },
     async 'connector-remove'(body) {
       const entry = known(body.id)

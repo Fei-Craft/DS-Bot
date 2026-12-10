@@ -1,4 +1,4 @@
-// Korean (ko) localization for DS Bot client and DSH settings namespaces.
+﻿// Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
   'Starting': '시작 중',
@@ -498,6 +498,7 @@ export const KO = {
   Approved: '승인됨',
   Declined: '거절됨',
   'Save changes': '변경사항 저장',
+  'Editing keeps this connector and its per-Bot access; only the name and address/command change.': '편집해도 커넥터의 ID와 Bot별 접근 권한은 유지되며, 이름과 주소/명령만 변경됩니다.',
   Edit: '편집',
   'Click again to delete.': '삭제하려면 한 번 더 클릭하세요.',
   Ready: '준비됨',
