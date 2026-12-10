@@ -907,6 +907,8 @@ export const ZH = {
   // Settings dialog
   General: '通用',
   Bots: 'Bot',
+  'Direct chats': '私聊',
+  'Group conversations by type': '按会话类型分组',
   'Group chats': '群聊',
   Secrets: '密钥',
   Appearance: '外观',

@@ -1,7 +1,6 @@
 import { isImeComposing } from './enter-key.js'
-import { orderedTeamEntries } from './sidebar-order.js'
+import { groupTeamEntriesByType, orderedTeamEntries, sidebarEntryVisible } from './sidebar-order.js'
 import { sectionCollapsed } from './sources.js'
-import { currentPart } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
 
 const STORAGE_KEY = 'ds-bot.shortcuts.v1'
@@ -838,28 +837,27 @@ export function matchMouseShortcutEvent(event, options = {}) {
  * 1. Primary Main Bot tile (when present and visible)
  * 2. Ungrouped entries (pinned first, then most recently updated)
  * 3. Expanded sections in order (pinned first, then most recently updated)
- * Hidden Bots/rooms are skipped unless currently active.
+ * Desktop's optional type view instead visits expanded direct chats, expanded group chats,
+ * then the Agent rows. Hidden Bots/rooms are skipped unless currently active or Main.
  */
-export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
+export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds, listView) {
   if (!roster) return []
-  const isVisible = (item, kind) => {
-    if (kind === 'agent') return true
-    if (!item.hidden) return true
-    if (kind === 'bot' && (roster.mainBotId === item.id || (roster.mainBotIds ?? []).includes(item.id))) return true
-    return activeId === item.id || activeId === currentPart(item)
-  }
-
   const ordered = orderedTeamEntries(roster, id => sessionsById?.[id]?.updatedAt)
-    .filter(entry => isVisible(entry.item, entry.kind))
+    .filter(entry => sidebarEntryVisible(entry, roster, activeId))
+  const targets = []
+  const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null
+  if (main) targets.push({ kind: 'bot', id: main.id, name: main.name })
+
+  if (listView?.mode === 'type') {
+    const { groups, other } = groupTeamEntriesByType(ordered, listView.folds)
+    for (const entry of [...groups.flatMap(group => group.collapsed ? [] : group.entries), ...other]) {
+      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
+    }
+    return targets
+  }
 
   const sections = roster.sections ?? []
   const sectionSet = new Set(sections.map(sec => sec.id))
-  const targets = []
-
-  const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null
-  if (main && isVisible(main, 'bot')) {
-    targets.push({ kind: 'bot', id: main.id, name: main.name })
-  }
   for (const entry of ordered) {
     if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
       targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })

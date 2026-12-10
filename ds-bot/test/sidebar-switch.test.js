@@ -1172,6 +1172,77 @@ test('after a snap the spring stops and the drag follows the cursor', async () =
   })
 })
 
+// Grouping by conversation type is a view over the same order: the two sections are
+// not folders, so nothing about them is saved to the roster, and the toggle and the
+// folds report back to whoever owns the preference.
+test('the type view splits direct chats from group chats and reports the toggle and folds', () => {
+  viewport.innerWidth = 1280
+  const calls = []
+  const bots = [{ id: 'chief', name: 'Chief', createdAt: 1 }, { id: 'writer', name: 'Writer', createdAt: 2 }]
+  const rooms = [{ id: 'studio', name: 'Studio', createdAt: 3 }]
+  const roster = {
+    bots, rooms, agents: [], byId: { chief: bots[0], writer: bots[1], studio: rooms[0] },
+    mainBotId: 'chief', ready: true, exchangeTurns: {},
+  }
+  const listView = (mode, folds) => ({
+    mode,
+    folds,
+    onModeChange: next => calls.push(['mode', next]),
+    onFoldChange: (type, next) => calls.push(['fold', type, next]),
+  })
+  const base = {
+    wide: true,
+    actions: Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
+    useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
+    useSessionStatus: pick => pick(new Map()),
+    useSessionRetainInfo: () => null,
+    useActivity: pick => pick({}),
+    useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+  }
+  const find = (node, match) => {
+    if (Array.isArray(node)) return node.map(child => find(child, match)).find(Boolean)
+    if (!node || typeof node !== 'object') return undefined
+    return match(node) ? node : find(node.props?.children, match)
+  }
+  const collect = (node, match, found = []) => {
+    if (Array.isArray(node)) { node.forEach(child => collect(child, match, found)); return found }
+    if (!node || typeof node !== 'object') return found
+    if (match(node)) found.push(node)
+    collect(node.props?.children, match, found)
+    return found
+  }
+  const typeSection = node => typeof node.props?.section?.id === 'string' && node.props.section.id.startsWith('chat-type-')
+  const modeToggle = node => node.props?.['data-bt-list-mode-toggle'] === ''
+
+  const typed = TeamSidebar({ ...base, listView: listView('type', {}) })
+  const sections = collect(typed, typeSection)
+  assert.equal(sections.map(section => section.props.type).join(','), 'direct,room')
+  assert.equal(sections.map(section => section.props.section.name).join(','), 'Direct chats,Group chats')
+  assert.equal(sections[0].props.entries.map(entry => entry.item.id).join(','), 'writer', 'Main stays a pinned tile, not a row')
+  assert.equal(sections[1].props.entries.map(entry => entry.item.id).join(','), 'studio')
+  assert.equal(find(typed, typeSection).props.section.collapsed, false)
+  assert.equal(sections.every(section => typeof section.props.onToggle === 'function'), true)
+  const typedToggle = find(typed, modeToggle)
+  assert.equal(typedToggle.props['aria-pressed'], true)
+  typedToggle.props.onClick()
+  sections[1].props.onToggle(true)
+  sections[0].props.onToggle(false)
+  assert.equal(calls.map(call => call.join(':')).join(' '), 'mode:original fold:room:true fold:direct:false')
+
+  const folded = TeamSidebar({ ...base, listView: listView('type', { direct: true, room: true }) })
+  assert.equal(collect(folded, typeSection).map(section => section.props.section.collapsed).join(','), 'true,true')
+
+  const original = TeamSidebar({ ...base, listView: listView('original', {}) })
+  assert.equal(collect(original, typeSection).length, 0, 'the original list draws no type sections')
+  assert.equal(find(original, modeToggle).props['aria-pressed'], false)
+  assert.equal(
+    find(TeamSidebar(base), node => node.props?.['data-bt-list-mode-toggle'] !== undefined),
+    undefined,
+    'a host that passes no listView keeps today\'s sidebar without the toggle',
+  )
+})
+
 test('TeamSidebar subscribes to specific ui slices rather than the whole ui object', () => {
   const selectors = []
   const base = { unread: {}, leftDrawer: false, details: null, view: 'details', panelYield: false, bootFailed: false }

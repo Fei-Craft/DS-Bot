@@ -1018,6 +1018,8 @@ export const KO = {
   // Settings dialog
   General: '일반',
   Bots: 'Bot',
+  'Direct chats': '개인 채팅',
+  'Group conversations by type': '대화를 유형별로 묶기',
   'Group chats': '그룹 채팅',
   Secrets: '시크릿',
   Appearance: '모양',

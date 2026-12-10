@@ -1018,6 +1018,8 @@ export const ES = {
   // Settings dialog
   General: 'General',
   Bots: 'Bots',
+  'Direct chats': 'Chats directos',
+  'Group conversations by type': 'Agrupar conversaciones por tipo',
   'Group chats': 'Chats grupales',
   Secrets: 'Secretos',
   Appearance: 'Apariencia',
