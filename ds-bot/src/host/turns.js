@@ -1057,6 +1057,95 @@ export function install(rt) {
     })
   }
 
+  const readCoordWork = (workId) => {
+    if (typeof workId !== 'string' || workId === '') return undefined
+    const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (!db || db.isClosed?.() || typeof db.getWork !== 'function') return undefined
+    try {
+      return db.getWork(workId)
+    } catch {
+      return undefined
+    }
+  }
+  const isCoordDeliveryActive = (source) => {
+    if (typeof source?.coordWorkId !== 'string' || source.coordWorkId === '') return true
+    const work = readCoordWork(source.coordWorkId)
+    if (work === undefined) return true
+    if (['done', 'failed', 'stopped', 'paused', 'needs_verification'].includes(work.status)) return false
+    const hasClaimToken = typeof source.coordClaimToken === 'string' && source.coordClaimToken !== ''
+    const hasDeliveryKey = typeof source.coordDeliveryKey === 'string' && source.coordDeliveryKey !== ''
+    if (hasClaimToken || hasDeliveryKey) {
+      if (work.status !== 'running') return false
+      if (hasClaimToken && work.claimToken !== source.coordClaimToken) return false
+      if (hasDeliveryKey && work.activeDeliveryKey !== source.coordDeliveryKey) return false
+    }
+    return true
+  }
+  const releaseDisposedCoordClaim = (id, turn, source) => {
+    if (typeof source?.coordWorkId !== 'string' || source.coordWorkId === '') return
+    if (rt.hasActiveWorkClaim?.(source.coordWorkId, source.coordClaimToken) !== true) return
+    if (rt.hasActiveSessionClaim?.(id) !== true) return
+    const work = readCoordWork(source.coordWorkId)
+    if (work !== undefined && typeof work.sessionId === 'string' && work.sessionId !== '' && work.sessionId !== id) return
+    rt.notifyTurnLifecycle?.({
+      type: 'turn/aborted',
+      sessionId: id,
+      turn,
+      reasonKind: 'aborted',
+      cancelCause: 'disposed',
+      info: source,
+      isUserTurn: false,
+      hadUserMessage: false,
+    })
+  }
+  const isDisposedDeliveryError = (error) => (
+    error?.code === 'plugin/disposed'
+    || error?.code === 'host/stopped'
+    || error?.stopped === true
+  )
+  const settleBlockedCoordDelivery = (id, turn, source, settleFailure, options, notifiedFailureCallers) => {
+    if (typeof source?.coordWorkId !== 'string' || source.coordWorkId === '') return false
+    if (typeof rt.settleUnadmittedDelivery !== 'function') return false
+    const work = readCoordWork(source.coordWorkId)
+    if (work?.kind === 'room_work') return false
+    if (work !== undefined && typeof work.sessionId === 'string' && work.sessionId !== '' && work.sessionId !== id) return false
+    const hasLiveClaim = rt.hasActiveWorkClaim?.(source.coordWorkId, source.coordClaimToken) === true
+    if (!hasLiveClaim && !hasCoordClaimOnInfo(source) && work?.status !== 'running') return false
+    const settled = rt.settleUnadmittedDelivery(id, turn, source, settleFailure, options)
+    if (settled === false) return false
+    if (typeof settleFailure?.requestId === 'string' && settleFailure.requestId !== '' && typeof source.senderSessionId === 'string') {
+      notifiedFailureCallers?.add(`${source.senderSessionId}\u0000${source.senderRoomId ?? ''}\u0000${source.senderPart ?? ''}`)
+    }
+    return true
+  }
+
+  const handBackJoinedRequest = (id, turn, request, notifiedFailureCallers) => {
+    const isCoordRequest = request.info.role !== 'room' && typeof request.info.coordWorkId === 'string' && request.info.coordWorkId !== ''
+    void trackHandback(id, rt.deliver({
+      fromId: request.info.senderSessionId,
+      toId: rt.selfOf(id),
+      sessionId: id,
+      text: request.text,
+      ...(request.images?.length ? { images: request.images } : {}),
+      ...(request.files?.length ? { files: request.files } : {}),
+      role: request.info.role,
+      exchangeId: request.info.exchangeId,
+      ...(request.info.workRef ? { workRef: request.info.workRef } : {}),
+      ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
+      ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),
+      ...(request.info.senderPart ? { fromPart: request.info.senderPart } : {}),
+      ...coordDeliveryFields(request.info),
+      ...(isCoordRequest ? { shouldEnqueue: () => isCoordDeliveryActive(request.info) } : {}),
+      deferred: true,
+    })).catch((error) => {
+      if (request.info.role === 'room' && error?.delivered !== true) rt.finishLateRoomExchange?.(request.info.exchangeId)
+      else if (isCoordRequest && error?.delivered !== true && !isDisposedDeliveryError(error) && isCoordDeliveryActive(request.info)) {
+        settleBlockedCoordDelivery(id, turn, request.info, turnFailure(error), { toolCount: 0 }, notifiedFailureCallers)
+      }
+      rt.warn('ds-bot: deferred request delivery failed: %s', error)
+    })
+  }
+
   const liveOf = id => {
     let entry = live.get(id)
     if (entry === undefined) live.set(id, entry = { texts: [], shown: 0 })
@@ -1230,6 +1319,19 @@ export function install(rt) {
           ...(!stopped ? { preserveWork: true } : {}),
         })
       } catch (error) { reportError(error) }
+    }
+    // These deliveries were consumed by earlier steps of the user turn, so
+    // restoring the switch's parked inbox cannot recover them.
+    if (job.info === undefined && job.hadUserMessage === true) {
+      for (const request of joined ?? []) {
+        const source = request?.info
+        if (source === undefined || source.role === 'room' || typeof source.coordWorkId !== 'string' || source.coordWorkId === '') continue
+        if (rt.closedWorkOf?.(source.exchangeId)?.status === 'cancelled' || !isCoordDeliveryActive(source)) continue
+        try {
+          if (cancelCause?.kind === 'disposed') releaseDisposedCoordClaim(id, turn, source)
+          else handBackJoinedRequest(id, turn, request)
+        } catch (error) { reportError(error) }
+      }
     }
     if (!stopped) return
 
@@ -3011,67 +3113,6 @@ export function install(rt) {
           }
         }
 
-        const readCoordWork = (workId) => {
-          if (typeof workId !== 'string' || workId === '') return undefined
-          const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-          if (!db || db.isClosed?.() || typeof db.getWork !== 'function') return undefined
-          try {
-            return db.getWork(workId)
-          } catch {
-            return undefined
-          }
-        }
-        const isCoordDeliveryActive = (source) => {
-          if (typeof source?.coordWorkId !== 'string' || source.coordWorkId === '') return true
-          const work = readCoordWork(source.coordWorkId)
-          if (work === undefined) return true
-          if (['done', 'failed', 'stopped', 'paused', 'needs_verification'].includes(work.status)) return false
-          const hasClaimToken = typeof source.coordClaimToken === 'string' && source.coordClaimToken !== ''
-          const hasDeliveryKey = typeof source.coordDeliveryKey === 'string' && source.coordDeliveryKey !== ''
-          if (hasClaimToken || hasDeliveryKey) {
-            if (work.status !== 'running') return false
-            if (hasClaimToken && work.claimToken !== source.coordClaimToken) return false
-            if (hasDeliveryKey && work.activeDeliveryKey !== source.coordDeliveryKey) return false
-          }
-          return true
-        }
-        const releaseDisposedCoordClaim = (source) => {
-          if (typeof source?.coordWorkId !== 'string' || source.coordWorkId === '') return
-          if (rt.hasActiveWorkClaim?.(source.coordWorkId, source.coordClaimToken) !== true) return
-          if (rt.hasActiveSessionClaim?.(id) !== true) return
-          const work = readCoordWork(source.coordWorkId)
-          if (work !== undefined && typeof work.sessionId === 'string' && work.sessionId !== '' && work.sessionId !== id) return
-          rt.notifyTurnLifecycle?.({
-            type: 'turn/aborted',
-            sessionId: id,
-            turn,
-            reasonKind: 'aborted',
-            cancelCause: 'disposed',
-            info: source,
-            isUserTurn: false,
-            hadUserMessage: false,
-          })
-        }
-        const isDisposedDeliveryError = (error) => (
-          error?.code === 'plugin/disposed'
-          || error?.code === 'host/stopped'
-          || error?.stopped === true
-        )
-        const settleBlockedCoordDelivery = (source, settleFailure, options) => {
-          if (typeof source?.coordWorkId !== 'string' || source.coordWorkId === '') return false
-          if (typeof rt.settleUnadmittedDelivery !== 'function') return false
-          const work = readCoordWork(source.coordWorkId)
-          if (work?.kind === 'room_work') return false
-          if (work !== undefined && typeof work.sessionId === 'string' && work.sessionId !== '' && work.sessionId !== id) return false
-          const hasLiveClaim = rt.hasActiveWorkClaim?.(source.coordWorkId, source.coordClaimToken) === true
-          if (!hasLiveClaim && !hasCoordClaimOnInfo(source) && work?.status !== 'running') return false
-          const settled = rt.settleUnadmittedDelivery(id, turn, source, settleFailure, options)
-          if (settled === false) return false
-          if (typeof settleFailure?.requestId === 'string' && settleFailure.requestId !== '' && typeof source.senderSessionId === 'string') {
-            notifiedFailureCallers.add(`${source.senderSessionId}\u0000${source.senderRoomId ?? ''}\u0000${source.senderPart ?? ''}`)
-          }
-          return true
-        }
         const disposedTurn = reason?.kind === 'aborted' && reason?.reason?.kind === 'disposed'
         const unrecoverableFailure = failure !== undefined && UNRECOVERABLE_SESSION_FAILURE_CODES.has(failure.code)
 
@@ -3081,10 +3122,10 @@ export function install(rt) {
           if (isCoordLater) {
             if (!isCoordDeliveryActive(item.info)) continue
             if (disposedTurn) {
-              releaseDisposedCoordClaim(item.info)
+              releaseDisposedCoordClaim(id, turn, item.info)
               continue
             }
-            if (!suppressed && unrecoverableFailure && settleBlockedCoordDelivery(item.info, failure, { toolCount: 0 })) {
+            if (!suppressed && unrecoverableFailure && settleBlockedCoordDelivery(id, turn, item.info, failure, { toolCount: 0 }, notifiedFailureCallers)) {
               continue
             }
           }
@@ -3109,7 +3150,7 @@ export function install(rt) {
             deferred: true,
           })).catch((error) => {
             if (isCoordLater && error?.delivered !== true && !isDisposedDeliveryError(error) && isCoordDeliveryActive(item.info)) {
-              settleBlockedCoordDelivery(item.info, turnFailure(error), { toolCount: 0 })
+              settleBlockedCoordDelivery(id, turn, item.info, turnFailure(error), { toolCount: 0 }, notifiedFailureCallers)
             }
             rt.warn('ds-bot: deferred later delivery failed: %s', error)
           })
@@ -3152,7 +3193,7 @@ export function install(rt) {
         for (const request of activeJoined) {
           const isCoordRequest = request.info.role !== 'room' && typeof request.info.coordWorkId === 'string' && request.info.coordWorkId !== ''
           if (isCoordRequest && disposedTurn) {
-            releaseDisposedCoordClaim(request.info)
+            releaseDisposedCoordClaim(id, turn, request.info)
             continue
           }
           if (!suppressed && (failure !== undefined || reason?.kind === 'aborted')) {
@@ -3183,7 +3224,7 @@ export function install(rt) {
               // If the item cannot be settled through coordDb (e.g. room_work or claimless wait),
               // fall back to legacy `answer()` rather than silently dropping it.
               if (unrecoverableFailure) {
-                if (!settleBlockedCoordDelivery(request.info, failure, { toolCount: 0 })) {
+                if (!settleBlockedCoordDelivery(id, turn, request.info, failure, { toolCount: 0 }, notifiedFailureCallers)) {
                   answer(request.info, '')
                 }
                 continue
@@ -3205,29 +3246,7 @@ export function install(rt) {
               continue
             }
           }
-          void trackHandback(id, rt.deliver({
-            fromId: request.info.senderSessionId,
-            toId: rt.selfOf(id),
-            sessionId: id,
-            text: request.text,
-            ...(request.images?.length ? { images: request.images } : {}),
-            ...(request.files?.length ? { files: request.files } : {}),
-            role: request.info.role,
-            exchangeId: request.info.exchangeId,
-            ...(request.info.workRef ? { workRef: request.info.workRef } : {}),
-            ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
-            ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),
-            ...(request.info.senderPart ? { fromPart: request.info.senderPart } : {}),
-            ...coordDeliveryFields(request.info),
-            ...(isCoordRequest ? { shouldEnqueue: () => isCoordDeliveryActive(request.info) } : {}),
-            deferred: true,
-          })).catch((error) => {
-            if (request.info.role === 'room' && error?.delivered !== true) rt.finishLateRoomExchange?.(request.info.exchangeId)
-            else if (isCoordRequest && error?.delivered !== true && !isDisposedDeliveryError(error) && isCoordDeliveryActive(request.info)) {
-              settleBlockedCoordDelivery(request.info, turnFailure(error), { toolCount: 0 })
-            }
-            rt.warn('ds-bot: deferred request delivery failed: %s', error)
-          })
+          handBackJoinedRequest(id, turn, request, notifiedFailureCallers)
         }
 
         if (!echoed && !retry) rt.dropRoomStepEcho?.(id)

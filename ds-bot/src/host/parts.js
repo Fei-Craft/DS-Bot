@@ -2020,7 +2020,7 @@ export function install(rt) {
     const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(derived)
     const openThreads = local ? [] : extractOpenThreads(derived)
     const toolSummary = typeof rt.eventsBackwards === 'function'
-      ? await recentToolActivity(agent.id, { maxCalls: 6, maxTokens: 450, pages: 1 }).catch(() => [])
+      ? await recentToolActivity(agent.id, { signal, maxCalls: 6, maxTokens: 450, pages: 1 }).catch(() => [])
       : []
     const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.

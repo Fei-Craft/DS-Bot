@@ -1219,6 +1219,85 @@ for (const { scenario, releaseFirst, cause } of [
   })
 }
 
+for (const { label, cause } of [
+  { label: 'chat Stop' },
+  { label: 'disposal', cause: { kind: 'disposed' } },
+  { label: 'steer cut', cause: { kind: 'hook', reason: STEER_CUT } },
+]) {
+  test(`real DSH joined coordination at step three survives cancelled part switch via ${label}`, { timeout: 15_000 }, async (t) => {
+    const firstTool = Promise.withResolvers()
+    const finishFirstTool = Promise.withResolvers()
+    let toolRuns = 0
+    const { rt, agent, calls } = await bootRealDshBot(t, {
+      onTurn: async (step) => {
+        if (step === 1) return { ...firstPartStep(), usage: { inputTokens: 300, outputTokens: 50 } }
+        if (step === 2) {
+          const plan = firstPartStep()
+          return { ...plan, toolCall: { ...plan.toolCall, id: 'tc-after-joined-request' } }
+        }
+        return { text: 'Finished the joined request separately' }
+      },
+      onSteward: requestPartSwitch,
+      toolExecute: async () => {
+        if (++toolRuns === 1) { firstTool.resolve(); await finishFirstTool.promise }
+        return 'Build log read'
+      },
+    })
+    const move = holdPartCreation(rt, t)
+    try {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Read the build log' }], source: { kind: 'user' } }))
+      await firstTool.promise
+      const { work } = rt.coordDb.createWork({ botId: 'm1', kind: 'task', sessionId: agent.id })
+      rt.coordDb.receiveMessage({
+        workId: work.workId, kind: 'request', bodyPreview: 'Check the joined build request',
+        payload: { role: 'request', text: 'Check the joined build request', steer: true }, wake: true,
+      })
+      await rt.kickScheduler({ workId: work.workId, throwOnError: true })
+      const steered = agent.inbox.nextStep.find(message => message.source?.coordWorkId === work.workId)
+      assert.ok(steered?.source.coordClaimToken && steered.source.coordDeliveryKey)
+      finishFirstTool.resolve()
+      await move.entered
+      const [job] = rt.switchJobs()
+      assert.equal(calls.filter(call => call.kind === 'turn').length, 2)
+      assert.equal(job.preStep, true)
+      assert.equal(job.resume, true)
+      assert.equal(job.info, undefined, 'the user opened the old turn')
+      assert.equal(job.hadUserMessage, true)
+      assert.equal(job.joined?.find(request => request.info?.coordWorkId === work.workId)?.info.coordDeliveryKey, steered.source.coordDeliveryKey)
+      assert.ok(!agent.inbox.nextTurn.some(message => message.id === steered.id), 'the consumed input is no longer parked in the inbox')
+      assert.equal(rt.hasActiveWorkClaim(work.workId, steered.source.coordClaimToken), true)
+      if (cause === undefined) assert.equal(await rt.stopChat('m1'), true)
+      else agent.cancel(cause, { keepInbox: true })
+      move.release()
+      assert.equal(await waitFor(() => !rt.isSwitchingPart(agent.id)), true)
+
+      const deferredMessages = () => agent.session.snapshotEvents().filter(event => event.type === 'user/message'
+        && event.data.source?.coordWorkId === work.workId && event.data.source?.deferred === true)
+      if (cause?.kind === 'disposed') {
+        assert.equal(rt.hasActiveWorkClaim(work.workId, steered.source.coordClaimToken), false, 'disposal releases the joined work claim')
+        assert.equal(rt.hasActiveSessionClaim(agent.id), false)
+        assert.equal(rt.coordDb.getWork(work.workId)?.status, 'running', 'disposal leaves durable recovery state intact')
+        assert.equal(deferredMessages().length, 0)
+      } else {
+        assert.equal(await waitFor(() => deferredMessages().length > 0 || rt.coordDb.getWork(work.workId)?.status === 'done'), true,
+          'the still-active joined request is redelivered as a dedicated turn')
+        await agent.whenIdle()
+        assert.equal(rt.coordDb.getWork(work.workId)?.status, 'done')
+        assert.equal(rt.hasActiveWorkClaim(work.workId), false)
+        const deferred = deferredMessages()
+        assert.equal(deferred.length, 1)
+        assert.equal(deferred[0].data.source.coordClaimToken, steered.source.coordClaimToken)
+        assert.equal(deferred[0].data.source.coordDeliveryKey, steered.source.coordDeliveryKey)
+      }
+    } finally {
+      finishFirstTool.resolve()
+      move.release()
+      await waitFor(() => !rt.isSwitchingPart(agent.id))
+      await agent.whenIdle()
+    }
+  })
+}
+
 test('real DSH R8 a stopped ordinary coordination delivery leaves the next user input runnable', { timeout: 10_000 }, async (t) => {
   const entered = Promise.withResolvers()
   const continueStep = Promise.withResolvers()
