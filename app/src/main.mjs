@@ -218,6 +218,12 @@ async function applySessionProxy(ses) {
   await ses.setProxy(config)
 }
 
+// electron-updater's session goes through the bridge, which follows the setting live, so the
+// update check and download honor the same proxy as the rest of the app: the launch
+// environment and $DSH_HOME/.env in `system` mode, and SOCKS proxies with credentials, which
+// Chromium's own `system` and `fixed_servers` modes do not.
+const updaterSessionProxy = config => proxyBridge?.sessionProxy() ?? config
+
 async function applyProxyToAllSessions() {
   const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
   proxyChromiumAuth = auth
@@ -225,7 +231,8 @@ async function applyProxyToAllSessions() {
   const updaterSession = session.fromPartition?.('electron-updater', { cache: false })
   await Promise.allSettled([
     Promise.resolve(session.defaultSession?.setProxy?.(config)),
-    Promise.resolve(updaterSession?.setProxy?.(config)),
+    Promise.resolve(updaterSession?.setProxy?.(updaterSessionProxy(config)))
+      .then(() => updaterSession?.closeAllConnections?.()),
     browserGuests ? browserGuests.applyProxy(ses => ses?.setProxy?.(config)) : Promise.resolve(),
   ])
 }
@@ -586,14 +593,17 @@ async function prepare() {
     ? (async () => {
         const proxyAt = Date.now()
         proxyPrefs = readProxyPrefs(proxyPrefsFile())
-        await applyProxyToAllSessions().catch((error) => { console.error('DS Bot: proxy session setup failed:', error) })
-        proxyBridge = await createProxyBridge({
-          getPrefs: () => currentProxyPrefs(),
-          resolveSystemProxy: url => session.defaultSession.resolveProxy(url),
-          getEnvProxy: getCachedEnvProxy,
-          log: console,
-        })
-        appFetch = proxyBridge.createFetch()
+        try {
+          proxyBridge = await createProxyBridge({
+            getPrefs: () => currentProxyPrefs(),
+            resolveSystemProxy: url => session.defaultSession.resolveProxy(url),
+            getEnvProxy: getCachedEnvProxy,
+            log: console,
+          })
+          appFetch = proxyBridge.createFetch()
+        } finally {
+          await applyProxyToAllSessions().catch((error) => { console.error('DS Bot: proxy session setup failed:', error) })
+        }
         startupStep('proxyBridge', proxyAt)
       })()
     : Promise.resolve()
@@ -2016,9 +2026,13 @@ function startUpdates() {
   if (process.platform === 'win32' || process.platform === 'linux') {
     if (!updaterLoginBound && typeof electronUpdater?.autoUpdater?.on === 'function') {
       updaterLoginBound = true
+      // A challenge nobody answers is refused, so the check fails instead of waiting forever.
       electronUpdater.autoUpdater.on('login', (authInfo, callback) => {
-        const creds = resolveProxyLogin(undefined, authInfo)
+        const creds = proxyBridge?.sessionProxy()
+          ? proxyBridge.answerLogin(authInfo)
+          : resolveProxyLogin(undefined, authInfo)
         if (creds) callback(creds.username, creds.password)
+        else callback()
       })
     }
     // The update ends the app: the window closes for good, and the Host stops before the

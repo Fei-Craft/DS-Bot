@@ -296,7 +296,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Allow a secret': '填写密钥',
   'the Bot': 'Bot',
   '{name} could not answer: {reason}': '{name} 无法回答：{reason}',
-  'Copy data (CSV)': '复制数据（CSV）',
+  'Copy as CSV': '复制为 CSV',
   'Something went wrong': '出了点问题',
   'Unknown error': '未知错误',
   'New reply': '新回复',
@@ -330,6 +330,18 @@ const MOBILE_ZH: Record<string, string> = {
   'Sign in with your DS Bot account to use this Relay Server.': '请先登录 DS Bot 账号以使用此中转服务器。',
   'Your DS Bot session expired. Sign in again.': '你的 DS Bot 登录已过期，请重新登录。',
   'Your DS Bot session is no longer valid. Sign in again.': '你的 DS Bot 登录已失效，请重新登录。',
+  'Waiting for {provider} sign-in…': '正在等待 {provider} 登录…',
+  'Did not come back here? Paste the callback link from your browser.': '没有自动回到这里？粘贴浏览器里的回调链接。',
+  'Callback link': '回调链接',
+  'Clipboard is empty. Copy the callback link from your browser first.': '剪贴板为空，请先在浏览器里复制回调链接。',
+  'Could not open the browser automatically. Copy the sign-in link and open it in your browser.': '无法自动打开浏览器，请复制登录链接后在浏览器中打开。',
+  'That is not a DS Bot sign-in callback link.': '这不是有效的 DS Bot 登录回调链接。',
+  'Sign-in could not be verified. Please try again.': '登录校验失败，请重新登录。',
+  'Sign-in expired. Please try again.': '登录已过期，请重新登录。',
+  'Missing authorization code.': '缺少授权码，请重试。',
+  'Auth server address must use https://': '认证服务器地址必须使用 https://',
+  'Could not finish signing in. Please try again.': '未能完成登录，请重试。',
+  'Could not reach the sign-in server. Check your network and try again.': '无法连接登录服务器，请检查网络后重试。',
 }
 
 const systemZh = (): boolean => {

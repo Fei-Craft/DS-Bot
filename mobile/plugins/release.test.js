@@ -107,11 +107,24 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.equal(app.service[0].$['android:foregroundServiceType'], 'remoteMessaging')
   assert.equal(app.receiver.length, 2)
   assert.equal(app.receiver[0].$['android:exported'], 'true')
+  const queryIntents = patchedManifest.manifest.queries[0].intent
+  assert.ok(queryIntents.some(i => i.action?.some(a => a.$['android:name'] === 'org.unifiedpush.android.distributor.REGISTER')))
+  for (const scheme of ['https', 'http']) {
+    assert.ok(
+      queryIntents.some(i =>
+        i.action?.some(a => a.$['android:name'] === 'android.intent.action.VIEW')
+        && i.category?.some(c => c.$['android:name'] === 'android.intent.category.BROWSABLE')
+        && i.data?.some(d => d.$['android:scheme'] === scheme),
+      ),
+      `missing browser query for ${scheme}`,
+    )
+  }
   // Re-running patchManifest does not duplicate entries.
   const again = patchManifest(patchedManifest)
   assert.equal(again.manifest.application[0].provider.length, 1)
   assert.equal(again.manifest.application[0].service.length, 2)
   assert.equal(again.manifest.application[0].receiver.length, 2)
+  assert.equal(again.manifest.queries[0].intent.length, queryIntents.length)
   assert.ok(KOTLIN_FILES.length >= 10)
   assert.ok(KOTLIN_FILES.includes('DsBotRelaySockets.kt'))
 })
