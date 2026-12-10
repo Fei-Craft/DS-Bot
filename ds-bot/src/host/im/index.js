@@ -2515,8 +2515,14 @@ export function install(rt) {
       // no remembered request, no turn.
       const userQueueLimit = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
       if (userQueueLimit > 0 && busyOf(target)) {
-        try { runners.get(conn.id)?.handle?.onQueueLimitReached?.(msg.chat.key, text('queueBusy')) } catch { /* isolate adapter faults */ }
-        releaseInboundSeen()
+        const handle = runners.get(conn.id)?.handle
+        if (handle?.onQueueLimitReached !== undefined) {
+          try { handle.onQueueLimitReached(msg.chat.key, text('queueBusy')) } catch { /* isolate adapter faults */ }
+        } else {
+          // Platforms without a dedicated refusal hook still owe the user the
+          // notice: the ordinary send path reaches every adapter.
+          void sendText(conn, msg.chat, text('queueBusy')).catch(() => {})
+        }
         return
       }
       try {
@@ -3252,13 +3258,22 @@ export function install(rt) {
           }
           pinOnStatus(next)
         },
+        // Zero-queue admission (review #3586): the adapter asks the core
+        // whether the chat is busy BEFORE its own turn-boundary side effects —
+        // closing the running stream or replacing the passive req_id there
+        // would break the in-flight answer the refusal is meant to protect.
+        busy: (chat) => {
+          const current = liveConn()
+          if (current === undefined || chat?.key === undefined) return false
+          const target = current.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: current.botId } : undefined)
+          return target !== undefined && busyOf(target)
+        },
       })
-      // Localized refusal/fallback copies render in the adapter on the active
       // Localized refusal/fallback copies render in the adapter on the active
       // channel; the strings live in this file's text() table, so they are
       // handed over once per connection. Adapters without the hook keep their
       // built-in copy.
-      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty') }) } catch { /* isolate adapter faults */ }
+      try { handle?.setCopy?.({ streamEmpty: text('streamEmpty'), queueBusy: text('queueBusy') }) } catch { /* isolate adapter faults */ }
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {

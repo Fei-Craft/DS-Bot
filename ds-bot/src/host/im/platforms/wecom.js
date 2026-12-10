@@ -41,7 +41,6 @@ const CARD_REGISTRY_MAX = 200
 // S5 (W34): the placeholder copy for streams opened by a card submission.
 const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
 const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
-const lastRefusal = new Map()
 // Wire diagnostics (W30): every onReplyStream decision lands in the wire log
 // so a missing typing frame can be traced to the exact early-return reason.
 const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
@@ -403,6 +402,18 @@ export default {
     const onCallback = async (headers, body, session = {}) => {
       if (stopped) return
       const key = chatKeyOf(body)
+      // Review #3586: ask the core whether this chat is busy BEFORE touching
+      // any adapter state — the running turn's stream, its passive req_id and
+      // this message's media must stay untouched when the message is refused.
+      // The refusal rides the active channel only: the callback's req_id has
+      // not been remembered, and a passive frame here would land on the
+      // running turn's bubble.
+      if (handlers.busy?.({ key, kind: body.chattype === 'single' ? 'direct' : 'group' }) === true) {
+        if (noticeAllowed(queueNoticeAt, key, QUEUE_REFUSAL_COOLDOWN_MS)) {
+          void sendActiveNotice(key, copyQueueBusy)
+        }
+        return
+      }
       closePrevTurnStream(key) // W24 turn boundary: close the previous turn's stream (see below)
       // Inside the serialized item, so the id replaces the previous chat's one
       // only once the message it came with is the one being handled. Only a
@@ -797,6 +808,7 @@ export default {
     // The copy a finish frame carries when the reply produced no text — the
     // bubble must never go blank. Localized via setCopy from the core.
     let streamEmptyCopy = 'Done.'
+    let copyQueueBusy = 'A message is still being processed; please wait before sending another one.'
     const finishTyping = async (chatKey, held, content) => {
       // The stream is bound to the reqId it was opened on (a card submission's
       // event req_id): the passive-window lookup alone cannot see it.
@@ -1116,35 +1128,46 @@ export default {
       }
     }
 
-    // Admission refusals and budget notices go out on the active channel
-    // (never touches a live placeholder bubble).
+    // Admission refusals and budget notices always go out on the active
+    // channel (aibot_send_msg): by the time a refusal runs, the callback's
+    // req_id may already belong to a newer message, and a passive frame would
+    // land on the running turn's bubble instead of the user's notice.
     const sendActiveNotice = async (chatKey, content) => {
       try {
-        const reqId = passiveReqId(chatKey)
-        if (reqId !== undefined) {
-          const body = { msgtype: 'markdown', markdown: { content } }
-          if (body.msgtype !== 'markdown') throw new Error('wire msgtype assert failed')
-          await serializePassive(reqId, () => request('aibot_respond_msg', body, reqId))
-        } else {
-          await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content }, chatid: chatKey })
-        }
+        await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content }, chatid: chatKey })
       } catch { /* best effort */ }
     }
-    const onQueueLimitReached = (chatKey, message) => {
+    // Per-connection refusal cooldowns, one map per notice kind — a queue
+    // refusal must not eat a budget warning for the same chat — and capped so
+    // a chat flood cannot grow them without bound (eviction takes the oldest
+    // set key).
+    const queueNoticeAt = new Map()
+    const budgetNoticeAt = new Map()
+    const REFUSAL_MAP_CAP = 512
+    const noticeAllowed = (map, key, cooldownMs) => {
       const now = Date.now()
-      if (now - (lastRefusal.get(chatKey) ?? 0) < QUEUE_REFUSAL_COOLDOWN_MS) return
-      lastRefusal.set(chatKey, now)
-      void sendActiveNotice(chatKey, message ?? 'A message is still being processed; please wait before sending another one.')
+      if (now - (map.get(key) ?? 0) < cooldownMs) return false
+      if (map.size >= REFUSAL_MAP_CAP && !map.has(key)) {
+        const oldest = map.keys().next().value
+        if (oldest !== undefined) map.delete(oldest)
+      }
+      map.set(key, now)
+      return true
+    }
+    const onQueueLimitReached = (chatKey, message) => {
+      if (noticeAllowed(queueNoticeAt, chatKey, QUEUE_REFUSAL_COOLDOWN_MS)) {
+        void sendActiveNotice(chatKey, message ?? copyQueueBusy)
+      }
     }
     const onTokenBudgetExceeded = (chatKey, used, budget, message) => {
-      const now = Date.now()
-      if (now - (lastRefusal.get(chatKey) ?? 0) < 60_000) return
-      lastRefusal.set(chatKey, now)
-      void sendActiveNotice(chatKey, message ?? `Hourly token budget reached (${used}/${budget}); please try again later.`)
+      if (noticeAllowed(budgetNoticeAt, chatKey, 60_000)) {
+        void sendActiveNotice(chatKey, message ?? `Hourly token budget reached (${used}/${budget}); please try again later.`)
+      }
     }
     // The core hands over localized copies once per connection (see index.js).
     const setCopy = (copy) => {
       if (copy?.streamEmpty !== undefined) streamEmptyCopy = copy.streamEmpty
+      if (copy?.queueBusy !== undefined) copyQueueBusy = copy.queueBusy
     }
     return {
       setCopy,

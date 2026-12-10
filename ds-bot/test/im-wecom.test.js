@@ -2486,3 +2486,43 @@ test('an empty reply finishes the stream with non-empty fallback content', async
   const finish = await until(() => fake.packets.find(packet => packet.body?.stream?.finish === true))
   assert.ok(String(finish.body.stream.content).length > 0, 'the finish frame is never empty')
 })
+
+// Review #3586: a second callback arriving while a turn is streaming must be
+// refused by the core's busy answer BEFORE the adapter touches its state —
+// the running bubble keeps growing and finishes whole on its original stream,
+// the refusal goes out through the active channel, and the passive req_id of
+// the running turn is never replaced.
+test('a busy chat refuses a real callback without breaking the running stream', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  let busy = false
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s), busy: () => busy })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-live' }, body: { msgid: 'm-live', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'The answer is streaming', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  const openId = fake.packets.find(packet => packet.body?.msgtype === 'stream').body.stream.id
+  // The chat turns busy; the second callback must be refused whole.
+  busy = true
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-next' }, body: { msgid: 'm-next', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
+  const notice = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg'))
+  assert.equal(notice.body.chatid, 'u1')
+  assert.ok(String(notice.body.markdown.content).length > 0, 'the refusal carries copy')
+  // The refusal must not have closed the running stream or replaced its
+  // req_id: the next delta still streams on the original bubble.
+  handle.onReplyStream('u1', 'The answer is streaming — and still growing', 'chunk')
+  await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length === 2)
+  busy = false
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer' })
+  const finish = await until(() => fake.packets.find(packet => packet.body?.stream?.finish === true))
+  assert.equal(finish.body.stream.id, openId, 'the original bubble finishes whole')
+  assert.equal(finish.body.stream.content, 'The complete final answer')
+  // A repeat refusal inside the cooldown stays silent.
+  busy = true
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-next-2' }, body: { msgid: 'm-next-2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'third' } } })
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.filter(packet => packet.cmd === 'aibot_send_msg').length, 1, 'the cooldown keeps a repeat refusal silent')
+})
