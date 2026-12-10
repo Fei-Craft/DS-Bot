@@ -3303,7 +3303,12 @@ export function install(rt) {
         // whether the chat is busy BEFORE its own turn-boundary side effects —
         // closing the running stream or replacing the passive req_id there
         // would break the in-flight answer the refusal is meant to protect.
+        // The answer is policy-gated: with the queue limit off (0, the
+        // upstream default) the chat is never busy for admission purposes and
+        // messages queue exactly as before.
         busy: (chat) => {
+          const limit = Number(rt.config?.im?.queueLimitPerChat) > 0 ? Number(rt.config.im.queueLimitPerChat) : 0
+          if (limit === 0) return false
           const current = liveConn()
           if (current === undefined || chat?.key === undefined) return false
           const target = current.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: current.botId } : undefined)

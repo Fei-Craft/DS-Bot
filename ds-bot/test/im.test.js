@@ -6559,6 +6559,8 @@ test('zero-queue admission is opt-in and recovers at turn end', async (t) => {
   await s.rt.save()
   await dm(s, 'u1', 'the first message is admitted')
   assert.equal(typeof s.fake.handlers.busy, 'function', 'the core exposes the busy query to adapters')
+  s.imTurn('a')
+  assert.equal(s.fake.handlers.busy({ key: 'dm-u1', kind: 'direct' }), false, 'default off: the busy query never reports busy')
   await dm(s, 'u1', 'the second message queues by design')
   assert.equal(s.prompts.length, 2, 'default off: the busy chat still queues the message')
   // Opt in while the second message's turn is being processed: the same
