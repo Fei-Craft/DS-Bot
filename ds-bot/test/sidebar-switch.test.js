@@ -1972,3 +1972,50 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     for (const name of Object.keys(globals)) delete sandbox[name]
   }
 })
+
+test('a rename asked for from the rail is cleared instead of bouncing the type view', async () => {
+  await withDom('<!doctype html><body></body>', () => {
+    const prevUseEffect = react.useEffect
+    react.useEffect = (effect) => { effect() }
+    viewport.innerWidth = 1280
+    const refs = []
+    const states = []
+    renderRefs = refs
+    refIndex = 0
+    renderStates = states
+    stateIndex = 0
+    layoutEffects = []
+    let cleared = 0
+    let modeChanges = 0
+    const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+    try {
+      TeamSidebar({
+        wide: true,
+        actions: {
+          openSession() {}, openAgent() {}, openAgentSession() {}, newAgentSession() {}, openMenu() {}, reportError() {},
+          endSectionRename() { cleared += 1 },
+        },
+        listView: { mode: 'type', folds: {}, onModeChange() { modeChanges += 1 }, onFoldChange() {} },
+        useRoster: pick => pick({
+          mainBotId: 'chief', mainBotIds: ['chief'], bots: [chief], rooms: [], agents: [],
+          sections: [], byId: { chief }, roomsById: {}, agentsById: {}, exchangeTurns: {}, ready: true,
+        }),
+        useUi: pick => pick({ unread: {}, renameSection: 'sec-1' }),
+        useRegistry: pick => pick({}),
+        useSessions: pick => pick({ ids: [], byId: {} }),
+        useUpdate: () => ({}),
+        useSidebarPref: pick => pick('rail'),
+      })
+      const effects = layoutEffects
+      layoutEffects = undefined
+      for (const effect of effects) effect()
+      assert.equal(cleared, 1, 'the rail must drop a rename it cannot show')
+      assert.equal(modeChanges, 0, 'the rail must not bounce the type view to the folder list')
+    } finally {
+      react.useEffect = prevUseEffect
+      renderRefs = undefined
+      renderStates = undefined
+      layoutEffects = undefined
+    }
+  })
+})

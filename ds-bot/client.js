@@ -63150,8 +63150,11 @@ function TeamSidebar(props) {
   }, [sections, order, typeSections, wideContent]);
   useListGlide(listRef, wideContent, glideKey);
   (0, import_react58.useEffect)(() => {
-    if (typeMode && renameSection) listView?.onModeChange("original");
-  }, [typeMode, renameSection, listView]);
+    if (wideContent && typeMode && renameSection) listView?.onModeChange("original");
+  }, [typeMode, renameSection, listView, wideContent]);
+  (0, import_react58.useEffect)(() => {
+    if (!wideContent && renameSection) actions.endSectionRename?.();
+  }, [actions, renameSection, wideContent]);
   useLandOnMainBot(roster, useSessions, actions);
   useReportReady(roster.ready, roster);
   const [dragId, setDragId] = (0, import_react58.useState)(null);

@@ -802,8 +802,13 @@ export function TeamSidebar(props) {
   // the palette or a row menu, or a leftover one — would focus an input that is not
   // mounted. Show the list it renames in instead.
   useEffect(() => {
-    if (typeMode && renameSection) listView?.onModeChange('original')
-  }, [typeMode, renameSection, listView])
+    if (wideContent && typeMode && renameSection) listView?.onModeChange('original')
+  }, [typeMode, renameSection, listView, wideContent])
+  // The rail draws no section input either, so a rename asked for from its folder menu
+  // would stay pending and bounce the type view back as soon as it is chosen.
+  useEffect(() => {
+    if (!wideContent && renameSection) actions.endSectionRename?.()
+  }, [actions, renameSection, wideContent])
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const [dragId, setDragId] = useState(null)
