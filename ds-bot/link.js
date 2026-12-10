@@ -11162,6 +11162,131 @@ function noiseIk() {
 
 // src/noise.ts
 var NOISE_IK_PROTOCOL = "Noise_IK_25519_ChaChaPoly_SHA256";
+var nodeCrypto = (() => {
+  try {
+    const getBuiltin = globalThis.process?.getBuiltinModule;
+    const mod3 = typeof getBuiltin === "function" ? getBuiltin("node:crypto") : void 0;
+    if (mod3 && typeof mod3.createCipheriv === "function" && typeof mod3.createHash === "function" && (typeof mod3.getCiphers !== "function" || mod3.getCiphers().includes("chacha20-poly1305"))) return mod3;
+  } catch {
+  }
+  return void 0;
+})();
+var NONCE_BUF = new Uint8Array(12);
+var NONCE_VIEW = new DataView(NONCE_BUF.buffer);
+function writeChaChaNonce(nonce) {
+  NONCE_VIEW.setUint32(0, 0, true);
+  NONCE_VIEW.setBigUint64(4, nonce, true);
+  return NONCE_BUF;
+}
+function asCipherError(error, op) {
+  if (error instanceof CipherError) return error;
+  return new CipherError(op, error instanceof Error ? error.message : String(error));
+}
+var activeCipher = nodeCrypto === void 0 ? chachaPoly : {
+  name: "ChaChaPoly",
+  keyLen: 32,
+  tagLen: 16,
+  encrypt(key, nonce, ad, plaintext, out) {
+    try {
+      const cipher = nodeCrypto.createCipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) cipher.setAAD(ad, { plaintextLength: plaintext.byteLength });
+      const enc = cipher.update(plaintext);
+      const fin = cipher.final();
+      const tag = cipher.getAuthTag();
+      out.set(enc, 0);
+      if (fin.byteLength > 0) out.set(fin, enc.byteLength);
+      out.set(tag, enc.byteLength + fin.byteLength);
+    } catch (error) {
+      throw asCipherError(error, "Encrypt");
+    }
+  },
+  encryptInPlace(key, nonce, ad, inOut, plaintextLen) {
+    const pt = inOut.subarray(0, plaintextLen);
+    try {
+      const cipher = nodeCrypto.createCipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) cipher.setAAD(ad, { plaintextLength: pt.byteLength });
+      const enc = cipher.update(pt);
+      const fin = cipher.final();
+      const tag = cipher.getAuthTag();
+      inOut.set(enc, 0);
+      if (fin.byteLength > 0) inOut.set(fin, enc.byteLength);
+      inOut.set(tag, enc.byteLength + fin.byteLength);
+      return enc.byteLength + fin.byteLength + tag.byteLength;
+    } catch (error) {
+      throw asCipherError(error, "Encrypt");
+    }
+  },
+  decrypt(key, nonce, ad, ciphertext, out) {
+    if (ciphertext.byteLength < 16) throw new CipherError("Decrypt", "ciphertext shorter than tag");
+    const bodyLen = ciphertext.byteLength - 16;
+    try {
+      const decipher = nodeCrypto.createDecipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) decipher.setAAD(ad, { plaintextLength: bodyLen });
+      decipher.setAuthTag(ciphertext.subarray(bodyLen));
+      const dec = decipher.update(ciphertext.subarray(0, bodyLen));
+      const fin = decipher.final();
+      out.set(dec, 0);
+      if (fin.byteLength > 0) out.set(fin, dec.byteLength);
+    } catch (error) {
+      throw asCipherError(error, "Decrypt");
+    }
+  },
+  decryptInPlace(key, nonce, ad, inOut, ciphertextLen) {
+    if (ciphertextLen < 16) throw new CipherError("Decrypt", "ciphertext shorter than tag");
+    const bodyLen = ciphertextLen - 16;
+    try {
+      const decipher = nodeCrypto.createDecipheriv("chacha20-poly1305", key, writeChaChaNonce(nonce), { authTagLength: 16 });
+      if (ad.byteLength > 0) decipher.setAAD(ad, { plaintextLength: bodyLen });
+      decipher.setAuthTag(inOut.subarray(bodyLen, ciphertextLen));
+      const dec = decipher.update(inOut.subarray(0, bodyLen));
+      const fin = decipher.final();
+      inOut.set(dec, 0);
+      if (fin.byteLength > 0) inOut.set(fin, dec.byteLength);
+      return dec.byteLength + fin.byteLength;
+    } catch (error) {
+      throw asCipherError(error, "Decrypt");
+    }
+  },
+  rekey(key) {
+    return chachaPoly.rekey(key);
+  }
+};
+var ONE_BYTE = new Uint8Array([1]);
+var TWO_BYTE = new Uint8Array([2]);
+var THREE_BYTE = new Uint8Array([3]);
+var activeHash = nodeCrypto === void 0 ? sha256H : /* @__PURE__ */ (() => {
+  const doHash = (data) => Uint8Array.from(nodeCrypto.createHash("sha256").update(data).digest());
+  const hmac1 = (key, data) => Uint8Array.from(nodeCrypto.createHmac("sha256", key).update(data).digest());
+  const hmacMany = (key, parts) => {
+    const h = nodeCrypto.createHmac("sha256", key);
+    for (const part of parts) h.update(part);
+    return Uint8Array.from(h.digest());
+  };
+  return {
+    name: "SHA256",
+    hashLen: 32,
+    blockLen: 64,
+    hash: doHash,
+    hmac: hmac1,
+    hmacMany,
+    hkdf(ck, ikm) {
+      const temp = hmac1(ck, ikm);
+      const o1 = hmac1(temp, ONE_BYTE);
+      const o2 = hmacMany(temp, [o1, TWO_BYTE]);
+      return [o1, o2];
+    },
+    hkdf3(ck, ikm) {
+      const temp = hmac1(ck, ikm);
+      const o1 = hmac1(temp, ONE_BYTE);
+      const o2 = hmacMany(temp, [o1, TWO_BYTE]);
+      const o3 = hmacMany(temp, [o2, THREE_BYTE]);
+      return [o1, o2, o3];
+    },
+    newOutput() {
+      return new Uint8Array(32);
+    }
+  };
+})();
 var NoiseIkSession = class {
   handshake;
   expectedRemoteStatic;
@@ -11177,8 +11302,8 @@ var NoiseIkSession = class {
       initiator,
       s: { secretKey: localPrivate, publicKey: localPublic },
       ...initiator ? { rs: Uint8Array.from(this.expectedRemoteStatic) } : {},
-      cipher: chachaPoly,
-      hash: sha256H,
+      cipher: activeCipher,
+      hash: activeHash,
       rng: options.random ?? randomBytes2
     });
     if (this.handshake.getName() !== NOISE_IK_PROTOCOL) {
@@ -13180,7 +13305,8 @@ var RelayTransport = class extends BaseTransport {
       const watchdogIntervalMs = this.options.watchdogIntervalMs ?? 5e3;
       const probeTimeoutMs = this.options.probeTimeoutMs ?? 1e4;
       const silenceMs = this.options.watchdogSilenceMs ?? 15e3;
-      const suspendJumpMs = Math.max(watchdogIntervalMs * 3, probeTimeoutMs);
+      const wakeGapMs = watchdogIntervalMs * 2;
+      const suspendJumpMs = Math.max(wakeGapMs, probeTimeoutMs);
       let lastTick = Date.now();
       watchdog = setInterval(() => {
         if (ended || this.socket !== socket) return;
@@ -13188,9 +13314,10 @@ var RelayTransport = class extends BaseTransport {
         const tickGap = now - lastTick;
         lastTick = now;
         if (this.connectionId === void 0) return;
-        if (tickGap >= suspendJumpMs && !suspendGraceUsed) {
+        const stalledWhileProbing = this.probeAt > 0 && tickGap >= wakeGapMs;
+        if ((tickGap >= suspendJumpMs || stalledWhileProbing) && !suspendGraceUsed) {
           suspendGraceUsed = true;
-          if (this.probeTimer === void 0 || now >= this.probeDeadline) {
+          if (this.probeTimer === void 0 || now >= this.probeDeadline || stalledWhileProbing) {
             this.clearProbe();
             this.probe(probeTimeoutMs);
           }
@@ -13199,6 +13326,8 @@ var RelayTransport = class extends BaseTransport {
         if (this.probeAt > 0) {
           if (now - Math.max(this.lastHeard, this.probeAt) >= probeTimeoutMs) {
             endSocket(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+          } else if (now - this.pingSentAt >= Math.max(1e3, Math.floor(probeTimeoutMs / 2))) {
+            this.probeNow(now);
           }
           return;
         }

@@ -228,7 +228,12 @@ No other third-party code is copied into this repository. At run time the
 plugin uses the @deepseek-ai/* packages of the DeepSeek Harness install it
 runs in; they are not bundled. The bundled ds-bot/office.js includes
 @xmldom/xmldom (https://github.com/xmldom/xmldom, MIT License, Copyright (c)
-jindw and contributors) from npm. esbuild is a build tool only. The plugin's
+jindw and contributors) from npm. At run time, DS Bot's Code Mode v2 uses
+quickjs-emscripten-core and @jitl/quickjs-ng-wasmfile-release-sync
+(https://github.com/justjake/quickjs-emscripten, MIT License, Copyright (c)
+Jake Teton-Landis; bundles QuickJS-ng, MIT License) and acorn
+(https://github.com/acornjs/acorn, MIT License, Copyright (c) Marijn Haverbeke
+and contributors) from npm. esbuild is a build tool only. The plugin's
 client.js bundles qrcode-generator from npm (MIT, Copyright (c) 2009 Kazuhiko
 Arase), and its link.js bundles the phone link from link/ with the packages
 it uses, listed below. The desktop app
@@ -280,6 +285,15 @@ their ideas; it does not contain their code.
     (packages/experimental/client-ui-voice-input), MIT: the voice chat
     records with the same steps (record, resample to 16 kHz mono, PCM16 WAV)
     before it calls the plugin's speech service.
+  - Factory Droid (https://factory.ai): architectural inspiration for Code Mode
+    v2's script-driven tool orchestration (isolated sandbox worker with warm
+    pooling, global memory accounting, and binary slot IPC, heredoc/directive
+    input blocks, zero-side-effect static preflight and taint-tracking dry-run
+    oracle, ergonomic tool return adapters, per-file write barrier, SHA-1
+    verbatim echo budgeting with persistent run logs, cross-mode history
+    projection, and foreground wait with approval pause and background
+    continuation). All code, prompts, and protocols in DS Bot are original
+    implementations.
 
 Agent logos (ds-bot/src/client/agent-logos.js)
 The logos name the agent CLI a Bot runs on. Each is a trademark of its owner:
@@ -294,8 +308,8 @@ Provider and model logos (ds-bot/src/client/provider-logo-data.js)
 The marks identify third-party model providers and model families in Settings -> Providers
 and Usage views across desktop, Web, and mobile. Each is a trademark of its owner:
 DeepSeek, OpenAI, Anthropic / Claude, Google / Gemini, xAI / Grok, Alibaba / Qwen,
-Moonshot AI / Kimi, Zhipu / Z.ai, MiniMax, Mistral AI, Meta, OpenRouter, Ollama, Groq,
-Volcengine, Doubao, ByteDance Seed, SiliconFlow, Cohere, Together AI, Hugging Face,
+Moonshot AI / Kimi, Zhipu / Z.ai, MiniMax, Mistral AI, Meta, OpenRouter, ModelGo, Ollama, Groq,
+Volcengine / BytePlus, Doubao, ByteDance Seed, SiliconFlow, Cohere, Together AI, Hugging Face,
 Xiaomi / MiMo, StepFun, Tencent / Hunyuan, 01.AI / Yi, Cerebras, LM Studio,
 Microsoft Azure, GitHub Copilot, Cloudflare, Vercel, Cognition / Devin, Cursor,
 Antigravity, OpenCode, Cline, and Windsurf. DS Bot is not affiliated with or endorsed by

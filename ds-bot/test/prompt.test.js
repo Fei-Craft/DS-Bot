@@ -69,7 +69,7 @@ test('Bots are told how to open a PDF the user attached, once, in the shared pre
     assert.match(rule[0], /read tool opens text files only/)
     assert.match(rule[0], /scanned or not/)
     assert.match(rule[0], /office skill/)
-    assert.match(rule[0], /office_render/)
+    assert.match(rule[0], /\bdocument_render or office_render\b/)
     assert.match(rule[0], /never answer only that the file cannot be read/)
   }
   assert.equal(prompt('group-worker'), prompt('worker'))

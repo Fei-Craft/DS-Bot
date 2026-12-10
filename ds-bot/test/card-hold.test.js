@@ -16,13 +16,14 @@ const { outputFiles } = await build({
       "export { SecretCard } from './src/client/secret-card.js'",
       "export { PendingView, AnsweredReply, SettledView } from './src/client/widget-cell.js'",
       "export { AnsweredCell } from './src/client/questions.js'",
-      "export { HandoffCall, HandoffDock, PendingHandoff, SettledHandoff } from './src/client/handoff-card.js'",
+      "export { HandoffCall, HandoffTail, PendingHandoff, SettledHandoff } from './src/client/handoff-card.js'",
+      "export { makeTailContext } from './src/client/request-registry.js'",
       "export { CellEmpty } from './src/client/cell-empty.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
-  external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 let current
 const slot = (make) => {
@@ -62,8 +63,10 @@ const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: (name) => {
-    assert.ok(name === 'react' || name === '@deepseek-ai/dsh-client-ui-primitives')
-    return name === 'react' ? react : { MarkdownText: ({ text }) => text }
+    assert.ok(name === 'react' || name === 'react-dom' || name === '@deepseek-ai/dsh-client-ui-primitives')
+    if (name === 'react') return react
+    if (name === 'react-dom') return { createPortal: node => node }
+    return { MarkdownText: ({ text }) => text }
   },
   document: {
     activeElement: null, querySelector: () => null,
@@ -75,8 +78,8 @@ runInNewContext(outputFiles[0].text, {
   HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {}, HTMLElement: class {},
   URL,
 })
-const { useDockHold, PendingQuestion, SettledQuestion, SecretCard, PendingView, AnsweredReply, SettledView, AnsweredCell, HandoffCall, HandoffDock, PendingHandoff, SettledHandoff, CellEmpty } = module.exports
-const UI_CARRIERS = new Set(['ViewCard', 'CardFrame', 'SettledFrame'])
+const { useDockHold, PendingQuestion, SettledQuestion, SecretCard, PendingView, AnsweredReply, SettledView, AnsweredCell, HandoffCall, HandoffTail, PendingHandoff, SettledHandoff, CellEmpty, makeTailContext } = module.exports
+const UI_CARRIERS = new Set(['DeepView', 'PendingFrame', 'SettledFrame', 'DeepViewOptions', 'DeepViewFields', 'DeepViewActions'])
 const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
   if (!node || typeof node !== 'object') return node
@@ -547,8 +550,10 @@ test('a handoff call draws its card only while the browser is held for that call
     const hooks = { ...browser, useBrowserHolds: pick => pick({ b2: props.hold }) }
     return mount(HandoffCall, { sessionId: 'b2', callId: 'call-1', roster, actions, heldCards: {}, hooks, ...props }).render()
   }
-  assert.equal(draw({ hold: handoff() }).type, PendingHandoff)
-  assert.equal(draw({ hold: handoff() }).props.inline, true)
+  const inlineCard = draw({ hold: handoff() })
+  assert.equal(inlineCard.props.className, 'bt-q-inline')
+  assert.equal(childOf(inlineCard).type, PendingHandoff)
+  assert.equal(childOf(inlineCard).props.inline, true)
   // Answered, another call's hold, no hold, a chat without the Bot, or no answer path: nothing, and no gap.
   for (const gone of [draw({ hold: undefined }), draw({ hold: handoff({ callId: 'call-2' }) }), draw({ hold: handoff(), roster: { byId: {} } }), draw({ hold: handoff(), actions: {} })]) {
     assert.equal(gone.type, CellEmpty)
@@ -558,24 +563,27 @@ test('a handoff call draws its card only while the browser is held for that call
   assert.equal(draw({ hold: handoff(), heldCards: { [JSON.stringify(['handoff', 'call-1'])]: 1 } }).type, CellEmpty)
 })
 
-test('the dock draws a handoff the transcript does not, and keeps one the user started on', () => {
+test('the tail draws a handoff the transcript does not, and keeps one the user started on', () => {
   const { actions } = lease()
   actions.browserGiveBack = () => Promise.resolve()
-  const dock = ({ drawn = 0, held = 0, ...rest } = {}) => mount(HandoffDock, {
-    sessionId: 'b2',
-    useRoster: pick => pick({ byId: { b2: { id: 'b2' } } }),
-    useCards: pick => pick({ b2: { 'call-1': drawn } }),
-    useHeldCards: pick => pick({ b2: { [JSON.stringify(['handoff', 'call-1'])]: held } }),
-    useBrowserHolds: pick => pick({ b2: 'hold' in rest ? rest.hold : handoff() }),
-    ...browser,
-    actions,
-    ...rest,
+  const dock = ({ drawn = 0, held = 0, ...rest } = {}) => mount(HandoffTail, {
+    ctx: makeTailContext({
+      sessionId: 'b2',
+      hooks: {
+        useRoster: pick => pick({ byId: { b2: { id: 'b2' } } }),
+        useCards: pick => pick({ b2: { 'call-1': drawn } }),
+        useHeldCards: pick => pick({ b2: { [JSON.stringify(['handoff', 'call-1'])]: held } }),
+        useBrowserHolds: pick => pick({ b2: 'hold' in rest ? rest.hold : handoff() }),
+        ...browser,
+      },
+      actions: rest.actions ?? actions,
+    }),
   }).render()
   const card = dock()
-  assert.equal(card.type, PendingHandoff)
-  assert.equal(card.props.inline, false)
+  assert.equal(card.props.className, 'bt-q-inline')
+  assert.equal(childOf(card).type, PendingHandoff)
   assert.equal(dock({ drawn: 1 }), null)
-  assert.equal(dock({ drawn: 1, held: 1 }).type, PendingHandoff)
+  assert.equal(childOf(dock({ drawn: 1, held: 1 })).type, PendingHandoff)
   assert.equal(dock({ hold: undefined }), null)
   assert.equal(dock({ hold: { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' } }), null)
   assert.equal(dock({ actions: {} }), null)

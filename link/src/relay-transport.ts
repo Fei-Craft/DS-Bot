@@ -192,7 +192,8 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
       const watchdogIntervalMs = this.options.watchdogIntervalMs ?? 5_000
       const probeTimeoutMs = this.options.probeTimeoutMs ?? 10_000
       const silenceMs = this.options.watchdogSilenceMs ?? 15_000
-      const suspendJumpMs = Math.max(watchdogIntervalMs * 3, probeTimeoutMs)
+      const wakeGapMs = watchdogIntervalMs * 2
+      const suspendJumpMs = Math.max(wakeGapMs, probeTimeoutMs)
       let lastTick = Date.now()
       watchdog = setInterval(() => {
         if (ended || this.socket !== socket) return
@@ -204,9 +205,13 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         // thread is suspended and may fire before queued socket.onmessage frames.
         // Grant at most one wake grace probe per silence stretch so a repeatedly
         // throttled timer still declares a genuinely dead socket closed.
-        if (tickGap >= suspendJumpMs && !suspendGraceUsed) {
+        // Mid-probe checks `wakeGapMs` (2 * interval) independently of `probeTimeoutMs`
+        // so longer mobile probe windows (e.g. 5s interval / 15s probe) still detect
+        // a 10s–14.9s stall instead of killing the socket immediately on wake.
+        const stalledWhileProbing = this.probeAt > 0 && tickGap >= wakeGapMs
+        if ((tickGap >= suspendJumpMs || stalledWhileProbing) && !suspendGraceUsed) {
           suspendGraceUsed = true
-          if (this.probeTimer === undefined || now >= this.probeDeadline) {
+          if (this.probeTimer === undefined || now >= this.probeDeadline || stalledWhileProbing) {
             this.clearProbe()
             this.probe(probeTimeoutMs)
           }
@@ -215,6 +220,8 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         if (this.probeAt > 0) {
           if (now - Math.max(this.lastHeard, this.probeAt) >= probeTimeoutMs) {
             endSocket(Object.assign(new Error('The Server stopped answering'), { code: 'SERVER_UNREACHABLE' }))
+          } else if (now - this.pingSentAt >= Math.max(1_000, Math.floor(probeTimeoutMs / 2))) {
+            this.probeNow(now)
           }
           return
         }

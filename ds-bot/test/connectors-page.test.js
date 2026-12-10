@@ -195,8 +195,8 @@ test('the mail send card is an editable show_view form card with the approval ru
       openConnectors: () => { opened = true },
     },
   })
-  const card = collect(n => String(n.props?.className ?? '').split(' ').includes('bt-view-card'))[0]
-  assert.ok(card, 'view card root')
+  const card = collect(n => String(n.props?.className ?? '').split(' ').includes('bt-mail-card'))[0]
+  assert.ok(card, 'mail card root')
   assert.ok(card.props.className.split(' ').includes('bt-q'), 'framed like every other request card')
   assert.equal(flatten(collect(n => n.props?.className === 'bt-q-title')[0]).join(''), 'Mail')
   assert.ok(collect(n => n.props?.className === 'bt-card-icon')[0], 'mail icon in header')
@@ -205,15 +205,15 @@ test('the mail send card is an editable show_view form card with the approval ru
   const fromInput = collect(n => n.type === 'input' && n.props?.['aria-label'] === 'From')[0]
   const toInput = collect(n => n.type === 'input' && n.props?.['aria-label'] === 'To')[0]
   const ccInput = collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Cc')[0]
-  const bodyArea = collect(n => n.type === 'textarea' && n.props?.['aria-label'] === 'Write a message…')[0]
+  const bodyArea = collect(n => n.type === 'textarea' && n.props?.['aria-label'] === 'Message')[0]
   assert.equal(subjectInput.props.value, 'Weekly_1')
   assert.equal(fromInput.props.value, sender)
   assert.equal(fromInput.props.readOnly, true)
   assert.equal(toInput.props.value, 'team@corp.dev')
   assert.equal(ccInput.props.value, '')
   assert.equal(bodyArea.props.value, body, 'body stays literal in textarea')
-  const texts = collect(n => typeof n.props?.text === 'string' && n.props?.variant === 'compact').map(n => n.props.text)
-  assert.ok(texts.some(text => text.includes('report\\.pdf \\(2 KB\\)')), 'attachments')
+  const attachmentsNode = collect(n => n.props?.className === 'bt-mail-attachments')[0]
+  assert.ok(attachmentsNode && flatten(attachmentsNode).join('').includes('report.pdf (2 KB)'), 'attachments')
   // Approval menu defaults to Needs approval.
   const ruleBtn = collect(n => n.type === 'button' && n.props?.className === 'bt-mail-rule-btn')[0]
   assert.equal(flatten(ruleBtn).join(''), 'Needs approval')
@@ -229,12 +229,11 @@ test('the mail send card is an editable show_view form card with the approval ru
   assert.equal(opened, true)
   // Edit recipient and body in the card, then press Send.
   toInput.props.onChange({ target: { value: 'edited@corp.dev' } })
-  collect(n => n.type === 'textarea' && n.props?.['aria-label'] === 'Write a message…')[0].props.onChange({ target: { value: 'Edited body' } })
-  const send = collect(n => n.type === 'button' && n.props?.className === 'dv-q-submit')[0]
+  collect(n => n.type === 'textarea' && n.props?.['aria-label'] === 'Message')[0].props.onChange({ target: { value: 'Edited body' } })
+  const send = collect(n => n.type === 'button' && n.props?.className === 'bt-q-submit')[0]
   assert.equal(flatten(send).join(''), 'Send')
-  assert.equal(flatten(collect(n => n.type === 'button' && n.props?.className === 'dv-q-btn')[0]).join(''), 'Discard')
-  const formNode = collect(n => n.type === 'form' && n.props?.className === 'dv-widget-form')[0]
-  formNode.props.onSubmit({ preventDefault() {} })
+  assert.equal(flatten(collect(n => n.type === 'button' && n.props?.className === 'bt-q-btn')[0]).join(''), 'Discard')
+  send.props.onClick()
   await flush()
   assert.equal(answers.length, 1)
   assert.equal(answers[0][0], 'r1')

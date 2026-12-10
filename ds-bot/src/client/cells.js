@@ -8,7 +8,7 @@ import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeI
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
-import { goalEventText } from './goal.js'
+import { goalEventText } from './goal-model.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
@@ -39,6 +39,7 @@ import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { messagePopupRoot } from './popup-ownership.js'
 import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
 import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
+import { DeepViewRow } from './ui/deep-view.js'
 
 export { clockLabel }
 
@@ -68,6 +69,20 @@ const sameLegacyEntry = (a, b) => {
 const sameLegacyList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameLegacyEntry(item, b[i])))
 const countBubbleTexts = texts => texts.map(stripToolCallTags).filter(text => text.trim() !== '').length
 
+// Compare only the bot identity fields `linkMentions` reads so an unrelated bot's status,
+// tail, task, or unread update never invalidates every Bubble in an open transcript.
+const sameMentionBots = (a, b) => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]
+    const y = b[i]
+    if (x === y) continue
+    if (!x || !y || x.id !== y.id || x.name !== y.name || x.sessionId !== y.sessionId || x.createdAt !== y.createdAt || x.mentionNames !== y.mentionNames) return false
+  }
+  return true
+}
+
 const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.selfId === b.selfId
   && a.actions === b.actions
@@ -90,7 +105,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && sameStringList(a.mentionTimesByText, b.mentionTimesByText)
   && a.mentionRefsByText === b.mentionRefsByText
   && a.textInteractionSource === b.textInteractionSource
-  && a.roster?.bots === b.roster?.bots
+  && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
 
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
@@ -188,7 +203,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.lead === b.lead
   && a.whole === b.whole
   && a.textInteractionSource === b.textInteractionSource
-  && a.roster?.bots === b.roster?.bots
+  && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
@@ -377,13 +392,27 @@ function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
 // the settled steps too); settled, it shows the turn's exact thinking time if known.
 // A live turn's row moves to the step that reasons now, so whether the reader opened it
 // and where they scrolled is kept per turn (`viewKey`), not per row.
-// Extracts the first visible line of the latest reasoning paragraph for the collapsed summary preview.
+// Extracts the first visible line of the latest reasoning paragraph in O(|last paragraph|)
+// by scanning lines backwards instead of splitting the entire chain-of-thought on every token.
 export function thinkingPreviewLine(text) {
-  if (typeof text !== 'string' || text.trim() === '') return ''
-  const paragraphs = text.split(/\r?\n[ \t]*\r?\n/).map(part => part.trim()).filter(Boolean)
-  const latest = paragraphs.at(-1) ?? ''
-  const firstLine = latest.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? ''
-  return firstLine
+  if (typeof text !== 'string' || text.length === 0) return ''
+  let end = text.length
+  let candidate = ''
+  while (end > 0) {
+    const nl = text.lastIndexOf('\n', end - 1)
+    const rawLine = text.slice(nl + 1, end)
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const isBlankSep = /^[ \t]*$/.test(line)
+    if (isBlankSep) {
+      if (candidate !== '') break
+    } else {
+      const trimmed = line.trim()
+      if (trimmed !== '') candidate = trimmed
+    }
+    end = nl
+  }
+  if (candidate === '') return ''
+  return candidate
     .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')
     .replace(/\*\*|__|~~|`/g, '')
     .replace(/\s+/g, ' ')
@@ -678,7 +707,7 @@ export function claimLines(claims) {
   return lines
 }
 
-export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
   const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
   const ref = useRef(null)
   useLayoutEffect(() => {
@@ -690,8 +719,11 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
     scheduleGroupChains(flow)
     return () => scheduleGroupChains(flow)
   }, [safeBot.id])
-  const lead = h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
-    h(BotMark, { bot: safeBot, size: 22 }))
+  const lead = useMemo(
+    () => h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
+      h(BotMark, { bot: safeBot, size: 22 })),
+    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, actions, locale],
+  )
   const flat = layoutOf(roster?.prefs) === 'flat'
   const took = Number.isFinite(duration) && duration >= 1000 ? elapsedLabel(duration) : undefined
   // The Reply tool quotes into the composer of the chat on screen: a group that has split
@@ -1143,8 +1175,40 @@ function stableChatRowBaseKey(row) {
   }
 }
 
+const sameLegacyKeyList = (a, b) => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false
+  return true
+}
+const sameGroupMessageProps = (a, b) => a.bot === b.bot
+  && a.text === b.text
+  && a.texts === b.texts
+  && a.files === b.files
+  && a.openFile === b.openFile
+  && a.room === b.room
+  && a.sessionId === b.sessionId
+  && a.actions === b.actions
+  && a.msgKey === b.msgKey
+  && sameLegacyKeyList(a.legacyMsgKeys, b.legacyMsgKeys)
+  && a.time === b.time
+  && a.duration === b.duration
+  && a.claims === b.claims
+  && a.changes === b.changes
+  && a.useUi === b.useUi
+  && a.whole === b.whole
+  && a.locale === b.locale
+  && a.anchorSessionId === b.anchorSessionId
+  && a.turn === b.turn
+  && a.messageId === b.messageId
+  && a.messageIds === b.messageIds
+  && a.mentionRefs === b.mentionRefs
+  && a.mentionRefsByText === b.mentionRefsByText
+  && a.mentionTimesByText === b.mentionTimesByText
+  && layoutOf(a.roster?.prefs) === layoutOf(b.roster?.prefs)
+  && sameMentionBots(a.roster?.bots, b.roster?.bots)
 const MemoEarlierUser = memo(EarlierUser, undefined, 'EarlierUser')
-const MemoGroupMessage = memo(GroupMessage, undefined, 'GroupMessage')
+const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')
 const MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
   const partSessionId = row.sessionId ?? sessionId
   const poster = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray')
@@ -1503,7 +1567,10 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       || (row.sessionId ?? null) !== prevBotRun.sessionId
       || (row.turn !== undefined && prevBotRun.turn !== undefined && row.turn !== prevBotRun.turn)
     prevBotRun = row.kind === 'bot' ? { sessionId: row.sessionId ?? null, turn: row.turn } : null
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
+    // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
+    // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
+    const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
+    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
@@ -1986,6 +2053,7 @@ function groupFailureHint(code) {
     case 'SERVER':
     case 'STREAM_CLOSED':
     case 'EMPTY_RESPONSE':
+    case 'INVALID_TOOL_ARGUMENTS':
     case 'MALFORMED_RESPONSE':
     case 'INTERRUPTED':
     case 'LOCAL_AGENT_EXIT':
@@ -2019,24 +2087,24 @@ function GroupFailureEvent({ reply, bot }) {
       : () => Promise.resolve(writeClipboard(text))
     void Promise.resolve(write()).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
-  return h('div', { className: 'bt-event bt-event-error bt-fail-row', role: 'status', title },
-    h('div', { className: 'bt-fail-row-head' },
-      h('span', { className: 'bt-fail-row-dot', 'aria-hidden': true }),
-      h('span', { className: 'bt-fail-row-text' }, t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })),
-      facts.length > 0
-        ? h('button', {
-            type: 'button',
-            className: 'bt-fail-row-toggle',
-            'aria-expanded': open,
-            onClick: () => setOpen(value => !value),
-          }, open ? t('Hide details') : t('Details'))
-        : null),
-    detail && !open ? h('div', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
-    open && facts.length > 0
-      ? h('div', { className: 'bt-fail-row-details' },
-          h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
-          h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
-      : null)
+  return h(DeepViewRow, {
+    className: 'bt-event bt-event-error bt-fail-row',
+    headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
+    isError: true,
+    label: t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint }),
+    summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
+    summaryTitle: detail || undefined,
+    badges: facts.length > 0
+      ? [h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))]
+      : null,
+    hasBody: facts.length > 0,
+    expanded: open,
+    onToggle: facts.length > 0 ? () => setOpen(value => !value) : null,
+    dataAttrs: { role: 'status', title },
+  },
+  h('div', { className: 'bt-fail-row-details' },
+    h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
+    h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
 }
 
 // One non-message row of a group round: the same event line the live view draws
@@ -2265,7 +2333,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
 // The calls ToolCell draws. A PTC program (`run_code`) dispatches the real tools as
 // its sub-calls, so a call draws by its own name wherever it sits in the tree.
 const isComputerCall = name => name === 'cua' || name?.startsWith('cua_driver_native__') === true
-const DRAWN = new Set(['message_bot', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'group_relay', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'request_secret', 'request_connector', 'mail_send', 'ask_user_question', 'show_view', 'browser_handoff', 'computer_handoff', 'read_group_chat', 'bot_remember', 'bot_forget', 'remember', 'forget', 'open_canvas', 'open_reader'])
+const DRAWN = new Set(['message_bot', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'group_relay', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'request_secret', 'request_connector', 'mail_send', 'ask_user_question', 'show_view', 'browser_handoff', 'computer_handoff', 'read_group_chat', 'bot_remember', 'bot_forget', 'remember', 'forget', 'open_canvas', 'open_reader', 'wait_for_script'])
 // Calls whose card a dock above the composer carries when the call is not drawn.
 const CARDS = new Set(['ask_user', 'request_secret', 'request_connector', 'mail_send', 'show_view', 'browser_handoff', 'computer_handoff'])
 export const isBotTool = name => DRAWN.has(name) || isComputerCall(name)
@@ -2305,6 +2373,19 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
   const { text: arg, value: argValue } = toolArgs(call)
   const self = roster.byId[sessionId]
   switch (tool) {
+    case 'wait_for_script': {
+      const action = arg('action')
+      if (action === 'kill') {
+        const label = done ? (call.isError ? t("Couldn't stop script") : t('Stopped script')) : t('Stopping script…')
+        return h('div', { className: 'bt-event' }, label)
+      }
+      if (action === 'status') {
+        const label = done ? (call.isError ? t("Couldn't check script") : t('Checked script status')) : t('Checking script status…')
+        return h('div', { className: 'bt-event' }, label)
+      }
+      const label = done ? (call.isError ? t('Script failed') : t('Script finished')) : t('Waiting for script…')
+      return h('div', { className: 'bt-event' }, label)
+    }
     case 'message_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
       if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't message {name}", { name: target.name }))

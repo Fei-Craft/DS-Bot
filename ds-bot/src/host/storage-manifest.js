@@ -148,6 +148,21 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
   entry({
+    name: 'xai-plan.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/xai-plan.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Mode 0600 temp+chmod+replaceFile metadata for the xAI subscription OAuth connection (account, expiry, established flag); tokens live separately in secrets.json.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+  entry({
     name: 'secrets.lock',
     scope: 'bot-home',
     kind: 'file',
@@ -210,6 +225,23 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Code Mode scheduled tasks ---
+  entry({
+    name: 'script-schedules.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/script-schedules.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Serialized temp+replaceFile store fenced by assertTeamWriteLease; holds Code Mode check-script scheduled tasks and bounded per-task KV cursors.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
   // --- Conversation ledger ---
   entry({
     name: 'ledger',
@@ -219,6 +251,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     writeDiscipline: 'append-only',
     writeLeaseRequired: true,
     recovery: 'Append-only JSONL books (<book>.jsonl) fenced by assertTeamWriteLease on append/prepend/merge/drop; torn trailing lines are skipped on parse and separated by newline on the next append.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'private-shared',
+    privacyShared: true,
+  }),
+
+  // --- Event probes, subscriptions & dead-letters ---
+  entry({
+    name: 'events',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/events/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Pull probe configs, runtime ETag/cursor snapshots, subscriptions, and dead-letters written via mode 0600 temp+flush+rename under assertTeamWriteLease; runtime cursors rebuild cleanly on next baseline.',
     rebuildable: false,
     hideFromBots: true,
     moveWithData: true,

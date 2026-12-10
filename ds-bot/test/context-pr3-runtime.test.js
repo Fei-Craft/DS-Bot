@@ -439,13 +439,13 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
   const identityOf = result => section(result, 'bot-identity')
   const nativeMain = await promptFor('m1', 'deepseek', 'v4')
   assert.ok(nativeMain.sections.some(item => item.name === officeTool))
-  assert.match(teamRulesOf(nativeMain), /\boffice_render\b/)
-  // Recorded from the native Main prompt at the #3534 baseline. The existing
+  assert.match(teamRulesOf(nativeMain), /\bdocument_render or office_render\b/)
+  // Recorded from the upstream native Main prompt with dual DSH support. The existing
   // manual path differs between checkouts, so normalize that one path.
   const manualPath = JSON.stringify(join(manualDirectory(), 'SKILL.md'))
   const nativeSections = [teamRulesOf(nativeMain), identityOf(nativeMain)].map(text => text.replace(manualPath, '"<manual-path>"'))
   assert.equal(createHash('sha256').update(JSON.stringify(nativeSections)).digest('hex'),
-    '699b6ca581a9a257b239fdeb09877ed01ec87fe918aa3507a118ae015f5bbb59')
+    '6da2b6f25599d40a6a71c6700986d6782f0fd4c27c576e756618d8858da38a7a')
 
   const adminPaths = (await maintenanceProvider().list()).map(skill => JSON.stringify(skill.locator))
   const reportPath = JSON.stringify((await goalProvider().list()).find(skill => skill.name === 'report-ds-bot-issue').locator)
@@ -456,7 +456,7 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
       assert.ok(local.sections.every(item => item.name !== officeTool))
       const teamRules = teamRulesOf(local)
       assert.match(teamRules, /\blist_bots\b/)
-      assert.doesNotMatch(teamRules, /\boffice[-_]render\b|office skill/,
+      assert.doesNotMatch(teamRules, /\bdocument_render\b|\boffice[-_]render\b|office skill/,
         'Local PDF guidance must refer only to available tools')
       const lines = teamRules.split('\n')
       const attachmentLine = lines.findIndex(line => line.startsWith('- A file the user attaches reaches you as a saved path'))

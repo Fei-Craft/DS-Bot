@@ -62,6 +62,7 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
@@ -327,6 +328,7 @@ export function install(rt) {
     coordClaimToken,
     coordDeliveryKey,
     shouldEnqueue,
+    eventMeta,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
@@ -372,6 +374,20 @@ export function install(rt) {
       ...(Number.isInteger(coordExactSeq) ? { coordExactSeq } : {}),
       ...(typeof coordClaimToken === 'string' && coordClaimToken !== '' ? { coordClaimToken } : {}),
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
+      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
+        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
+        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
+        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
+        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
+        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
+        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
+        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
+        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
+        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
+        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
+        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
+        ...(eventMeta.speculative === true ? { speculative: true } : {}),
+      } : {}),
     }
     const targetSessionId = sessionId ?? (logicalAddress ? rt.resolveLogicalSession?.(logicalAddress) : undefined) ?? rt.chatOf(toId)
     const bookPeer = fromId !== undefined && from !== undefined
@@ -387,7 +403,8 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
+    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
+    const renderedText = header === '' ? text : `${header}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },

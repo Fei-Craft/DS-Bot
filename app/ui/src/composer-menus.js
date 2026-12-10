@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useEffect, useRef } from 'react'
 import { chatRows, mentionRows, sessionMention } from '../../../ds-bot/src/client/at-menu.js'
 import { NEW_PART, commandEntries } from '../../../ds-bot/src/client/command-actions.js'
-import { canSetGoal } from '../../../ds-bot/src/client/goal.js'
+import { canSetGoal } from '../../../ds-bot/src/client/goal-model.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import {
   BlocksIcon, ChatsIcon, ClockIcon, DownloadIcon, FileIcon, FolderIcon, GoalIcon,

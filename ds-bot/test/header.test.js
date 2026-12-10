@@ -460,3 +460,94 @@ test('a group chat header mounts the approval bar in the top island and answers 
   const taskCards = findAll(withBackground, node => node.props?.className === 'bt-task-focus-card')
   assert.ok(taskCards.every(card => !JSON.stringify(card).includes('ap-front')), 'the foreground request is not duplicated in the task deck')
 })
+
+test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away work and group members without duplicating approvals', () => {
+  const expand = (node) => {
+    if (node === null || node === undefined || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map(expand)
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props ?? {}), children: node.children }))
+    return { ...node, children: (node.children ?? []).map(expand) }
+  }
+  const findAll = (node, pred, out = []) => {
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const teamRoster = {
+    byId: {
+      a: { id: 'a', name: 'agy1', sessionId: 'a' },
+      b: { id: 'b', name: 'Builder-3', sessionId: 'b' },
+    },
+    roomsById: {
+      r1: { id: 'r1', name: '#日常缺陷池', members: ['a', 'b'] },
+    },
+    bots: [],
+    exchangeTurns: {},
+    questions: {},
+  }
+  const calls = []
+  const actions = {
+    beginVisit() {},
+    endVisit() {},
+    openSession: id => calls.push(['openSession', id]),
+    openGroupActivity: (...args) => calls.push(['openGroupActivity', ...args]),
+    showDetails: id => calls.push(['showDetails', id]),
+    toggleApproval: id => calls.push(['toggleApproval', id]),
+  }
+  const render = (sessionId, work) => expand(HeaderPill({
+    sessionId,
+    useRoster: hook(teamRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({}),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    useWork: hook(work),
+    useComputer: hook({ asks: {} }),
+    actions,
+  }))
+
+  // 1. Bot DM: working in a group renders MemberWorkIslandPod inside DynamicIsland (no composer pill).
+  const dmTree = render('a', {
+    bots: { a: { since: 100, roomId: 'r1' } },
+    rooms: { r1: [{ botId: 'a', since: 100 }] },
+    approvals: [],
+  })
+  const dmBars = findAll(dmTree, node => String(node.props?.className ?? '').includes('bt-mw-island-bar'))
+  assert.equal(dmBars.length, 1)
+  assert.equal(dmBars[0].props['data-member-island'], 'dm')
+  assert.equal(dmBars[0].props['aria-label'], 'in #日常缺陷池 · Thinking about it…')
+  dmBars[0].props.onClick()
+  assert.deepEqual(calls, [['openSession', 'r1']])
+
+  // 2. Bot DM: running its own DM hides the away-work pod.
+  const dmBusyTree = render('a', {
+    bots: { a: { since: 200 } },
+    rooms: { r1: [{ botId: 'a', since: 100 }] },
+    approvals: [],
+  })
+  assert.equal(findAll(dmBusyTree, node => String(node.props?.className ?? '').includes('bt-mw-island-bar')).length, 0)
+
+  // 3. Group chat: approval stays above member work in DynamicIsland and is never duplicated.
+  calls.length = 0
+  const roomTree = render('r1', {
+    bots: {},
+    rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+    approvals: [{ id: 'ap-1', botId: 'a', roomId: 'r1', tool: 'bash', answerable: true, at: 250 }],
+  })
+  const podBars = findAll(roomTree, node => {
+    const cls = String(node.props?.className ?? '')
+    return cls === 'bt-apv-bar' || cls.includes('bt-mw-island-bar')
+  })
+  assert.equal(podBars.length, 2)
+  assert.equal(podBars[0].props.className, 'bt-apv-bar', 'approvals sit above member work in DynamicIsland')
+  assert.ok(podBars[1].props.className.includes('bt-mw-island-bar'))
+  assert.equal(podBars[1].props['aria-label'], 'Builder-3 · Writing changes…')
+  podBars[1].props.onClick()
+  assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
+})

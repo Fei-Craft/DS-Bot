@@ -2302,6 +2302,7 @@ export function install(rt) {
       const last = viewOf(open(book)).last
       return last > 0 ? last : 0
     },
+    hasAnchor: book => viewOf(open(book)).anchorEntries.length > 0,
     // Newest first: every word has to be in the record's text. Accepts either a `pick`
     // function or `{ pick, filter, limit }`; checks `filter` before lowercasing and stops
     // as soon as `limit` hits are collected from the tail.

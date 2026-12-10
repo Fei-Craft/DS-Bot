@@ -43,7 +43,7 @@ const entryCode = `
   export { createRetryableLazy, registerEngineSettingsPlugin, useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
   export { ClassicSidebar, ClassicHeader, AgentEmptyHero } from './ui/src/classic-sidebar.js'
   export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
-  export { foregroundApprovalsOf } from './ui/src/approval-dock.js'
+  export { foregroundApprovalsOf } from './ui/src/approval-tail.js'
   export { CLASSIC_BROWSER_OWNER, createTeam } from './ui/src/team.js'
   export { createLocale, LANGUAGE_STORAGE_KEY } from './ui/src/locale.js'
   export { matchProviderId, ProviderLogo } from '../ds-bot/src/client/provider-logos.js'
@@ -72,7 +72,7 @@ const { outputFiles } = await build({
   plugins: [{
     name: 'chunk4-stubs',
     setup(bundler) {
-      bundler.onResolve({ filter: /(src\/client\/(cells|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
+      bundler.onResolve({ filter: /(src\/client\/(cells|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\.?\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'c4-stub' }
       })

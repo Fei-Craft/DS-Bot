@@ -32,6 +32,64 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
     const touch = () => { state.revision += 1; bump() }
 
     switch (endpoint) {
+      case 'secret-set':
+      case 'secret-allow':
+      case 'secret-cancel': {
+        for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
+          state.secretRequests![botId] = list.filter(req => req.id !== body.requestId)
+        }
+        if (state.inbox) state.inbox = { ...state.inbox, items: state.inbox.items.filter(item => !(item.kind === 'secret' && item.ref === body.requestId)), count: Math.max(0, state.inbox.items.filter(item => !(item.kind === 'secret' && item.ref === body.requestId)).length) }
+        touch()
+        return { ok: true }
+      }
+      case 'browser-give-back': {
+        const botId = String(body.botId ?? '')
+        if (state.browserHolds?.[botId] !== undefined) delete state.browserHolds[botId]
+        if (state.inbox) {
+          const items = state.inbox.items.filter(item => !(item.kind === 'handoff' && item.botId === botId && item.surface === 'browser'))
+          state.inbox = { ...state.inbox, items, count: items.length }
+        }
+        touch()
+        return { ok: true }
+      }
+      case 'connector-request-cancel': {
+        for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
+          state.connectorRequests![botId] = list.filter(req => req.id !== body.requestId)
+        }
+        touch()
+        return { ok: true }
+      }
+      case 'mail-send-answer': {
+        for (const [botId, list] of Object.entries(state.mailRequests ?? {})) {
+          state.mailRequests![botId] = list.filter(req => req.id !== body.requestId)
+        }
+        touch()
+        return { ok: true }
+      }
+      case 'computer-app-answer': {
+        const id = String(body.id ?? '')
+        if (state.computerLive?.asks?.[id] !== undefined) delete state.computerLive.asks[id]
+        touch()
+        return { ok: true }
+      }
+      case 'resume': {
+        const bot = state.bots.find(b => b.id === String(body.botId ?? ''))
+        if (bot !== undefined) delete bot.blocked
+        if (state.inbox) {
+          const items = state.inbox.items.filter(item => !(item.kind === 'blocked' && item.botId === body.botId))
+          state.inbox = { ...state.inbox, items, count: items.length }
+        }
+        touch()
+        return true
+      }
+      case 'resume-room-pause': {
+        if (state.inbox) {
+          const items = state.inbox.items.filter(item => !(item.kind === 'room-paused' && item.roomId === body.roomId))
+          state.inbox = { ...state.inbox, items, count: items.length }
+        }
+        touch()
+        return true
+      }
       case 'learning-answer': {
         for (const [botId, proposals] of Object.entries(state.learning ?? {})) state.learning![botId] = proposals.filter(proposal => proposal.id !== body.id)
         touch()
@@ -314,9 +372,8 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         if (hold === undefined && body.botId !== 'b-coder') return { ok: false, error: { code: 'bot/not-found', message: 'This Bot has no open browser' } }
         return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', url: 'https://github.com/Fei-Craft/DS-Bot', title: 'DS Bot — GitHub' }
       }
-      case 'browser-takeover': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' }; return { ok: true } }
-      case 'browser-give-back': { delete (state.browserHolds ??= {})[String(body.botId ?? '')]; return { ok: true } }
-      case 'browser-stop': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'stopped', note: 'The user is controlling this browser.' }; return { ok: true } }
+      case 'browser-takeover': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' }; touch(); return { ok: true } }
+      case 'browser-stop': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'stopped', note: 'The user is controlling this browser.' }; touch(); return { ok: true } }
       case 'btw-delete': {
         const list = state.btwCards?.[String(body.sessionId ?? '').split(':')[0]] ?? []
         for (const [botId, cards] of Object.entries(state.btwCards ?? {})) state.btwCards![botId] = cards.filter(card => card.id !== body.cardId)

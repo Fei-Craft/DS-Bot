@@ -43,3 +43,18 @@ export const call = async (endpoint, payload, signal) => {
   }
   return result.value
 }
+
+// Best-effort fire-and-forget call for pagehide/beforeunload cleanup where
+// reading the response or noting client diagnostics is neither useful nor safe.
+export function callKeepalive(endpoint, payload) {
+  try {
+    if (typeof fetch !== 'function') return
+    void fetch(ROUTE, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch { /* unload best-effort */ }
+}

@@ -6,7 +6,20 @@ import { build } from 'esbuild'
 
 const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
-  'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
+  'api.js': `export const call = (...args) => globalThis.__testCall(...args)
+export const callKeepalive = (endpoint, payload) => {
+  try {
+    if (typeof fetch !== 'function') return
+    void fetch('api/bot', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+      keepalive: true,
+    })?.catch?.(() => {})
+  } catch {}
+}
+`,
   'primitives.js': `
     export const MarkdownText = ({ text, onOpenFile, onRevealFolder }) => ({ type: 'markdown', props: { text, onOpenFile, onRevealFolder, children: [text] } })
     export const writeClipboard = async (value) => { globalThis.__copied.push(value); return true }

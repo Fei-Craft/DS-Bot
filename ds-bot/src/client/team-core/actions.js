@@ -343,6 +343,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call('set-flags', { id, ...flags })),
     saveSection,
     reorderSections: ids => after(call('section-order', { ids })),
+    reorderPinned: payload => after(call('pin-order', payload)),
     deleteSection: id => after(call('section-delete', { id })),
     beginSectionRename: id => ui.set(state => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set(state => (state.renameSection ? { ...state, renameSection: null } : state)),
@@ -391,6 +392,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     chatgptCancel: () => call('chatgpt-cancel'),
     chatgptSignOut: () => call('chatgpt-sign-out'),
     chatgptModels: () => call('chatgpt-models'),
+    xaiPlan: () => call('xai-plan'),
+    xaiPlanSignIn: body => call('xai-plan-sign-in', body),
+    xaiPlanCode: body => call('xai-plan-code', body),
+    xaiPlanCancel: () => call('xai-plan-cancel'),
+    xaiPlanSignOut: () => call('xai-plan-sign-out'),
+    xaiPlanModels: () => call('xai-plan-models'),
     setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
     addProvider: body => after(call('provider-add', body)),
     providerModels: body => call('provider-models', body),
@@ -570,7 +577,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
-    cloudAuthStart: provider => after(call('cloud-auth-start', { provider })),
+    cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
+      provider,
+      ...(opts?.remote ? { remote: true } : {}),
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+    })),
+    cloudAuthComplete: callbackUrl => after(call('cloud-auth-complete', { callbackUrl })),
     cloudAuthCancel: () => after(call('cloud-auth-cancel')),
     cloudAuthSignOut: () => after(call('cloud-auth-signout')),
     apiSet: settings => after(call('api-set', settings)),
@@ -610,6 +622,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     scheduleCreate: task => call('schedule-create', task),
     scheduleDelete: (sessionId, id) => call('schedule-delete', { sessionId, id }),
     schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
+    scheduleRun: (id, dryRun = false) => call('schedule-run', { id, dryRun }),
+    scheduleTest: draft => call('schedule-test', draft),
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
@@ -646,10 +660,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set(state => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }))
     },
     // A message with no failure behind it (a review that expired, a window without the
-    // column, or `/new-part` feedback): a toast, but not in the client-error log.
+    // column, dictation notices, or `/new-part` feedback): a toast, not in the error log.
     notice: (text, options) => ui.set(state => ({
       ...state,
-      toast: { text, ...(options?.tone ? { tone: options.tone } : {}), token: Date.now() },
+      toast: {
+        text,
+        ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.action && typeof options.action.run === 'function' ? { action: options.action } : {}),
+        token: Date.now(),
+      },
     })),
     dismissToast: token => ui.set(state => (state.toast && (token === undefined || state.toast.token === token) ? { ...state, toast: null } : state)),
     noteTurnTime: (sessionId, turn, key, time) => {

@@ -5,7 +5,7 @@ import { goalSkillPath } from './goal-skills.js'
 import { maintenanceSkillPath } from './maintenance-skills.js'
 import { manualDirectory } from './manual-skills.js'
 
-const PDF_GUIDANCE = '- A file the user attaches reaches you as a saved path, and the read tool opens text files only. A PDF, scanned or not, opens through the office skill: load it, then look at the pages with office_render (or the office-render skill when the catalog offers that instead). If that cannot run here, for example because your model does not accept images, say so and tell the user what to send instead; never answer only that the file cannot be read.'
+const PDF_GUIDANCE = '- A file the user attaches reaches you as a saved path, and the read tool opens text files only. A PDF, scanned or not, opens through the office skill: load it, then look at the pages with document_render or office_render (whichever is in your tools, or the office-render skill when the catalog offers that instead). If that cannot run here, for example because your model does not accept images, say so and tell the user what to send instead; never answer only that the file cannot be read.'
 const LOCAL_PDF_GUIDANCE = '- A file the user attaches reaches you as a saved path. For a PDF, use the file or PDF tools your local agent provides, or another enabled tool that can read PDFs. If your current tools or model cannot read it, explain why and ask the user for text or page images.'
 
 const TEAM_RULES = [

@@ -4,7 +4,7 @@ import { dayLabel } from './text.js'
 import { colorOf, BotMark } from './mark.js'
 import { Bubbles } from './cells.js'
 import { stripLongNote } from './fold.js'
-import { useCloseLayer, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { layoutOf } from './themes.js'
 import { t } from './i18n.js'
 
@@ -34,8 +34,6 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
     setLeaving(true)
     setTimeout(() => actions.closeOverlay(), SHEET_EXIT_MS)
   }
-  useEscape(close)
-  useCloseLayer(close)
   useEffect(() => {
     let stop = false
     let timer
@@ -57,7 +55,7 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
   const flat = layoutOf(roster.prefs) === 'flat'
   let lastDay = 0
   return h('div', { className: 'bt-pane bt-exchange', style: { left: paneLeft }, 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-dialog', role: 'dialog', 'aria-label': t('Bot exchange') },
+    h(Dialog, { variant: 'sheet', label: t('Bot exchange'), onClose: close, className: 'bt-dialog' },
       h('div', { className: 'bt-head' }, h('span', { className: 'bt-pill', style: { cursor: 'default' } },
         left ? h(BotMark, { bot: left, size: 22 }) : null, left?.name ?? '?',
         h('span', { className: 'bt-swap' }, '⇄'),

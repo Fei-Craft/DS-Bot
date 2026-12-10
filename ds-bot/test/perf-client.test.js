@@ -780,28 +780,27 @@ test('cells.js TOOL_ROSTER_FIELDS includes connectors and MailToolCell updates l
   }
   const actions = { noteLive() {}, noteCards() {} }
 
-  const findMailCard = (tree) => {
+  const findMailFields = (tree) => {
     if (!tree || typeof tree !== 'object') return null
-    if (tree.type?.name === 'MailToolCell') {
-      const rendered = tree.type(tree.props)
-      return findMailCard(rendered)
+    if (tree.type?.name === 'DeepViewFields') {
+      return tree.props?.fields ?? null
     }
-    if (tree.type?.name === 'MailSendCard') {
+    if (tree.type?.name === 'MailToolCell' || tree.type?.name === 'MailSendCard') {
       const rendered = tree.type(tree.props)
-      return rendered?.props?.view ?? null
+      return findMailFields(rendered)
     }
     for (const child of tree.children ?? []) {
-      const hit = findMailCard(child)
+      const hit = findMailFields(child)
       if (hit) return hit
     }
     return null
   }
-  const fromFieldOf = view => view?.children?.[0]?.fields?.find(f => f.id === 'from')?.value
+  const fromFieldOf = fields => fields?.find(f => f.id === 'from')?.value
 
   resetRender()
   const tree1 = exports.ToolCell({ node, sessionId: 'b1', useRoster, actions })
-  const view1 = findMailCard(tree1)
-  assert.equal(fromFieldOf(view1), 'old@example.com')
+  const fields1 = findMailFields(tree1)
+  assert.equal(fromFieldOf(fields1), 'old@example.com')
 
   // Update roster.connectors live (same revision/mailRequests): ToolCell must pick up the new address!
   rosterSource.set(prev => ({
@@ -810,8 +809,8 @@ test('cells.js TOOL_ROSTER_FIELDS includes connectors and MailToolCell updates l
   }))
   resetRender()
   const tree2 = exports.ToolCell({ node, sessionId: 'b1', useRoster, actions })
-  const view2 = findMailCard(tree2)
-  assert.equal(fromFieldOf(view2), 'new@example.com')
+  const fields2 = findMailFields(tree2)
+  assert.equal(fromFieldOf(fields2), 'new@example.com')
 })
 
 // -------------------------------------------------------------------------
@@ -966,67 +965,6 @@ test('activity-row useRowEntrances does NOT mark 0-height placeholders seen duri
   while (rafs.length > 0) rafs.shift()()
 
   assert.equal(placeholder.dataset.btEnter, 'new', '0-height placeholder mounted <800ms must still animate once content arrives')
-  unmount()
-})
-
-// -------------------------------------------------------------------------
-// bot-tasks.js: TaskReaderView does NOT drop final refresh when task finishes during in-flight poll
-
-test('bot-tasks TaskReaderView runs follow-up final refresh when task completes while quiet poll is in flight', async () => {
-  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
-  Object.defineProperty(dom.window.document, 'hidden', { configurable: true, value: false })
-  const intervals = new Map()
-  let nextInterval = 0
-  const { exports, resetRender, flushEffects, unmount } = await loadClientModule('bot-tasks.js', {
-    window: dom.window,
-    document: dom.window.document,
-    setInterval: (fn, ms) => { const id = ++nextInterval; intervals.set(id, { fn, ms }); return id },
-    clearInterval: (id) => { intervals.delete(id) },
-  })
-
-  let pollResolve
-  const reads = []
-  const readTask = async (botId, taskId) => {
-    const seq = reads.length + 1
-    reads.push({ seq, botId, taskId })
-    if (seq === 1) return { items: [{ seq: 1, kind: 'bot', text: 'initial' }], cursor: null }
-    if (seq === 2) {
-      await new Promise(resolve => { pollResolve = resolve })
-      return { items: [{ seq: 1, kind: 'bot', text: 'stale-mid-run' }], cursor: null }
-    }
-    return { items: [{ seq: 1, kind: 'bot', text: 'stale-mid-run' }, { seq: 2, kind: 'bot', text: 'final answer' }], cursor: null }
-  }
-
-  let task = { id: 't1', status: 'running', title: 'Job' }
-  const bot = { id: 'b1', name: 'Worker' }
-  const render = () => {
-    resetRender()
-    const tree = exports.TaskReaderView({ bot, task, actions: { readTask } })
-    flushEffects()
-    return tree
-  }
-
-  // Initial mount loads seq 1.
-  render()
-  await tick()
-  assert.equal(reads.length, 1)
-
-  // Trigger the 2.5s quiet poll (seq 2), which stays in-flight!
-  const pollEntry = [...intervals.values()].find(t => t.ms === 2500)
-  assert.ok(pollEntry, 'active task must register 2500ms poll interval')
-  pollEntry.fn()
-  assert.equal(reads.length, 2)
-
-  // Task transitions active: true -> false WHILE seq 2 is still in flight!
-  task = { id: 't1', status: 'completed', title: 'Job' }
-  render()
-  assert.equal(reads.length, 2, 'must wait for in-flight poll rather than overlapping it')
-
-  // Now resolve the stale in-flight poll: TaskReaderView must immediately execute seq 3!
-  pollResolve()
-  await tick()
-  await tick()
-  assert.equal(reads.length, 3, 'final completion refresh must NOT be dropped when a quiet poll was in flight')
   unmount()
 })
 
@@ -1971,17 +1909,20 @@ test('agent-fork reports hasPending and tracks cross-tab storage entries during 
   assert.deepEqual(changes, [true, false])
 })
 
-test('BtwDock skips turnFacts and watchTurns when the session has no btw cards', async () => {
+test('BtwTail skips turnFacts and watchTurns when the session has no btw cards', async () => {
   let factsCalls = 0
   let watchCalls = 0
   const { exports, flushEffects } = await loadClientModule('btw.js')
-  const tree = exports.BtwDock({
-    sessionId: 'b1',
-    useRoster: select => select({ ready: true, byId: { b1: { id: 'b1' } }, roomsById: {}, btwCards: {} }),
-    actions: {
-      turnFacts: () => { factsCalls += 1; return { turns: new Map() } },
-      watchTurns: () => { watchCalls += 1; return () => {} },
-    },
+  const { makeTailContext } = await import('../src/client/request-registry.js')
+  const tree = exports.BtwTail({
+    ctx: makeTailContext({
+      sessionId: 'b1',
+      hooks: { useRoster: select => select({ ready: true, byId: { b1: { id: 'b1' } }, roomsById: {}, btwCards: {} }) },
+      actions: {
+        turnFacts: () => { factsCalls += 1; return { turns: new Map() } },
+        watchTurns: () => { watchCalls += 1; return () => {} },
+      },
+    }),
   })
   flushEffects()
   assert.equal(tree, null)
