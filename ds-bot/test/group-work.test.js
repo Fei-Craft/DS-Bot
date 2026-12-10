@@ -5103,6 +5103,125 @@ test('a post waiting for the next round does not start one after the user stops 
   host.finish('ga', '[PASS]')
 })
 
+test('a new group message runs after a stop while the previous image reading is pending', async (t) => {
+  const host = await start(t)
+  const reading = Promise.withResolvers()
+  const attachment = { attachmentId: 'sha256:pending-image', mediaType: 'image/png', name: 'shot.png' }
+  const result = { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'Image text' }] }
+  let readingSessionId
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = (options) => {
+    readingSessionId = options.sessionId
+    return reading.promise
+  }
+  const opening = host.round('stopped-image', {
+    content: [
+      { type: 'text', text: '@Writer Inspect this image' },
+      { type: 'image', attachment },
+    ],
+    source: { kind: 'user' },
+  })
+  let next
+  try {
+    await settle(() => readingSessionId === 'r1', SETTLE_MS, 'the opening round starts reading the image')
+    const stopped = await host.call('stop-room-work', { roomId: 'r1' })
+    assert.equal(stopped.ok, true)
+    assert.equal(stopped.value, true)
+
+    next = host.round('after-image-stop', host.say('@Tester Continue with the text'))
+    await settle(() => host.agentOf('gc').calls.length === 1, SETTLE_MS,
+      'the next text reaches Tester before the stopped image reading finishes')
+    assert.equal(host.agentOf('gb').calls.length, 0, 'the stopped image message never wakes Writer')
+    const savedPost = savedLogLines(host).find(line => line.text === '@Writer Inspect this image')
+    assert.deepEqual(savedPost?.images, [attachment], 'the stopped image message keeps its text and attachment in group history')
+    const followup = host.begin('gc')
+    assert.match(text(followup), /Inspect this image/)
+    assert.equal(followup.content.some(block => block.type === 'image'), false, 'the next member prompt cannot reawait the stopped image')
+    host.finish('gc', 'Continued')
+    await waitRound(next)
+    assert.equal(rt.roomActive('r1'), false, 'the next round leaves the group idle')
+
+    const lateReading = rt.imagesForGroup([attachment], 'r1')
+    reading.resolve(result)
+    assert.match((await lateReading)[0], /Image text/)
+    await settle(() => existsSync(join(host.home, 'ocr.json')), SETTLE_MS, 'the shared reading reaches the disk cache')
+    await waitRound(opening)
+    assert.equal(host.agentOf('gb').calls.length, 0, 'late image completion never wakes Writer')
+    assert.equal(rt.roomActive('r1'), false, 'late image completion leaves the group idle')
+  } finally {
+    opening.cancel()
+    next?.cancel()
+    reading.resolve(result)
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
+test('stopping a group image reading saves the rest of the opening batch without waking its members', async (t) => {
+  const host = await start(t)
+  const reading = Promise.withResolvers()
+  const attachment = { attachmentId: 'sha256:batch-image', mediaType: 'image/png', name: 'shot.png' }
+  let readingStarted = false
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = () => {
+    readingStarted = true
+    return reading.promise
+  }
+  const first = '@Writer Check the first note'
+  const imagePost = '@Writer Inspect the batch image'
+  const last = '@Chief Keep the final note'
+  host.emit('r1', 'user/message', host.say(first))
+  host.emit('r1', 'user/message', {
+    content: [{ type: 'text', text: imagePost }, { type: 'image', attachment }],
+    source: { kind: 'user' },
+  })
+  const opening = host.round('stopped-image-batch', host.say(last))
+  let next
+  try {
+    await settle(() => readingStarted, SETTLE_MS, 'the second post starts reading its image')
+    assert.equal((await host.call('stop-room-work', { roomId: 'r1' })).value, true)
+    next = host.round('after-batch-stop', host.say('@Tester Continue with the text'))
+    await settle(() => host.agentOf('gc').calls.length === 1, SETTLE_MS, 'the next text reaches Tester while the batch image is pending')
+
+    await rt.ledger.written('group-r1')
+    const history = readFileSync(join(host.home, 'ledger', 'group-r1.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+    const recorded = history.filter(line => line.who === 'User').slice(0, 3)
+    assert.deepEqual(recorded.map(line => line.text), [first, imagePost, last])
+    assert.deepEqual(recorded[1].images, [attachment])
+    assert.equal(host.agentOf('gb').calls.length, 0)
+    assert.equal(host.agentOf('ga').calls.length, 0)
+    host.begin('gc')
+    host.finish('gc', 'Continued')
+    await waitRound(next)
+    assert.equal(rt.roomActive('r1'), false)
+  } finally {
+    opening.cancel()
+    next?.cancel()
+    reading.resolve({ finish: { kind: 'aborted' } })
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
+test('an aborted image reading still delivers the group text and original image', async (t) => {
+  const host = await start(t)
+  const attachment = { attachmentId: 'sha256:aborted-image', mediaType: 'image/png', name: 'shot.png' }
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = async () => ({ finish: { kind: 'aborted', failure: { message: 'Request aborted' } } })
+  const round = host.round('aborted-ocr', {
+    content: [
+      { type: 'text', text: '@Writer Inspect this image' },
+      { type: 'image', attachment },
+    ],
+    source: { kind: 'user' },
+  })
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const wake = host.begin('gb')
+  assert.match(text(wake), /Inspect this image/)
+  assert.match(text(wake), /\[Image "shot.png" attached\]/)
+  assert.deepEqual(wake.content.filter(block => block.type === 'image').map(block => block.attachment), [attachment])
+  host.finish('gb', 'Received')
+  await waitRound(round)
+})
+
 // While a round finishes (goal check, save), the group is still taken: a message that comes
 // in then opens the next round once this one is done, never a second round beside it.
 test('a message that comes in while a round finishes waits for it, and no two rounds run', async (t) => {

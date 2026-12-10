@@ -3366,7 +3366,9 @@ export function install(rt) {
         }
       }
     }
-    return { text, images: shown.flatMap(line => line.images ?? []), files, meta: nextMeta }
+    // Keep stopped images in the group history without making a later text-only turn wait for their reading again.
+    const images = shown.flatMap(line => line.imageReadingStopped === true ? [] : (line.images ?? []))
+    return { text, images, files, meta: nextMeta }
   }
 
   async function finishedLines(room, slot) {
@@ -4597,8 +4599,8 @@ export function install(rt) {
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
 
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
-      const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
-      const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
+      const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room), signal)
+      const text = [post.text, ...(readings ?? []), ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       const presented = presentedFiles(post.presented)
       say(room, {
@@ -4610,6 +4612,7 @@ export function install(rt) {
         ...(post.eventSeq === undefined ? {} : { eventSeq: post.eventSeq }),
         ...(post.eventSession === undefined ? {} : { eventSession: post.eventSession }),
         ...(post.images === undefined ? {} : { images: post.images }),
+        ...(readings === undefined ? { imageReadingStopped: true } : {}),
         ...(post.files === undefined ? {} : { files: post.files }),
         ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}),
         ...(presented.length > 0 ? { presented } : {}),
@@ -4623,6 +4626,7 @@ export function install(rt) {
       post._afterSeq = room.seq + 1
     }
     await rt.save()
+    if (signal.aborted) return
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0

@@ -451,11 +451,9 @@ export function install(rt) {
     }
   }
 
-  // Members read the group as text, so a picture posted there reaches every member,
-  // vision model or not, as its reading; the image block itself also rides with the
-  // prompt for members whose model or tools can inspect it directly.
-  async function imagesForGroup(attachments, sessionId) {
+  async function readGroupImages(attachments, sessionId, signal) {
     await loadOcr()
+    if (signal?.aborted) return undefined
     return Promise.all(attachments.map(async (attachment) => {
       const reading = await imageReading(attachment, sessionId)
       const label = imageLabel(attachment)
@@ -469,6 +467,24 @@ export function install(rt) {
         ? `[Image ${label}${saved} attached${ocr}]`
         : `[Image ${label}${saved}, read by ${reading.model}:${ocr}]\n${reading.text}\n[End of image ${label}]`
     }))
+  }
+
+  /**
+   * Return the group transcript lines, or undefined if this round stops waiting.
+   * @param {AbortSignal} [signal] Cancels this wait only. Other sessions may share the reading.
+   */
+  async function imagesForGroup(attachments, sessionId, signal) {
+    if (signal === undefined) return readGroupImages(attachments, sessionId)
+    if (signal.aborted) return undefined
+
+    const { promise: aborted, resolve } = Promise.withResolvers()
+    const onAbort = () => resolve(undefined)
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await Promise.race([readGroupImages(attachments, sessionId, signal), aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   async function withImagesAsText(messages, sessionId) {
