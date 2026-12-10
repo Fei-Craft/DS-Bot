@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { RpcClient } from '../../../link/src/index.ts'
-import { callBot, callBotState, openLink, type TeamState } from '../connection.ts'
+import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
@@ -10,6 +10,7 @@ import { OPTIMISTIC, optimistic, withWrites, type Write } from './optimistic.ts'
 import { fillTeamPhotos } from './photos.ts'
 import { mergeTeamState } from './mark-state.ts'
 import { acquireTransferHold, hasActiveTransferHolds, onTransferHoldsIdle } from './transfer-hold.ts'
+import { clearAllImageCaches } from './image-cache.ts'
 import { t } from '../ui/i18n.ts'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
 
@@ -77,6 +78,15 @@ export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
 }
 
+const TRANSFER_ENDPOINTS = new Set([
+  'file-download',
+  'stage-image',
+  'stage-file',
+  'stage-upload-start',
+  'stage-upload-chunk',
+  'stage-upload-finish',
+])
+
 // Keeps the link up and the team state fresh. `call` runs one /api/bot endpoint.
 export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, hooks?: TeamLinkHooks) {
   const hooksRef = useRef(hooks)
@@ -89,6 +99,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [online, setOnline] = useState(false)
   // The encrypted link is up (calls can go), before the handshake says the computer is current.
   const [linked, setLinked] = useState(false)
+  const [supportsBinary, setSupportsBinary] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
@@ -110,6 +121,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setTeam(null)
     setOnline(false)
     setLinked(false)
+    setSupportsBinary(false)
     setError(null)
     setAuthError(null)
     setHello(null)
@@ -154,11 +166,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
-    const releaseTransfer = endpoint === 'file-download' || endpoint === 'stage-file' || endpoint === 'stage-image' ? acquireTransferHold() : undefined
+    const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
     try {
       await ensureUnlock(endpoint)
       if (clientRef.current !== client) throw offline()
-      if (endpoint === 'state' || endpoint === 'hello' || endpoint === 'notices' || endpoint === 'push-register' || endpoint === 'push-unregister') {
+      if (endpoint === 'state' || endpoint === 'hello' || endpoint === 'notices' || endpoint === 'push-register' || endpoint === 'push-unregister'
+        || endpoint.startsWith('stage-upload-')) {
         return await callBot(client, endpoint, payload)
       }
       // Show the write's effect at once; the reply's state (or a full reload
@@ -187,6 +200,29 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     }
   }, [apply, computer.hostDeviceId])
 
+  const callBinary = useCallback(async <T = unknown>(
+    endpoint: string,
+    payload: unknown = {},
+    binary?: Uint8Array,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ value: T; binary?: Uint8Array }> => {
+    const client = clientRef.current
+    if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
+    if (!client.supportsBinary()) {
+      throw Object.assign(new Error('Binary link is not supported by this host'), { code: 'BINARY_UNSUPPORTED' })
+    }
+    const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
+    try {
+      await ensureUnlock(endpoint)
+      if (clientRef.current !== client) throw offline()
+      return await callBotBinary<T>(client, endpoint, payload, binary, options?.signal)
+    } catch (failure) {
+      throw localized(failure)
+    } finally {
+      releaseTransfer?.()
+    }
+  }, [computer.hostDeviceId])
+
   useEffect(() => {
     let stopped = false
     let connecting = false
@@ -208,10 +244,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     revision.current = -1
     writes.current = []
     liveKey.current = undefined
+    clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
     setTeam(null)
     setOnline(false)
     setLinked(false)
+    setSupportsBinary(false)
     setError(null)
     setAuthError(null)
     setHello(null)
@@ -253,6 +291,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (clientRef.current === client) clientRef.current = undefined
       setOnline(false)
       setLinked(false)
+      setSupportsBinary(false)
       hooksRef.current?.onDisconnected?.()
       void client.close()
     }
@@ -320,6 +359,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         activeClient = client
         clientRef.current = client
         setLinked(true)
+        setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
 
         // Register close and feed handlers immediately after openLink() so a drop
         // or event during the hello/notices handshake is never missed.
@@ -360,6 +400,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           clientRef.current = undefined
           setOnline(false)
           setLinked(false)
+          setSupportsBinary(false)
           hooksRef.current?.onDisconnected?.()
           clearTimeout(timer)
           if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
@@ -390,6 +431,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (clientRef.current === client) clientRef.current = undefined
           setError(t('Update DS Bot on the computer to use this phone.'))
           setLinked(false)
+          setSupportsBinary(false)
           void client.close()
           connecting = false
           scheduleReconnect()
@@ -478,6 +520,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           clientRef.current = undefined
           setOnline(false)
           setLinked(false)
+          setSupportsBinary(false)
           if (notifiedConnected) hooksRef.current?.onDisconnected?.()
           void client.close()
         }
@@ -529,6 +572,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             if (clientRef.current === current) clientRef.current = undefined
             setOnline(false)
             setLinked(false)
+            setSupportsBinary(false)
             hooksRef.current?.onDisconnected?.()
             void current.close()
           }
@@ -559,6 +603,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (clientRef.current === current) clientRef.current = undefined
         setOnline(false)
         setLinked(false)
+        setSupportsBinary(false)
         hooksRef.current?.onDisconnected?.()
         void current.close()
       }
@@ -653,6 +698,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     error: switched ? null : error,
     authError: switched ? null : authError,
     call,
+    callBinary,
+    supportsBinary: switched ? false : supportsBinary,
     refresh,
     clientRef,
     hello: switched ? null : hello,

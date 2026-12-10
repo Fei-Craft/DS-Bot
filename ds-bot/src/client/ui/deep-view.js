@@ -699,6 +699,8 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-q-inline>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-q-hold{width:100%;display:flex}
+/* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
 .bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
 .bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-q-settled{animation:none}

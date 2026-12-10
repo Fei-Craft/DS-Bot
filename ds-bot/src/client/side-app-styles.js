@@ -94,6 +94,32 @@ export const SIDE_APP_CSS = `
 [data-bt-layout=flat] .bt-sapp-card{margin-left:0}
 @media (max-width:640px){.bt-sapp-card{margin-left:0}}
 .bt-sapp-card[data-failed] .dsb-tool-summary{color:var(--bt-danger)}
+.bt-sapp-live-bar{flex-wrap:nowrap;gap:6px}
+.bt-sapp-url{flex:1;min-width:0;display:flex;align-items:center;gap:4px;height:28px;padding:0 4px 0 10px;border:.5px solid var(--bt-line-2);border-radius:999px;background:var(--bt-hover)}
+.bt-sapp-url:focus-within{background:var(--bt-main);border-color:var(--bt-accent)}
+.bt-sapp-url-in{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:12px;line-height:18px;padding:0}
+.bt-sapp-url-in::placeholder{color:var(--bt-ink-3)}
+.bt-sapp-url-go{flex:none;height:22px;padding:0 8px;border:0;border-radius:999px;background:var(--bt-active);color:var(--bt-ink);font:inherit;font-size:11px;font-weight:500;cursor:pointer}
+.bt-sapp-url-go:hover:not(:disabled){background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-sapp-url-go:disabled{opacity:.4;cursor:default}
+.bt-sapp-live-controls{min-height:34px;padding:3px 6px;gap:6px;justify-content:flex-start}
+.bt-sapp-group{display:inline-flex;align-items:center;gap:1px;flex:none}
+.bt-sapp-sep{width:1px;height:14px;background:var(--bt-line-2);flex:none;margin:0 2px}
+.bt-sapp-zoom-group{margin-left:auto}
+.bt-sapp[data-app=live-preview] .bt-sapp-status-path{direction:ltr}
+.bt-sapp-live-stage{align-items:stretch}
+.bt-sapp-live-stage[data-zoom]{justify-content:flex-start}
+.bt-sapp-zoom-box{position:relative;flex:1 0 auto;min-width:100%;min-height:100%;display:flex;justify-content:center}
+.bt-sapp-live-stage:not([data-fit]) .bt-sapp-zoom-box{flex:none;min-width:0}
+.bt-sapp-live-stage[data-zoom] .bt-sapp-zoom-box{display:block;flex:none}
+.bt-sapp-live-frame{color-scheme:normal}
+.bt-sapp-live-stage[data-appearance=dark] .bt-sapp-live-frame{color-scheme:dark;background:var(--bt-main)}
+.bt-sapp-live-stage[data-appearance=light] .bt-sapp-live-frame{color-scheme:light}
+.bt-sapp-live-ico{width:40px;height:40px;border-radius:10px;background:var(--bt-hover);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;margin-bottom:4px}
+.bt-sapp-empty-form{display:flex;align-items:center;gap:6px;width:100%;max-width:340px;margin-top:8px}
+.bt-sapp-empty-input{flex:1;min-width:0;height:32px;padding:0 10px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px}
+.bt-sapp-empty-input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-1px}
+.bt-sapp-empty-form .bt-soft{margin-top:0;flex:none}
 @media (hover:none){.bt-sapp-device,.bt-sapp-live{height:34px}.bt-sapp-bar{height:52px}}
 @media (prefers-reduced-motion:reduce){.bt-sapp-frame,.bt-sapp-frame[data-fade],.bt-sapp-pill,.bt-sapp-ask{animation:none;transition:none}}
 

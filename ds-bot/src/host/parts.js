@@ -5051,8 +5051,10 @@ export function install(rt) {
   const precommitInputKeyOf = message => message?.source?.idempotencyKey ?? transferKeyOf(message)
   const precommitPauseOf = id => state.switching?.[id]?.precommitPause
   const isPrecommitPaused = id => precommitPauseOf(id) !== undefined
-  const clearAutoSwitchChain = (id, { retryPrecommit = false, completed = false } = {}) => {
+  const clearAutoSwitchChain = (id, { retryPrecommit = false, completed = false, turn, respectHandoffTurn = false } = {}) => {
     if (typeof id !== 'string' || id === '') return false
+    const minReleaseTurn = autoSwitchChains.get(id)?.minReleaseTurn
+    if (respectHandoffTurn && Number.isInteger(minReleaseTurn) && (!Number.isInteger(turn) || turn < minReleaseTurn)) return false
     autoSwitchChains.delete(id)
     if (completed || retryPrecommit) precommitFailures.delete(id)
     if (!retryPrecommit || !isPrecommitPaused(id)) return false
@@ -6001,14 +6003,15 @@ export function install(rt) {
     }
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
-    if (resume) {
+    if (resume || job.overflow === true) {
       const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
+        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
       })
-      rt.carryRunawayGuard?.(agent.id, freshId)
+      if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     } else {
       autoSwitchChains.delete(agent.id)
     }
@@ -6908,6 +6911,7 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
+        autoSwitchChains.delete(agent.id)
       }
       return
     }
@@ -6983,7 +6987,10 @@ export function install(rt) {
     const tokens = context.used
     lowerPartBase(agent.id, tokens)
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
-    if (tokens !== undefined && tokens < lines.check) deferredSwitch.delete(agent.id)
+    if (tokens !== undefined && tokens < lines.check) {
+      deferredSwitch.delete(agent.id)
+      autoSwitchChains.delete(agent.id)
+    }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)
     // Condensed past the check line and still there: a checkpoint that did not make

@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { t } from './i18n.js'
 import { reducedMotion, useMorph } from './motion.js'
-import { AnsweredCell, clearJustAnswered, closedLabel, noteJustAnswered, useAnswerMorph, useFoldCard } from './questions.js'
+import { AnsweredCell, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
 import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
@@ -124,8 +124,8 @@ export function SettledView({ id, title, view, answer = null, closed }) {
   const hasDetail = view !== null && typeof view === 'object'
   const cardRef = useRef(null)
   const bodyRef = useRef(null)
-  useAnswerMorph(cardRef, 'view', id)
   const fold = useFoldCard(cardRef, bodyRef, hasDetail)
+  useAnswerMorph(cardRef, 'view', id)
   const badge = summary.badge
     ? h('span', { className: 'bt-q-badge', 'data-accent': summary.badge.accent ? '' : undefined }, summary.badge.text)
     : null
@@ -160,6 +160,7 @@ export function SettledView({ id, title, view, answer = null, closed }) {
 // A view waiting for its answer, inline at its call or in the conversation tail.
 export function PendingView({ sessionId, view, actions, inline, bare = false }) {
   const [answered, setAnswered] = useState(null)
+  const claimedIdRef = useRef(null)
   const boxRef = useRef(null)
   const hold = useDockHold(sessionId, 'view', view.id, actions, inline)
   const { busy, run: runAction } = useCardAction(async ({ make, settle = false, onFail }) => {
@@ -168,6 +169,9 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
       await make()
       if (settle) setAnswered(view.id)
     } catch (failure) {
+      // A card the settled reply already claimed stays hidden even if its answer RPC
+      // failed afterwards: un-hiding it now would re-expand the transcript frame.
+      if (claimedIdRef.current === view.id) return
       onFail?.()
       setAnswered(null)
       actions?.reportError?.(failure, 'view')
@@ -178,11 +182,24 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
   const onSubmit = (action, values) => {
     if (busy) return
     const height = boxRef.current?.firstElementChild?.offsetHeight || boxRef.current?.offsetHeight
-    if (inline) noteJustAnswered('view', view.id, height)
+    if (inline) {
+      noteJustAnswered('view', view.id, height, (settledNode) => {
+        const current = boxRef.current
+        if (!current) return true
+        if (settledNode && !sameCardContainer(current, settledNode)) return false
+        claimedIdRef.current = view.id
+        if (current.dataset) current.dataset.claimed = ''
+        setAnswered(view.id)
+        return true
+      })
+    }
     void runAction({
       make: () => actions.answerView(sessionId, view.id, action, values),
       settle: true,
-      onFail: () => clearJustAnswered('view', view.id),
+      onFail: () => {
+        if (boxRef.current?.dataset) delete boxRef.current.dataset.claimed
+        clearJustAnswered('view', view.id)
+      },
     })
   }
   const onDismiss = () => {

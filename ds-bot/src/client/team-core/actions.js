@@ -102,6 +102,50 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
     }
   }
+  const openSideApp = async (sessionId, descriptor, { auto = false, reopen = false } = {}) => {
+    const parsed = parseDescriptor(descriptor)
+    if (parsed === undefined) throw new Error('This card has no file to open.')
+    const tab = tabFromDescriptor(parsed, sessionId)
+    // A card from an earlier part reopens only after the host proves the file again against
+    // the conversation the card came from: an old card never rebinds to another folder, and
+    // a refusal leaves the panel as it was.
+    if (reopen) {
+      if (tab.app === 'live-preview') {
+        const opened = await call('live-preview-open', {
+          url: tab.displayPath,
+          title: tab.title,
+          appearance: tab.appearance,
+          viewport: tab.viewport,
+          zoom: tab.zoom,
+          sessionId: tab.sessionId,
+        })
+        if (opened?.ticketId) tab.ticketId = opened.ticketId
+      } else {
+        await call('side-app-open', reopenBody(tab))
+      }
+    }
+    const snap = roster.getSnapshot()
+    const subject = subjectOf(snap, sessionId)
+    let full = false
+    let replacedSessionId = null
+    ui.set((state) => {
+      const own = state.fileTabs?.[subject] ?? []
+      const prev = own.find(item => item.key === tab.key)
+      const result = openFileTab(own, tab)
+      full = result.full
+      if (result.full) return state
+      if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
+      const keep = auto && state.details && subjectOf(snap, state.details) !== subject
+      return {
+        ...state,
+        fileTabs: { ...state.fileTabs, [subject]: result.tabs },
+        ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
+      }
+    })
+    if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
+    if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
+    return tab
+  }
   return {
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), newChat: mode, newChatSection: sectionId ?? null, inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false })) },
@@ -194,39 +238,24 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         return { ...state, inbox: false, details: id, view: 'chat-map', renaming: false, tab: null, panelYield: yieldTo(state, 'chat-map') }
       })
     },
-    // The Canvas and Reader tabs of a subject. A descriptor from a card, a tool result or
-    // an unconsumed open names the file; the host proves it again on every read. `auto`
-    // opens never move the user off the conversation they are in: they only touch the
-    // panel of the subject they belong to.
-    openSideApp: async (sessionId, descriptor, { auto = false, reopen = false } = {}) => {
-      const parsed = parseDescriptor(descriptor)
-      if (parsed === undefined) throw new Error('This card has no file to open.')
-      const tab = tabFromDescriptor(parsed, sessionId)
-      // A card from an earlier part reopens only after the host proves the file again against
-      // the conversation the card came from: an old card never rebinds to another folder, and
-      // a refusal leaves the panel as it was.
-      if (reopen) await call('side-app-open', reopenBody(tab))
-      const snap = roster.getSnapshot()
-      const subject = subjectOf(snap, sessionId)
-      let full = false
-      let replacedSessionId = null
-      ui.set((state) => {
-        const own = state.fileTabs?.[subject] ?? []
-        const prev = own.find(item => item.key === tab.key)
-        const result = openFileTab(own, tab)
-        full = result.full
-        if (result.full) return state
-        if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
-        const keep = auto && state.details && subjectOf(snap, state.details) !== subject
-        return {
-          ...state,
-          fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-          ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
-        }
-      })
-      if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
-      if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
-      return tab
+    // The Canvas, Reader and Live Preview tabs of a subject. A descriptor from a card,
+    // a tool result or an unconsumed open names the target; the host proves it again on
+    // every read. `auto` opens never move the user off the conversation they are in.
+    openSideApp,
+    openLivePreview: async (sessionId, options = {}) => {
+      const url = typeof options?.url === 'string' && options.url.trim() !== '' ? options.url.trim() : 'live-preview://new'
+      const descriptor = {
+        v: 1,
+        app: 'live-preview',
+        sessionId,
+        workspaceTag: 'live-preview',
+        displayPath: url,
+        ...(typeof options?.title === 'string' && options.title.trim() !== '' ? { title: options.title.trim() } : {}),
+        ...(options?.appearance ? { appearance: options.appearance } : {}),
+        ...(options?.viewport ? { viewport: options.viewport } : {}),
+        ...(options?.zoom ? { zoom: options.zoom } : {}),
+      }
+      return await openSideApp(sessionId, descriptor, { reopen: url !== 'live-preview://new' })
     },
     activateSideApp: (sessionId, key) => {
       ui.set((state) => {
@@ -242,6 +271,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const own = state.fileTabs?.[subject] ?? []
         const closing = own.find(tab => tab.key === key)
         if (closing === undefined) return state
+        if (closing.app === 'live-preview' && closing.ticketId) {
+          void call('live-preview-close', { ticketId: closing.ticketId }).catch(() => {})
+        }
         // Only this tab's own conversation loses its reading state.
         dropSession(key, closing.sessionId)
         const rest = closeFileTab(own, key)

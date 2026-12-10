@@ -20,6 +20,7 @@ const registry = new Map([
   builtin('canvas', 4, 400, 520, null, { title: 'Canvas', files: true, extensions: ['.html', '.htm'] }),
   builtin('reader', 5, 360, 520, 720, { title: 'Reader', files: true, extensions: ['.md', '.markdown', '.mdx'] }),
   builtin('chat-map', 6, 340, 420, 640, { title: 'Thread map', menu: true, teamOnly: true }),
+  builtin('live-preview', 7, 400, 560, null, { title: 'Live Preview', files: true }),
 ])
 
 const normWidth = (w) => {
@@ -120,17 +121,39 @@ export const fileTabKey = (app, workspaceTag, displayPath) => `${app}\u0000${wor
 export const MODES = ['preview', 'source', 'diff']
 export const modeOf = value => (MODES.includes(value) ? value : 'preview')
 
+const LIVE_APPEARANCES = new Set(['system', 'light', 'dark'])
+const LIVE_VIEWPORTS = new Set(['fit', 'desktop', 'tablet', 'phone'])
+const LIVE_ZOOMS = new Set([100, 150, 200])
+
 /** A card or tool-result descriptor, validated; undefined for anything else. */
 export function parseDescriptor(value) {
   if (value === null || typeof value !== 'object') return undefined
   if (value.v !== 1 || !isFileApp(value.app)) return undefined
   if (typeof value.workspaceTag !== 'string' || value.workspaceTag === '') return undefined
   if (typeof value.displayPath !== 'string' || value.displayPath === '') return undefined
+  if (value.app === 'live-preview' && value.displayPath !== 'live-preview://new') {
+    try {
+      const parsedUrl = new URL(value.displayPath)
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return undefined
+    } catch {
+      return undefined
+    }
+  }
   const sessionId = typeof value.sessionId === 'string' && value.sessionId !== '' ? value.sessionId : undefined
+  const liveExtra = value.app === 'live-preview'
+    ? {
+        ...(typeof value.title === 'string' && value.title.trim() !== '' ? { title: value.title.trim().slice(0, 80) } : {}),
+        ...(typeof value.ticketId === 'string' && value.ticketId.trim() !== '' ? { ticketId: value.ticketId.trim() } : {}),
+        ...(LIVE_APPEARANCES.has(value.appearance) ? { appearance: value.appearance } : {}),
+        ...(LIVE_VIEWPORTS.has(value.viewport) ? { viewport: value.viewport } : {}),
+        ...(LIVE_ZOOMS.has(Number(value.zoom)) ? { zoom: Number(value.zoom) } : {}),
+      }
+    : {}
   return {
     v: 1, app: value.app, workspaceTag: value.workspaceTag, displayPath: value.displayPath,
     ...(sessionId ? { sessionId } : {}),
     ...(MODES.includes(value.tab) ? { tab: value.tab } : {}),
+    ...liveExtra,
   }
 }
 
@@ -151,6 +174,15 @@ export const tabFromDescriptor = (descriptor, sessionId) => ({
   sessionId: descriptor.sessionId ?? sessionId,
   mode: modeOf(descriptor.tab),
   asked: MODES.includes(descriptor.tab),
+  ...(descriptor.app === 'live-preview'
+    ? {
+        ...(descriptor.title ? { title: descriptor.title } : {}),
+        ...(descriptor.ticketId ? { ticketId: descriptor.ticketId } : {}),
+        ...(descriptor.appearance ? { appearance: descriptor.appearance } : {}),
+        ...(descriptor.viewport ? { viewport: descriptor.viewport } : {}),
+        ...(descriptor.zoom ? { zoom: descriptor.zoom } : {}),
+      }
+    : {}),
 })
 
 /** The file descriptor the host endpoints take, from a tab. */
@@ -170,7 +202,16 @@ export function openFileTab(tabs, tab) {
   const stored = ({ asked: _asked, ...rest }) => rest
   if (at >= 0) {
     const asked = tab.asked === true || tab.mode !== 'preview'
-    const next = tabs.map((item, index) => (index === at ? { ...item, sessionId: tab.sessionId ?? item.sessionId, ...(asked ? { mode: tab.mode } : {}) } : item))
+    const livePatch = tab.app === 'live-preview'
+      ? {
+          ...(tab.title ? { title: tab.title } : {}),
+          ...(tab.ticketId ? { ticketId: tab.ticketId } : {}),
+          ...(tab.appearance ? { appearance: tab.appearance } : {}),
+          ...(tab.viewport ? { viewport: tab.viewport } : {}),
+          ...(tab.zoom ? { zoom: tab.zoom } : {}),
+        }
+      : {}
+    const next = tabs.map((item, index) => (index === at ? { ...item, ...livePatch, sessionId: tab.sessionId ?? item.sessionId, ...(asked ? { mode: tab.mode } : {}) } : item))
     return { tabs: next, active: tab.key, full: false }
   }
   if (tabs.length >= FILE_TABS_MAX) return { tabs, active: null, full: true }
@@ -196,8 +237,21 @@ export function restoreAll(value) {
 export function tabLabels(tabs) {
   const name = path => path.split('/').pop()
   const counts = new Map()
-  for (const tab of tabs) counts.set(name(tab.displayPath), (counts.get(name(tab.displayPath)) ?? 0) + 1)
+  for (const tab of tabs) {
+    if (tab.app === 'live-preview') continue
+    counts.set(name(tab.displayPath), (counts.get(name(tab.displayPath)) ?? 0) + 1)
+  }
   return new Map(tabs.map((tab) => {
+    if (tab.app === 'live-preview') {
+      if (typeof tab.title === 'string' && tab.title.trim() !== '') return [tab.key, tab.title.trim()]
+      if (tab.displayPath === 'live-preview://new') return [tab.key, 'Live Preview']
+      try {
+        const parsed = new URL(tab.displayPath)
+        return [tab.key, parsed.host || tab.displayPath]
+      } catch {
+        return [tab.key, tab.displayPath]
+      }
+    }
     const parts = tab.displayPath.split('/')
     const own = parts.pop()
     return [tab.key, counts.get(own) > 1 && parts.length > 0 ? `${parts.at(-1)}/${own}` : own]
@@ -205,7 +259,17 @@ export function tabLabels(tabs) {
 }
 
 // What storage keeps of a subject's tabs: identity and mode, never text or addresses.
-export const persistTabs = tabs => tabs.map(({ key, app, workspaceTag, displayPath, sessionId, mode }) => ({ key, app, workspaceTag, displayPath, sessionId, mode }))
+export const persistTabs = tabs => tabs.map(({ key, app, workspaceTag, displayPath, sessionId, mode, title, appearance, viewport, zoom }) => ({
+  key, app, workspaceTag, displayPath, sessionId, mode,
+  ...(app === 'live-preview'
+    ? {
+        ...(title ? { title } : {}),
+        ...(appearance ? { appearance } : {}),
+        ...(viewport ? { viewport } : {}),
+        ...(zoom ? { zoom } : {}),
+      }
+    : {}),
+}))
 export function restoreTabs(value) {
   if (!Array.isArray(value)) return []
   const tabs = []

@@ -1,4 +1,4 @@
-import { Component, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
@@ -10,6 +10,7 @@ import { Dialog } from './ui/dialog.js'
 export { settingsOwnsKeyboard }
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { useGlide } from './motion.js'
+import { pageMove, pageTransition } from './page-transition.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
 import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen } from './settings-tour.js'
@@ -558,16 +559,17 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
-export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
+export function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
   // Warm host and client local-agent quota caches as soon as Settings opens so Models →
-  // Local agents and Usage show readings with zero wait.
+  // Local agents and Usage show readings with zero wait. The proxy below passes
+  // `providers` through unchanged, so the host's own reference keys the effect.
   useEffect(() => {
     if (leaving) {
       closeActiveQuotaPopover()
       return
     }
-    if (actions.providers !== undefined) warmClientQuotas()
-  }, [leaving, actions.providers])
+    if (hostActions.providers !== undefined) warmClientQuotas()
+  }, [leaving, hostActions.providers])
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [paletteFailures, setPaletteFailures] = useState(0)
@@ -579,11 +581,46 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
   tourRef.current = tour
+  // Every move to another page, from the rail or from a page, runs as one view transition
+  // (page-transition.js). A walkthrough moves the page under its own spotlight, so its
+  // steps change in place.
+  const transition = useMemo(() => pageTransition(), [])
+  const routeRef = useRef({ page, id })
+  routeRef.current = { page, id }
+  const askedRef = useRef(null)
+  // Each explicit trip to a page counts, so going again to the part already routed (or to
+  // the first part of the open domain) still scrolls to it. The count moves with the route,
+  // inside the change, so the old page does not scroll before it is captured.
+  const [jump, setJump] = useState(0)
+  const navigate = useMemo(() => (route, counted) => {
+    const [nextPage = 'general', nextId = null] = route
+    const apply = () => {
+      if (counted) setJump(count => count + 1)
+      return hostActions.openSettings(...route)
+    }
+    const same = asked => asked?.page === nextPage && (asked.id ?? null) === nextId
+    if (tourRef.current || same(routeRef.current)) {
+      // Back to where the page already is: a change on its way elsewhere is dropped.
+      if (transition.busy() && !same(askedRef.current)) transition.cancel()
+      return apply()
+    }
+    // A second click on the way to the same page: the change under way brings it.
+    if (transition.busy() && same(askedRef.current)) return undefined
+    askedRef.current = { page: nextPage, id: nextId }
+    transition.start(apply)
+    return undefined
+  }, [hostActions, transition])
+  const actions = useMemo(
+    () => new Proxy(hostActions, { get: (target, key) => (key === 'openSettings' ? (...route) => navigate(route, false) : target[key]) }),
+    [hostActions, navigate],
+  )
+  useLayoutEffect(() => { if (leaving) transition.cancel() }, [leaving, transition])
   const update = useUpdate?.(value => value) ?? {}
   const close = useCallback(() => {
     if (tourRef.current?.mode === 'full') markTourSeen()
+    transition.cancel()
     actions.closeSettings()
-  }, [actions])
+  }, [actions, transition])
   const onEscape = useCallback(() => {
     if (palette) { setPalette(false); return }
     close()
@@ -625,14 +662,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [leaving, openPalette])
-  // Each explicit trip to a page counts, so going again to the part already routed (or to
-  // the first part of the open domain) still scrolls to it.
-  const [jump, setJump] = useState(0)
-  const go = useCallback((nextPage, nextId) => {
-    setJump(count => count + 1)
-    if (nextId === undefined) actions.openSettings(nextPage)
-    else actions.openSettings(nextPage, nextId)
-  }, [actions])
+  const go = useCallback((nextPage, nextId) => navigate(nextId === undefined ? [nextPage] : [nextPage, nextId], true), [navigate])
   const navigateForTour = useCallback((nextPage) => {
     setPalette(false)
     go(nextPage)
@@ -816,9 +846,10 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   const diagOpenToken = isDiagRoute ? jump + 1 : 0
   useEffect(() => {
     if (shown !== 'plugins' || enginePlugins || !isDiagRoute) return undefined
+    userScrolled.current = false
     let stopped = false
     const scrollToDiag = () => {
-      if (stopped) return
+      if (stopped || userScrolled.current) return
       const box = dialogRef.current?.querySelector?.('.bt-settings-scroll')
       const target = (diagSubTarget ? box?.querySelector?.(`[data-diagnostic-item="${diagSubTarget}"]`) : null)
         ?? box?.querySelector?.('[data-engine-diagnostics]')
@@ -832,7 +863,10 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     let stopObserve = 0
     const box = dialogRef.current?.querySelector?.('.bt-settings-scroll')
     if (box && typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(scrollToDiag)
+      observer = new ResizeObserver(() => {
+        if (stopped || userScrolled.current) { observer?.disconnect(); observer = null; return }
+        scrollToDiag()
+      })
       if (box.firstElementChild) observer.observe(box.firstElementChild)
       else observer.observe(box)
       stopObserve = setTimeout(() => { observer?.disconnect(); observer = null }, 2500)
@@ -955,7 +989,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     scrollToPart(key, true)
     if (key !== shown) {
       anchored.current = key
-      actions.openSettings(key)
+      hostActions.openSettings(key)
     }
   }
   const onAnchorKeyDown = (event) => {
@@ -974,10 +1008,28 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     anchors.box.current?.querySelector?.(`#bt-anchor-${nextKey}`)?.focus?.({ preventScroll: true })
   }
 
-  const depthRef = useRef({ key: pageKey, depth, move: 'up' })
-  if (depthRef.current.key !== pageKey) {
-    depthRef.current = { key: pageKey, depth, move: depth > depthRef.current.depth ? 'in' : depth < depthRef.current.depth ? 'out' : 'up' }
+  // Where the page sits: its rail entry, its level and its tab. A change of page takes
+  // the way from the last place; a page that mounts inside a view transition leaves the
+  // motion to it, so its own entrance below does not play twice.
+  const railOrder = [
+    ...groups.filter(group => group.section !== 'last').map(group => group.id),
+    ...extra.map(row => `dsh:${row.id}`),
+    ...groups.filter(group => group.section === 'last').map(group => group.id),
+  ]
+  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? partKeys.indexOf(shown) : -1 }
+  const moveRef = useRef({ place, move: null, held: false })
+  if (moveRef.current.place.key !== pageKey) {
+    moveRef.current = { place, move: pageMove(moveRef.current.place, place), held: transition.pending() }
   }
+  const dataMove = moveRef.current.held ? undefined : moveRef.current.move ?? undefined
+  const landed = useRef(pageKey)
+  useLayoutEffect(() => {
+    const moved = landed.current !== pageKey
+    landed.current = pageKey
+    // Only the page in view can hold the change: Usage stays mounted, hidden, when another is open.
+    transition.land(moved ? moveRef.current.move ?? 'swap' : null, dialogRef.current?.querySelector('.bt-settings-main>.bt-settings-page, .bt-settings-usage:not([data-off])'))
+  }, [page, id, pageKey, transition])
+  useEffect(() => () => transition.cancel(), [transition])
   // Usage stays mounted from its first visit until Settings closes: coming back to it
   // shows the same page at once instead of loading it again. Meanwhile it keeps its
   // rendered state off screen (content-visibility).
@@ -1084,13 +1136,13 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         key: pageKey,
         ref: scrollRef,
         className: 'bt-settings-scroll bt-settings-page bt-settings-parts',
-        'data-move': depthRef.current.move,
+        'data-move': dataMove,
         'data-page': shown,
         onScroll: onPartsScroll,
         onWheel: takeOver,
         onTouchMove: takeOver,
-        onKeyDown: (event) => { if (SCROLL_KEYS.has(event.key)) takeOver() },
-        onPointerDown: (event) => { if (event.target === event.currentTarget) takeOver() },
+        onKeyDown: (event) => { if (SCROLL_KEYS.has(event.key) || event.key === 'Enter') takeOver() },
+        onPointerDownCapture: takeOver,
       },
       errorLine,
       parts.map(([key, partLabel], index) => {
@@ -1114,12 +1166,12 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
       id: tabbed ? `bt-tabpanel-${shown}` : undefined,
       'aria-labelledby': tabbed ? `bt-anchor-${shown}` : undefined,
       className: tabbed ? 'bt-settings-scroll bt-settings-page bt-settings-parts' : 'bt-settings-scroll bt-settings-page',
-      'data-move': depthRef.current.move,
+      'data-move': dataMove,
       'data-page': shown,
       onWheel: takeOver,
       onTouchMove: takeOver,
-      onKeyDown: (event) => { if (SCROLL_KEYS.has(event.key)) takeOver() },
-      onPointerDown: (event) => { if (event.target === event.currentTarget) takeOver() },
+      onKeyDown: (event) => { if (SCROLL_KEYS.has(event.key) || event.key === 'Enter') takeOver() },
+      onPointerDownCapture: takeOver,
     },
       errorLine,
       h(PageBoundary, null,

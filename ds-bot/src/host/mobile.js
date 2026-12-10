@@ -38,6 +38,8 @@ export const CAPABILITIES = [
   'agents',
   'send',
   'send-images',
+  'send-files',
+  'stage-upload-chunks',
   'feed',
   'feed-room',
   'notices',
@@ -57,10 +59,12 @@ export const CAPABILITIES = [
   'image-preview',
   'file-download',
   'markdown-image',
+  'markdown-image-preview',
   'file-download-chunks',
   'write-state',
   'push-register',
 ]
+const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
 export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']
 // The notice each kind of inbox item sends (inbox.js). A source's own kinds send 'alert'.
 const INBOX_NOTICE_KIND = {
@@ -851,15 +855,33 @@ export function install(rt) {
 
   // Previews by attachment id, least recently used first; null for a photo sent whole.
   const previews = new Map()
+  const mdPreviews = new Map()
+  const MD_PREVIEWS_KEPT = 64
+  const imageLocators = new Map()
+  const IMAGE_LOCATOR_TTL = 5 * 60_000
+  const IMAGE_LOCATORS_KEPT = 500
   const keep = (key, small) => {
     previews.delete(key)
     previews.set(key, small)
     while (previews.size > PREVIEWS_KEPT) previews.delete(previews.keys().next().value)
   }
-  const shown = (key) => {
+  const keepMdPreview = (key, small) => {
+    mdPreviews.delete(key)
+    mdPreviews.set(key, small)
+    while (mdPreviews.size > MD_PREVIEWS_KEPT) mdPreviews.delete(mdPreviews.keys().next().value)
+  }
+  const keepImageLocator = (key, targetId, block) => {
+    imageLocators.delete(key)
+    imageLocators.set(key, { targetId, block, expires: Date.now() + IMAGE_LOCATOR_TTL })
+    while (imageLocators.size > IMAGE_LOCATORS_KEPT) imageLocators.delete(imageLocators.keys().next().value)
+  }
+  const encodePayloadBytes = (field, buf, wantBinary) => (wantBinary
+    ? { [RAW_BYTES]: buf }
+    : { [field]: buf.toString('base64') })
+  const shown = (key, wantBinary = false) => {
     const small = previews.get(key)
     keep(key, small)
-    return { mime: 'image/jpeg', data: small.toString('base64'), preview: true }
+    return { mime: 'image/jpeg', preview: true, ...encodePayloadBytes('data', small, wantBinary) }
   }
 
   const throughSeqOf = async (targetId) => {
@@ -892,27 +914,74 @@ export function install(rt) {
     return { room, botId, ok }
   }
 
-  async function serveImageBlock(block, wantPreview, attachments) {
+  const IMAGE_INLINE_MAX_BINARY = Math.floor(2.5 * 1024 * 1024)
+  const IMAGE_INLINE_MAX_BASE64 = Math.floor(2.2 * 1024 * 1024)
+
+  function encodeImageReply(field, bytes, mime, { wantBinary = false, offset, chunkable = false, remote = false, extra = {} } = {}) {
+    const inlineMax = wantBinary ? IMAGE_INLINE_MAX_BINARY : IMAGE_INLINE_MAX_BASE64
+    if (offset !== undefined) {
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > bytes.length) {
+        throw Object.assign(new Error('Invalid image offset'), { code: 'bot/invalid' })
+      }
+      const nextOffset = Math.min(bytes.length, offset + FILE_CHUNK_BYTES)
+      const slice = bytes.subarray(offset, nextOffset)
+      return {
+        mime,
+        size: bytes.length,
+        nextOffset,
+        done: nextOffset === bytes.length,
+        ...extra,
+        ...encodePayloadBytes(field, slice, wantBinary),
+      }
+    }
+    if (bytes.length > inlineMax && (chunkable || remote)) {
+      if (chunkable) {
+        const nextOffset = Math.min(bytes.length, FILE_CHUNK_BYTES)
+        return {
+          mime,
+          size: bytes.length,
+          nextOffset,
+          done: nextOffset === bytes.length,
+          ...extra,
+          ...encodePayloadBytes(field, bytes.subarray(0, nextOffset), wantBinary),
+        }
+      }
+      throw Object.assign(new Error('Image is too large for a single frame'), { code: 'bot/refused' })
+    }
+    return { mime, ...extra, ...encodePayloadBytes(field, bytes, wantBinary) }
+  }
+
+  async function serveImageBlock(block, wantPreview, attachments, wantBinary = false, chunkOpts = {}) {
     const key = String(block.attachment.attachmentId)
-    const hasCachedPreview = wantPreview && previews.has(key)
+    const hasCachedPreview = wantPreview && chunkOpts.offset === undefined && previews.has(key)
     if (hasCachedPreview) {
-      if (previews.get(key) !== null) return shown(key)
+      if (previews.get(key) !== null) return shown(key, wantBinary)
       keep(key, null)
     }
     // An image block's ref names no file: DSH reads it as an image, not a file.
     const bytes = Buffer.from((await attachments.readImage(block.attachment, AbortSignal.timeout(HISTORY_TIMEOUT_MS))).data)
     const mime = mediaOf(block.attachment) ?? 'image/png'
     const { width, height } = block.attachment
-    if (wantPreview && !hasCachedPreview && !(Math.max(width, height) <= PREVIEW_EDGE)) {
-      // A photo that cannot be shrunk is sent as it is, and remembered as such.
-      const small = await previewImage(bytes, mime).catch(() => null)
-      keep(key, small)
-      if (small !== null) return shown(key)
+    if (wantPreview && chunkOpts.offset === undefined && !hasCachedPreview && !(Math.max(width, height) <= PREVIEW_EDGE)) {
+      // A photo that cannot be shrunk is sent as it is, and remembered as such;
+      // transient queue-full/timeout errors are NOT cached so later requests retry.
+      let transientError = false
+      const small = await previewImage(bytes, mime, `att:${key}`).catch(() => {
+        transientError = true
+        return null
+      })
+      if (!transientError) keep(key, small)
+      if (small !== null) return shown(key, wantBinary)
     }
-    return { mime, data: bytes.toString('base64') }
+    return encodeImageReply('data', bytes, mime, {
+      wantBinary,
+      offset: chunkOpts.offset,
+      chunkable: chunkOpts.chunkable === true,
+      remote: chunkOpts.remote === true,
+    })
   }
 
-  async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments, { skipUnreadable = false } = {}) {
+  async function scanAddressForImage(address, throughSeq, attachmentId, wantPreview, attachments, { wantBinary = false, onFound, chunkOpts = {}, skipUnreadable = false } = {}) {
     let beforeSeq
     for (;;) {
       const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
@@ -934,7 +1003,8 @@ export function install(rt) {
       for (const record of page.records) {
         for (const block of eventContentBlocks(record.event)) {
           if (block?.type === 'image' && String(block.attachment?.attachmentId) === String(attachmentId)) {
-            return await serveImageBlock(block, wantPreview, attachments)
+            onFound?.(block)
+            return await serveImageBlock(block, wantPreview, attachments, wantBinary, chunkOpts)
           }
         }
       }
@@ -988,10 +1058,12 @@ export function install(rt) {
     return true
   }
 
-  async function image(body) {
+  async function image(body, options = {}) {
     const sessionId = String(body.sessionId ?? '')
     const parent = typeof body.parent === 'string' && body.parent.trim() !== '' ? body.parent.trim() : undefined
     const mode = typeof body.mode === 'string' && body.mode.trim() !== '' ? body.mode.trim() : undefined
+    const wantBinary = options?.supportsBinary === true && body.binary === true
+    const chunkOpts = { offset: body.offset, chunkable: body.chunkable === true, remote: options?.remote === true }
     const attachments = ctx.get?.('attachments')
     if (attachments === undefined) throw Object.assign(new Error('Attachments unavailable'), { code: 'bot/refused' })
 
@@ -999,7 +1071,7 @@ export function install(rt) {
       const allowed = await verifySubagentAncestry(parent, body.ancestors)
       if (!allowed) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
       const address = addressOf({ sessionId, parent, mode })
-      const found = await scanAddressForImage(address, undefined, body.attachmentId, body.preview === true, attachments)
+      const found = await scanAddressForImage(address, undefined, body.attachmentId, body.preview === true, attachments, { wantBinary, chunkOpts })
       if (found) return found
       throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
     }
@@ -1012,6 +1084,13 @@ export function install(rt) {
       sessionId,
       ...rt.partsOf(botId, room?.id).map(part => part.sessionId).reverse(),
     ])]
+    const locatorKey = `${sessionId}\n${wantedId}`
+    const cachedLocator = imageLocators.get(locatorKey)
+    if (cachedLocator !== undefined && cachedLocator.expires > Date.now() && sessions.includes(cachedLocator.targetId)) {
+      imageLocators.delete(locatorKey)
+      imageLocators.set(locatorKey, cachedLocator)
+      return await serveImageBlock(cachedLocator.block, body.preview === true, attachments, wantBinary, chunkOpts)
+    }
     // Check live and retained session inboxes first so queued images render previews
     // before the agent claims them into the paged transcript.
     const liveAgents = serviceOf(ctx, 'agents')
@@ -1035,7 +1114,7 @@ export function install(rt) {
         const content = Array.isArray(msg?.content) ? msg.content : []
         for (const block of content) {
           if (block?.type === 'image' && String(block.attachment?.attachmentId) === wantedId) {
-            return await serveImageBlock(block, body.preview === true, attachments)
+            return await serveImageBlock(block, body.preview === true, attachments, wantBinary, chunkOpts)
           }
         }
       }
@@ -1043,7 +1122,19 @@ export function install(rt) {
     for (const targetId of sessions) {
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
-      const found = await scanAddressForImage({ kind: 'session', sessionId: targetId }, throughSeq, body.attachmentId, body.preview === true, attachments, { skipUnreadable: true })
+      const found = await scanAddressForImage(
+        { kind: 'session', sessionId: targetId },
+        throughSeq,
+        body.attachmentId,
+        body.preview === true,
+        attachments,
+        {
+          wantBinary,
+          onFound: (block) => keepImageLocator(locatorKey, targetId, block),
+          chunkOpts,
+          skipUnreadable: true,
+        },
+      )
       if (found) return found
     }
     throw Object.assign(new Error('Unknown attachment'), { code: 'bot/not-found' })
@@ -1063,7 +1154,7 @@ export function install(rt) {
   const FILE_LOCATOR_TTL = 60_000
   const FILE_LOCATORS_KEPT = 200
 
-  async function attachmentChunk(attachments, ref, offset) {
+  async function attachmentChunk(attachments, ref, offset, wantBinary = false) {
     const path = attachments.fileHostPath?.(ref)
     if (path !== undefined) {
       const handle = await open(path, 'r').catch(error => {
@@ -1076,7 +1167,7 @@ export function install(rt) {
         const bytes = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, info.size - offset))
         const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
         if (bytesRead !== bytes.length) throw unavailable()
-        return { name: nameOf(ref.name), mime: mediaOf(ref) ?? mimeOf(ref.name), bytes: bytes.toString('base64'), size: info.size, version: ref.attachmentId, nextOffset: offset + bytesRead, done: offset + bytesRead === info.size }
+        return { name: nameOf(ref.name), mime: mediaOf(ref) ?? mimeOf(ref.name), ...encodePayloadBytes('bytes', bytes, wantBinary), size: info.size, version: ref.attachmentId, nextOffset: offset + bytesRead, done: offset + bytesRead === info.size }
       } finally { await handle.close() }
     }
     const chunks = []
@@ -1092,11 +1183,12 @@ export function install(rt) {
     const size = ref.bytes
     if (offset > size || (length === 0 && offset < size)) throw unavailable()
     const nextOffset = offset + length
-    return { name: nameOf(ref.name), mime: mediaOf(ref) ?? mimeOf(ref.name), bytes: Buffer.concat(chunks).toString('base64'), size, version: ref.attachmentId, nextOffset, done: nextOffset >= size }
+    return { name: nameOf(ref.name), mime: mediaOf(ref) ?? mimeOf(ref.name), ...encodePayloadBytes('bytes', Buffer.concat(chunks), wantBinary), size, version: ref.attachmentId, nextOffset, done: nextOffset >= size }
   }
 
-  async function fileDownload(body) {
+  async function fileDownload(body, options = {}) {
     await rt.load()
+    const wantBinary = options?.supportsBinary === true && body.binary === true
     const chunked = body.offset !== undefined
     const offset = chunked ? body.offset : 0
     if (!Number.isSafeInteger(offset) || offset < 0) throw Object.assign(new Error('Invalid file offset'), { code: 'bot/invalid' })
@@ -1136,11 +1228,11 @@ export function install(rt) {
       if (file === undefined) throw unavailable()
       const { bytes, name } = file
       const result = { name: nameOf(name), mime: 'text/plain', size: bytes.length }
-      if (!chunked) return { ...result, bytes: bytes.toString('base64') }
+      if (!chunked) return { ...result, ...encodePayloadBytes('bytes', bytes, wantBinary) }
       const version = createHash('sha256').update(bytes).update('\0').update(name).digest('hex')
       if (offset > bytes.length || (body.version !== undefined && body.version !== version)) throw unavailable()
       const nextOffset = Math.min(bytes.length, offset + FILE_CHUNK_BYTES)
-      return { ...result, version, nextOffset, done: nextOffset === bytes.length, bytes: bytes.subarray(offset, nextOffset).toString('base64') }
+      return { ...result, version, nextOffset, done: nextOffset === bytes.length, ...encodePayloadBytes('bytes', bytes.subarray(offset, nextOffset), wantBinary) }
     }
     if (room !== undefined && attachmentId !== undefined && presentedSeq === undefined) {
       const overflow = rt.roomOverflow(room, attachmentId)
@@ -1149,7 +1241,7 @@ export function install(rt) {
     const locatorKey = chunked && attachmentId !== undefined && presentedSeq === undefined ? `${sessionId}\n${attachmentId}` : undefined
     const locator = fileLocators.get(locatorKey)
     if (locator !== undefined && locator.expires > Date.now() && sessions.includes(locator.targetId)) {
-      return projectDownload(attachmentChunk(attachments, locator.ref, offset))
+      return projectDownload(attachmentChunk(attachments, locator.ref, offset, wantBinary))
     }
     for (const targetId of sessions) {
       const throughSeq = await throughSeqOf(targetId)
@@ -1191,12 +1283,12 @@ export function install(rt) {
                 const bytes = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, info.size - offset))
                 const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset)
                 if (bytesRead !== bytes.length) throw unavailable()
-                return projectDownload({ name: file.name || nameOf(file.path), mime: mimeOf(file.path), bytes: bytes.toString('base64'), size: info.size, version, nextOffset: offset + bytesRead, done: offset + bytesRead === info.size })
+                return projectDownload({ name: file.name || nameOf(file.path), mime: mimeOf(file.path), ...encodePayloadBytes('bytes', bytes, wantBinary), size: info.size, version, nextOffset: offset + bytesRead, done: offset + bytesRead === info.size })
               } finally { await handle.close() }
             }
             if (info.size > FILE_DOWNLOAD_MAX) throw tooLarge()
             const bytes = await readFile(realPath ?? file.path)
-            return projectDownload({ name: typeof file.name === 'string' && file.name !== '' ? file.name : nameOf(file.path), mime: mimeOf(file.path), bytes: bytes.toString('base64'), size: bytes.length })
+            return projectDownload({ name: typeof file.name === 'string' && file.name !== '' ? file.name : nameOf(file.path), mime: mimeOf(file.path), ...encodePayloadBytes('bytes', bytes, wantBinary), size: bytes.length })
           }
           if (attachmentId === undefined) continue
           const content = Array.isArray(event?.data?.content) ? event.data.content : []
@@ -1213,7 +1305,7 @@ export function install(rt) {
                 fileLocators.set(locatorKey, { targetId, ref: block.attachment, expires: Date.now() + FILE_LOCATOR_TTL })
                 if (fileLocators.size > FILE_LOCATORS_KEPT) fileLocators.delete(fileLocators.keys().next().value)
               }
-              return projectDownload(attachmentChunk(attachments, block.attachment, offset))
+              return projectDownload(attachmentChunk(attachments, block.attachment, offset, wantBinary))
             }
             const chunks = []
             let size = 0
@@ -1223,7 +1315,7 @@ export function install(rt) {
               chunks.push(Buffer.from(chunk))
             }
             const bytes = Buffer.concat(chunks)
-            return projectDownload({ name: nameOf(block.attachment.name ?? 'file'), mime: mediaOf(block.attachment) ?? mimeOf(block.attachment.name ?? ''), bytes: bytes.toString('base64'), size: bytes.length })
+            return projectDownload({ name: nameOf(block.attachment.name ?? 'file'), mime: mediaOf(block.attachment) ?? mimeOf(block.attachment.name ?? ''), ...encodePayloadBytes('bytes', bytes, wantBinary), size: bytes.length })
           }
         }
         if (page.hasMore !== true) break
@@ -1305,7 +1397,7 @@ export function install(rt) {
     return false
   }
 
-  async function markdownImage(body, { allowAgentArtifacts = false, trustedAuthorId } = {}) {
+  async function markdownImage(body, { allowAgentArtifacts = false, trustedAuthorId, supportsBinary = false, remote = false } = {}) {
     const sessionId = String(body.sessionId ?? '')
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw Object.assign(new Error('No image named'), { code: 'bot/invalid' })
@@ -1496,16 +1588,52 @@ export function install(rt) {
       if (error?.safeFileReason === 'changed') throw Object.assign(new Error('Image changed while reading'), { code: 'bot/refused' })
       throw Object.assign(new Error('Image not found'), { code: 'bot/not-found' })
     }
+    const wantBinary = supportsBinary === true && body.binary === true
+    const wantPreview = body.preview === true
     const rev = `${bytes.length}:${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}`
+    if (body.offset !== undefined) {
+      if (typeof body.version === 'string' && body.version !== rev) {
+        throw Object.assign(new Error('Image changed while reading'), { code: 'bot/stale' })
+      }
+      return encodeImageReply('bytes', bytes, mime, {
+        wantBinary,
+        offset: body.offset,
+        chunkable: true,
+        extra: { rev },
+      })
+    }
+    if (wantPreview) {
+      const previewRev = `${rev}:p`
+      if (typeof body.knownRev === 'string' && (body.knownRev === previewRev || body.knownRev === rev)) {
+        return { mime: mdPreviews.get(rev) ? 'image/jpeg' : mime, unchanged: true, preview: true, size: bytes.length, rev: body.knownRev }
+      }
+      if (mdPreviews.has(rev)) {
+        const cached = mdPreviews.get(rev)
+        keepMdPreview(rev, cached)
+        if (cached !== null) {
+          return { mime: 'image/jpeg', preview: true, size: cached.length, rev: previewRev, ...encodePayloadBytes('bytes', cached, wantBinary) }
+        }
+      } else {
+        let transientError = false
+        const small = await previewImage(bytes, mime, `md:${rev}`).catch(() => {
+          transientError = true
+          return null
+        })
+        if (!transientError) keepMdPreview(rev, small)
+        if (small !== null) {
+          return { mime: 'image/jpeg', preview: true, size: small.length, rev: previewRev, ...encodePayloadBytes('bytes', small, wantBinary) }
+        }
+      }
+    }
     if (typeof body.knownRev === 'string' && body.knownRev === rev) {
       return { mime, unchanged: true, size: bytes.length, rev }
     }
-    return {
-      mime,
-      bytes: bytes.toString('base64'),
-      size: bytes.length,
-      rev,
-    }
+    return encodeImageReply('bytes', bytes, mime, {
+      wantBinary,
+      chunkable: body.chunkable === true,
+      remote,
+      extra: { size: bytes.length, rev },
+    })
   }
 
   async function mobileEndpoint(endpoint, body, options) {
@@ -1514,8 +1642,8 @@ export function install(rt) {
       case 'notices': return notices(body)
       case 'avatar': return avatar(body)
       case 'room-chat': return roomChat(body)
-      case 'image': return image(body)
-      case 'file-download': return fileDownload(body)
+      case 'image': return image(body, options)
+      case 'file-download': return fileDownload(body, options)
       case 'markdown-image': return markdownImage(body, options)
       case 'usage-summary': return usageSummary(body)
       case 'memory-edit': return rt.memoryEdit({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text, next: body.next })

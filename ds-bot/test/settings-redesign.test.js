@@ -2187,6 +2187,12 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
       for (const cb of roCallbacks) cb()
       assert.ok(scrollCalls.length > 0, 'ResizeObserver still re-anchors after 450 ms')
       assert.ok(scrollCalls.every(top => top > 0), `expected Advanced scroll (>0), never snapping back to 0: ${JSON.stringify(scrollCalls)}`)
+      // Clicking a card inside .bt-settings-scroll yields scroll control so subsequent ResizeObserver ticks do not snap back.
+      scrollCalls.length = 0
+      const childClickTarget = { tagName: 'BUTTON' }
+      findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]?.props?.onPointerDownCapture?.({ target: childClickTarget, currentTarget: box })
+      for (const cb of roCallbacks) cb()
+      assert.equal(scrollCalls.length, 0, 'child pointerdown inside settings scroller must stop settle ResizeObserver from yanking scroll')
       // Also verify single-part General (parts === null, e.g. when Shortcuts is unavailable) scrolls to Advanced even after prior scroll.
       currentPage = 'bots'
       tree = draw()

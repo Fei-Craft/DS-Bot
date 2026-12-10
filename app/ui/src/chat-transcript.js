@@ -7,7 +7,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowDownIcon } from '../../../ds-bot/src/client/icons.js'
 import { useRosterPick } from '../../../ds-bot/src/client/memo.js'
 import { findMessageRow, highlightMessage, messageJumpStep } from '../../../ds-bot/src/client/message-jump.js'
-import { reducedMotion } from '../../../ds-bot/src/client/motion.js'
+import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.js'
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
@@ -19,6 +19,24 @@ import { UserMessageText } from './user-text.js'
 
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
+// Window after a pointer/keyboard interaction inside the transcript flow during which
+// column-only resizes (expanding/collapsing cards, tools, long messages, chart tables)
+// keep the clicked control anchored instead of pinning the tail.
+const LOCAL_INTERACT_MS = 600
+const DISCLOSURE_TARGET_SELECTOR = [
+  '.bt-q-fold',
+  '.bt-q-settled[data-expandable]:not([data-open])',
+  '.dsb-tool-head',
+  '.dsb-tool-fold',
+  '.dsb-turn-proc-head',
+  '.dsb-compaction-pill:not([data-static])',
+  '.dsb-json-toggle',
+  '.bt-more',
+  '.bt-learning-more',
+  'summary',
+  '[aria-expanded]:not([aria-haspopup]):not(.bt-tool)',
+].join(',')
+const INTERACTIVE_FLOW_SELECTOR = `${DISCLOSURE_TARGET_SELECTOR},button,a,input,select,textarea,label,[role="button"],[role="tab"],[role="switch"],[role="checkbox"],[role="radio"]`
 const MAX_JUMP_PAGES = 20
 export const MAX_AUTO_FILL_PAGES = 8
 const MAX_SCROLL_CACHE = 100
@@ -710,6 +728,10 @@ export const Transcript = memo(function Transcript({
   const earlierTopRef = useRef(null)
   const follow = useRef(true)
   const userBrokeFollowRef = useRef(false)
+  const localInteractUntilRef = useRef(0)
+  const localDisclosureUntilRef = useRef(0)
+  const suppressColumnPinRef = useRef(false)
+  const tailActivityRef = useRef(null)
   const lastScrollTopRef = useRef(0)
   const lastScrollEndRef = useRef(0)
   const touchStartYRef = useRef(null)
@@ -727,6 +749,7 @@ export const Transcript = memo(function Transcript({
     if (Math.abs(end - node.scrollTop) > 1) {
       smoothScrollRef.current = null
       node.scrollTop = end
+      noteScrollTop(node)
     }
     lastScrollTopRef.current = node.scrollTop
   }, [])
@@ -773,6 +796,9 @@ export const Transcript = memo(function Transcript({
   useLayoutEffect(() => {
     keep.current = null
     smoothScrollRef.current = null
+    localInteractUntilRef.current = 0
+    localDisclosureUntilRef.current = 0
+    suppressColumnPinRef.current = false
     const cached = !messageJumpRef.current && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
     if (cached && cached.atBottom === false && Number.isFinite(cached.scrollTop)) {
       follow.current = false
@@ -804,6 +830,9 @@ export const Transcript = memo(function Transcript({
       followBottom() {
         stopJumpCentering.current?.()
         pendingRestoreRef.current = null
+        localInteractUntilRef.current = 0
+        localDisclosureUntilRef.current = 0
+        suppressColumnPinRef.current = false
         follow.current = true
         userBrokeFollowRef.current = false
         setFollowing(true)
@@ -812,6 +841,9 @@ export const Transcript = memo(function Transcript({
       resetFollow() {
         stopJumpCentering.current?.()
         pendingRestoreRef.current = null
+        localInteractUntilRef.current = 0
+        localDisclosureUntilRef.current = 0
+        suppressColumnPinRef.current = false
         follow.current = true
         userBrokeFollowRef.current = false
         setFollowing(true)
@@ -895,6 +927,24 @@ export const Transcript = memo(function Transcript({
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
   const contentLoading = isRoom ? roomChat.view.loading : dmChat.loading
   useLayoutEffect(() => {
+    const prev = tailActivityRef.current
+    const sessionOrSendChanged = prev !== null && (
+      prev.activeSessionId !== activeSessionId
+      || prev.viewedSessionId !== viewedSessionId
+      || (prev.pending !== pending && (pending?.length ?? 0) > 0)
+    )
+    const disclosureActive = Date.now() < localDisclosureUntilRef.current
+    const tailActivityChanged = sessionOrSendChanged || (prev !== null && !disclosureActive && (
+      prev.contentRevision !== contentRevision
+      || (!prev.running && running)
+      || (prev.question !== question && Boolean(question))
+    ))
+    tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, pending, running, question }
+    if (tailActivityChanged) {
+      localInteractUntilRef.current = 0
+      if (sessionOrSendChanged) localDisclosureUntilRef.current = 0
+      suppressColumnPinRef.current = false
+    }
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
     if (pendingRestoreRef.current && pendingRestoreRef.current.sessionId === activeSessionId) {
@@ -902,6 +952,7 @@ export const Transcript = memo(function Transcript({
       if (!contentLoading || end >= pendingRestoreRef.current.scrollTop) {
         const targetTop = Math.max(0, Math.min(pendingRestoreRef.current.scrollTop, end))
         node.scrollTop = targetTop
+        noteScrollTop(node)
         lastScrollEndRef.current = end
         lastScrollTopRef.current = node.scrollTop
         pendingRestoreRef.current = null
@@ -910,10 +961,13 @@ export const Transcript = memo(function Transcript({
     }
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
+      noteScrollTop(node)
       lastScrollEndRef.current = scrollEnd(node)
       lastScrollTopRef.current = node.scrollTop
       keep.current = null
-    } else if (follow.current) pinTail(node)
+    } else if (follow.current && !suppressColumnPinRef.current && Date.now() >= localInteractUntilRef.current) {
+      pinTail(node)
+    }
     if (!follow.current && !userBrokeFollowRef.current && node.scrollHeight - node.scrollTop - node.clientHeight < FOLLOW_PX) {
       follow.current = true
       setFollowing(true)
@@ -925,18 +979,61 @@ export const Transcript = memo(function Transcript({
     if (!node || messageJump || typeof ResizeObserver !== 'function') return undefined
     const column = node.querySelector?.(':scope > .dsb-column')
     if (!column) return undefined
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
       if (keep.current !== null || stopJumpCentering.current) return
+      const prevEnd = lastScrollEndRef.current
       const end = scrollEnd(node)
+      const top = node.scrollTop ?? 0
+      const dist = end - top
+      const now = Date.now()
+      const scrollerResized = Array.isArray(entries) && entries.some(entry => entry.target === node)
+      const localActive = now < localInteractUntilRef.current
       if (follow.current) {
-        if (end !== lastScrollEndRef.current) pinTail(node, end)
+        if (!scrollerResized && (localActive || suppressColumnPinRef.current)) {
+          if (end !== prevEnd) {
+            lastScrollEndRef.current = end
+            lastScrollTopRef.current = top
+            if (dist > 1) {
+              suppressColumnPinRef.current = true
+              if (end > prevEnd && now < localDisclosureUntilRef.current) {
+                userBrokeFollowRef.current = true
+                if (deferHeadRef.current && keep.current === null) keep.current = node.scrollHeight - top
+                follow.current = false
+                setFollowing(prev => (prev ? false : prev))
+              } else if (dist >= FOLLOW_PX) {
+                if (deferHeadRef.current && keep.current === null) keep.current = node.scrollHeight - top
+                follow.current = false
+                setFollowing(prev => (prev ? false : prev))
+              }
+            } else {
+              suppressColumnPinRef.current = false
+            }
+          }
+          if (end === 0) maybeAutoFillRef.current?.()
+          return
+        }
+        if (end !== prevEnd) {
+          suppressColumnPinRef.current = false
+          pinTail(node, end)
+        }
         if (end === 0) maybeAutoFillRef.current?.()
-      } else if (end === 0) {
-        pinTail(node, end)
-        userBrokeFollowRef.current = false
-        follow.current = true
-        setFollowing(true)
-        maybeAutoFillRef.current?.()
+      } else {
+        lastScrollEndRef.current = end
+        lastScrollTopRef.current = top
+        if (pendingRestoreRef.current !== null) return
+        if (end === 0) {
+          pinTail(node, end)
+          userBrokeFollowRef.current = false
+          suppressColumnPinRef.current = false
+          follow.current = true
+          setFollowing(true)
+          maybeAutoFillRef.current?.()
+        } else if ((!userBrokeFollowRef.current && dist < FOLLOW_PX) || (dist <= 1 && end < prevEnd)) {
+          userBrokeFollowRef.current = false
+          suppressColumnPinRef.current = dist > 1
+          follow.current = true
+          setFollowing(true)
+        }
       }
     })
     observer.observe(column)
@@ -954,11 +1051,13 @@ export const Transcript = memo(function Transcript({
     lastScrollTopRef.current = top
     lastScrollEndRef.current = end
     const dist = end - top
+    const localSuppress = suppressColumnPinRef.current || Date.now() < localInteractUntilRef.current
     // A queued scroll event can run before ResizeObserver exposes the new tail.
-    if (follow.current && keep.current === null && grew && delta >= 0 && dist > 1) {
+    if (follow.current && keep.current === null && !localSuppress && grew && delta >= 0 && dist > 1) {
       pinTail(node, end)
       return
     }
+    if (dist <= 1) suppressColumnPinRef.current = false
     // With a scroll range, a reader who scrolled away must travel back down to rejoin the tail.
     const atBottom = (end === 0 && keep.current === null) || (userBrokeFollowRef.current
       ? (dist <= 1 && delta > 0)
@@ -980,6 +1079,27 @@ export const Transcript = memo(function Transcript({
     if (activeSessionId && pendingRestoreRef.current?.sessionId !== activeSessionId) {
       rememberScrollPosition(activeSessionId, { atBottom, scrollTop: top })
     }
+  }
+
+  const noteFlowInteraction = (target, committed = false) => {
+    const el = target?.nodeType === 1 ? target : target?.parentElement
+    if (!el || typeof el.closest !== 'function') return
+    if (!el.closest(INTERACTIVE_FLOW_SELECTOR)) return
+    if (running) {
+      if (committed && el.closest(DISCLOSURE_TARGET_SELECTOR)) {
+        const until = Date.now() + LOCAL_INTERACT_MS
+        localInteractUntilRef.current = until
+        localDisclosureUntilRef.current = until
+      }
+      return
+    }
+    localInteractUntilRef.current = Date.now() + LOCAL_INTERACT_MS
+  }
+
+  const onFlowPointerDownCapture = (event) => noteFlowInteraction(event.target, false)
+  const onFlowClickCapture = (event) => noteFlowInteraction(event.target, true)
+  const onFlowKeyDownCapture = (event) => {
+    if (event.key === 'Enter' || event.key === ' ') noteFlowInteraction(event.target, true)
   }
 
   const onWheel = (event) => {
@@ -1013,6 +1133,9 @@ export const Transcript = memo(function Transcript({
   const scrollToBottom = () => {
     stopJumpCentering.current?.()
     pendingRestoreRef.current = null
+    localInteractUntilRef.current = 0
+    localDisclosureUntilRef.current = 0
+    suppressColumnPinRef.current = false
     follow.current = true
     userBrokeFollowRef.current = false
     setFollowing(true)
@@ -1232,11 +1355,23 @@ export const Transcript = memo(function Transcript({
     if (!node || messageJump || stopJumpCentering.current) return
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
+      noteScrollTop(node)
       lastScrollEndRef.current = scrollEnd(node)
       lastScrollTopRef.current = node.scrollTop
       keep.current = null
     } else if (follow.current) {
-      pinTail(node)
+      if (suppressColumnPinRef.current || Date.now() < localInteractUntilRef.current) {
+        const end = scrollEnd(node)
+        const delta = end - lastScrollEndRef.current
+        if (delta > 0) {
+          node.scrollTop = Math.max(0, Math.min(end, (node.scrollTop ?? 0) + delta))
+          noteScrollTop(node)
+        }
+        lastScrollEndRef.current = end
+        lastScrollTopRef.current = node.scrollTop ?? 0
+      } else {
+        pinTail(node)
+      }
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
   }, [scrollerRef, messageJump, pinTail])
@@ -1430,7 +1565,16 @@ export const Transcript = memo(function Transcript({
       h('div', { className: 'dsb-column' },
         earlier ? h('div', { ref: earlierTopRef, className: 'bt-earlier-top' }, earlier) : null,
         sessionNotice,
-        h('div', { className: 'dsb-flow', 'data-bt-flow': '', role: 'feed', 'aria-label': name, 'aria-busy': busy },
+        h('div', {
+          className: 'dsb-flow',
+          'data-bt-flow': '',
+          role: 'feed',
+          'aria-label': name,
+          'aria-busy': busy,
+          onPointerDownCapture: onFlowPointerDownCapture,
+          onClickCapture: onFlowClickCapture,
+          onKeyDownCapture: onFlowKeyDownCapture,
+        },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator' }, t('Conversation history was reloaded')) : null,
           isRoom
             ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })

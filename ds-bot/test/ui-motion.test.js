@@ -18,8 +18,8 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { QUICK_EDGES, effectsTier, fitSegmented, reducedEffects, reducedMotion, useAutoHideScrollbar, useGlide, useViewport } from './src/client/motion.js'",
-      "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
+      "export { QUICK_EDGES, SPRING_SHAPE, SPRING_SLIDE, effectsTier, fitSegmented, noteScrollTop, reducedEffects, reducedMotion, useAutoHideScrollbar, useGlide, useMorph, useViewport } from './src/client/motion.js'",
+      "export { CONVERSATION_CSS, SHELL_CSS, botOwnCss } from './src/client/styles.js'",
       "export { DSH_SHELL_CSS } from './src/client/styles-dsh.js'",
       "export { SettingsDialog } from './src/client/settings.js'",
       "export { BotMark } from './src/client/mark.js'",
@@ -619,6 +619,123 @@ test('useGlide QUICK_EDGES keeps equal-height list thumbs steady without oversho
   for (const fn of firstFns) fn(998.4)
   const yAfterFirst = Number.parseFloat(/translateY\(([^)]+)px\)/.exec(thumb.style.transform)?.[1] ?? '152')
   assert.ok(yAfterFirst < 145, `first frame should make real progress instead of stalling (got ${yAfterFirst})`)
+})
+
+test('useMorph restores clamped scrollTop on collapse, uses critically damped SPRING_SLIDE for vertical morphs, and keeps SPRING_SHAPE for 2D capsules', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>')
+  const { window } = dom
+  window.matchMedia = () => ({ matches: false })
+  window.getComputedStyle = el => ({ overflowY: el.dataset?.scroll ? 'auto' : 'visible' })
+  let layoutFn = null
+  let cleanupFn = null
+  const refs = []
+  let refIdx = 0
+  const { exports: client } = loadClient(
+    { window, document: window.document, getComputedStyle: window.getComputedStyle, ResizeObserver: class { observe() {} disconnect() {} } },
+    {
+      useRef: (init) => { const i = refIdx++; if (!(i in refs)) refs[i] = { current: init }; return refs[i] },
+      useLayoutEffect: (fn) => { layoutFn = fn },
+      useEffect: (fn) => { cleanupFn = fn() },
+    },
+  )
+
+  const scroller = window.document.createElement('div')
+  scroller.dataset.scroll = '1'
+  const card = window.document.createElement('div')
+  scroller.appendChild(card)
+  window.document.body.appendChild(scroller)
+
+  let cardHeight = 140
+  let scrollTop = 500
+  const baseHeight = 1000
+  const clientHeight = 640
+  const animations = []
+  let animateCalls = []
+  const maxScroll = () => Math.max(0, baseHeight + cardHeight - clientHeight)
+  Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true })
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => baseHeight + cardHeight, configurable: true })
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => scrollTop,
+    set: (next) => { scrollTop = Math.max(0, Math.min(next, maxScroll())) },
+    configurable: true,
+  })
+  // Simulate Chromium clamping scrollTop synchronously when reading offsetHeight on a shrunk card.
+  Object.defineProperty(card, 'offsetHeight', {
+    get: () => {
+      if (scrollTop > maxScroll()) scrollTop = maxScroll()
+      return cardHeight
+    },
+    configurable: true,
+  })
+  Object.defineProperty(card, 'offsetWidth', { get: () => 400, configurable: true })
+  card.getAnimations = () => animations
+  card.animate = (frames, opts) => {
+    animateCalls.push({ frames, opts })
+    // Frame 0 of WAAPI immediately restores painted height to fromH.
+    const startH = Number.parseFloat(frames[0]?.height)
+    if (Number.isFinite(startH)) cardHeight = startH
+    const anim = { id: opts.id, cancel() { animations.length = 0 } }
+    animations.push(anim)
+    return anim
+  }
+
+  const run = (key, opts) => {
+    refIdx = 0
+    client.useMorph({ current: card }, key, opts)
+    layoutFn()
+  }
+
+  // Mount expanded at bottom (scrollTop = 500, maxScroll = 500).
+  run(true)
+  assert.equal(scrollTop, 500)
+  // Collapse card from 140px -> 82px: offsetHeight clamps scrollTop to 442, then WAAPI restores 140px and useMorph restores scrollTop to 500.
+  client.noteScrollTop(card)
+  cardHeight = 82
+  run(false)
+  assert.equal(animateCalls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(animateCalls[0].frames)), [{ height: '140px' }, { height: '82px' }])
+  assert.equal(animateCalls[0].opts.duration, client.SPRING_SLIDE.duration, 'vertical useMorph uses critically damped SPRING_SLIDE')
+  assert.equal(scrollTop, 500, 'scrollTop is restored to pre-collapse offset so frame 1 does not jump')
+
+  // Same-frame programmatic scroll-up (before async scroll updates tracker) must NOT jump back down when a card shrinks without clamping.
+  animations.length = 0
+  cardHeight = 140
+  run(true)
+  scrollTop = 100 // intentionally bypass scroll event so cached top remains 500
+  cardHeight = 82
+  run('shrunk-mid')
+  assert.equal(scrollTop, 100, 'stale cached scrollTop must not undo a same-frame upward scroll when not clamped')
+
+  // StrictMode double-effect cleanup resets ref state so subsequent re-mount re-attaches observer and scroll tracker.
+  cleanupFn?.()
+  animations.length = 0
+  cardHeight = 140
+  scrollTop = 500
+  run('remount-open')
+  cardHeight = 82
+  run('remount-closed')
+  assert.equal(scrollTop, 500, 'scroll tracking recovers cleanly after StrictMode effect cleanup')
+
+  // 2D capsule morph (`width: true`) preserves SPRING_SHAPE.
+  animateCalls = []
+  animations.length = 0
+  cardHeight = 120
+  run('wide', { width: true })
+  assert.equal(animateCalls.length, 1)
+  assert.equal(animateCalls[0].opts.duration, client.SPRING_SHAPE.duration)
+  cleanupFn?.()
+})
+
+test('scroll containers scope overflow-anchor:none away from content-visibility scrollers and exclude .bt-earlier from tail override', () => {
+  const { SHELL_CSS, CONVERSATION_CSS } = loadClient().exports
+  for (const selector of ['.bt-list', '.bt-drawer-body', '.bt-settings-scroll', '.bt-mem-body', '.bt-rn-body']) {
+    assert.match(SHELL_CSS, new RegExp(`${selector.replace(/\./g, '\\.')}\\{[^}]*overflow-anchor:none`), `${selector} sets overflow-anchor:none`)
+  }
+  assert.match(SHELL_CSS, /\[data-morph\]\{[^}]*overflow-anchor:none/)
+  // Scrollers hosting content-visibility:auto bubbles keep native scroll anchoring for upward scrollback stability.
+  assert.doesNotMatch(SHELL_CSS, /\.bt-dialog-log\{[^}]*overflow-anchor:none/)
+  assert.doesNotMatch(CONVERSATION_CSS, /\[data-bt-scroll\]\{[^}]*overflow-anchor:none/)
+  assert.match(CONVERSATION_CSS, /\[data-bt-flow\]>:nth-last-child\(-n\+12\):not\(\.bt-earlier\) :is\(\.bt-bubble,\.bt-ububble\)\{content-visibility:visible\}/)
 })
 
 test('useAutoHideScrollbar reveals on real overflow scroll, extends on activity, hides after delay, and cleans up', () => {

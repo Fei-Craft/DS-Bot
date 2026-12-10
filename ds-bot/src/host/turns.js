@@ -1398,9 +1398,20 @@ export function install(rt) {
     return bots
   }
 
-  const turnsView = () => Object.fromEntries([...live]
-    .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined && !isQuietHandoff(entry))
-    .map(([id, entry]) => [id, entry.since]))
+  const turnsView = () => {
+    const turns = Object.fromEntries([...live]
+      .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined && !isQuietHandoff(entry))
+      .map(([id, entry]) => [id, entry.since]))
+    for (const round of roomProgress.values()) {
+      if (!Number.isFinite(round?.startedAt) || round.startedAt <= 0) continue
+      const room = rt.roomOf?.(round.roomId)
+      const roomSessionId = room ? (rt.sessionOfRoom?.(room) ?? room.id) : round.roomId
+      if (roomSessionId && (turns[roomSessionId] === undefined || round.startedAt < turns[roomSessionId])) {
+        turns[roomSessionId] = round.startedAt
+      }
+    }
+    return turns
+  }
 
   const steeredView = () => Object.fromEntries([...live]
     .filter(([, entry]) => entry.turn !== undefined && entry.steeredAt !== undefined)
@@ -2657,7 +2668,7 @@ export function install(rt) {
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id, { completed: reason?.kind === 'completed' })
+          rt.clearAutoSwitchChain?.(id, { completed: reason?.kind === 'completed', turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
