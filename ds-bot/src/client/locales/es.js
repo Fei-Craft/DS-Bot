@@ -1,6 +1,18 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'No grouping': 'Sin agrupar',
+  'Month updated': 'Mes de actualización',
+  'Last updated': 'Última actualización',
+  'Last prompt': 'Último mensaje del usuario',
+  'Manual order': 'Orden manual',
+  'No working folder': 'Sin carpeta de trabajo',
+  'List options': 'Opciones de lista',
+  'Group by': 'Agrupar por',
+  'Sort by': 'Ordenar por',
+  'Archived only': 'Solo archivadas',
+  'Move up': 'Subir',
+  'Move down': 'Bajar',
   'Starting': 'Iniciando',
   'Ended': 'Terminado',
   'View {name}’s group activity': 'Ver la actividad de grupo de {name}',

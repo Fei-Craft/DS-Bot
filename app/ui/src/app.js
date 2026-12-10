@@ -26,6 +26,7 @@ import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { paintMode } from './mode.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
+import { classicShortcutRows } from './classic-list-model.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
 import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
@@ -36,7 +37,7 @@ import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
-import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
+import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
 import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
@@ -514,8 +515,7 @@ export function App({ initialTeam } = {}) {
       else actions.toggleLeftHidden()
     },
     openAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.openAgentSession(...args) },
-    newAgentSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.newAgentSession(...args) },
-    addAgent: (...args) => { closeDrawer(); return actions.addAgent(...args) },
+    createClassicSession: (...args) => { closeSidebarPanel(); closeDrawer(); return actions.createClassicSession(...args) },
   }), [actions, isNarrow, closeDrawer, closeSidebarPanel])
   const useTeamUi = useMemo(
     () => makeTeamUiHook(hooks.useUi, isNarrow, drawerOpen),
@@ -776,7 +776,7 @@ export function App({ initialTeam } = {}) {
       const delta = hit === 'prev-chat' ? -1 : hit === 'next-chat' ? 1 : 0
       const slot = hit.startsWith('switch-bot-') ? Number(hit.slice('switch-bot-'.length)) - 1 : -1
       if (mode === 'agent') {
-        const list = visibleClassicSessions(rosterSnap, sessionsSnap.byId)
+        const list = classicShortcutRows(rosterSnap, sessionsSnap.byId, statusMap, uiSnap.classicListView)
         if (list.length === 0) return
         let target = null
         if (slot >= 0) target = list[slot] ?? null

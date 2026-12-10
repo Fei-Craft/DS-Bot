@@ -292,6 +292,7 @@ export function install(rt) {
             id,
             title: titleFromItem(item),
             updatedAt,
+            ...(Number.isFinite(lastPromptAt) && lastPromptAt > 0 ? { lastPromptAt } : {}),
             ...(Number.isFinite(lastPromptAt) && lastPromptAt > 0 && updatedAt >= lastPromptAt
               ? { activityHintAt: updatedAt } : {}),
             running: item.running === true,
@@ -1187,6 +1188,7 @@ export function install(rt) {
             id,
             title: meta?.title || '',
             updatedAt: meta?.updatedAt ?? 0,
+            ...(meta?.lastPromptAt ? { lastPromptAt: meta.lastPromptAt } : {}),
             kind: 'classic',
             ...(meta?.cwd ? { cwd: meta.cwd } : {}),
           }
@@ -1358,6 +1360,8 @@ export function install(rt) {
             id,
             title: meta?.title ?? '',
             updatedAt: meta?.updatedAt ?? 0,
+            ...(meta?.lastPromptAt ? { lastPromptAt: meta.lastPromptAt } : {}),
+            ...(meta?.cwd ? { cwd: meta.cwd } : {}),
             running: meta?.running === true,
             blank: meta?.blank === true,
             ...(wsBySession.has(id) ? { workspaceId: wsBySession.get(id) } : {}),

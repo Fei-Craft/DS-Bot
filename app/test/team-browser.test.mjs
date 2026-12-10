@@ -1027,7 +1027,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'retryable-lazy.js': 'export const createChunkLoader = fn => fn; export const createRetryableLazy = () => () => null',
     'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
     'shortcuts-dialog.js': 'export const ShortcutsDialog = () => null',
-    'shortcuts-model.js': 'export const MOUSE_BACK_CODE = "MouseBack"; export const MOUSE_FORWARD_CODE = "MouseForward"; export const SHORTCUT_BY_ID = {}; export const dispatchShortcutMouseRecord = () => false; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const mouseButtonCodeOfEvent = () => ""; export const resolveMouseShortcutEvent = () => ({ id: null, matchedId: null, bound: false, binding: null }); export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleClassicSessions = () => []; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
+    'shortcuts-model.js': 'export const MOUSE_BACK_CODE = "MouseBack"; export const MOUSE_FORWARD_CODE = "MouseForward"; export const SHORTCUT_BY_ID = {}; export const dispatchShortcutMouseRecord = () => false; export const isCommandAvailable = () => false; export const isShortcutRecording = () => false; export const mouseButtonCodeOfEvent = () => ""; export const resolveMouseShortcutEvent = () => ({ id: null, matchedId: null, bound: false, binding: null }); export const shortcutsStore = { getSnapshot: () => ({}), subscribe: () => () => {} }; export const visibleSidebarTargets = () => globalThis.__testSidebarTargets ?? []',
     'sidebar-slots.js': 'export const useSidebarPanel = (_registry, id) => globalThis.__testSidebarPanels?.get(id); export const SidebarFooterActions = () => null; export const SidebarMainPanel = () => null; export const SidebarSlotRows = () => null',
     'slots.js': 'export const RIGHT_PANE_TAB_SLOT = "rp"; export const ShellOverlayHost = () => null; export const slots = {}; export const useSlotEntries = () => []',
     'team.js': 'export const createTeam = () => globalThis.__testTeam',
@@ -1105,6 +1105,8 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
 
   let surfaceMode = 'bot'
   let shownId = 'chat-1'
+  let classicSnapshot
+  const openedClassic = []
   let settingsOpens = 0
   let inboxOpens = 0
   let chatCovered = false
@@ -1112,9 +1114,9 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     start: () => () => {},
     sessionHook: () => selector => selector({}),
     snapshots: {
-      ui: () => ({}),
-      roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
-      sessions: () => ({ byId: {}, ids: [] }),
+      ui: () => ({ classicListView: classicSnapshot }),
+      roster: () => ({ bots: [], rooms: [], agents: [{ sessions:['classic-a','classic-b'] }], byId: {}, roomsById: {} }),
+      sessions: () => classicSnapshot ? { byId: { 'classic-a': {cwd:'/closed'}, 'classic-b': {cwd:'/open'} } } : {},
       status: () => new Map(),
       shown: () => shownId,
       surface: () => ({ mode: surfaceMode }),
@@ -1144,7 +1146,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       selectPanel() {},
       openNewChat() {},
       openPalette() {},
-      openAgentSession() {},
+      openAgentSession(id) { openedClassic.push(id) },
       newAgentSession() {},
       addAgent() {},
       closeShortcuts() {},
@@ -1409,4 +1411,13 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   tree = render()
   assert.equal(panelNode(), undefined)
   assert.equal(chatCovered, false)
+  sandbox.__testMatchShortcut = () => 'switch-bot-1'
+  fireKey()
+  assert.deepEqual(openedClassic, ['classic-b'])
+  classicSnapshot = { group:'folder', sort:'updated', archived:false, manual:[], collapsed:['folder:/open'] }
+  fireKey()
+  assert.deepEqual(openedClassic, ['classic-b','classic-a'])
+  classicSnapshot.archived = true
+  fireKey()
+  assert.equal(openedClassic.length, 2)
 })
