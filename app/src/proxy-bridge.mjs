@@ -1,7 +1,8 @@
 // Local loopback HTTP/CONNECT proxy bridge in the Electron main process.
 //
-// Both the main process (`createFetch()`) and the DSH Host child process (`hostEnv()`) route
-// outbound HTTP(S) traffic through this bridge so every request honors:
+// The main process (`createFetch()`), Electron's own net requests of the updater
+// (`sessionProxy()`) and the DSH Host child process (`applyHostEnv()`) route outbound HTTP(S)
+// traffic through this bridge so every request honors:
 // 1) DS Bot's proxy setting (`system` / `custom` / `direct`) with live hot-switching,
 // 2) macOS/Windows/Linux OS system proxy, PAC scripts, HTTP/HTTPS proxies, and SOCKS4/SOCKS5
 //    (including remote DNS resolution via SOCKS5 ATYP 0x03),
@@ -1213,6 +1214,24 @@ export async function createProxyBridge({
     return mod.fetch(input, init ? { ...init, dispatcher } : { dispatcher })
   }
 
+  // Electron's own net stack (electron-updater on Windows and in an AppImage) cannot take an
+  // undici dispatcher, so its session reaches the bridge as a fixed proxy instead and answers
+  // the bridge's Basic challenge through the request's `login` event.
+  const sessionProxy = () => (closed
+    ? null
+    : {
+        mode: 'fixed_servers',
+        proxyRules: `http=127.0.0.1:${String(bridgePort)};https=127.0.0.1:${String(bridgePort)}`,
+      })
+  const answerLogin = authInfo => (!closed
+    && authInfo?.isProxy === true
+    && String(authInfo.scheme ?? '').toLowerCase() === 'basic'
+    && authInfo.realm === 'DS Bot'
+    && stripBrackets(authInfo.host) === '127.0.0.1'
+    && Number(authInfo.port) === bridgePort
+    ? { username: 'dsbot', password: secret }
+    : null)
+
   const close = async () => {
     if (closed) return
     closed = true
@@ -1227,5 +1246,5 @@ export async function createProxyBridge({
     await new Promise(resolve => server.close(() => resolve()))
   }
 
-  return { port: bridgePort, proxyUrl, applyHostEnv, createFetch, close }
+  return { port: bridgePort, proxyUrl, applyHostEnv, createFetch, sessionProxy, answerLogin, close }
 }
