@@ -861,6 +861,7 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-set-places .bt-set-control{flex:0 1 auto;max-width:50%;min-width:0}
 /* Shrinkable, so a long model name gets its ellipsis instead of pushing Reset out of the card. */
 .bt-set-model .bt-set-control{flex:0 1 auto;min-width:0;max-width:65%}
+.bt-set-model .bt-set-control:has(>.bt-soft)>.bt-model-trigger[data-wide]{min-width:0}
 .bt-set-number{width:112px}
 .bt-set-places .bt-set-hint{overflow-wrap:anywhere}
 .bt-set-network .bt-set-proxy-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
