@@ -382,7 +382,7 @@ function pileFaces(bots, roster, parsedStatuses) {
   }).sort((a, b) => a.rank - b.rank).slice(0, 3)
 }
 
-function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec, type, onToggle }) {
+export function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec, type, onToggle }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
   const head = useRef(null)
@@ -782,17 +782,28 @@ export function TeamSidebar(props) {
   const main = roster.byId[roster.mainBotId]
   const typeMode = listView?.mode === 'type'
   const typeFolds = listView?.folds
-  const typeSections = useMemo(() => typeMode ? groupTeamEntriesByType(order, typeFolds) : null, [order, typeMode, typeFolds])
+  // A cold start renders the boot hint, not empty type sections: a persisted
+  // type view waits for the roster, like the Main tile does.
+  const typeSections = useMemo(() => typeMode && roster.ready ? groupTeamEntriesByType(order, typeFolds) : null,
+    [order, roster.ready, typeMode, typeFolds])
   // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
   // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
   const glideKey = useMemo(() => {
     if (typeSections) {
       const { groups, other } = typeSections
-      return `type|${groups.map(group => `${group.type}:${group.collapsed ? 1 : 0}:${group.entries.map(entry => entry.item.id).join(',')}`).join('|')}|${other.map(entry => entry.item.id).join(',')}`
+      // Same rule as the folder list below: wide folds animate in CSS, so only the
+      // rail (which mounts and unmounts rows) tells the glide about them.
+      return `type|${groups.map(group => `${group.type}${wideContent ? '' : `:${group.collapsed ? 1 : 0}`}:${group.entries.map(entry => entry.item.id).join(',')}`).join('|')}|${other.map(entry => entry.item.id).join(',')}`
     }
     return `${sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`
   }, [sections, order, typeSections, wideContent])
   useListGlide(listRef, wideContent, glideKey)
+  // Sections are not drawn in the type view, so a rename request — a new folder from
+  // the palette or a row menu, or a leftover one — would focus an input that is not
+  // mounted. Show the list it renames in instead.
+  useEffect(() => {
+    if (typeMode && renameSection) listView?.onModeChange('original')
+  }, [typeMode, renameSection, listView])
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const [dragId, setDragId] = useState(null)
@@ -1287,11 +1298,12 @@ export function TeamSidebar(props) {
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
   const listModeLabel = listView ? t('Group conversations by type') : ''
-  const listModeToggle = listView ? h('button', {
+  const listModeToggle = listView && roster.ready ? h('button', {
     type: 'button', className: wideContent ? 'bt-soft bt-soft-sm bt-with-icon' : 'bt-round',
     'data-bt-list-mode-toggle': '', 'aria-pressed': typeMode, 'aria-label': listModeLabel, title: listModeLabel,
     onClick: () => listView.onModeChange(typeMode ? 'original' : 'type'),
-  }, h(StackIcon), wideContent ? listModeLabel : null) : null
+  }, h(StackIcon),
+    wideContent ? h('span', { className: 'bt-list-mode-label' }, listModeLabel) : null) : null
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
@@ -1927,7 +1939,8 @@ export const SIDEBAR_CSS = `
 .bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail{padding-right:48px}
 .bt-sec[data-sec-type] .bt-sec-tail{padding-right:0}
 .bt-sec[data-sec-type] .bt-sec-head>svg{flex:none}
-.bt-list>[data-bt-list-mode-toggle]{align-self:center}
+.bt-list>[data-bt-list-mode-toggle]{align-self:center;max-width:100%;min-width:0}
+.bt-list-mode-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-list>[data-bt-list-mode-toggle][aria-pressed=true]{background:var(--bt-active)}
 .bt-rail-sec[data-sec-type] .bt-rail-folder{height:32px;gap:4px;border-radius:8px}
 .bt-rail-sec[data-sec-type] .bt-rail-folder[aria-expanded=false]{background:var(--bt-hover)}
