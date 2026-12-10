@@ -77,7 +77,11 @@ const LAST_EVENT_ID_MAX = 1000
 // reply window itself is short-lived. Past it, aibot_respond_msg goes nowhere —
 // the chat falls back to an active aibot_send_msg instead. A send near the edge
 // would still expire in transit, so the local copy ends one margin early.
-const PASSIVE_REPLY_TTL_MS = 10 * 60_000
+// The passive reply window never outlives the gateway's own 5-minute req_id
+// envelope (the lifecycle plan's transition table): a finish frame sent to an
+// expired req_id can come back as an unknown delivery and silently drop the
+// whole reply. Long turns are the active channel's job (aibot_send_msg).
+const PASSIVE_REPLY_TTL_MS = 5 * 60_000
 const PASSIVE_REPLY_MARGIN_MS = 30_000
 const SUBSCRIBE_TIMEOUT_MS = 15_000
 const SEND_TIMEOUT_MS = 15_000
