@@ -1,4 +1,4 @@
-import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -8,6 +8,7 @@ import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
 import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
+import { ChatTail } from './chat-tail.js'
 import {
   ComposerArea,
   bytesToBase64,
@@ -22,12 +23,40 @@ import { revokeUrl } from './failed-send-bar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
 import { createClassicSessionData } from './classic-session-data.js'
-import { ClassicPromptTrace, ClassicSessionBar, ClassicStatsFooter, useClassicTab } from './classic-session-ui.js'
+import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { consumeActiveWorkspaceDrag, matchesWorkspaceDragDrop, peekActiveWorkspaceDrag } from './workspace-drag.js'
 import { readContainerSelection } from './text-selection.js'
 
-const EMPTY_OBJ = {}
+const loadClassicSessionUi = createChunkLoader(
+  () => import('./classic-session-ui.js'),
+  /\/classic-session-ui(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const LazyClassicSessionBar = createRetryableLazy(loadClassicSessionUi, m => m.ClassicSessionBar)
+const LazyClassicPromptTrace = createRetryableLazy(loadClassicSessionUi, m => m.ClassicPromptTrace)
+const LazyClassicStatsFooter = createRetryableLazy(loadClassicSessionUi, m => m.ClassicStatsFooter)
+const ClassicSessionBar = props => h(Suspense, { fallback: null }, h(LazyClassicSessionBar, props))
+const ClassicPromptTrace = props => h(Suspense, { fallback: null }, h(LazyClassicPromptTrace, props))
+const ClassicStatsFooter = props => h(Suspense, { fallback: null }, h(LazyClassicStatsFooter, props))
+
+function useClassicTab() {
+  const id = useId()
+  const [tab, setTab] = useState('conversation')
+  return {
+    id, tab, setTab,
+    panelProps: panel => ({
+      id: `${id}-panel-${panel}`,
+      role: 'tabpanel',
+      'aria-labelledby': `${id}-tab-${panel}`,
+    }),
+  }
+}
+
+const EMPTY_OBJ = Object.freeze({})
 const EMPTY_LIST = Object.freeze([])
+const EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ, rooms: EMPTY_OBJ, approvals: EMPTY_LIST })
+const EMPTY_SESSIONS = Object.freeze({ ids: EMPTY_LIST, byId: EMPTY_OBJ })
+const EMPTY_MAP = new Map()
+const CONNECTED_STATE = Object.freeze({ status: 'connected' })
 const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
 const MAX_CONFIRMED_SENDS = 256
 const hasRequestId = id => typeof id === 'string' && id !== ''
@@ -698,6 +727,54 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     [pending],
   )
 
+  const stableHooks = useMemo(() => {
+    const bind = (fn, fallback) => (typeof fn === 'function' ? fn : s => s(fallback))
+    return {
+      useRoster: hooks.useRoster,
+      useCards: bind(hooks.useCards, EMPTY_OBJ),
+      useHeldCards: bind(hooks.useHeldCards, EMPTY_OBJ),
+      useComputer: bind(hooks.useComputer, EMPTY_OBJ),
+      useBrowserHolds: bind(hooks.useBrowserHolds, EMPTY_OBJ),
+      useBrowserTabs: bind(hooks.useBrowserTabs, EMPTY_OBJ),
+      useBrowserPages: bind(hooks.useBrowserPages, EMPTY_OBJ),
+      useWork: bind(hooks.useWork, EMPTY_WORK),
+      useUserQuestions: bind(hooks.useUserQuestions, EMPTY_LIST),
+      useConnection: bind(hooks.useConnection, CONNECTED_STATE),
+      useUi: bind(hooks.useUi, EMPTY_OBJ),
+      useSessionStatus: bind(hooks.useSessionStatus, EMPTY_MAP),
+      useSessions: bind(hooks.useSessions, EMPTY_SESSIONS),
+      useSessionQueues: bind(hooks.useSessionQueues, EMPTY_OBJ),
+    }
+  }, [
+    hooks.useRoster,
+    hooks.useCards,
+    hooks.useHeldCards,
+    hooks.useComputer,
+    hooks.useBrowserHolds,
+    hooks.useBrowserTabs,
+    hooks.useBrowserPages,
+    hooks.useWork,
+    hooks.useUserQuestions,
+    hooks.useConnection,
+    hooks.useUi,
+    hooks.useSessionStatus,
+    hooks.useSessions,
+    hooks.useSessionQueues,
+  ])
+  const subagentSessionId = viewingSubagent?.sessionId ?? null
+  const isViewingSubagent = Boolean(viewingSubagent)
+  const tail = useMemo(() => h(ChatTail, {
+    sessionId: activeSessionId,
+    botId,
+    subagentSessionId,
+    isRoom,
+    isClassic,
+    readOnly,
+    viewingSubagent: isViewingSubagent,
+    actions,
+    hooks: stableHooks,
+  }), [activeSessionId, botId, subagentSessionId, isRoom, isClassic, readOnly, isViewingSubagent, actions, stableHooks])
+
   const transcript = h(ChatErrorBoundary, { name: 'transcript', resetKey: viewedSessionId ?? activeSessionId, variant: 'pane', actions },
     h(Transcript, {
       sessionId,
@@ -716,6 +793,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       readOnly,
       pending,
       transcriptPending,
+      tail,
       scrollerRef: scroller,
       transcriptRef,
       onClearPendingUsers: clearPendingUsers,

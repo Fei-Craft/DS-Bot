@@ -219,7 +219,7 @@ test('botOwnCss preserves effects tokens, backdrop relief and off-tier rules whi
   assert.ok(ride >= 0 && still > ride)
   assert.match(own, /--bt-fx-blur-6:none/)
   assert.match(own, /\.bt-pill[^}]*backdrop-filter:none!important/)
-  assert.match(own, /\.bt-settings-layer[^}]*animation:none!important;transition:none!important/)
+  assert.match(own, /\.bt-ui-dialog-mask[^}]*animation:none!important;transition:none!important/)
   assert.match(own, /\.bt-spin[^}]*animation-timing-function:steps\(8\)!important/)
   assert.doesNotMatch(own, /\[data-bt-effects=off\] \[class\*="_centerCol"\]/)
   assert.doesNotMatch(own, /\[class\^="bt-"\]/)

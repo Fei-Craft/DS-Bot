@@ -5,10 +5,13 @@ import { ChevronDownIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useLinger } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
+import { useIslandExit } from './ui/island.js'
 import { hostText, t } from './i18n.js'
 import { partSwitchPauses } from './team-core/roster.js'
 import { OPEN, STATUS_KEY, taskUrgency } from './task-board.js'
-import { ViewCard } from './ui/card.js'
+import { DeepView } from './ui/deep-view.js'
+import { roomApprovals } from './member-model.js'
+export { roomApprovals }
 
 // -------------------------------------------------------------------------
 // What a group's members are doing: above the group's composer, one capsule for the
@@ -20,21 +23,6 @@ const NO_WORK = { bots: {}, rooms: {}, approvals: [] }
 const NO_COMPUTER = { asks: {} }
 const FACES_MAX = 3
 const DOCK_EXIT_MS = 160
-
-// Pending approvals belonging to this group alone: DSH tool approvals and computer
-// app-access consents raised from members' hidden group Sessions, oldest first.
-export function roomApprovals(room, work = NO_WORK, computer = NO_COMPUTER, roster = { byId: {} }) {
-  if (!room) return []
-  const byId = roster?.byId ?? {}
-  const members = new Set(room.members ?? [])
-  const tools = (work?.approvals ?? [])
-    .filter(entry => entry.roomId === room.id && entry.answerable && byId[entry.botId] && members.has(entry.botId))
-    .map(entry => ({ kind: 'tool', id: entry.id, botId: entry.botId, bot: byId[entry.botId], at: entry.at ?? 0, approval: entry }))
-  const apps = Object.values(computer?.asks ?? {})
-    .filter(ask => ask.roomId === room.id && byId[ask.botId] && members.has(ask.botId))
-    .map(ask => ({ kind: 'computer-app', id: ask.id, botId: ask.botId, bot: byId[ask.botId], at: ask.at ?? 0, ask }))
-  return [...tools, ...apps].sort((a, b) => a.at - b.at)
-}
 
 // Only work in this group counts here; work elsewhere shows on the Bot's own chat
 // (its 'in {group}' capsule and sidebar group tag), not in every group it is in (#473).
@@ -130,8 +118,7 @@ function useFitWidth(inner, key) {
 
 function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
   const [busy, setBusy] = useState(false)
-  return h(ViewCard, {
-    mode: 'dock',
+  return h(DeepView, {
     title: owner.name,
     detail: hostText(failure.message),
     buttons: readOnly ? [] : [{
@@ -215,7 +202,6 @@ export function ComputerAppApprovalCard({ ask, bot, actions, showBot = false, re
     botName: bot.name,
     actions,
     readOnly,
-    wrap: false,
     as: 'div',
     className: 'bt-approval-fill',
     icon: showBot ? h(BotMark, { bot, size: 18, state: 'alert' }) : null,
@@ -312,7 +298,14 @@ function approvalSummary(approvals) {
 // The approval row and expandable cards rendered inside the top header island
 // (for a group chat or a Bot with background-task approvals).
 export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, actions, readOnly = false }) {
-  if (!approvals || approvals.length === 0) return null
+  const hasApprovals = Boolean(approvals && approvals.length > 0)
+  const panelSlot = useIslandExit(hasApprovals && open, hasApprovals
+    ? h('div', { className: 'bt-apv-panel', role: 'region', 'aria-label': t('Waiting for your approval') },
+        approvals.map(item => (item.kind === 'computer-app'
+          ? h(ComputerAppApprovalCard, { key: `c:${item.id}`, ask: item.ask, bot: item.bot, actions, showBot: true, readOnly })
+          : h(ApprovalCard, { key: `t:${item.id}`, approval: item.approval, bot: item.bot, actions, showBot: true, readOnly }))))
+    : null)
+  if (!hasApprovals) return null
   const { bots, label } = approvalSummary(approvals)
   return h(Fragment, null,
     h('button', {
@@ -327,10 +320,7 @@ export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, 
         h(BotMark, { bot, size: 18, state: 'alert' }))),
       bots.length > FACES_MAX ? h('span', { className: 'bt-goal-more' }, `+${bots.length - FACES_MAX}`) : null) : null,
     h('span', { className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
-    open ? h('div', { className: 'bt-apv-panel', role: 'region', 'aria-label': t('Waiting for your approval') },
-      approvals.map(item => (item.kind === 'computer-app'
-        ? h(ComputerAppApprovalCard, { key: `c:${item.id}`, ask: item.ask, bot: item.bot, actions, showBot: true, readOnly })
-        : h(ApprovalCard, { key: `t:${item.id}`, approval: item.approval, bot: item.bot, actions, showBot: true, readOnly })))) : null)
+    panelSlot)
 }
 
 export function useMemberWork(room, useWork, useComputer) {

@@ -24,8 +24,8 @@ const stubs = {
     export const ToolCell = () => null
     export const isBotTool = () => false
   `,
-  'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
-  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'widget-cell.js': 'export const WidgetCell = () => null\nexport const ViewTail = () => null\nexport const AnsweredReply = () => null\n',
+  'model-menu.js': 'export const ModelChoiceTail = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -39,7 +39,8 @@ const stubs = {
 
 const entryCode = `
   export { activeComposerTrigger, applyTriggerText, buildSlashCommands, buildComposerMenuItems, ComposerMenu } from './ui/src/composer-menus.js'
-  export { foregroundApprovalsOf, ApprovalDock } from './ui/src/approval-dock.js'
+  export { foregroundApprovalsOf, ApprovalTail } from './ui/src/approval-tail.js'
+  export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
   export { matchGlobalShortcut } from './ui/src/shortcuts.js'
   export { ShortcutsDialog } from './ui/src/shortcuts-dialog.js'
   export { extractTurnFacts, buildSessionRows } from './ui/src/session-transcript.js'
@@ -202,7 +203,8 @@ const {
   applyTriggerText,
   buildComposerMenuItems,
   foregroundApprovalsOf,
-  ApprovalDock,
+  ApprovalTail,
+  makeTailContext,
   matchGlobalShortcut,
   ShortcutsDialog,
   extractTurnFacts,
@@ -429,7 +431,7 @@ test('buildComposerMenuItems populates @ mentions, + -> Reference a chat, and / 
   ])
 })
 
-test('ApprovalDock shows only foreground DM approvals and dispatches allow/reject with error handling', async () => {
+test('ApprovalTail shows only foreground DM approvals and dispatches allow/reject with error handling', async () => {
   const decisions = []
   let failOnce = false
   const work = {
@@ -449,7 +451,14 @@ test('ApprovalDock shows only foreground DM approvals and dispatches allow/rejec
       decisions.push([id, choice])
     },
   }
-  const inst = mount(ApprovalDock, { botId: 'b1', useWork: s => s(work), actions, readOnly: false })
+  const makeCtx = (readOnly = false) => makeTailContext({
+    botId: 'b1',
+    sessionId: 'b1',
+    hooks: { useWork: s => s(work) },
+    actions,
+    readOnly,
+  })
+  const inst = mount(ApprovalTail, { ctx: makeCtx(false) })
   try {
     let tree = inst.render()
     assert.match(textOf(tree), /Waiting for approval/)
@@ -465,7 +474,7 @@ test('ApprovalDock shows only foreground DM approvals and dispatches allow/rejec
     await tick()
     tree = inst.render()
     assert.match(textOf(tree), /Stale approval/)
-    assert.equal(all(tree, n => n.type === 'button')[1].props.disabled, false)
+    assert.equal(Boolean(all(tree, n => n.type === 'button')[1].props.disabled), false)
 
     // Synchronous double-click fires answerApproval exactly once.
     const liveBtns = all(tree, n => n.type === 'button')
@@ -475,7 +484,7 @@ test('ApprovalDock shows only foreground DM approvals and dispatches allow/rejec
     assert.deepEqual(decisions, [['a-fg', 'reject']])
 
     // Read-only disables buttons.
-    const roTree = inst.render({ botId: 'b1', useWork: s => s(work), actions, readOnly: true })
+    const roTree = inst.render({ ctx: makeCtx(true) })
     assert.equal(all(roTree, n => n.type === 'button').every(b => b.props.disabled === true), true)
   } finally {
     inst.unmount()

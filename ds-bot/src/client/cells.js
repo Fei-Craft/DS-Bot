@@ -8,7 +8,7 @@ import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeI
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
-import { goalEventText } from './goal.js'
+import { goalEventText } from './goal-model.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
@@ -39,6 +39,7 @@ import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { messagePopupRoot } from './popup-ownership.js'
 import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
 import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
+import { DeepViewRow } from './ui/deep-view.js'
 
 export { clockLabel }
 
@@ -1986,6 +1987,7 @@ function groupFailureHint(code) {
     case 'SERVER':
     case 'STREAM_CLOSED':
     case 'EMPTY_RESPONSE':
+    case 'INVALID_TOOL_ARGUMENTS':
     case 'MALFORMED_RESPONSE':
     case 'INTERRUPTED':
     case 'LOCAL_AGENT_EXIT':
@@ -2019,24 +2021,24 @@ function GroupFailureEvent({ reply, bot }) {
       : () => Promise.resolve(writeClipboard(text))
     void Promise.resolve(write()).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
-  return h('div', { className: 'bt-event bt-event-error bt-fail-row', role: 'status', title },
-    h('div', { className: 'bt-fail-row-head' },
-      h('span', { className: 'bt-fail-row-dot', 'aria-hidden': true }),
-      h('span', { className: 'bt-fail-row-text' }, t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })),
-      facts.length > 0
-        ? h('button', {
-            type: 'button',
-            className: 'bt-fail-row-toggle',
-            'aria-expanded': open,
-            onClick: () => setOpen(value => !value),
-          }, open ? t('Hide details') : t('Details'))
-        : null),
-    detail && !open ? h('div', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
-    open && facts.length > 0
-      ? h('div', { className: 'bt-fail-row-details' },
-          h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
-          h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
-      : null)
+  return h(DeepViewRow, {
+    className: 'bt-event bt-event-error bt-fail-row',
+    headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
+    isError: true,
+    label: t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint }),
+    summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
+    summaryTitle: detail || undefined,
+    badges: facts.length > 0
+      ? [h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))]
+      : null,
+    hasBody: facts.length > 0,
+    expanded: open,
+    onToggle: facts.length > 0 ? () => setOpen(value => !value) : null,
+    dataAttrs: { role: 'status', title },
+  },
+  h('div', { className: 'bt-fail-row-details' },
+    h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
+    h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
 }
 
 // One non-message row of a group round: the same event line the live view draws

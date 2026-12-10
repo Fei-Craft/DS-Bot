@@ -210,6 +210,7 @@ export function SelectMenu({
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledby,
   'data-tour': dataTour,
+  onFocus,
 }) {
   const resolvedAriaLabel = ariaLabel ?? label
   const listboxId = useId()
@@ -427,6 +428,7 @@ export function SelectMenu({
       'aria-labelledby': ariaLabelledby,
       title: title ?? (typeof displayLabel === 'string' && displayLabel !== '' ? displayLabel : undefined),
       disabled: isDisabled,
+      onFocus,
       onClick: (event) => {
         if (isOpen) { close(); return }
         open(event?.detail === 0 ? 'first' : 'pointer')

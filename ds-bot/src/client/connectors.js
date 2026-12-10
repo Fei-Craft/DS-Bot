@@ -2,7 +2,6 @@
 // an Add menu, and the mailbox. One row component draws the mark, name, status
 // and the expanding panels (browser sign-in, device code, key/token, client).
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { MaskedInput } from './secret-card.js'
 import { Switch, SwitchRow } from './bot-settings.js'
 import { Segmented, useMorph } from './motion.js'
 import { openPage, reserveWindow } from './open-window.js'
@@ -13,7 +12,8 @@ import { CellEmpty } from './cell-empty.js'
 import { hostText, t } from './i18n.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
-import { ViewCard } from './widget-cell.js'
+import { DeepView } from './ui/deep-view.js'
+import { DeepViewActions, DeepViewFields, MaskedInput, useCardAction } from './ui/deep-view-blocks.js'
 import { lruSet } from './memo.js'
 import { clientFacts } from './diagnostics.js'
 
@@ -121,7 +121,7 @@ function ClientPanel({ connector, actions, run }) {
         setup?.kind === 'slack' ? h('li', null, t('Turn on the MCP features and scopes the app needs.')) : null,
         h('li', null, t('Copy the Client ID and Client Secret here.')))),
     h('input', { className: 'bt-input', 'aria-label': t('Client ID'), placeholder: t('Client ID'), value: clientId, spellCheck: false, autoComplete: 'off', onChange: e => setClientId(e.target.value) }),
-    h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value: clientSecret, onChange: setClientSecret, label: t('Client secret (optional)') })),
+    h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value: clientSecret, onChange: setClientSecret, label: t('Optional client secret') })),
     h('div', { className: 'bt-connector-form-row' },
       setup?.appUrl
         ? h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(setup.appUrl) }, t('Open app settings'))
@@ -482,52 +482,53 @@ export function AddMenu({ actions, run, initialKind = null, onCancel = null, rea
 
 // --- cards ---------------------------------------------------------------
 
-// The request cards are view cards (the show_view card): a title, text blocks,
-// and a confirm row. Answered requests settle into the same card, read-only.
-
-// Bot-written text shows exactly as written: Markdown is escaped so nothing in
-// it renders, links, or hides.
-const literal = text => String(text ?? '').replace(/[\\`*_{}[\]()#+\-.!|<>~&@:]/g, '\\$&')
+// Request cards compose DeepView + declarative block primitives directly,
+// keeping connectors.js decoupled from the lazy `deep-view` blueprint runtime.
 
 const MailIcon = () => h('svg', { width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('rect', { x: 2.5, y: 4.5, width: 15, height: 11, rx: 2 }),
   h('path', { d: 'M3 5.5l7 5 7-5' }))
 
-// A view card that holds the dock while the user works in it.
-function RequestView({ sessionId, kind, request, actions, inline, title, icon, footStart, view, onAnswer, busy = false }) {
-  const hold = useDockHold(sessionId, kind, request.id, actions, inline)
-  return h('div', { style: { display: 'contents' }, onFocusCapture: hold, onPointerDownCapture: hold },
-    h(ViewCard, {
-      title, icon, footStart, view, busy, raised: !inline,
-      onSubmit: (_, values) => { hold(); onAnswer(values) },
-      onDismiss: () => { hold(); onAnswer({ canceled: true }) },
-    }))
-}
-
-const connectorView = (request, settled = false) => ({
-  type: 'stack',
-  children: [
-    request.purpose ? { type: 'text', text: literal(request.purpose) } : null,
-    { type: 'confirm', id: 'connect', confirmLabel: settled ? t('Connected') : t('Connect'), cancelLabel: settled ? t('Canceled') : t('Dismiss') },
-  ].filter(Boolean),
-})
-
 export function ConnectorCard({ sessionId, bot, request, actions, inline = false }) {
   const name = request.name ?? request.connectorId
-  return h(RequestView, {
-    sessionId, kind: 'connector', request, actions, inline,
+  const hold = useDockHold(sessionId, 'connector', request.id, actions, inline)
+  const { busy, error, run } = useCardAction(() => {
+    hold()
+    return actions.connectorRequestCancel(request.id)
+  })
+  const connect = () => {
+    if (busy) return
+    hold()
+    actions.openConnectors?.()
+  }
+  const dismiss = () => { void run() }
+  return h(DeepView, {
+    className: 'bt-connector-card',
     title: t('{bot} needs {name}', { bot: bot.name, name }),
-    view: connectorView(request),
-    onAnswer: values => { if (values?.confirmed === true) actions.openConnectors(); else void actions.connectorRequestCancel(request.id) },
+    detail: request.purpose || null,
+    busy,
+    error,
+    onDismiss: busy ? null : dismiss,
+    onFocusCapture: hold,
+    onPointerDownCapture: hold,
+    buttons: [
+      { key: 'dismiss', label: t('Dismiss'), variant: 'secondary', disabled: busy, onClick: dismiss },
+      { key: 'connect', label: t('Connect'), variant: 'primary', disabled: busy, onClick: connect },
+    ],
   })
 }
 
 function SettledConnector({ bot, request }) {
-  return h(ViewCard, {
-    title: t('{bot} needs {name}', { bot: bot.name, name: request.name ?? request.connectorId }),
-    view: connectorView(request, true),
+  const connected = request.status === 'connected'
+  return h(DeepView, {
     settled: true,
-    answer: { action: 'connect', values: { confirmed: request.status === 'connected' } },
+    className: 'bt-connector-card',
+    title: t('{bot} needs {name}', { bot: bot.name, name: request.name ?? request.connectorId }),
+    detail: request.purpose || null,
+    dismissed: !connected,
+    checked: connected,
+    checkedLabel: t('Connected'),
+    badge: h('span', { className: 'bt-q-badge' }, connected ? t('Connected') : t('Canceled')),
   })
 }
 
@@ -548,16 +549,18 @@ export function ConnectorToolCell({ sessionId, callId, done, content, roster, ac
   return h(CellEmpty)
 }
 
-export function ConnectorDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
-  const roster = useRoster(value => value)
-  const shown = useCards?.(state => state[sessionId]) ?? NONE
-  const held = useHeldCards?.(state => state[sessionId]) ?? NONE
-  const bot = roster.byId[sessionId]
+export function ConnectorTail({ ctx }) {
+  const { sessionId, actions, use } = ctx
+  const roster = use.roster(value => value)
+  const shown = use.cards(state => state[sessionId]) ?? NONE
+  const held = use.heldCards(state => state[sessionId]) ?? NONE
+  const bot = roster.byId?.[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
   const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('connector', entry.id)] > 0)
   const waiting = (roster.connectorRequests?.[bot.id] ?? []).filter(entry => entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
-  return h('div', { className: 'bt-q-dock bt-secret-dock' }, waiting.map(request => h(ConnectorCard, { key: request.id, sessionId, bot, request, actions })))
+  return waiting.map(request => h('div', { key: request.id, className: 'bt-q-inline' },
+    h(ConnectorCard, { sessionId, bot, request, actions })))
 }
 
 const RULE_LABELS = {
@@ -608,72 +611,72 @@ function mailFrom(request, roster) {
   return account?.address ?? request.account ?? ''
 }
 
-// The mail draft card is a show_view form card: the user can edit the subject,
-// recipients, CC, and body right in the card before pressing Send, or discard it.
-function mailView(request, roster, settled = false) {
+export function MailSendCard({ sessionId, bot, request, roster, actions, inline = false }) {
   const from = mailFrom(request, roster)
+  const [subject, setSubject] = useState(() => String(request.subject ?? ''))
+  const [to, setTo] = useState(() => String(request.to ?? ''))
+  const [cc, setCc] = useState(() => String(request.cc ?? ''))
+  const [bcc, setBcc] = useState(() => String(request.bcc ?? ''))
+  const [body, setBody] = useState(() => String(request.body ?? ''))
+  const [rule, setRule] = useState('require-approval')
+  const hold = useDockHold(sessionId, 'mail', request.id, actions, inline)
+  const { busy, error, run } = useCardAction((choice, extra) => {
+    hold()
+    return actions.mailSendAnswer(request.id, choice, extra)
+  })
+  const send = () => {
+    const fields = { subject, from: String(from), to, cc, ...(request.bcc ? { bcc } : {}), body }
+    void run('send', { fields, rule })
+  }
+  const discard = () => { void run('cancel', { rule }) }
   const attachments = request.attachmentDetails?.length
     ? t('Attachments: {names}', { names: request.attachmentDetails.map(a => a.size !== undefined ? `${a.name} (${humanSize(a.size)})` : a.name).join(', ') })
     : ''
-  const done = request.status === 'sent' ? t('Sent') : request.status === 'failed' ? t('Failed') : t('Send')
   const fields = [
-    { id: 'subject', label: '', value: String(request.subject ?? ''), placeholder: t('Subject') },
-    { id: 'from', label: t('From'), value: String(from), readOnly: true },
-    { id: 'to', label: t('To'), value: String(request.to ?? ''), placeholder: 'name@example.com' },
-    ...(settled && !request.cc ? [] : [{ id: 'cc', label: t('Cc'), value: String(request.cc ?? ''), placeholder: 'name@example.com' }]),
-    ...(request.bcc ? [{ id: 'bcc', label: t('Bcc'), value: String(request.bcc ?? ''), placeholder: 'name@example.com' }] : []),
-    { id: 'body', label: '', value: String(request.body ?? ''), multiline: true, placeholder: t('Write a message…') },
+    { id: 'subject', kind: 'text', ariaLabel: t('Subject'), placeholder: t('Subject'), value: subject, onChange: next => { hold(); setSubject(next) } },
+    { id: 'from', kind: 'text', label: t('From'), inlineLabel: true, value: String(from), readOnly: true },
+    { id: 'to', kind: 'text', label: t('To'), inlineLabel: true, placeholder: 'name@example.com', value: to, onChange: next => { hold(); setTo(next) } },
+    { id: 'cc', kind: 'text', label: t('Cc'), inlineLabel: true, placeholder: 'name@example.com', value: cc, onChange: next => { hold(); setCc(next) } },
+    ...(request.bcc ? [{ id: 'bcc', kind: 'text', label: t('Bcc'), inlineLabel: true, placeholder: 'name@example.com', value: bcc, onChange: next => { hold(); setBcc(next) } }] : []),
+    { id: 'body', kind: 'textarea', ariaLabel: t('Message'), placeholder: t('Write a message…'), value: body, rows: 4, onChange: next => { hold(); setBody(next) } },
   ]
-  return {
-    type: 'stack',
-    children: [
-      {
-        type: 'form',
-        id: 'send',
-        submitLabel: settled ? done : t('Send'),
-        cancelLabel: settled ? t('Discarded') : t('Discard'),
-        fields,
-      },
-      attachments ? { type: 'text', tone: 'muted', text: literal(attachments) } : null,
-    ].filter(Boolean),
-  }
-}
-
-export function MailSendCard({ sessionId, bot, request, roster, actions, inline = false }) {
-  const [busy, setBusy] = useState(false)
-  const [rule, setRule] = useState('require-approval')
-  const busyRef = useRef(false)
-  const answer = (values) => {
-    if (busyRef.current) return
-    busyRef.current = true
-    setBusy(true)
-    const send = values?.canceled !== true && values?.fields !== undefined
-    void Promise.resolve(actions.mailSendAnswer(request.id, send ? 'send' : 'cancel', send ? { fields: values.fields, rule } : { rule })).catch(() => {}).finally(() => { busyRef.current = false; setBusy(false) })
-  }
-  return h(RequestView, {
-    sessionId, kind: 'mail', request, actions, inline, busy,
+  return h(DeepView, {
+    wide: true,
+    className: 'bt-mail-card',
     title: t('Mail'),
     icon: h(MailIcon),
-    footStart: h(MailApprovalMenu, { bot, request, rule, onPick: setRule, actions, disabled: busy }),
-    view: mailView(request, roster),
-    onAnswer: answer,
-  })
+    busy,
+    error,
+    onDismiss: busy ? null : discard,
+    onFocusCapture: hold,
+    onPointerDownCapture: hold,
+    footer: h(DeepViewActions, {
+      start: h(MailApprovalMenu, { bot, request, rule, onPick: setRule, actions, disabled: busy }),
+      actions: [
+        { key: 'discard', label: t('Discard'), variant: 'secondary', disabled: busy, onClick: discard },
+        { key: 'send', label: t('Send'), variant: 'primary', disabled: busy, onClick: send },
+      ],
+    }),
+  },
+  h(DeepViewFields, { dense: true, fields, busy, onSubmit: send }),
+  attachments ? h('div', { className: 'bt-mail-attachments' }, attachments) : null)
 }
 
-function SettledMail({ request, roster }) {
-  const from = mailFrom(request, roster)
-  const sent = request.status === 'sent' || request.status === 'failed'
-  return h(ViewCard, {
-    title: t('Mail'),
-    icon: h(MailIcon),
-    view: mailView(request, roster, true),
+function SettledMail({ request }) {
+  const sent = request.status === 'sent'
+  const failed = request.status === 'failed'
+  const badgeText = sent ? t('Sent') : failed ? t('Failed') : t('Discarded')
+  const detail = [request.subject, request.to ? `${t('To')}: ${request.to}` : ''].filter(Boolean).join(' · ') || null
+  return h(DeepView, {
     settled: true,
-    answer: {
-      action: 'send',
-      values: sent
-        ? { fields: { subject: String(request.subject ?? ''), from: String(from), to: String(request.to ?? ''), cc: String(request.cc ?? ''), bcc: String(request.bcc ?? ''), body: String(request.body ?? '') } }
-        : { canceled: true },
-    },
+    className: 'bt-mail-card',
+    title: t('Mail'),
+    icon: h(MailIcon),
+    detail,
+    dismissed: !sent && !failed,
+    checked: sent,
+    checkedLabel: t('Sent'),
+    badge: h('span', { className: 'bt-q-badge' }, badgeText),
   })
 }
 
@@ -690,16 +693,18 @@ export function MailToolCell({ sessionId, callId, roster, actions, heldCards = N
   return h(CellEmpty)
 }
 
-export function MailDock({ sessionId, useRoster, useCards, useHeldCards, actions }) {
-  const roster = useRoster(value => value)
-  const shown = useCards?.(state => state[sessionId]) ?? NONE
-  const held = useHeldCards?.(state => state[sessionId]) ?? NONE
-  const bot = roster.byId[sessionId]
+export function MailTail({ ctx }) {
+  const { sessionId, actions, use } = ctx
+  const roster = use.roster(value => value)
+  const shown = use.cards(state => state[sessionId]) ?? NONE
+  const held = use.heldCards(state => state[sessionId]) ?? NONE
+  const bot = roster.byId?.[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
   const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('mail', entry.id)] > 0)
   const waiting = (roster.mailRequests?.[bot.id] ?? []).filter(entry => entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
-  return h('div', { className: 'bt-q-dock bt-secret-dock' }, waiting.map(request => h(MailSendCard, { key: request.id, sessionId, bot, request, roster, actions })))
+  return waiting.map(request => h('div', { key: request.id, className: 'bt-q-inline' },
+    h(MailSendCard, { sessionId, bot, request, roster, actions })))
 }
 
 export const CONNECTOR_CSS = `
@@ -728,9 +733,5 @@ export const CONNECTOR_CSS = `
 .bt-menu.bt-mail-rule-menu{position:absolute;left:0;bottom:calc(100% + 6px);z-index:20;min-width:190px;--bt-origin:bottom left}
 .bt-menu.bt-mail-rule-menu button{justify-content:space-between;gap:12px}
 .bt-mail-rule-item-text{flex:1 1 auto;min-width:0}
-.dv-widget-stack:has(>.dv-widget-form){gap:8px}
-.dv-widget-stack>.dv-widget-form{display:contents}
-.dv-widget-stack>.dv-widget-form>.dv-q-foot{order:2;padding-top:4px}
-.dv-widget-field[data-multiline] .dv-q-field{flex:1 1 auto}
-.dv-q-textarea{field-sizing:content;min-height:66px;max-height:240px;overflow-y:auto;line-height:22px}
+.bt-mail-attachments{font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 `

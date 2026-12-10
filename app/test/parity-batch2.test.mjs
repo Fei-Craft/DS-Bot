@@ -268,7 +268,7 @@ test('Modal renders an accessible body-portaled dialog and closes via backdrop c
     assert.equal(dialog.querySelector('.modal-inner')?.textContent, 'History body')
 
     // Backdrop click closes.
-    const mask = dom.document.body.querySelector('.dsb-modal-mask')
+    const mask = dom.document.body.querySelector('[data-bt-dialog-mask]')
     React.act(() => { clickEl(mask) })
     assert.equal(closed, 1)
 

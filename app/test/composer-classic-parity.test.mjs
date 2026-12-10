@@ -26,10 +26,10 @@ const stubs = {
     export const ToolCell = () => null
     export const isBotTool = () => false
   `,
-  'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
+  'widget-cell.js': 'export const WidgetCell = () => null\nexport const ViewTail = () => null\nexport const AnsweredReply = () => null\n',
   'model-menu.js': `
     import { createElement as h, useState } from 'react'
-    export const ModelChoiceDock = () => null
+    export const ModelChoiceTail = () => null
     export const ModelKeyCard = () => null
     export const ModelMenu = (props) => {
       globalThis.__lastModelMenuProps = props
@@ -78,7 +78,8 @@ const stubs = {
 const entryCode = `
   export { Chat, clearFailedSends, pruneFailedSends } from './ui/src/chat.js'
   export { ClassicControls, ClassicPermissionMenu, ClassicPlanChip, classicPresetLabel } from './ui/src/classic-controls.js'
-  export { ClassicQuestionDock, ClassicPlanReviewDock, parseRecommendedLabel, extractPlanHeading, stripPlanHeading } from './ui/src/classic-questions.js'
+  export { ClassicQuestionTail, ClassicPlanReviewTail, parseRecommendedLabel, extractPlanHeading, stripPlanHeading } from './ui/src/classic-questions.js'
+  export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
   export { ClassicPlanCard, planStatusOf, registerClassicPlanView } from './ui/src/classic-plan-view.js'
   export { DesktopQueueDock, queueRowText } from './ui/src/queue-dock.js'
   export { FailedSendBar } from './ui/src/failed-send-bar.js'
@@ -146,6 +147,8 @@ const MEMO_TYPE = Symbol.for('react.memo')
 const react = {
   Component: TestComponent,
   Fragment: 'fragment',
+  Suspense: ({ children }) => children,
+  lazy: () => () => null,
   memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
   useState: (initial) => {
@@ -739,7 +742,7 @@ test('Classic drafts persist across switching Classic sessions and switching Cla
   }
 })
 
-test('ClassicQuestionDock handles multi-question batches, Recommended badges, multiSelect, free text, skip, minimize, and dismiss', async () => {
+test('ClassicQuestionTail handles multi-question batches, Recommended badges, multiSelect, free text, skip, minimize, and dismiss', async () => {
   assert.deepEqual(plain(mod.parseRecommendedLabel('SQLite (Recommended)')), { label: 'SQLite', recommended: true })
   assert.deepEqual(plain(mod.parseRecommendedLabel('方案一（推荐）')), { label: '方案一', recommended: true })
   assert.deepEqual(plain(mod.parseRecommendedLabel('Plain')), { label: 'Plain', recommended: false })
@@ -776,17 +779,21 @@ test('ClassicQuestionDock handles multi-question batches, Recommended badges, mu
     },
   })
 
-  const inst = mount(mod.ClassicQuestionDock, {
-    sessionId: 'classic-1',
-    useUserQuestions: team.hooks.useUserQuestions,
-    useRoster: team.hooks.useRoster,
-    actions: team.actions,
+  const inst = mount(mod.ClassicQuestionTail, {
+    ctx: mod.makeTailContext({
+      sessionId: 'classic-1',
+      hooks: {
+        useUserQuestions: team.hooks.useUserQuestions,
+        useRoster: team.hooks.useRoster,
+      },
+      actions: team.actions,
+    }),
   })
   try {
     let tree = inst.render()
     // Badge strips "(Recommended)" from display while keeping raw label for submission,
     // and multi-select pre-selects "(Recommended)" options by default.
-    assert.equal(all(tree, n => n.props?.className === 'dsb-cq-rec').length, 1)
+    assert.equal(all(tree, n => n.props?.className === 'bt-q-rec').length, 1)
     const opts = all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')
     assert.equal(opts.length, 2)
     assert.equal(opts[0].props['aria-pressed'], true)
@@ -797,7 +804,7 @@ test('ClassicQuestionDock handles multi-question batches, Recommended badges, mu
     // Minimize & Expand preserves selections.
     all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Minimize')[0].props.onClick()
     tree = inst.render()
-    assert.equal(all(tree, n => n.props?.className === 'bt-q bt-q-raised dsb-cq-mini').length, 1)
+    assert.equal(all(tree, n => /(^| )dsb-cq-mini( |$)/.test(String(n.props?.className ?? ''))).length, 1)
     all(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('dsb-cq-mini-btn'))[0].props.onClick()
     tree = inst.render()
 
@@ -848,7 +855,7 @@ test('ClassicQuestionDock handles multi-question batches, Recommended badges, mu
   }
 })
 
-test('ClassicPlanReviewDock approves, requests changes with feedback, uses real DSH exit_plan_mode outcomes, strips duplicate H1, and hides Dismiss on continued', async () => {
+test('ClassicPlanReviewTail approves, requests changes with feedback, uses real DSH exit_plan_mode outcomes, strips duplicate H1, and hides Dismiss on continued', async () => {
   const answers = []
   const planEntry = {
     id: 'plan-1',
@@ -871,11 +878,15 @@ test('ClassicPlanReviewDock approves, requests changes with feedback, uses real 
     },
   })
 
-  const inst = mount(mod.ClassicPlanReviewDock, {
-    sessionId: 'classic-1',
-    useUserQuestions: team.hooks.useUserQuestions,
-    useRoster: team.hooks.useRoster,
-    actions: team.actions,
+  const inst = mount(mod.ClassicPlanReviewTail, {
+    ctx: mod.makeTailContext({
+      sessionId: 'classic-1',
+      hooks: {
+        useUserQuestions: team.hooks.useUserQuestions,
+        useRoster: team.hooks.useRoster,
+      },
+      actions: team.actions,
+    }),
   })
   try {
     let tree = inst.render()
@@ -980,8 +991,10 @@ test('ClassicPlanReviewDock approves, requests changes with feedback, uses real 
     assert.ok(textOf(cardTree).includes('Approved'))
     const mdNode = all(cardTree, n => n.type === 'markdown')[0]
     assert.ok(mdNode && !mdNode.props.text.startsWith('# Rollout Plan'), 'ClassicPlanCard strips duplicate H1')
-    const toolLabels = all(cardTree, n => n.type === 'button' && n.props?.className === 'dsb-plan-card-tool').map(b => b.props['aria-label'])
-    assert.deepEqual(toolLabels, ['Copy plan', 'Collapse plan'], 'PlanCard tool buttons follow unified [Copy] [Collapse] order')
+    const copyBtn = all(cardTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Copy plan')[0]
+    assert.ok(copyBtn, 'ClassicPlanCard renders Copy plan action button')
+    const headToggle = all(cardTree, n => n.type === 'button' && String(n.props?.className ?? '').includes('dsb-tool-head'))[0]
+    assert.equal(headToggle?.props?.['aria-expanded'], true, 'ClassicPlanCard expands/collapses via unified DeepViewRow header')
   } finally {
     cardInst.unmount()
   }

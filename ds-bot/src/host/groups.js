@@ -301,6 +301,9 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const prompts = reminderPrompts(textOf(content))
         const text = prompts.length > 0 ? prompts.join('\n') : textOf(content)
         lines.push({ who: 'User', schedule: true, text, ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
+      } else if (source?.kind === SOURCE_KIND && source.role === 'event') {
+        const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
+        lines.push({ who: source.sourceName ?? 'Event', event: true, text, ...(files.length > 0 ? { files } : {}), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) continue
         const raw = textOf(content).replace(POST_HEADER, '')
@@ -474,12 +477,29 @@ export function install(rt) {
     }
     room.seen ??= {}
     if (!reconciled.has(room)) {
-      reconciled.add(room)
       const ahead = rt.ledger.after(bookOf(room.id), room.seq)
       if (ahead.length > 0) {
-        room.seq = Math.max(room.seq, ...ahead.map(record => record.seq))
-        room.log = [...room.log, ...ahead.filter(memberLine).map(record => cutLine(record))].slice(-ROOM_LOG_MAX)
+        // #3481: one pass over the recovered rows — spreading every seq into Math.max
+        // blows V8's argument limit on a large ledger, and keeping only the tail
+        // window avoids copying the whole book into the member-visible log. The room
+        // is marked reconciled only after both fields moved: a recovery that threw
+        // partway must run again, or the retry would append at a sequence the ledger
+        // already carries.
+        let max = room.seq
+        // At most ROOM_LOG_MAX + 1 rows ever wait here: any plain chat line or
+        // shown-only row (a final `working` still counts toward the sequence without
+        // entering the member-visible cache) shifts an older one out.
+        const tail = []
+        for (const record of ahead) {
+          if (Number.isInteger(record.seq) && record.seq > max) max = record.seq
+          if (!memberLine(record)) continue
+          tail.push(cutLine(record))
+          if (tail.length > ROOM_LOG_MAX) tail.shift()
+        }
+        room.seq = max
+        room.log = [...room.log, ...tail].slice(-ROOM_LOG_MAX)
       }
+      reconciled.add(room)
     }
   }
   rt.ensureRoomLog = ensureRoomLog
@@ -4599,7 +4619,7 @@ export function install(rt) {
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
+      const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : (post.eventSource === true ? (post.sourceName ?? 'Event') : 'User')
       const presented = presentedFiles(post.presented)
       say(room, {
         who,
@@ -6399,7 +6419,7 @@ export function install(rt) {
         return
       }
       const opens = message => message.role === 'user'
-        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal')))
+        && (message.source?.kind === 'user' || message.source?.kind === 'schedule' || (message.source?.kind === SOURCE_KIND && (message.source.role === 'post' || message.source.role === 'kickoff' || message.source.role === 'goal' || message.source.role === 'event')))
       const latest = [...options.messages].reverse()
         .find(message => message.role === 'assistant' || message.role === 'tool' || opens(message))
       if (latest?.role !== 'user') {

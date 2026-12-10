@@ -7,7 +7,7 @@ import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
 import { onCloudAuthChange } from './cloud-auth.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
-import { registerHostPushEndpoint, setForegroundLinkOnline, syncBackgroundConnectionSubtitle, syncPushEndpointWithHost, unregisterHostPushEndpoint } from './notification-bridge.ts'
+import { registerHostPushEndpoint, setForegroundLinkDialing, setForegroundLinkOnline, syncBackgroundConnectionSubtitle, syncPushEndpointWithHost, unregisterHostPushEndpoint } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord } from './notifications.ts'
 import { onUnifiedPushEvent } from './notifications-native'
 import { DEMO_HELLO, demoLink } from './demo.ts'
@@ -44,6 +44,9 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
   const hooks = useMemo<TeamLinkHooks>(() => ({
     keepAliveInBackground: () => Platform.OS === 'web' || keepAliveBg.current,
     subscribeCloudAuth: onCloudAuthChange,
+    onDialState: (dialing) => {
+      setForegroundLinkDialing(computer.hostDeviceId, dialing)
+    },
     onConnected: (hello, rawCall) => {
       setForegroundLinkOnline(computer.hostDeviceId, true)
       void syncBackgroundConnectionSubtitle(true, computer.name)
@@ -58,7 +61,10 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
   }), [computer.hostDeviceId, computer.name])
-  useEffect(() => () => setForegroundLinkOnline(computer.hostDeviceId, false), [computer.hostDeviceId])
+  useEffect(() => () => {
+    setForegroundLinkDialing(computer.hostDeviceId, false)
+    setForegroundLinkOnline(computer.hostDeviceId, false)
+  }, [computer.hostDeviceId])
   const link = useTeamLink(computer, identity, hooks)
   useEffect(() => {
     if (Platform.OS !== 'android') return

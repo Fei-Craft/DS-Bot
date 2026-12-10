@@ -311,7 +311,7 @@ test('New Bots settings save, reset, and show refusals for the team Agent preset
     refusal = ''
     await reset()
     assert.equal(saves.at(-1).defaultBotPreset, null)
-    assert.match(presetButton(draw()).props['aria-label'], /^Agent preset: Default/)
+    assert.match(presetButton(draw()).props['aria-label'], /^Agent preset: DSH default/)
     harness.unmount()
   })
 })
@@ -817,7 +817,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
 
     // First open: full walkthrough starts automatically with a top-right Close (×) button.
     let tree = draw()
-    let tourLayer = findAll(tree, n => n.props?.className === 'bt-tour-layer')[0]
+    let tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.ok(tourLayer, 'full walkthrough should auto-start on first open')
     assert.equal(tourLayer.props['data-tour-mode'], 'full')
     assert.equal(tourLayer.props['data-tour-step'], 'search')
@@ -831,7 +831,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     tree = draw()
     assert.equal(currentPage, 'models')
     tree = draw()
-    tourLayer = findAll(tree, n => n.props?.className === 'bt-tour-layer')[0]
+    tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.equal(tourLayer.props['data-tour-step'], 'provider-list')
 
     // Pressing Escape dismisses the walkthrough (priority 1) WITHOUT closing Settings and marks seen.
@@ -839,20 +839,20 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     assert.equal(closed, 0, 'Escape while tour is active must not close Settings')
     assert.equal(store.get(TOUR_SEEN_KEY), '1', 'dismissing full tour persists seen flag')
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer').length, 0)
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
 
     // Re-mounting Settings on General does NOT auto-start a second time.
     harness.unmount()
     currentPage = 'general'
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer').length, 0)
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
 
     // Per-section header Guide button launches that section's focused walkthrough.
     const headerGuide = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
     assert.ok(headerGuide, 'General page should have header Guide button')
     headerGuide.props.onClick()
     tree = draw()
-    tourLayer = findAll(tree, n => n.props?.className === 'bt-tour-layer')[0]
+    tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.ok(tourLayer)
     assert.equal(tourLayer.props['data-tour-mode'], 'general')
     assert.equal(tourLayer.props['data-tour-step'], 'default-model')
@@ -867,7 +867,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     tree = draw()
     assert.equal(currentPage, 'overview')
     tree = draw()
-    tourLayer = findAll(tree, n => n.props?.className === 'bt-tour-layer')[0]
+    tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.ok(tourLayer)
     assert.equal(tourLayer.props['data-tour-mode'], 'full')
 
@@ -936,7 +936,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
 
     // First-run full tour starts on step 0 (search).
     let tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'search')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'search')
 
     // The search step's target opens the search palette; the walkthrough ends there (and is
     // marked seen) so the field takes the keyboard.
@@ -944,7 +944,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     assert.ok(searchButton, '[data-tour="search"] must be the rail search button')
     searchButton.props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer').length, 0, 'opening search ends the walkthrough')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'opening search ends the walkthrough')
     assert.equal(store.get(TOUR_SEEN_KEY), '1', 'opening search during the full walkthrough marks it seen')
     const searchInput = () => findAll(tree, n => n.type === 'input' && n.props?.className === 'bt-set-search-input')[0]
     searchInput().props.onChange({ target: { value: '微信' } })
@@ -963,16 +963,16 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     const guideBtn = () => findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
     guideBtn().props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'default-model')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-send bt-soft-sm')[0].props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'locations')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-tour-skip')[0].props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer').length, 0)
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
     guideBtn().props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'default-model', 'replaying dismissed section guide must start at step 0')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model', 'replaying dismissed section guide must start at step 0')
 
     // Replay full guide from About without unmounting: advance to Models, skip, start again → must start at step 0 (search).
     currentPage = 'about'
@@ -982,11 +982,11 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     tree = draw()
     tree = draw()
     assert.equal(currentPage, 'overview')
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'search')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'search')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-send bt-soft-sm')[0].props.onClick()
     tree = draw()
     tree = draw()
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'provider-list')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'provider-list')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-tour-skip')[0].props.onClick()
     tree = draw()
     currentPage = 'about'
@@ -995,7 +995,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     tree = draw()
     tree = draw()
     assert.equal(currentPage, 'overview')
-    assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'search', 'replaying dismissed full guide must start at step 0')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'search', 'replaying dismissed full guide must start at step 0')
     harness.unmount()
 
     // Standalone SettingsTour: changing currentPage externally must not snap back; schedules tour falls back to open-plugins when new-task is absent.
@@ -1030,7 +1030,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     standalonePage = 'schedules'
     drawStandalone({ mode: 'schedules', nonce: 2 })
     const fallbackTree = drawStandalone({ mode: 'schedules', nonce: 2 })
-    const schedLayer = findAll(fallbackTree, n => n.props?.className === 'bt-tour-layer')[0]
+    const schedLayer = findAll(fallbackTree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
     assert.equal(schedLayer.props['data-tour-step'], 'open-plugins')
     assert.equal(schedLayer.props['aria-label'], 'Turn on scheduled tasks')
     assert.equal(findAll(fallbackTree, n => n.props?.className === 'bt-tour-spot').length, 1)
@@ -1110,11 +1110,11 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', ctrlKey: true, preventDefault() {} })
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', target: { tagName: 'INPUT' }, preventDefault() {} })
       tree = renderTour()
-      assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'default-model')
+      assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model')
 
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', preventDefault() {} })
       tree = renderTour()
-      assert.equal(findAll(tree, n => n.props?.className === 'bt-tour-layer')[0].props['data-tour-step'], 'locations')
+      assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations')
       harness.unmount()
     } finally {
       globalThis.MutationObserver = prevMO
@@ -2158,7 +2158,7 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
         }))
         const scroller = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
         if (scroller?.props?.ref) scroller.props.ref.current = box
-        const dialog = findAll(tree, n => n.props?.className === 'bt-settings')[0]
+        const dialog = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-settings'))[0]
         if (dialog?.props?.ref) dialog.props.ref.current = { querySelector: sel => (sel === '.bt-settings-scroll' ? box : null) }
         return tree
       }
@@ -2197,7 +2197,7 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
         }))
         const scroller2 = findAll(t2, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
         if (scroller2?.props?.ref) scroller2.props.ref.current = box
-        const dialog2 = findAll(t2, n => n.props?.className === 'bt-settings')[0]
+        const dialog2 = findAll(t2, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-settings'))[0]
         if (dialog2?.props?.ref) dialog2.props.ref.current = { querySelector: sel => (sel === '.bt-settings-scroll' ? box : null) }
         return t2
       }

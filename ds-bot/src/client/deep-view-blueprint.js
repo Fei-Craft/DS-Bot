@@ -1,25 +1,30 @@
+// Stable blueprint renderer seam: sole caller of `setBlueprintRenderer(BlueprintCard)`.
+//
+// Engine contract (compatible with npm `deep-view/react` 0.1.2 and vendored #3440 0.4.0):
+//   - Only requires `WidgetView`, `ViewMenuList`, `ViewUi`, `useOptionKeys` (and optional `DvuiRoot` in 0.4.0).
+//   - Injects host `{ t, Markdown }` via `ViewUi.Provider`; the engine stays host-agnostic.
+//   - Chart menu registration (`registerChart` / `refreshCharts`) is preserved verbatim.
+//   - Heavy vendors (xyflow / mafs / maplibre / dagre / jsonrepair) stay behind dynamic lazy boundaries.
+//
+// When #3440 lands, only this single import line needs to change:
+//   import { DvuiRoot, ViewMenuList as CoreViewMenuList, WidgetView as CoreWidgetView, ViewUi, useOptionKeys as useCoreOptionKeys } from '../deep-view/react.js'
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { ViewMenuList as CoreViewMenuList, WidgetView as CoreWidgetView, ViewUi } from 'deep-view/react'
+import { ViewMenuList as CoreViewMenuList, WidgetView as CoreWidgetView, ViewUi, useOptionKeys as useCoreOptionKeys } from 'deep-view/react'
 import { MarkdownText } from './dsh-primitives.js'
 import { DotsIcon } from './icons.js'
 import { t } from './i18n.js'
-import { ViewCard, setBlueprintCard } from './ui/card.js'
+import { DeepView, setBlueprintRenderer } from './ui/deep-view.js'
+import { useOptionKeyCount, useOptionKeys } from './ui/deep-view-blocks.js'
 
-// -------------------------------------------------------------------------
-// show_view blueprints in DS Bot's one card. ViewCard itself lives in `ui/card.js`;
-// this module plugs in the blueprint renderer (deep-view's WidgetView inside the
-// same frame every host card wears) and re-exports ViewCard, so
-// `h(ViewCard, { title, view, onSubmit, onDismiss, raised })` draws a show_view card
-// that is the same card as a question or an approval, with different content.
+const noop = () => {}
 
-// The core components draw with the host's labels: the submit keeps ds-bot's
-// wording, the rest resolve through ds-bot's dictionary.
+// The core components draw with the host's labels: submit keeps ds-bot's wording,
+// the rest resolve through ds-bot's dictionary.
 const viewT = (key, params) => (key === 'Send' ? t('Send to Bot') : t(key, params))
 const VIEW_UI = { t: viewT, Markdown: MarkdownText }
 
 const withUi = Component => props => h(ViewUi.Provider, { value: VIEW_UI }, h(Component, props))
 
-// Direct renders (tests, history) still see ds-bot's labels.
 export const WidgetView = withUi(CoreWidgetView)
 export const ViewMenuList = withUi(CoreViewMenuList)
 
@@ -28,10 +33,18 @@ const someNode = (node, test) => node !== null && typeof node === 'object'
   && (test(node) || (Array.isArray(node.children) && node.children.some(child => someNode(child, test))))
 export const viewHasControls = view => someNode(view, node => ANSWER_TYPES.has(node.type))
 const viewHasCharts = view => someNode(view, node => node.type === 'chart')
+const viewHasOptions = view => someNode(view, node => node.type === 'options')
 
-// A chart keeps its actions (table view, copy, save) in the card's ⋯ menu: each chart
-// registers a handle in mount order and bumps the card so a table switch shows in the
-// open menu's wording.
+// Coordinates deep-view's internal option-key registry with DeepViewOptions' registry so
+// bare letter keys stay suppressed whenever both a blueprint options card and a host
+// DeepViewOptions card (or Inbox OptionKeyGuard) are open simultaneously.
+function useBlueprintOptionKeySync(active) {
+  const emptyRef = useRef(null)
+  useOptionKeys(active ? 1 : 0, noop, emptyRef)
+  const blocksCount = useOptionKeyCount()
+  useCoreOptionKeys(active && blocksCount > 1 ? 1 : 0, noop, emptyRef)
+}
+
 function useChartHandles() {
   const [, bump] = useState(0)
   const charts = useRef(new Map())
@@ -67,13 +80,11 @@ function ChartMenu({ charts }) {
     open ? h(ViewMenuList, { charts, pick }) : null)
 }
 
-// A show_view blueprint's body: the core's components, without a frame of their own.
 export function ViewBody({ view, onSubmit, settled = false, answer = null, busy = false, footStart = null, registerChart, refreshCharts }) {
   return h('div', { className: 'dv-view-body' },
     h(WidgetView, { view, onSubmit, settled, answer, busy, footStart: settled ? null : footStart, registerChart, refreshCharts }))
 }
 
-// A settled view's expanded body keeps the chart ⋯ menu (table view, copy, save).
 export function SettledViewBody({ view, answer = null }) {
   const { charts, registerChart, refreshCharts } = useChartHandles()
   const body = h(ViewBody, { view, settled: true, answer, registerChart, refreshCharts })
@@ -81,26 +92,46 @@ export function SettledViewBody({ view, answer = null }) {
   return h(Fragment, null, h('div', { className: 'bt-view-expand-tools' }, h(ChartMenu, { charts })), body)
 }
 
-// A show_view blueprint in the card frame. A view that only shows (a chart, a table,
-// a status board) still sits in a card, and gets the wider reading column.
-function BlueprintCard({ title, icon, footStart, view, onSubmit, onDismiss, busy = false, raised = false, settled = false, answer = null, className = '' }) {
+export function BlueprintCard({
+  title,
+  icon,
+  footStart,
+  view,
+  onSubmit,
+  onDismiss,
+  busy = false,
+  settled = false,
+  answer = null,
+  wide = false,
+  className = '',
+}) {
   const { charts, registerChart, refreshCharts } = useChartHandles()
   const display = !viewHasControls(view)
+  useBlueprintOptionKeySync(!settled && !busy && viewHasOptions(view))
   const classes = ['bt-view-card', display ? 'bt-view-display' : '', className].filter(Boolean).join(' ')
   const body = h(ViewBody, { view, onSubmit, settled, answer, busy, footStart, registerChart, refreshCharts })
   const menu = viewHasCharts(view) ? h(ChartMenu, { charts }) : null
   const ariaLabel = title ? undefined : t('View')
   if (settled) {
-    return h(ViewCard, { settled: true, inline: false, className: classes, title: title || null, icon, badge: menu, answered: true, ariaLabel, summary: body })
+    return h(DeepView, {
+      settled: true,
+      wide: wide || display,
+      className: classes,
+      title: title || null,
+      icon,
+      headerAction: menu,
+      answered: true,
+      ariaLabel,
+      summary: body,
+    })
   }
-  return h(ViewCard, {
-    wrap: false,
-    raised,
+  return h(DeepView, {
+    wide: wide || display,
     className: classes,
     busy,
     title: title || null,
     icon,
-    badge: menu,
+    headerAction: menu,
     ariaLabel,
     onDismiss: onDismiss ?? null,
     dismissLabel: t('Dismiss view'),
@@ -109,5 +140,5 @@ function BlueprintCard({ title, icon, footStart, view, onSubmit, onDismiss, busy
   }, body)
 }
 
-setBlueprintCard(BlueprintCard)
-export { ViewCard }
+setBlueprintRenderer(BlueprintCard)
+export { DeepView }

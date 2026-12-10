@@ -671,6 +671,7 @@ export const Transcript = memo(function Transcript({
   readOnly,
   pending,
   transcriptPending,
+  tail = null,
   scrollerRef,
   transcriptRef,
   onClearPendingUsers,
@@ -1454,6 +1455,7 @@ export const Transcript = memo(function Transcript({
               registry,
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
+          tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
           !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),
     !following ? h('button', {

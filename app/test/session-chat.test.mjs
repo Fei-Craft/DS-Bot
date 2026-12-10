@@ -70,14 +70,14 @@ const stubs = {
       type: 'widget-cell',
       props: { callId, title: args?.text?.('title'), done, isError, heldCards, children: ['widget:' + (args?.text?.('title') ?? callId)] },
     })
-    export const WidgetDock = ({ sessionId, useHeldCards }) => ({ type: 'widget-dock', props: { sessionId, hasHeldHook: typeof useHeldCards === 'function', children: [] } })
+    export const ViewTail = ({ ctx }) => ({ type: 'widget-dock', props: { sessionId: ctx?.sessionId, hasHeldHook: typeof ctx?.use?.heldCards === 'function', children: [] } })
     export const AnsweredReply = ({ node }) => ({
       type: 'answered-reply',
       props: { data: node?.data, children: ['answered:' + (node?.data?.questions?.[0]?.question ?? node?.data?.views?.[0]?.title ?? 'ok')] },
     })
     export const ViewCard = () => null
   `,
-  'model-menu.js': 'export const ModelChoiceDock = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
+  'model-menu.js': 'export const ModelChoiceTail = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
@@ -573,7 +573,7 @@ test('slots support React.memo, orphan tools skip unkeyed slots, streaming Parti
   assert.doesNotMatch(textOf(tree), /line-20/)
   const foldBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-tool-fold')[0]
   assert.ok(foldBtn)
-  assert.match(textOf(foldBtn), /Show all \(20 lines\)/)
+  assert.match(textOf(foldBtn), /Show all 20 lines/)
   foldBtn.props.onClick()
   tree = genericMount.render()
   assert.match(textOf(tree), /line-20/)
@@ -1471,7 +1471,7 @@ test('SessionTranscript routes DS Bot tools (including inside PTC run_code) via 
     imgBtn.props.onClick()
     await tick()
     const openTree = inst.render()
-    assert.equal(all(openTree, n => n.props?.className === 'dsb-lightbox').length, 1)
+    assert.equal(all(openTree, n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('dsb-lightbox')).length, 1)
     assert.equal(portalTargets.includes(sandbox.document.body), true, 'Lightbox must portal to document.body')
     assert.equal(keydownHandlers.size, 1, 'Lightbox registers on shared useEscape stack')
     let prevented = false
@@ -1481,7 +1481,7 @@ test('SessionTranscript routes DS Bot tools (including inside PTC run_code) via 
     }
     assert.equal(prevented, true)
     assert.equal(stopped, true)
-    assert.equal(all(inst.render(), n => n.props?.className === 'dsb-lightbox').length, 0)
+    assert.equal(all(inst.render(), n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('dsb-lightbox')).length, 0)
   } finally {
     inst.unmount()
     sandbox.__testCall = async () => ({})

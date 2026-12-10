@@ -70,7 +70,7 @@ const module = { exports: {} }
 const nav = { clipboard: { writeText: async () => {} } }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  btoa,
+  btoa, setTimeout, clearTimeout,
   document: dom.window.document,
   navigator: nav,
   window: { matchMedia: () => ({ matches: false }), dshDesktop: {}, open: () => null },
@@ -200,7 +200,7 @@ test('a browser without a clipboard shows the error instead of doing nothing', a
   assert.match(text(line), /cursor-agent login/)
 })
 
-test('an agent that is already signed in shows Signed in without a Sign in button', () => {
+test('an agent that is already signed in shows Signed in without a Sign in button', async () => {
   props = {
     agent: { route: 'local-devin-cli', name: 'Devin CLI', path: '/bench/bin/devin', version: 'devin 3000.12.28 (91c3aec41579)', signIn: 'devin auth login', signedIn: true },
     Row,
@@ -213,9 +213,17 @@ test('an agent that is already signed in shows Signed in without a Sign in butto
   const logo = collect(n => n.type === 'img' && String(n.props?.className ?? '').includes('bt-cli-logo'))[0]
   assert.ok(logo, 'renders the agent logo')
   const ver = collect(n => String(n.props?.className ?? '').includes('bt-la-ver'))[0]
-  const path = collect(n => String(n.props?.className ?? '').includes('bt-la-path'))[0]
   assert.equal(text(ver), '3000.12.28')
-  assert.equal(text(path), '/bench/bin/devin')
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-path')).length, 0, 'path stays hidden until hover')
+  const hoverRow = collect(n => String(n.props?.className ?? '').includes('bt-la-item'))[0]
+  assert.ok(hoverRow?.props?.onMouseEnter, 'hover handler reveals unified detail popover')
+  hoverRow.props.onMouseEnter({ target: { closest: () => null } })
+  await new Promise(resolve => setTimeout(resolve, 180))
+  const tip = collect(n => String(n.props?.className ?? '').includes('bt-la-q-pop'))[0]
+  assert.ok(tip, 'unified detail popover renders on hover')
+  assert.equal(text(tip), '/bench/bin/devin')
+  collect(n => String(n.props?.className ?? '').includes('bt-la-item'))[0].props.onMouseLeave()
+  assert.equal(collect(n => String(n.props?.className ?? '').includes('bt-la-q-pop')).length, 0, 'path-only detail popover hides immediately on leave')
 })
 
 test('OpenCode reports a sign-in check and shows its Sign in button (#2918)', () => {
@@ -444,7 +452,10 @@ test('Grok CLI uses the selected auth file before GROK_HOME or the default home 
   assert.equal(await probe({ GROK_AUTH_PATH: 'relative.json' }), null)
   assert.equal(await probe({ GROK_AUTH_PATH: ' ' }), null)
   assert.equal(await probe(env, { isolated: true }), null)
-  assert.equal(await probe({}, { isolated: true, extraEnv: { GROK_AUTH_PATH: selected } }), true)
+  // An isolated profile must never honor GROK_AUTH_PATH: the single-file escape
+  // hatch would let two named accounts share one auth store. PR 1a blocks the
+  // override in profile env (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
+  assert.equal(await probe({}, { isolated: true, extraEnv: { GROK_AUTH_PATH: selected } }), null)
 })
 
 test('CodeBuddy Code is signed in while its session file holds a login and it has not logged out (#1835)', async (t) => {

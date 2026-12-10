@@ -1,5 +1,7 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
+import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
 import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
@@ -91,7 +93,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -183,6 +185,26 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     const matched = Object.values(comp.asks).filter(ask => ask.roomId === room.id)
     return matched.length > 0 ? JSON.stringify(matched) : ''
   }) ?? ''
+  const drawnApprovalKeys = useCards?.((state) => {
+    if (!state || !sessionId) return ''
+    const keys = new Set()
+    const collect = (sid) => {
+      const bucket = sid ? state[sid] : null
+      if (!bucket) return
+      for (const [k, count] of Object.entries(bucket)) {
+        if (count > 0 && k.startsWith('approval:')) keys.add(k)
+      }
+    }
+    collect(sessionId)
+    const partId = bot ? currentPart(bot) : null
+    if (partId && partId !== sessionId) collect(partId)
+    return keys.size > 0 ? [...keys].sort().join('\n') : ''
+  }) ?? ''
+  const pendingApprovalKey = useSessionStatus?.((map) => {
+    const apv = interactionApprovalOf(map?.get?.(sessionId)?.pendingInteraction)
+    if (!apv) return ''
+    return JSON.stringify({ id: apv.id, callId: apv.callId })
+  }) ?? ''
   const approvals = useMemo(() => {
     if (room) {
       if (!workApprovalsKey && !computerAsksKey) return []
@@ -195,10 +217,23 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
     if (bot) {
       if (!workApprovalsKey) return []
-      return JSON.parse(workApprovalsKey).map(entry => ({ kind: 'tool', id: entry.id, bot, approval: entry, at: entry.at ?? 0 }))
+      const drawnMap = drawnApprovalKeys
+        ? { [sessionId]: Object.fromEntries(drawnApprovalKeys.split('\n').map(k => [k, 1])) }
+        : null
+      const tailApv = pendingApprovalKey ? JSON.parse(pendingApprovalKey) : null
+      return JSON.parse(workApprovalsKey)
+        .filter((entry) => {
+          if (drawnMap && isApprovalDrawnInAny(drawnMap, [sessionId], entry)) return false
+          if (tailApv && !entry.taskId) {
+            if (tailApv.callId && entry.callId && entry.callId === tailApv.callId) return false
+            if (tailApv.id && entry.id && entry.id === tailApv.id) return false
+          }
+          return true
+        })
+        .map(entry => ({ kind: 'tool', id: entry.id, bot, approval: entry, at: entry.at ?? 0 }))
     }
     return []
-  }, [room, bot, workApprovalsKey, computerAsksKey, roster])
+  }, [room, bot, sessionId, workApprovalsKey, computerAsksKey, drawnApprovalKeys, pendingApprovalKey, roster])
   const view = goal ? goalView(goal, { roster, roomWork }) : null
   const goalShown = room !== undefined && !away && goal !== undefined
   const subjectId = bot?.id ?? room?.id ?? sessionId
@@ -256,12 +291,15 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const sessionTodos = useSessions(list => list.projectionsBySession?.[sessionId]?.values?.todos ?? list.byId?.[sessionId]?.projectionValues?.todos)
   const resolvedTodos = todos !== undefined ? todos : sessionTodos
   const showTodos = !away && room === undefined && hasActiveTodos(resolvedTodos)
+  const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
+  const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
   const [openExtraPod, setOpenExtraPod] = useState(null)
   useEffect(() => { setOpenExtraPod(null) }, [sessionId])
   useEffect(() => {
     if (openExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
     else if (openExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
-  }, [openExtraPod, showLearning, showTodos])
+    else if (openExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
+  }, [openExtraPod, showLearning, showTodos, showComputer])
   useEffect(() => {
     if (goalOpen || goalCompose || approvalOpen) setOpenExtraPod(null)
   }, [goalOpen, goalCompose, approvalOpen])
@@ -278,8 +316,20 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }
   const learningOpen = openExtraPod === 'learning' && showLearning
   const todoOpen = openExtraPod === 'todo' && showTodos
+  const computerOpen = openExtraPod === 'computer' && showComputer
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    showComputer ? {
+      id: 'computer',
+      node: h(ComputerIslandPod, {
+        useComputer,
+        useRoster,
+        actions,
+        open: computerOpen,
+        onToggle: () => toggleExtraPod('computer'),
+      }),
+      open: computerOpen,
+    } : null,
     showLearning ? {
       id: 'learning',
       node: h(LearningIslandPod, {
@@ -302,7 +352,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       open: todoOpen,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.

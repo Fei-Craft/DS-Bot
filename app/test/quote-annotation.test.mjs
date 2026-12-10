@@ -617,7 +617,10 @@ test('editing text after remount strips in-flight quotes by content and failure 
     first.unmount()
   }
 
-  const returned = mountDom(React.createElement(Composer, props))
+  const returned = mountDom(
+    React.createElement('div', { className: 'dsb-chat' },
+      React.createElement('div', { 'data-bt-flow': '' }),
+      React.createElement(Composer, props)))
   try {
     assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 1)
     const textarea = returned.host.querySelector('textarea')
@@ -630,8 +633,10 @@ test('editing text after remount strips in-flight quotes by content and failure 
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(returned.host.querySelector('textarea').value, 'follow-up')
     assert.equal(returned.host.querySelectorAll('.dsb-quote-row, .dsb-quote-chip').length, 0)
-    const failed = returned.host.querySelector('[data-failed-sends]')
-    assert.ok(failed, 'FailedSendBar should hold the original quoted send')
+    const flow = returned.host.querySelector('[data-bt-flow]')
+    const failed = flow?.querySelector('[data-failed-sends]')
+    assert.ok(failed, 'FailedSendBar should project the original quoted send into [data-bt-flow]')
+    assert.equal(returned.host.querySelector('.dsb-composer-wrap [data-failed-sends]'), null, 'FailedSendBar must not mount inside the composer dock')
     assert.match(failed.textContent, /Quoted line/)
   } finally {
     returned.unmount()

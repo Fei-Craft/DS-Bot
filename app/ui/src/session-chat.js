@@ -14,7 +14,8 @@ import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../..
 import { JsonBlock } from './json-block.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronRightIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
@@ -1041,7 +1042,10 @@ const CompactionRow = memo(function CompactionRow({ row }) {
         h('span', null, label),
         h('span', { className: 'dsb-compaction-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
         : h('span', { className: 'dsb-compaction-pill', 'data-static': '' }, label)),
-    open && hasSummary ? h('div', { className: 'dsb-compaction-summary' }, row.summary) : null)
+    open && hasSummary
+      ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
+          h('div', { className: 'dsb-compaction-summary-text' }, row.summary))
+      : null)
 })
 
 const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions }) {
@@ -1579,11 +1583,8 @@ const OpenExternalDeliverableIcon = () => h('svg', {
 }, h('path', { d: 'M11 4h5v5' }), h('path', { d: 'M16 4l-7 7' }), h('path', { d: 'M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9' }))
 
 const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, cwd, onOpenFile, onRevealFolder, actions }) {
-  const [expanded, setExpanded] = useState(false)
   const files = Array.isArray(row.files) ? row.files : []
   if (files.length === 0) return null
-  const collapsible = files.length > COLLAPSED_DELIVERABLES
-  const visibleFiles = collapsible && !expanded ? files.slice(0, COLLAPSED_DELIVERABLES) : files
 
   const openExternal = (filePath) => {
     if (!sessionId || !filePath) return
@@ -1612,56 +1613,60 @@ const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, cwd, onO
     onRevealFolder?.(filePath)
   }
 
-  return h('div', { className: 'dsb-deliverables', role: 'region', 'aria-label': t('Delivered files') },
-    visibleFiles.map((file, index) => {
-      const fileIndex = Number.isInteger(file.index) ? file.index : index
-      const name = String(file.path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || file.path
-      const actionUrl = sessionId && Number.isInteger(row.seq)
-        ? `present://file?sessionId=${encodeURIComponent(sessionId)}&seq=${row.seq}&index=${fileIndex}`
-        : ''
-      const key = `${sessionId}:${row.seq}:${fileIndex}:${file.path}`
-      const card = h('div', { key, className: 'dsb-deliverable' },
-        h('span', { className: 'dsb-deliverable-icon', 'aria-hidden': true }, h(FileIcon)),
-        h('span', { className: 'dsb-deliverable-text' },
-          typeof onOpenFile === 'function'
-            ? h('button', {
-              type: 'button',
-              className: 'dsb-deliverable-link',
-              title: file.path,
-              onClick: () => onOpenFile(file.path),
-            }, name)
-            : h('span', { className: 'dsb-deliverable-name', title: file.path }, name),
-          file.description ? h('span', { className: 'dsb-deliverable-desc' }, file.description) : null),
-        h('div', { className: 'dsb-deliverable-actions' },
-          (sessionId || typeof onRevealFolder === 'function') ? h('button', {
-            type: 'button',
-            className: 'bt-icon-btn dsb-deliverable-act',
-            'data-deliverable-action': 'reveal',
-            'aria-label': t('Reveal in folder'),
-            title: t('Reveal in folder'),
-            onClick: () => revealInFolder(file.path),
-          }, h(FolderIcon)) : null,
-          sessionId ? h('button', {
-            type: 'button',
-            className: 'bt-icon-btn dsb-deliverable-act',
-            'data-deliverable-action': 'open-external',
-            'aria-label': t('Open externally'),
-            title: t('Open externally'),
-            onClick: () => openExternal(file.path),
-          }, h(OpenExternalDeliverableIcon)) : null,
-          actionUrl ? h(SaveFileAction, { actionUrl }) : null))
-      return actionUrl && /\.(?:png|jpe?g|gif|webp)$/i.test(name)
-        ? h(DeliveredImage, { key, card, actionUrl, name, description: file.description })
-        : card
+  const items = files.map((file, index) => {
+    const fileIndex = Number.isInteger(file.index) ? file.index : index
+    const name = String(file.path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || file.path
+    const actionUrl = sessionId && Number.isInteger(row.seq)
+      ? `present://file?sessionId=${encodeURIComponent(sessionId)}&seq=${row.seq}&index=${fileIndex}`
+      : ''
+    return {
+      key: `${sessionId}:${row.seq}:${fileIndex}:${file.path}`,
+      name,
+      path: file.path,
+      description: file.description || '',
+      actionUrl,
+      image: Boolean(actionUrl && /\.(?:png|jpe?g|gif|webp)$/i.test(name)),
+    }
+  })
+
+  const rowActions = (item) => [
+    (sessionId || typeof onRevealFolder === 'function')
+      ? {
+          key: 'reveal',
+          dataAction: 'reveal',
+          label: t('Reveal in folder'),
+          icon: h(FolderIcon),
+          onClick: () => revealInFolder(item.path),
+        }
+      : null,
+    sessionId
+      ? {
+          key: 'open-external',
+          dataAction: 'open-external',
+          label: t('Open externally'),
+          icon: h(OpenExternalDeliverableIcon),
+          onClick: () => openExternal(item.path),
+        }
+      : null,
+    item.actionUrl
+      ? { key: 'save', render: () => h(SaveFileAction, { actionUrl: item.actionUrl }) }
+      : null,
+  ]
+
+  return h(DeepViewFileRows, {
+    files: items,
+    collapseAt: COLLAPSED_DELIVERABLES,
+    ariaLabel: t('Delivered files'),
+    onOpen: typeof onOpenFile === 'function' ? item => onOpenFile(item.path) : null,
+    actions: rowActions,
+    renderImage: (item, card) => h(DeliveredImage, {
+      key: item.key,
+      card,
+      actionUrl: item.actionUrl,
+      name: item.name,
+      description: item.description,
     }),
-    collapsible ? h('button', {
-      type: 'button',
-      className: 'dsb-deliverables-toggle',
-      'aria-expanded': expanded,
-      onClick: () => setExpanded(value => !value),
-    },
-    h('span', null, expanded ? t('Show fewer files') : t('Show all {count} files', { count: files.length })),
-    expanded ? h(ChevronUpIcon) : h(ChevronDownIcon)) : null)
+  })
 })
 
 function turnFactsSignature(facts) {

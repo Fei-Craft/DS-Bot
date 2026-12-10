@@ -21,6 +21,7 @@ import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { BotConnectors } from './bot-connectors.js'
 import { InlineText, SettingCard as Card, SettingRow, Switch, SwitchRow } from './ui/controls.js'
@@ -149,7 +150,7 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
   }, [tab, bot, room])
   const hasPhoto = Boolean(look.image)
   const glide = useGlide(tab, { syncKey: `${t('Bot')}:${t('Upload')}:${t('Library')}` })
-  return h('div', { ref, className: 'bt-avedit', role: 'dialog', 'aria-label': t('Avatar editor'), 'data-leaving': leaving || undefined },
+  return h(Dialog, { variant: 'anchored', dismiss: 'none', dialogRef: ref, leaving, label: t('Avatar editor'), className: 'bt-avedit' },
     h('div', { className: 'bt-avedit-top' },
       h('div', { ref: glide.box, role: 'tablist', 'aria-label': t('Avatar source'), className: 'bt-avedit-tabs' },
         h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),

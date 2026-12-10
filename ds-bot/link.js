@@ -13180,7 +13180,8 @@ var RelayTransport = class extends BaseTransport {
       const watchdogIntervalMs = this.options.watchdogIntervalMs ?? 5e3;
       const probeTimeoutMs = this.options.probeTimeoutMs ?? 1e4;
       const silenceMs = this.options.watchdogSilenceMs ?? 15e3;
-      const suspendJumpMs = Math.max(watchdogIntervalMs * 3, probeTimeoutMs);
+      const wakeGapMs = watchdogIntervalMs * 2;
+      const suspendJumpMs = Math.max(wakeGapMs, probeTimeoutMs);
       let lastTick = Date.now();
       watchdog = setInterval(() => {
         if (ended || this.socket !== socket) return;
@@ -13188,9 +13189,10 @@ var RelayTransport = class extends BaseTransport {
         const tickGap = now - lastTick;
         lastTick = now;
         if (this.connectionId === void 0) return;
-        if (tickGap >= suspendJumpMs && !suspendGraceUsed) {
+        const stalledWhileProbing = this.probeAt > 0 && tickGap >= wakeGapMs;
+        if ((tickGap >= suspendJumpMs || stalledWhileProbing) && !suspendGraceUsed) {
           suspendGraceUsed = true;
-          if (this.probeTimer === void 0 || now >= this.probeDeadline) {
+          if (this.probeTimer === void 0 || now >= this.probeDeadline || stalledWhileProbing) {
             this.clearProbe();
             this.probe(probeTimeoutMs);
           }
@@ -13199,6 +13201,8 @@ var RelayTransport = class extends BaseTransport {
         if (this.probeAt > 0) {
           if (now - Math.max(this.lastHeard, this.probeAt) >= probeTimeoutMs) {
             endSocket(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+          } else if (now - this.pingSentAt >= Math.max(1e3, Math.floor(probeTimeoutMs / 2))) {
+            this.probeNow(now);
           }
           return;
         }

@@ -5,7 +5,8 @@ import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOut
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
-import { settingsOwnsKeyboard, useCloseLayer, useEscape } from './overlay-hooks.js'
+import { settingsOwnsKeyboard } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 export { settingsOwnsKeyboard }
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { useGlide } from './motion.js'
@@ -23,6 +24,7 @@ import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
 import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
+import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import {
   AboutPage,
   ApiPage,
@@ -121,7 +123,7 @@ const DSH_ICONS = { account: IconUserOutlineMedium, 'agent-presets': IconAgentPr
 export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== '' && !MERGED_SECTIONS.has(row.id))
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
 const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
-  dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot('settings.general.item', {}, { only: id }))
+  dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot('settings.general.item', { SelectMenu }, { only: id }))
 const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // What each MEMORY.md holds by default, in characters of entry text.
@@ -557,6 +559,15 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
+  // Warm host and client local-agent quota caches as soon as Settings opens so Models →
+  // Local agents and Usage show readings with zero wait.
+  useEffect(() => {
+    if (leaving) {
+      closeActiveQuotaPopover()
+      return
+    }
+    if (actions.providers !== undefined) warmClientQuotas()
+  }, [leaving, actions.providers])
   const [error, setError] = useState('')
   const [palette, setPalette] = useState(false)
   const [paletteFailures, setPaletteFailures] = useState(0)
@@ -577,13 +588,12 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     if (palette) { setPalette(false); return }
     close()
   }, [palette, close])
-  useEscape(onEscape, !leaving)
-  useCloseLayer(onEscape, !leaving)
   // Search sits over the page; a walkthrough under way ends when the user opens it, since
   // the walkthrough keeps the keyboard to its own card.
   const paletteRef = useRef(palette)
   paletteRef.current = palette
   const startTour = useCallback((mode) => {
+    closeActiveQuotaPopover()
     setPalette(false)
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
@@ -593,6 +603,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
     setTour(null)
   }, [])
   const openPalette = useCallback(() => {
+    closeActiveQuotaPopover()
     if (tourRef.current) dismissTour()
     setPalette(true)
   }, [dismissTour])
@@ -1145,9 +1156,17 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
-  return h('div', { className: 'bt-settings-layer', 'data-leaving': leaving || undefined },
-    h('div', { className: 'bt-scrim', onMouseDown: close }),
-    h('div', { ref: dialogRef, className: 'bt-settings', role: 'dialog', 'aria-modal': true, 'aria-label': t('Settings'), 'data-shortcut-modal': 'settings', 'data-home': atHome || undefined },
+  return h(Dialog, {
+    variant: 'console',
+    size: 'xl',
+    leaving,
+    dialogRef,
+    label: t('Settings'),
+    onClose: onEscape,
+    onBackdrop: close,
+    className: 'bt-settings',
+    dataAttrs: { 'data-shortcut-modal': 'settings', 'data-home': atHome || undefined },
+  },
       h('div', { className: 'bt-settings-rail' },
         h('button', { type: 'button', className: 'bt-set-search', 'data-tour': 'search', 'aria-haspopup': 'dialog', 'aria-keyshortcuts': isMac() ? 'Meta+K' : 'Control+K', onClick: openPalette },
           h(SearchIcon),
@@ -1221,5 +1240,5 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
         hasProviders,
         onNavigate: navigateForTour,
         onDismiss: dismissTour,
-      })))
+      }))
 }

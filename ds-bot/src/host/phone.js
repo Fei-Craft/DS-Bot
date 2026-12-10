@@ -493,56 +493,72 @@ export function install(rt, {
     for (const entry of pending) running.emit('stream', entry)
   }
 
-  const reconcileFeed = () => {
+  // Forwards one feed event to the connected devices. Live rapid stream deltas are
+  // coalesced per attempt (see the flush helpers above); replayed frames bypass the
+  // buffers because they carry the accumulated text as one snapshot, and buffering
+  // them behind live deltas would corrupt the rebuild.
+  const forwardFeedEvent = (running, event, payload, { coalesce = true } = {}) => {
+    if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
+    if (readyCount > 0) {
+      if (coalesce && event === 'stream'
+        && payload !== null
+        && typeof payload === 'object'
+        && payload.phase === undefined
+        && typeof payload.text === 'string'
+        && typeof payload.sessionId === 'string'
+        && typeof payload.attemptId === 'string') {
+        const key = `${payload.sessionId}\0${payload.attemptId}`
+        const existing = streamBuffers.get(key)
+        if (existing !== undefined) {
+          existing.text += payload.text
+          if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(running, key)
+        } else {
+          streamBuffers.set(key, { ...payload })
+          if (payload.text.length >= STREAM_COALESCE_MAX_CHARS) {
+            flushStreamKey(running, key)
+          } else if (streamFlushTimer === null) {
+            streamFlushTimer = setTimeout(() => flushAllStreams(running), STREAM_COALESCE_MS)
+            streamFlushTimer.unref?.()
+          }
+        }
+      } else {
+        if (coalesce && event === 'stream' && payload && typeof payload.sessionId === 'string' && typeof payload.attemptId === 'string') {
+          flushStreamKey(running, `${payload.sessionId}\0${payload.attemptId}`)
+        } else if (coalesce && (event === 'message' || event === 'room')) {
+          flushAllStreams(running)
+        }
+        if (event === 'live') {
+          running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
+            const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
+            return remoteState(payload, { browser: target?.kind !== 'phone' })
+          })
+        } else {
+          running.emit(event, payload)
+        }
+      }
+    }
+    if (event === 'notice') enqueueOfflinePushes(payload)
+  }
+
+  const reconcileFeed = (replay = false) => {
     const running = link
     const wantFeed = running !== null && (readyCount > 0 || hasPushDevices())
     if (wantFeed && feedUntap === null) {
-      feedUntap = rt.feedTap((event, payload) => {
-        if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
-        if (readyCount > 0) {
-          if (event === 'stream'
-            && payload !== null
-            && typeof payload === 'object'
-            && payload.phase === undefined
-            && typeof payload.text === 'string'
-            && typeof payload.sessionId === 'string'
-            && typeof payload.attemptId === 'string') {
-            const key = `${payload.sessionId}\0${payload.attemptId}`
-            const existing = streamBuffers.get(key)
-            if (existing !== undefined) {
-              existing.text += payload.text
-              if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(running, key)
-            } else {
-              streamBuffers.set(key, { ...payload })
-              if (payload.text.length >= STREAM_COALESCE_MAX_CHARS) {
-                flushStreamKey(running, key)
-              } else if (streamFlushTimer === null) {
-                streamFlushTimer = setTimeout(() => flushAllStreams(running), STREAM_COALESCE_MS)
-                streamFlushTimer.unref?.()
-              }
-            }
-          } else {
-            if (event === 'stream' && payload && typeof payload.sessionId === 'string' && typeof payload.attemptId === 'string') {
-              flushStreamKey(running, `${payload.sessionId}\0${payload.attemptId}`)
-            } else if (event === 'message' || event === 'room') {
-              flushAllStreams(running)
-            }
-            if (event === 'live') {
-              running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
-                const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-                return remoteState(payload, { browser: target?.kind !== 'phone' })
-              })
-            } else {
-              running.emit(event, payload)
-            }
-          }
-        }
-        if (event === 'notice') enqueueOfflinePushes(payload)
-      })
+      feedUntap = rt.feedTap((event, payload) => forwardFeedEvent(running, event, payload))
     } else if (!wantFeed && feedUntap !== null) {
       clearStreamBuffers()
       feedUntap()
       feedUntap = null
+    }
+    // A device that (re)connects mid-turn missed the stream frames already published.
+    // Replaying the feed opening re-sends the accumulated reply text to every connected
+    // device; the ones already tracking it rebuild the same text, the newcomer catches up.
+    // Pending coalesced live deltas flush first and the replay bypasses the buffers:
+    // its `start` frame resets the client's accumulation and its text frame carries the
+    // full snapshot, so a buffered partial delta must never land after it.
+    if (replay && running !== null && readyCount > 0 && typeof rt.replayFeed === 'function') {
+      flushAllStreams(running)
+      rt.replayFeed((event, payload) => forwardFeedEvent(running, event, payload, { coalesce: false }))
     }
   }
 
@@ -866,9 +882,10 @@ export function install(rt, {
     // offline phone has an E2E push subscription registered.
     onReadyCount: count => {
       if (myGen !== runGen) return
+      const joined = count > readyCount
       readyCount = count
       if (count <= 0) clearStreamBuffers()
-      reconcileFeed()
+      reconcileFeed(joined)
     },
     onStatus: () => {
       if (myGen !== runGen) return
