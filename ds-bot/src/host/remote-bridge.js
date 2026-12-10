@@ -1,5 +1,5 @@
-// Cross-machine team bridge (read-only discovery), step 1 of the A-track plan in
-// docs/跨机组队-开发方案-v0.1.md (issue #104, user-approved 2026-12-10).
+// Cross-machine team bridge (read-only discovery), step 1 of the A-track plan
+// for issue #104 (user-approved 2026-12-10).
 //
 // What this module adds, and deliberately what it does not:
 //   GET /dsbot-bridge/roster   → a pruned, safety-filtered mirror of the team:
@@ -17,38 +17,40 @@
 //   * The roster is built from `state` + `rt.chatOf` + `rt.activityView()` directly — never
 //     from `view()`/`live()`, whose surfaces carry secrets, capability libraries, approvals,
 //     pairing state and request queues. The field list below is an allowlist.
-//   * Loopback-only by default; a shared-token escape hatch exists for LAN deployments via
-//     config.remoteBridgeToken. dsh-zen-remote forwards bridge requests as loopback HTTP on
-//     the serving machine, so its authenticated peers work without a token.
+//   * Discovery answers carry the team's composition and current part sessions, which is
+//     exactly what a remote-bridge attacker wants — so the HTTP surface is closed by
+//     default and every request is screened:
+//       - loopback requests without an `Origin`/proxy/foreign-`Host` header (the shapes a
+//         browser-side DNS-rebinding or local reverse-proxy relay takes, per the host's
+//         DNS-rebinding guards in `src/host/api/auth.js`) may pass without a token;
+//       - anything else needs `Authorization: Bearer <remoteBridgeToken>` (constant-time
+//         compare); a token in the URL query is refused so credentials never land in
+//         proxy logs;
+//       - when the owner configures `remoteBridgeToken`, the credential is required even
+//         from loopback — configuring it means "screen everything".
 //   * The zen-remote Plugin Bridge declaration is cooperative and fail-closed: when
 //     dsh-zen-remote is not installed the `inject` never fires and nothing changes; when it
 //     is installed, `scope: 'server'` routes additionally require the host owner's explicit
 //     consent in the zen-remote settings (its own default-off switch).
 //   * String fields are length-capped and control-character-stripped before they leave
-//     (issue #104 S-07: remote roster fields are data, never markup or instructions).
+//     (remote roster fields are data, never markup or instructions).
 import { readFileSync } from 'node:fs'
+import { timingSafeEqual } from 'node:crypto'
 
 const BRIDGE_PATH = '/dsbot-bridge'
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 const PROTOCOL_VERSION = 1
 const MAX_STRING = 300
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const LOOPBACK_REMOTE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip']
 
-// Roster fields are labels, not logs: strip control characters by code point.
-// (Implemented without an escape-literal regex so the source survives transports
-// that rewrite backslash sequences — including JSON-based file uploads.)
-const stripControls = (text) => Array.from(text)
-  .filter(ch => {
-    const c = ch.codePointAt(0)
-    return c >= 32 && c !== 127 && (c < 0x80 || c > 0x9f)
-  })
-  .join('')
+// control characters (labels, not logs) and other characters that only make sense
+// in a terminal.
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g
 
-function clean(value, label) {
-  const text = stripControls(String(value ?? '')).trim()
-  if (text.length > MAX_STRING) return text.slice(0, MAX_STRING)
-  if (text === '' && value !== undefined && value !== null && String(value).trim() === '') return ''
-  return text
+function clean(value) {
+  const text = String(value ?? '').replace(CONTROL_CHARS, '').trim()
+  return text.length > MAX_STRING ? text.slice(0, MAX_STRING) : text
 }
 
 const cleanOrDrop = (value) => {
@@ -60,20 +62,23 @@ const cleanOrDrop = (value) => {
 // Roster: the read-only mirror. Allowlist fields only.
 // ---------------------------------------------------------------------------
 
-function botEntry(rt, bot, activityView) {
+function botEntry(rt, bot, activityView, mainBotIds) {
   const partId = rt.chatOf(bot.id)
   const activity = activityView?.[bot.id]
+  // The stable identity is `bot.id`; `sessionId` is the bot's CURRENT conversation
+  // part and changes on part switches — consumers must key on `id` and follow
+  // `revision`. Main-bot membership lives in `state.mainBotIds` (see store.js),
+  // never on the bot record itself.
   return {
     id: bot.id,
     name: clean(bot.name),
     ...(bot.role !== undefined ? { role: cleanOrDrop(bot.role) } : {}),
-    ...(bot.model !== undefined ? { model: cleanOrDrop(bot.model) } : {}),
+    ...(bot.model !== undefined || bot.appliedModel !== undefined
+      ? { model: cleanOrDrop(bot.model ?? bot.appliedModel) }
+      : {}),
     ...(bot.avatar !== undefined ? { avatar: { shape: bot.avatar?.shape } } : {}),
-    // The stable identity is `id`; `sessionId` is the bot's CURRENT conversation part and
-    // changes on part switches — consumers must key on `id` and follow `revision`.
     sessionId: partId,
-    ...(bot.main === true ? { main: true } : {}),
-    ...(bot.private === true ? { private: true } : {}),
+    ...(mainBotIds.includes(bot.id) || rt.isMain?.(bot.id) === true ? { main: true } : {}),
     ...(activity !== undefined ? { activity: cleanOrDrop(activity) } : {}),
   }
 }
@@ -92,6 +97,7 @@ function roomEntry(rt, room) {
 export function rosterView(rt) {
   const state = rt.state ?? {}
   const activityView = typeof rt.activityView === 'function' ? rt.activityView() : {}
+  const mainBotIds = (state.mainBotIds ?? []).filter(id => typeof id === 'string')
   return {
     protocolVersion: PROTOCOL_VERSION,
     revision: state.revision,
@@ -101,11 +107,11 @@ export function rosterView(rt) {
       version: PKG.version,
       ...(process.env.DS_BOT_APP_VERSION ? { build: cleanOrDrop(process.env.DS_BOT_APP_VERSION) } : {}),
     },
-    mainBotIds: (state.mainBotIds ?? []).filter(id => typeof id === 'string'),
+    mainBotIds,
     bots: Object.values(state.bots ?? {})
       .filter(bot => bot && typeof bot.id === 'string')
-      .filter(bot => bot.private !== true) // S-11: private bots are not discoverable cross-machine in v1
-      .map(bot => botEntry(rt, bot, activityView)),
+      .filter(bot => bot.private !== true) // private bots are not discoverable cross-machine
+      .map(bot => botEntry(rt, bot, activityView, mainBotIds)),
     rooms: Object.values(state.rooms ?? {})
       .filter(room => room && typeof room.id === 'string')
       .map(room => roomEntry(rt, room)),
@@ -142,7 +148,8 @@ export function virtualizeRoster(roster, serverId) {
 // ---------------------------------------------------------------------------
 // Identity map: stable {serverId, botId} keys over changing part session ids.
 // Consumed by the controlling side (and by tests). Mapping failures throw —
-// guessing an id is the one unrecoverable mistake here (docs/跨机组队-开发方案-v0.1.md §4).
+// guessing an id is the one unrecoverable mistake here: a wrong guess routes a
+// message into an archived conversation part.
 // ---------------------------------------------------------------------------
 
 export class RemoteIdentityError extends Error {
@@ -174,9 +181,26 @@ export function createTeamIdentity() {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry a numeric revision')
       }
       const team = snapshotOf(serverId)
+      // A `{ unchanged: true }` answer carries no members: replaying it must not
+      // fall through to the diff below, whose removal sweep would wipe the map.
+      if (roster.unchanged === true) {
+        if (team.revision !== roster.revision) {
+          throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims revision ${roster.revision} but the followed team is at ${team.revision}`)
+        }
+        return { changed: [], revision: team.revision }
+      }
+      // Full snapshots are structural; partial objects would silently drop members.
+      if (!Array.isArray(roster.bots) || !Array.isArray(roster.rooms)) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry bots and rooms arrays')
+      }
+      // An out-of-order answer (reconnect race, concurrent discovery) must never
+      // roll a bot's session id back to an archived part.
+      if (team.revision >= 0 && roster.revision < team.revision) {
+        throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; re-discover instead of rewinding`)
+      }
       const changed = []
       const seenBots = new Set()
-      for (const bot of roster.bots ?? []) {
+      for (const bot of roster.bots) {
         if (typeof bot?.id !== 'string' || bot.id === '') continue
         seenBots.add(bot.id)
         const known = team.bots.get(bot.id)
@@ -192,7 +216,7 @@ export function createTeamIdentity() {
         }
       }
       const seenRooms = new Set()
-      for (const room of roster.rooms ?? []) {
+      for (const room of roster.rooms) {
         if (typeof room?.id !== 'string' || room.id === '') continue
         seenRooms.add(room.id)
         team.rooms.set(room.id, { sessionId: room.sessionId, name: room.name })
@@ -217,11 +241,14 @@ export function createTeamIdentity() {
       return { sessionId: known.sessionId, revision: team.revision, name: known.name }
     },
 
-    resolveRoom(serverId, roomId) {
+    resolveRoom(serverId, roomId, { expectRevision } = {}) {
       const team = teams.get(serverId)
       const known = team?.rooms.get(roomId)
       if (team === undefined || known === undefined) {
         throw new RemoteIdentityError('UNKNOWN_ROOM', `room "${roomId}" is not in the followed roster of "${serverId}"`)
+      }
+      if (expectRevision !== undefined && team.revision !== expectRevision) {
+        throw new RemoteIdentityError('STALE', `revision moved (${expectRevision} → ${team.revision}); re-read the roster before sending`)
       }
       return { sessionId: known.sessionId, revision: team.revision, name: known.name }
     },
@@ -237,7 +264,7 @@ export function createTeamIdentity() {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP surface (GET-only, loopback-or-token)
+// HTTP surface (GET-only, screened loopback or Bearer token)
 // ---------------------------------------------------------------------------
 
 function writeJson(res, status, body, extraHeaders = {}) {
@@ -251,52 +278,104 @@ function writeJson(res, status, body, extraHeaders = {}) {
   res.end(payload)
 }
 
-export function createBridgeHandler(rt, { liveActivity } = {}) {
+// Constant-time comparison once both sides are equal-length buffers (mirrors
+// `src/host/api/auth.js`); a length mismatch returns false without leaking where
+// the difference is.
+function tokenMatches(presented, expected) {
+  const a = Buffer.from(String(presented ?? ''), 'utf8')
+  const b = Buffer.from(String(expected ?? ''), 'utf8')
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b)
+}
+
+const loopbackHostHeader = (host) => {
+  const clean = String(host ?? '').toLowerCase()
+  const match = /^(?:\[([^\]]+)\]|([^:\s/\\?#@]+))/.exec(clean)
+  // Group 1 is the bracketed IPv6 form; group 2 the bare name/port-carrying form.
+  const bare = match?.[1] ?? match?.[2] ?? clean
+  return LOOPBACK_REMOTE.has(bare) || bare === 'localhost'
+}
+
+function screenRequest(req, url, cfg) {
+  /** undefined = pass; otherwise { status, body } */
+  const headers = req.headers ?? {}
+  const token = cfg?.remoteBridgeToken
+  const remoteAddress = String(req.socket?.remoteAddress ?? '')
+  const loopbackPeer = LOOPBACK_REMOTE.has(remoteAddress)
+  // A browser relayed through DNS rebinding or a local reverse proxy shows up as
+  // loopback with one of these markers; none of them may ride a credential-free
+  // discovery request.
+  const relayMarkers = headers.origin !== undefined
+    || PROXY_HEADERS.some(name => headers[name] !== undefined)
+    || !loopbackHostHeader(headers.host)
+  const authorization = typeof headers.authorization === 'string' ? headers.authorization.trim() : ''
+  if (url.searchParams.has('token')) {
+    return { status: 400, body: { error: 'token-in-query', message: 'Send the bridge token as `Authorization: Bearer <token>`; query tokens leak into proxy logs.' } }
+  }
+  const presented = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : ''
+  if (token) {
+    // An owner-configured token screens every request, loopback included.
+    return tokenMatches(presented, token) ? undefined : { status: 401, body: { error: 'unauthorized', message: 'Missing or wrong Bearer token.' } }
+  }
+  if (!loopbackPeer || relayMarkers) {
+    return { status: 403, body: { error: 'forbidden', message: 'The bridge answers credential-free only for same-machine loopback clients; configure remoteBridgeToken for anything else.' } }
+  }
+  if (presented !== '') {
+    return { status: 400, body: { error: 'token-without-config', message: 'No remoteBridgeToken is configured; drop the Authorization header.' } }
+  }
+  return undefined
+}
+
+export function createBridgeHandler(rt) {
   return async function bridgeHandler(req, res) {
-    const url = new URL(req.url ?? '/', 'http://bridge.invalid')
-    if (!url.pathname.startsWith(`${BRIDGE_PATH}/`) && url.pathname !== BRIDGE_PATH) {
-      writeJson(res, 404, { error: 'not-found' })
-      return
-    }
-    if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
-      writeJson(res, 405, { error: 'read-only', message: 'the bridge serves GET discovery only; writes are refused by design' }, { allow: 'GET' })
-      return
-    }
-    // Loopback by default; token only as the LAN escape hatch the owner opted into.
-    const remoteAddress = String(req.socket?.remoteAddress ?? '')
-    const token = rt.config?.remoteBridgeToken
-    const loopback = LOOPBACK.has(remoteAddress)
-    const tokenOk = typeof token === 'string' && token !== '' && url.searchParams.get('token') === token
-    if (!loopback && !tokenOk) {
-      writeJson(res, 403, { error: 'forbidden', message: 'bridge answers loopback requests only (or with a configured token)' })
-      return
-    }
-    const route = url.pathname.slice(BRIDGE_PATH.length).replace(/\/+$/, '')
-    if (route !== '/roster' && route !== '/state' && route !== '') {
-      writeJson(res, 404, { error: 'not-found', message: `unknown bridge route ${route}` })
-      return
-    }
-    let roster = rosterView(rt)
-    const virtualizeParam = url.searchParams.get('virtualize')
-    if (virtualizeParam !== null) {
-      try {
-        roster = virtualizeRoster(roster, virtualizeParam)
-      } catch (error) {
-        writeJson(res, 400, { error: 'bad-virtualize', message: String(error.message ?? error) })
+    try {
+      const url = new URL(req.url ?? '/', 'http://bridge.invalid')
+      if (!url.pathname.startsWith(`${BRIDGE_PATH}/`) && url.pathname !== BRIDGE_PATH) {
+        writeJson(res, 404, { error: 'not-found' })
         return
       }
+      if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+        writeJson(res, 405, { error: 'read-only', message: 'the bridge serves GET discovery only; writes are refused by design' }, { allow: 'GET' })
+        return
+      }
+      const screened = screenRequest(req, url, rt.config)
+      if (screened !== undefined) {
+        writeJson(res, screened.status, screened.body)
+        return
+      }
+      const route = url.pathname.slice(BRIDGE_PATH.length).replace(/\/+$/, '')
+      if (route !== '/roster' && route !== '/state' && route !== '') {
+        writeJson(res, 404, { error: 'not-found', message: `unknown bridge route ${route}` })
+        return
+      }
+      let roster = rosterView(rt)
+      const virtualizeParam = url.searchParams.get('virtualize')
+      if (virtualizeParam !== null) {
+        try {
+          roster = virtualizeRoster(roster, virtualizeParam)
+        } catch (error) {
+          writeJson(res, 400, { error: 'bad-virtualize', message: String(error.message ?? error) })
+          return
+        }
+      }
+      // Only a present, non-empty parameter counts: `Number(null)`/`Number('')`
+      // would both become 0 and collide with a fresh host's revision 0.
+      const rawSince = url.searchParams.get('sinceRevision')
+      const sinceRevision = rawSince !== null && rawSince.trim() !== '' ? Number(rawSince) : NaN
+      const unchanged = Number.isFinite(sinceRevision) && sinceRevision === roster.revision
+      writeJson(res, 200, unchanged ? { unchanged: true, revision: roster.revision } : roster)
+    } catch (error) {
+      // A host-state hiccup must answer as JSON, never as a hung or cut socket.
+      rt.warn?.('ds-bot: remote bridge request failed: %s', error?.message ?? error)
+      writeJson(res, 500, { error: 'internal', message: 'The host could not build the roster right now; retry shortly.' })
     }
-    const sinceRevision = Number(url.searchParams.get('sinceRevision'))
-    const unchanged = Number.isFinite(sinceRevision) && sinceRevision === roster.revision
-    writeJson(res, 200, unchanged ? { unchanged: true, revision: roster.revision } : roster)
   }
 }
 
 // ---------------------------------------------------------------------------
 // dsh-zen-remote 3.x Plugin Bridge declaration (cooperative; fail-closed).
-// docs/plugin-bridge.md: the declaration must match on both ends (plugin name, exact
-// version, declaration digest); `scope: 'server'` additionally needs the host owner's
-// explicit consent switch in zen-remote's settings, so exposure stays an owner decision.
+// The declaration must match on both ends (plugin name, exact version, declaration
+// digest); `scope: 'server'` routes additionally need the host owner's explicit
+// consent switch in zen-remote's settings, so exposure stays an owner decision.
 // When dsh-zen-remote is absent the inject never fires and this module costs nothing.
 // ---------------------------------------------------------------------------
 
@@ -309,12 +388,15 @@ function declareZenRemoteBridge(ctx, rt) {
       { path: '/dsbot-bridge/state', scope: 'server', methods: ['GET'] },
     ],
   }
-  ctx.inject(['zenRemote'], (service) => {
+  ctx.inject(['zenRemote'], (sub) => {
     try {
-      const zenRemote = service?.zenRemote ?? service
+      const zenRemote = sub?.zenRemote ?? sub
       if (typeof zenRemote?.bridge !== 'function') return
       const dispose = zenRemote.bridge(declaration)
-      if (typeof dispose === 'function') ctx.effect(() => dispose, 'ds-bot: zen-remote bridge declaration')
+      // The dispose belongs to the zenRemote fiber's sub-context: a hot reload or
+      // uninstall of dsh-zen-remote then retires the declaration instead of
+      // accumulating dead effects on the ds-bot root context.
+      sub.effect(dispose, 'ds-bot: zen-remote bridge declaration')
     } catch (error) {
       // A zen-remote version that rejects the declaration must not break the host.
       rt.warn?.('ds-bot: zen-remote bridge declaration refused: %s', error?.message ?? error)
@@ -324,6 +406,10 @@ function declareZenRemoteBridge(ctx, rt) {
 
 export function install(rt) {
   const { ctx } = rt
+  // One switch, checked once: with remoteBridge disabled the host neither
+  // registers the HTTP route nor declares the zen-remote bridge.
+  if (rt.config?.remoteBridge === false) return
+
   const handler = createBridgeHandler(rt)
 
   const attachWebServer = (sub) => {
@@ -341,11 +427,7 @@ export function install(rt) {
     attachWebServer({ webServer: ctx.get('webServer'), effect: (execute, label) => ctx.effect(execute, label) })
   }
 
-  if (rt.config?.remoteBridge !== false && typeof ctx.inject === 'function') {
+  if (typeof ctx.inject === 'function') {
     declareZenRemoteBridge(ctx, rt)
   }
-
-  // Testable seams without a full runtime.
-  rt.remoteBridgeView = rosterView
-  rt.remoteBridgeHandler = handler
 }
