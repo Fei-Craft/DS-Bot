@@ -36,6 +36,7 @@
 //     (remote roster fields are data, never markup or instructions).
 import { readFileSync } from 'node:fs'
 import { timingSafeEqual } from 'node:crypto'
+import { isLoopbackHost } from './api/auth.js'
 
 const BRIDGE_PATH = '/dsbot-bridge'
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -98,6 +99,13 @@ export function rosterView(rt) {
   const state = rt.state ?? {}
   const activityView = typeof rt.activityView === 'function' ? rt.activityView() : {}
   const mainBotIds = (state.mainBotIds ?? []).filter(id => typeof id === 'string')
+  const bots = Object.values(state.bots ?? {})
+    .filter(bot => bot && typeof bot.id === 'string')
+    .filter(bot => bot.private !== true) // private bots are not discoverable cross-machine
+    .map(bot => botEntry(rt, bot, activityView, mainBotIds))
+  // Visibility consistency: ids left over from manual edits (deleted or private
+  // bots) must not leak through mainBotIds or room membership either.
+  const visibleIds = new Set(bots.map(bot => bot.id))
   return {
     protocolVersion: PROTOCOL_VERSION,
     revision: state.revision,
@@ -107,14 +115,11 @@ export function rosterView(rt) {
       version: PKG.version,
       ...(process.env.DS_BOT_APP_VERSION ? { build: cleanOrDrop(process.env.DS_BOT_APP_VERSION) } : {}),
     },
-    mainBotIds,
-    bots: Object.values(state.bots ?? {})
-      .filter(bot => bot && typeof bot.id === 'string')
-      .filter(bot => bot.private !== true) // private bots are not discoverable cross-machine
-      .map(bot => botEntry(rt, bot, activityView, mainBotIds)),
+    mainBotIds: mainBotIds.filter(id => visibleIds.has(id)),
+    bots,
     rooms: Object.values(state.rooms ?? {})
       .filter(room => room && typeof room.id === 'string')
-      .map(room => roomEntry(rt, room)),
+      .map(room => ({ ...roomEntry(rt, room), members: roomEntry(rt, room).members.filter(id => visibleIds.has(id)) })),
   }
 }
 
@@ -177,22 +182,25 @@ export function createTeamIdentity() {
     /** Follow one roster answer. Returns the changed bot ids (part moves, renames, joins). */
     follow(serverId, roster) {
       if (typeof serverId !== 'string' || serverId === '') throw new RemoteIdentityError('BAD_SERVER', 'serverId is required')
-      if (!roster || typeof roster !== 'object' || !Number.isFinite(roster.revision)) {
-        throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry a numeric revision')
+      if (!roster || typeof roster !== 'object' || !Number.isInteger(roster.revision) || roster.revision < 0) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry a non-negative integer revision')
       }
-      const team = snapshotOf(serverId)
-      // A `{ unchanged: true }` answer carries no members: replaying it must not
-      // fall through to the diff below, whose removal sweep would wipe the map.
+      // Validate everything before touching `teams`: an invalid answer must not
+      // leave a half-initialized snapshot behind. An `{ unchanged: true }` answer
+      // carries no members by shape — replaying it must match the followed
+      // revision and never fall through to the diff, whose removal sweep would
+      // wipe the map.
       if (roster.unchanged === true) {
-        if (team.revision !== roster.revision) {
-          throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims revision ${roster.revision} but the followed team is at ${team.revision}`)
+        const existing = teams.get(serverId)
+        if (existing === undefined || existing.revision !== roster.revision) {
+          throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims revision ${roster.revision} but the followed team is at ${existing?.revision ?? 'nothing'}`)
         }
-        return { changed: [], revision: team.revision }
+        return { changed: [], revision: roster.revision }
       }
-      // Full snapshots are structural; partial objects would silently drop members.
       if (!Array.isArray(roster.bots) || !Array.isArray(roster.rooms)) {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry bots and rooms arrays')
       }
+      const team = snapshotOf(serverId)
       // An out-of-order answer (reconnect race, concurrent discovery) must never
       // roll a bot's session id back to an archived part.
       if (team.revision >= 0 && roster.revision < team.revision) {
@@ -287,34 +295,41 @@ function tokenMatches(presented, expected) {
   return a.length > 0 && a.length === b.length && timingSafeEqual(a, b)
 }
 
-const loopbackHostHeader = (host) => {
-  const clean = String(host ?? '').toLowerCase()
-  const match = /^(?:\[([^\]]+)\]|([^:\s/\\?#@]+))/.exec(clean)
-  // Group 1 is the bracketed IPv6 form; group 2 the bare name/port-carrying form.
-  const bare = match?.[1] ?? match?.[2] ?? clean
-  return LOOPBACK_REMOTE.has(bare) || bare === 'localhost'
-}
+const loopbackHostHeader = (host) => typeof host === 'string' && isLoopbackHost(host)
 
 function screenRequest(req, url, cfg) {
   /** undefined = pass; otherwise { status, body } */
   const headers = req.headers ?? {}
-  const token = cfg?.remoteBridgeToken
+  // `!= null` (not truthiness) decides whether token auth is ON: an empty-string or
+  // non-string value must fail closed, never degrade back to credential-free loopback.
+  const tokenConfigured = cfg?.remoteBridgeToken !== undefined && cfg?.remoteBridgeToken !== null
+  const token = tokenConfigured && typeof cfg.remoteBridgeToken === 'string' && cfg.remoteBridgeToken.trim() !== ''
+    ? cfg.remoteBridgeToken.trim()
+    : null
   const remoteAddress = String(req.socket?.remoteAddress ?? '')
   const loopbackPeer = LOOPBACK_REMOTE.has(remoteAddress)
   // A browser relayed through DNS rebinding or a local reverse proxy shows up as
   // loopback with one of these markers; none of them may ride a credential-free
-  // discovery request.
+  // discovery request. A browser `Origin` header is refused in every mode — it is
+  // how a cross-site page reaches a same-machine API, with or without a token.
   const relayMarkers = headers.origin !== undefined
     || PROXY_HEADERS.some(name => headers[name] !== undefined)
     || !loopbackHostHeader(headers.host)
-  const authorization = typeof headers.authorization === 'string' ? headers.authorization.trim() : ''
   if (url.searchParams.has('token')) {
     return { status: 400, body: { error: 'token-in-query', message: 'Send the bridge token as `Authorization: Bearer <token>`; query tokens leak into proxy logs.' } }
   }
-  const presented = authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : ''
-  if (token) {
-    // An owner-configured token screens every request, loopback included.
-    return tokenMatches(presented, token) ? undefined : { status: 401, body: { error: 'unauthorized', message: 'Missing or wrong Bearer token.' } }
+  if (headers.origin !== undefined) {
+    return { status: 403, body: { error: 'cross-origin', message: 'The bridge refuses browser cross-origin requests; call it from the same machine or a paired client.' } }
+  }
+  const authorization = typeof headers.authorization === 'string' ? headers.authorization.trim() : ''
+  const presented = /^Bearer\s+/i.test(authorization) ? authorization.replace(/^Bearer\s+/i, '').trim() : ''
+  if (tokenConfigured) {
+    // An owner-configured token screens every request, loopback included; an
+    // invalid configuration value fails closed instead of degrading to none.
+    if (token === null || !tokenMatches(presented, token)) {
+      return { status: 401, body: { error: 'unauthorized', message: 'Missing or wrong Bearer token.' } }
+    }
+    return undefined
   }
   if (!loopbackPeer || relayMarkers) {
     return { status: 403, body: { error: 'forbidden', message: 'The bridge answers credential-free only for same-machine loopback clients; configure remoteBridgeToken for anything else.' } }
@@ -328,7 +343,20 @@ function screenRequest(req, url, cfg) {
 export function createBridgeHandler(rt) {
   return async function bridgeHandler(req, res) {
     try {
-      const url = new URL(req.url ?? '/', 'http://bridge.invalid')
+      // A malformed request URL (not starting with "/", control chars) is a client
+      // mistake, not a host failure: answer 400 instead of the generic 500.
+      const rawUrl = String(req.url ?? '/')
+      if (!rawUrl.startsWith('/')) {
+        writeJson(res, 400, { error: 'bad-request', message: 'The bridge only answers same-origin paths.' })
+        return
+      }
+      let url
+      try {
+        url = new URL(rawUrl, 'http://bridge.invalid')
+      } catch {
+        writeJson(res, 400, { error: 'bad-request', message: 'Malformed request URL.' })
+        return
+      }
       if (!url.pathname.startsWith(`${BRIDGE_PATH}/`) && url.pathname !== BRIDGE_PATH) {
         writeJson(res, 404, { error: 'not-found' })
         return
@@ -347,6 +375,10 @@ export function createBridgeHandler(rt) {
         writeJson(res, 404, { error: 'not-found', message: `unknown bridge route ${route}` })
         return
       }
+      // A headless host (no browser has polled yet) or the read-only follower of a
+      // two-process setup only sees disk state after a refresh — without this, the
+      // bridge would answer an empty roster or a stale privacy state.
+      await rt.refresh?.()
       let roster = rosterView(rt)
       const virtualizeParam = url.searchParams.get('virtualize')
       if (virtualizeParam !== null) {
@@ -364,8 +396,10 @@ export function createBridgeHandler(rt) {
       const unchanged = Number.isFinite(sinceRevision) && sinceRevision === roster.revision
       writeJson(res, 200, unchanged ? { unchanged: true, revision: roster.revision } : roster)
     } catch (error) {
-      // A host-state hiccup must answer as JSON, never as a hung or cut socket.
+      // A host-state hiccup must answer as JSON, never as a hung or cut socket —
+      // and never with a second write head once the answer already started.
       rt.warn?.('ds-bot: remote bridge request failed: %s', error?.message ?? error)
+      if (res.headersSent) { res.destroy?.(); return }
       writeJson(res, 500, { error: 'internal', message: 'The host could not build the roster right now; retry shortly.' })
     }
   }
@@ -392,11 +426,15 @@ function declareZenRemoteBridge(ctx, rt) {
     try {
       const zenRemote = sub?.zenRemote ?? sub
       if (typeof zenRemote?.bridge !== 'function') return
-      const dispose = zenRemote.bridge(declaration)
-      // The dispose belongs to the zenRemote fiber's sub-context: a hot reload or
-      // uninstall of dsh-zen-remote then retires the declaration instead of
-      // accumulating dead effects on the ds-bot root context.
-      sub.effect(dispose, 'ds-bot: zen-remote bridge declaration')
+      // Cordis `effect(setup, label)` runs `setup()` once at registration and keeps
+      // its return value as the fiber's cleanup — so the registration itself has to
+      // happen inside the setup callback, with the dispose handed back as its result.
+      // Registering `dispose` as the setup (or wrapping it in `() => dispose`) would
+      // either revoke the declaration the instant it is mounted or never clean it up.
+      sub.effect(() => {
+        const dispose = zenRemote.bridge(declaration)
+        return typeof dispose === 'function' ? dispose : undefined
+      }, 'ds-bot: zen-remote bridge declaration')
     } catch (error) {
       // A zen-remote version that rejects the declaration must not break the host.
       rt.warn?.('ds-bot: zen-remote bridge declaration refused: %s', error?.message ?? error)
