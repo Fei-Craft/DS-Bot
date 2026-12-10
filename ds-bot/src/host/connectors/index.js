@@ -1453,6 +1453,9 @@ export function install(rt) {
         custom.name = name
       }
       if (entry.custom.url !== undefined) {
+        if (body.command !== undefined || body.args !== undefined || body.env !== undefined) {
+          throw new Error('This connector was added with an address; the transport kind cannot change in an edit')
+        }
         if (body.url !== undefined) {
           const url = String(body.url ?? '').trim()
           if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
@@ -1464,6 +1467,9 @@ export function install(rt) {
           for (const val of Object.values(custom.headers)) rejectSecretRefText(String(val))
         }
       } else {
+        if (body.url !== undefined || body.headers !== undefined) {
+          throw new Error('This connector was added with a command; it has no address or headers to edit')
+        }
         if (body.command !== undefined) {
           const command = String(body.command ?? '').trim()
           if (command === '') throw new Error('Enter a command')
