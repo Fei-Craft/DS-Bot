@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useId, useState, useSyncExternalStore } 
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { canViewSubagent, subagentPath } from './classic-session-data.js'
+import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
 
 export function useClassicTab() {
   const id = useId()
@@ -68,25 +69,27 @@ export function ClassicSessionBar({ sessionId, data, tabs, viewedId, onSelect })
         onClick: () => selectTab(id),
         onKeyDown: navigate,
       }, label))),
-    h('label', null, t('Subagents'), h('select', {
+    h('label', null, t('Subagents'), h(SelectMenu, {
       value: selected,
+      'aria-label': t('Subagents'),
       onFocus: () => setRefresh(value => value + 1),
-      onChange: event => {
-        const id = event.target.value
+      onChange: (id) => {
         const path = id ? subagentPath(rows, id) : []
         if (id && path.length === 0) return
         onSelect(path)
         tabs.setTab('conversation')
       },
-    }, h('option', { value: '' }, t('Parent session')),
-    selected === '#current' ? h('option', { value: '#current', disabled: true }, t('Subagent session')) : null,
-    rows.map(row => {
-      const status = row.status === 'running' ? t('Running') : row.status === 'inactive' ? t('Inactive') : t('Unavailable')
-      const detail = row.external ? t('External') : status
-      return h('option', { key: row.id, value: row.id, disabled: !canViewSubagent(row) },
-        `${'  '.repeat(Math.max(0, row.depth - 1))}${row.title || row.agentName || row.id} · ${detail}`)
-    }),
-    !rows.length ? h('option', { disabled: true }, !catalog ? t('Loading…') : catalog.error ? t('Unavailable') : t('No subagents')) : null)))
+      options: [
+        { value: '', label: t('Parent session') },
+        ...(selected === '#current' ? [{ value: '#current', label: t('Subagent session'), disabled: true }] : []),
+        ...rows.map(row => {
+          const status = row.status === 'running' ? t('Running') : row.status === 'inactive' ? t('Inactive') : t('Unavailable')
+          const detail = row.external ? t('External') : status
+          return { value: row.id, label: `${'  '.repeat(Math.max(0, row.depth - 1))}${row.title || row.agentName || row.id} · ${detail}`, disabled: !canViewSubagent(row) }
+        }),
+        ...(rows.length === 0 ? [{ value: '__empty', label: !catalog ? t('Loading…') : catalog.error ? t('Unavailable') : t('No subagents'), disabled: true }] : []),
+      ],
+    })))
 }
 
 const stepKey = step => `${step.turn}:${step.step}`
@@ -132,21 +135,26 @@ export function ClassicPromptTrace({ sessionId, data, active, panelProps }) {
   const stepOptions = [...steps].reverse()
   if (pickedStep && !steps.some(step => stepKey(step) === stepKey(pickedStep))) stepOptions.push(pickedStep)
   const labelOf = step => t('Turn {turn} · Step {step}', { turn: step.turn, step: step.step })
+  const stepMenuOptions = stepOptions.map(step => ({ value: stepKey(step), label: labelOf(step) }))
   return h('section', { ...panelProps, hidden: !active, tabIndex: 0, className: 'dsb-classic-trace' },
     h('div', { className: 'dsb-classic-trace-inner' },
       h('header', null, h('h2', null, t('Prompt trace')),
         h('p', null, t('Recorded prompt before provider formatting.'))),
       trace ? h('div', { className: 'dsb-classic-trace-controls' },
-        stepOptions.length ? h('label', null, t('Model step'), h('select', {
+        stepOptions.length ? h('label', null, t('Model step'), h(SelectMenu, {
           value: pickedStep ? stepKey(pickedStep) : '',
           disabled: pending,
-          onChange: event => {
-            if (event.target.value === '') { pageTo(undefined); return }
-            const step = stepOptions.find(row => stepKey(row) === event.target.value)
+          'aria-label': t('Model step'),
+          onChange: (value) => {
+            if (value === '') { pageTo(undefined); return }
+            const step = stepOptions.find(row => stepKey(row) === value)
             if (step) setChoice({ turn: step.turn, step: step.step })
           },
-        }, h('option', { value: '' }, selected && !pickedStep && matchesSelection ? labelOf(selected) : t('Latest step')),
-        stepOptions.map(step => h('option', { key: stepKey(step), value: stepKey(step) }, labelOf(step))))) : null,
+          options: [
+            { value: '', label: selected && !pickedStep && matchesSelection ? labelOf(selected) : t('Latest step') },
+            ...stepMenuOptions,
+          ],
+        })) : null,
         beforeSeq !== undefined ? h('button', { type: 'button', disabled: pending, onClick: () => pageTo(undefined) }, t('Newest steps')) : null,
         nextBeforeSeq != null ? h('button', { type: 'button', disabled: pending, onClick: () => pageTo(nextBeforeSeq) }, t('Older steps')) : null) : null,
       error ? h('p', { role: 'alert' }, t('Couldn’t load the prompt trace.'), ' ',

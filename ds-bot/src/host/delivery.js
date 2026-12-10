@@ -9,6 +9,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
 import { sameConversation } from './threads.js'
+import { visibleCharCount } from '../shared/text-count.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -62,6 +63,7 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
@@ -315,6 +317,7 @@ export function install(rt) {
     images = [],
     files = [],
     length,
+    displayLength,
     work,
     workRef,
     askWork,
@@ -327,6 +330,7 @@ export function install(rt) {
     coordClaimToken,
     coordDeliveryKey,
     shouldEnqueue,
+    eventMeta,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
@@ -372,6 +376,20 @@ export function install(rt) {
       ...(Number.isInteger(coordExactSeq) ? { coordExactSeq } : {}),
       ...(typeof coordClaimToken === 'string' && coordClaimToken !== '' ? { coordClaimToken } : {}),
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
+      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
+        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
+        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
+        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
+        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
+        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
+        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
+        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
+        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
+        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
+        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
+        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
+        ...(eventMeta.speculative === true ? { speculative: true } : {}),
+      } : {}),
     }
     const targetSessionId = sessionId ?? (logicalAddress ? rt.resolveLogicalSession?.(logicalAddress) : undefined) ?? rt.chatOf(toId)
     const bookPeer = fromId !== undefined && from !== undefined
@@ -387,7 +405,8 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
+    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
+    const renderedText = header === '' ? text : `${header}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
@@ -409,7 +428,7 @@ export function install(rt) {
           time: Date.now(),
           ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
           ...(follows ? { follows } : {}),
-          ...(length !== undefined ? { length, files } : {}),
+          ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
           ...(replyTo ? { replyTo } : {}),
           ...(audience === 'user' ? { audience } : {}),
           ...(roomId ? { roomId } : {}),
@@ -491,7 +510,7 @@ export function install(rt) {
       if (file === undefined) return undefined
       const wide = text.split('\n').some(line => line.length > READ_LINE_MAX)
       const note = `[A long message: ${text.length} characters. Its start is below; all of it is in the attached file. Read the file before you act on it.${wide ? ` Some lines are longer than the ${READ_LINE_MAX} characters the read tool shows of a line; read those with a shell command.` : ''}]`
-      return { text: `${note}\n${headOf(text, LONG_HEAD)}…`, files: [file], length: text.length }
+      return { text: `${note}\n${headOf(text, LONG_HEAD)}…`, files: [file], length: text.length, displayLength: visibleCharCount(text, { markdown: true }) }
     } catch (error) {
       rt.warn('ds-bot: long message not stored as a file: %s', error)
       return undefined
@@ -547,7 +566,13 @@ export function install(rt) {
   const exchangesOf = (a, b) => pairMessages(a, b).map((record) => {
     const kept = headOf(record.text ?? '', TEXT_KEPT)
     const { delivered: _delivered, ...rest } = record
-    return { ...rest, text: kept, ...(record.length === undefined && kept.length < (record.text ?? '').length ? { length: record.text.length } : {}) }
+    return {
+      ...rest,
+      text: kept,
+      ...(record.length === undefined && kept.length < (record.text ?? '').length
+        ? { length: record.text.length, displayLength: visibleCharCount(record.text, { markdown: true }) }
+        : {}),
+    }
   })
   const formatExchangeRecord = (record) => {
     if (record === undefined) return undefined

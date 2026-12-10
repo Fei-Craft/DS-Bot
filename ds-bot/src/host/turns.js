@@ -112,6 +112,11 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const marker = late === undefined ? '' : LATE_ANSWER
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
+  const displayLength = long === undefined || !Number.isFinite(long.displayLength)
+    ? undefined
+    : late === undefined
+      ? long.displayLength
+      : long.displayLength + marker.length
   const failureRequestId = typeof options?.failure?.requestId === 'string' && options.failure.requestId !== ''
     ? options.failure.requestId
     : undefined
@@ -121,7 +126,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     toId,
     ...(target ? { sessionId: target } : {}),
     text: body,
-    ...(length === undefined ? {} : { files: long.files, length }),
+    ...(length === undefined ? {} : { files: long.files, length, ...(displayLength !== undefined ? { displayLength } : {}) }),
     role: 'reply',
     replyTo: source.exchangeId,
     exchangeId,
@@ -138,7 +143,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       toId,
       ...(target ? { sessionId: target } : {}),
       text: `${said}${long?.text ?? text}`,
-      ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length }),
+      ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: said.length + long.displayLength } : {}) }),
       role: 'reply',
       replyTo: source.exchangeId,
       ...(work ? { work } : {}),
@@ -844,11 +849,13 @@ export function install(rt) {
             const name = String(ev.data?.name ?? '')
             if (name !== PROGRAM_TOOL) {
               entry.toolCount = (entry.toolCount ?? 0) + 1
+              if (name !== '') (entry.toolNames ??= []).push(name)
               if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
             }
           } else if (ev?.type === 'tool/ptc-dispatch-start') {
             const name = String(ev.data?.name ?? '')
             entry.toolCount = (entry.toolCount ?? 0) + 1
+            if (name !== '') (entry.toolNames ??= []).push(name)
             if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
           } else if (ev?.type === 'tool/result' || ev?.type === 'tool/ptc-dispatch') {
             const isError = ev.data?.isError === true || ev.data?.ok === false || ev.data?.error !== undefined
@@ -1390,9 +1397,20 @@ export function install(rt) {
     return bots
   }
 
-  const turnsView = () => Object.fromEntries([...live]
-    .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined && !isQuietHandoff(entry))
-    .map(([id, entry]) => [id, entry.since]))
+  const turnsView = () => {
+    const turns = Object.fromEntries([...live]
+      .filter(([, entry]) => entry.turn !== undefined && entry.since !== undefined && !isQuietHandoff(entry))
+      .map(([id, entry]) => [id, entry.since]))
+    for (const round of roomProgress.values()) {
+      if (!Number.isFinite(round?.startedAt) || round.startedAt <= 0) continue
+      const room = rt.roomOf?.(round.roomId)
+      const roomSessionId = room ? (rt.sessionOfRoom?.(room) ?? room.id) : round.roomId
+      if (roomSessionId && (turns[roomSessionId] === undefined || round.startedAt < turns[roomSessionId])) {
+        turns[roomSessionId] = round.startedAt
+      }
+    }
+    return turns
+  }
 
   const steeredView = () => Object.fromEntries([...live]
     .filter(([, entry]) => entry.turn !== undefined && entry.steeredAt !== undefined)
@@ -1947,6 +1965,7 @@ export function install(rt) {
           break
         }
         entry.toolCount = (entry.toolCount ?? 0) + 1
+        if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (callId !== undefined) {
           guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: false })
@@ -1962,6 +1981,7 @@ export function install(rt) {
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
         startCall(id, entry, subCallId, name, rawArgs)
         entry.toolCount = (entry.toolCount ?? 0) + 1
+        if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
         if (subCallId !== undefined) {
           guardOf(id).pendingArgs.set(subCallId, { name, sig: callSignatureOf(name, rawArgs) })
@@ -2101,6 +2121,7 @@ export function install(rt) {
         entry.step = undefined
         entry.info = undefined
         entry.toolCount = 0
+        entry.toolNames = []
         entry.localSideEffectTools = 0
         entry.workToolCount = 0
         entry.uiToolCount = 0
@@ -2329,6 +2350,17 @@ export function install(rt) {
             ...(source.via !== undefined ? { via: source.via } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
+        } else if (source?.kind === SOURCE_KIND && source.role === 'event' && rt.roomOf(id)) {
+          const roomId = rt.roomOf(id).id
+          const files = (Array.isArray(event.data.content) ? event.data.content : []).filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
+          queueRoomMessage(roomId, {
+            text: textOf(event.data.content),
+            ...(files.length > 0 ? { files } : {}),
+            ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
+            ...(source.eventId ? { eventId: source.eventId } : {}),
+            ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+            eventSource: true,
+          })
         } else if (source?.kind === SOURCE_KIND) {
           if (Array.isArray(source.joined) && source.joined.length > 0) {
             const existingIds = new Set((entry.joined ?? []).map(item => item?.info?.exchangeId).filter(Boolean))
@@ -2517,6 +2549,7 @@ export function install(rt) {
         const localRoom = entry.local === true && speaksInGroup(id, info)
         const usage = entry.usage
         const toolCount = entry.toolCount ?? 0
+        const toolNames = entry.toolNames ?? []
         const localSideEffectTools = entry.localSideEffectTools ?? 0
         const workToolCount = entry.workToolCount ?? 0
         const uiToolCount = entry.uiToolCount ?? 0
@@ -2536,6 +2569,7 @@ export function install(rt) {
         entry.localProgress = undefined
         entry.step = undefined
         entry.toolCount = 0
+        entry.toolNames = []
         entry.localSideEffectTools = 0
         entry.workToolCount = 0
         entry.uiToolCount = 0
@@ -2626,7 +2660,7 @@ export function install(rt) {
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id)
+          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
@@ -2814,6 +2848,7 @@ export function install(rt) {
             ...(failure !== undefined ? { failure } : {}),
             text: replyText(),
             toolCount: toolCount + localSideEffectTools,
+            toolNames,
             workToolCount,
             uiToolCount,
             info,

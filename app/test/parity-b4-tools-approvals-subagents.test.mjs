@@ -24,11 +24,13 @@ const { outputFiles } = await build({
         registerBuiltinToolViews,
       } from './ui/src/builtin-tool-views.js'
       export { SUBAGENT_TOOL_NAMES, BackgroundJobPanel } from './ui/src/subagent-job-tool-views.js'
-      export { ApprovalDock, foregroundApprovalsOf } from './ui/src/approval-dock.js'
+      export { ApprovalTail, foregroundApprovalsOf } from './ui/src/approval-tail.js'
+      export { ChatTail } from './ui/src/chat-tail.js'
+      export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
       export { ComposerArea } from './ui/src/composer-area.js'
       export { SubagentLineageBar } from './ui/src/subagent-viewer.js'
       export { ClassicHeader } from './ui/src/classic-sidebar.js'
-      export { ClassicQuestionDock, ClassicPlanReviewDock, clearClassicQuestionProgress } from './ui/src/classic-questions.js'
+      export { ClassicQuestionTail, ClassicPlanReviewTail, clearClassicQuestionProgress } from './ui/src/classic-questions.js'
       export { ClassicPlanCard } from './ui/src/classic-plan-view.js'
       export { groupClassicTurnRows, buildSessionRows } from './ui/src/session-transcript.js'
       export { SessionTranscript, TurnProcessBar } from './ui/src/session-chat.js'
@@ -61,6 +63,7 @@ const { outputFiles } = await build({
       bundler.onLoad({ filter: /^client-api$/, namespace: 'b4-stub' }, () => ({
         contents: `
           export const call = (...args) => globalThis.__b4Call(...args)
+          export const callKeepalive = () => {}
           export const hostUrl = p => p
           export const apiBase = () => '/api/bot'
         `,
@@ -590,7 +593,8 @@ test('Classic approvals stay visible while viewing a subagent, unfocused Approva
   const matched = foregroundApprovalsOf(approvals, undefined, 'classic-1', 'sub-1')
   assert.deepEqual(JSON.parse(JSON.stringify(matched.map(a => a.id))), ['ap-parent', 'ap-sub'])
 
-  // 3. ComposerArea renders ApprovalDock when isClassic && viewingSubagent, and unlocks Composer for continuable subagents.
+  // 3. ApprovalTail renders inside ChatTail when isClassic && viewingSubagent; ComposerArea keeps only composer/read-only bar.
+  const { ChatTail } = h.exports
   const hooks = {
     useRoster: sel => sel({ ready: true, prefs: { enterToSend: true }, byId: {}, roomsById: {}, agentOf: { 'classic-1': 'a1' }, agents: [{ id: 'a1', sessions: ['classic-1'] }] }),
     useUi: sel => sel({}),
@@ -608,7 +612,7 @@ test('Classic approvals stay visible while viewing a subagent, unfocused Approva
     useBrowserPages: sel => sel({}),
   }
 
-  // Continuable subagent: shows ApprovalDock AND live Composer (no SubagentReadOnlyBar).
+  // Continuable subagent: shows live Composer (no SubagentReadOnlyBar) and ChatTail renders approval cards.
   const composerActions = {
     answerApproval: async () => {},
     speech: () => ({}),
@@ -632,12 +636,24 @@ test('Classic approvals stay visible while viewing a subagent, unfocused Approva
     hooks,
   })
   const contTree = contInst.render()
-  assert.equal(h.all(contTree, n => n.props?.['data-approval-dock'] === '').length, 1, 'ApprovalDock stays visible in Classic subagent view')
   assert.equal(h.all(contTree, n => n.props?.className === 'dsb-sub-readonly').length, 0, 'continuable subagent does not show SubagentReadOnlyBar')
   assert.ok(h.all(contTree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '').length === 1, 'continuable subagent mounts live Composer')
   contInst.unmount()
 
-  // One-shot subagent: still shows ApprovalDock in Classic mode, and shows SubagentReadOnlyBar instead of Composer.
+  const contTail = h.mount(ChatTail, {
+    sessionId: 'classic-1',
+    subagentSessionId: 'sub-1',
+    isRoom: false,
+    isClassic: true,
+    viewingSubagent: true,
+    readOnly: false,
+    actions: composerActions,
+    hooks,
+  })
+  assert.ok(h.all(contTail.render(), n => String(n.props?.className ?? '').includes('bt-approval')).length >= 1, 'ChatTail renders approvals in Classic continuable subagent view')
+  contTail.unmount()
+
+  // One-shot subagent: ChatTail still renders approvals in Classic mode, and ComposerArea shows SubagentReadOnlyBar instead of Composer.
   const oneShotInst = h.mount(ComposerArea, {
     activeSessionId: 'classic-1',
     viewedSessionId: 'sub-2',
@@ -654,9 +670,21 @@ test('Classic approvals stay visible while viewing a subagent, unfocused Approva
     hooks,
   })
   const oneShotTree = oneShotInst.render()
-  assert.equal(h.all(oneShotTree, n => n.props?.['data-approval-dock'] === '').length, 1, 'ApprovalDock stays visible for one-shot subagent in Classic mode')
   assert.equal(h.all(oneShotTree, n => n.props?.className === 'dsb-sub-readonly').length, 1, 'one-shot subagent keeps SubagentReadOnlyBar')
   oneShotInst.unmount()
+
+  const oneShotTail = h.mount(ChatTail, {
+    sessionId: 'classic-1',
+    subagentSessionId: 'sub-2',
+    isRoom: false,
+    isClassic: true,
+    viewingSubagent: true,
+    readOnly: false,
+    actions: { answerApproval: async () => {} },
+    hooks,
+  })
+  assert.ok(h.all(oneShotTail.render(), n => String(n.props?.className ?? '').includes('bt-approval')).length >= 1, 'ChatTail renders approvals for one-shot subagent in Classic mode')
+  oneShotTail.unmount()
 
   // SubagentLineageBar hides Read-only pill for continuable mode.
   const barCont = h.mount(SubagentLineageBar, {
@@ -840,13 +868,14 @@ test('Timed ClassicQuestionCard supports Take my time hold, multi-select Recomme
     return {}
   })
   const {
-    ClassicQuestionDock,
-    ClassicPlanReviewDock,
+    ClassicQuestionTail,
+    ClassicPlanReviewTail,
     ClassicPlanCard,
     WorkspacePaneBody,
     buildWorkspaceTabs,
     clearClassicQuestionProgress,
     createTeam,
+    makeTailContext,
   } = h.exports
   clearClassicQuestionProgress()
 
@@ -858,11 +887,15 @@ test('Timed ClassicQuestionCard supports Take my time hold, multi-select Recomme
     await tick()
     const useRoster = sel => sel({ ready: true, prefs: { enterToSend: true }, byId: {}, roomsById: {}, agentOf: { 'classic-1': 'a1' } })
 
-    const qInst = h.mount(ClassicQuestionDock, {
-      sessionId: 'classic-1',
-      useUserQuestions: team.hooks.useUserQuestions,
-      useRoster,
-      actions: team.actions,
+    const qInst = h.mount(ClassicQuestionTail, {
+      ctx: makeTailContext({
+        sessionId: 'classic-1',
+        hooks: {
+          useUserQuestions: team.hooks.useUserQuestions,
+          useRoster,
+        },
+        actions: team.actions,
+      }),
     })
     let qTree = qInst.render()
     const opts = h.all(qTree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')
@@ -897,24 +930,28 @@ test('Timed ClassicQuestionCard supports Take my time hold, multi-select Recomme
 
     // 2. Plan cards "Open in panel" opens virtual Markdown tab in right panel without calling workspace-read.
     const planMd = '# Migration Plan\n\n- Step 1\n- Step 2'
-    const planReviewInst = h.mount(ClassicPlanReviewDock, {
-      sessionId: 'classic-1',
-      useUserQuestions: sel => sel([{
-        id: 'pr-1',
-        callId: 'plan-call-1',
+    const planReviewInst = h.mount(ClassicPlanReviewTail, {
+      ctx: makeTailContext({
         sessionId: 'classic-1',
-        kind: 'plan-review',
-        mode: 'blocking',
-        questions: [{
-          id: 'p1',
-          question: 'Review plan',
-          detail: planMd,
-          intent: { kind: 'plan-review', approve: 'Approve' },
-          options: [{ label: 'Approve' }, { label: 'Keep planning' }],
-        }],
-      }]),
-      useRoster,
-      actions: team.actions,
+        hooks: {
+          useUserQuestions: sel => sel([{
+            id: 'pr-1',
+            callId: 'plan-call-1',
+            sessionId: 'classic-1',
+            kind: 'plan-review',
+            mode: 'blocking',
+            questions: [{
+              id: 'p1',
+              question: 'Review plan',
+              detail: planMd,
+              intent: { kind: 'plan-review', approve: 'Approve' },
+              options: [{ label: 'Approve' }, { label: 'Keep planning' }],
+            }],
+          }]),
+          useRoster,
+        },
+        actions: team.actions,
+      }),
     })
     const prTree = planReviewInst.render()
     const openBtn = h.all(prTree, n => n.type === 'button' && n.props?.['data-plan-open-panel'] === '')[0]

@@ -129,12 +129,12 @@ const stubs = {
   `,
   'widget-cell.js': `
     export const WidgetCell = () => null
-    export const WidgetDock = () => null
+    export const ViewTail = () => null
     export const AnsweredReply = () => null
     export const ViewCard = () => null
   `,
   'model-menu.js': `
-    export const ModelChoiceDock = () => null
+    export const ModelChoiceTail = () => null
     export const ModelKeyCard = () => null
     export const ModelMenu = () => null
     export const Caret = () => null

@@ -1,7 +1,6 @@
 import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/client/characters.js'
-import { ComputerIndicator } from '../../../ds-bot/src/client/computer.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/header.js'
@@ -15,6 +14,7 @@ import { lookOf } from '../../../ds-bot/src/client/mark.js'
 import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
 import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
+import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
@@ -38,7 +38,7 @@ import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, re
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
-import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
+import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
 import { conversationTitleOf, useWindowTitle } from './window-title.js'
@@ -434,6 +434,71 @@ export function App({ initialTeam } = {}) {
   useEffect(() => {
     if (sidebarPanelId !== null && !sidebarPanel) closeSidebarPanel()
   }, [sidebarPanelId, sidebarPanel, closeSidebarPanel])
+  const activePanelStoreRef = useRef(null)
+  if (activePanelStoreRef.current === null) {
+    const listeners = new Set()
+    let current = null
+    activePanelStoreRef.current = {
+      getSnapshot: () => current,
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set(next) {
+        if (current === next) return
+        current = next
+        for (const listener of listeners) {
+          try { listener() } catch { /* ignore */ }
+        }
+      },
+    }
+  }
+  useEffect(() => {
+    activePanelStoreRef.current?.set(sidebarPanel?.key ?? null)
+  }, [sidebarPanel?.key])
+  useEffect(() => {
+    const builtInSettingsPages = new Set([
+      'overview', 'general', 'appearance', 'shortcuts', 'models', 'local-agents',
+      'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors',
+      'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities',
+      'secrets', 'plugins', 'usage', 'privacy', 'feedback', 'about', 'account',
+      'engine-diagnostics',
+    ])
+    const openSettingsSection = (sectionId) => {
+      if (typeof sectionId !== 'string' || sectionId.trim() === '') {
+        actions.openSettings()
+        return
+      }
+      const target = sectionId.trim()
+      if (builtInSettingsPages.has(target)) actions.openSettings(target)
+      else actions.openSettings('dsh', target)
+    }
+    const disposeLayout = pluginRuntime.provide('layout', {
+      activePanel: activePanelStoreRef.current,
+      selectPanel: (id) => {
+        if (typeof id === 'string' && id.trim() !== '') setSidebarPanelId(id.trim())
+        else setSidebarPanelId(null)
+      },
+      closePanel: () => setSidebarPanelId(null),
+      toggleSidebar: () => actions.toggleSidebar?.(),
+    })
+    const disposeSettingsSlot = slots.register({
+      name: SIDEBAR_SETTINGS_SLOT,
+      id: 'ds-bot.sidebar-settings',
+      store: {
+        actions: {
+          open: openSettingsSection,
+          select: openSettingsSection,
+          openSection: openSettingsSection,
+          close: () => actions.closeSettings?.(),
+        },
+      },
+    }, () => null)
+    return () => {
+      disposeSettingsSlot()
+      disposeLayout()
+    }
+  }, [actions])
   const drawerOpenRef = useRef(drawerOpen)
   drawerOpenRef.current = drawerOpen
   const mobileMenuRef = useRef(null)
@@ -932,7 +997,9 @@ export function App({ initialTeam } = {}) {
     })
     const offCloseActive = bridge.onCloseActive?.(() => closeActiveRef.current())
     const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView } = {}) => reloadActiveRef.current({ fromBrowserView }))
+    const offReloadTeam = bridge.onReloadTeam?.(({ go, cancel }) => requestWindowReload({ reload: go, onCancel: cancel }))
     return () => {
+      if (typeof offReloadTeam === 'function') offReloadTeam()
       offStore()
       if (typeof offShortcut === 'function') offShortcut()
       if (typeof offCloseActive === 'function') offCloseActive()
@@ -1103,12 +1170,26 @@ export function App({ initialTeam } = {}) {
     setSessionControlsState({ sessionId: activeControlSessionId, value: null })
     if (!activeControlSessionId) return undefined
     fetchSessionControlsRef.current()
-    const offFeed = team.chat?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) {
+    let debounceTimer = 0
+    const scheduleRefresh = () => {
+      if (debounceTimer) return
+      debounceTimer = setTimeout(() => {
+        debounceTimer = 0
         fetchSessionControlsRef.current()
+      }, 250)
+    }
+    const offFeed = team.chat?.on?.((event, data) => {
+      if (event === 'hello' && data?.resumed !== true) {
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        fetchSessionControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        scheduleRefresh()
       }
     })
-    return () => { offFeed?.() }
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      offFeed?.()
+    }
   }, [activeControlSessionId, team.chat])
   return h('div', {
     className: 'dsb-frame',
@@ -1188,7 +1269,7 @@ export function App({ initialTeam } = {}) {
               onOpenSubagent: handleOpenClassicSubagent,
               feed: team.chat,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent, showCleanHistory: true }))),
+            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent }))),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, {
           key: chatKey,
@@ -1206,7 +1287,6 @@ export function App({ initialTeam } = {}) {
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
     h(Overlays, { ...views, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
-    !globalThis.dsBotApp?.computer ? h(ComputerIndicator, views) : null,
     h(DeepSeekSignIn, views),
     shortcutsOpen ? h(Suspense, { fallback: null }, h(LazyShortcutsDialog, {
       open: shortcutsOpen,

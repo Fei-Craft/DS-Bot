@@ -30,7 +30,6 @@ const bundle = await build({
   stdin: {
     contents: `
       export { AssistantCell, Bubbles, ChatRows, EarlierParts, GroupMessage, TriggerCell, ToolCell, claimLines } from './src/client/cells.js'
-      export { HeaderPill } from './src/client/header.js'
       export { botReactionIdentity, postReactionIdentity, firstPendingLegacyKey, migrateReactionKeys, readReactionsFor, assistantStepContextKey } from './src/client/reaction-key.js'
       export { toggleReaction } from './src/client/shared-map.js'
       export { conversationContextKey } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/contract/conversation.ts'
@@ -118,6 +117,7 @@ const sandbox = {
   Intl,
   Date,
   TextEncoder,
+  AbortController,
   MutationObserver: class {
     observe() {}
     disconnect() {}
@@ -161,8 +161,8 @@ runInNewContext(bundle.outputFiles[0].text, sandbox)
 const {
   AssistantCell,
   ChatRows,
+  EarlierParts,
   TriggerCell,
-  HeaderPill,
   ToolCell,
   botReactionIdentity,
   postReactionIdentity,
@@ -842,7 +842,7 @@ test('P1-3: plugin TriggerCell handoff mounts EarlierParts with useUi reactions,
   assert.deepEqual(plain(imageCalls[0]), ['image', { sessionId: 'b1-part1', attachmentId: 'img-1', preview: true }])
 })
 
-for (const entry of ['plugin handoff', 'plugin Earlier messages', 'desktop Earlier messages']) {
+for (const entry of ['plugin handoff', 'session-aware opener']) {
   test(`#3544: ${entry} shows actionable files from earlier parts`, async (t) => {
     const sessionId = 'dm-current'
     const oldest = 'dm-oldest'
@@ -878,7 +878,7 @@ for (const entry of ['plugin handoff', 'plugin Earlier messages', 'desktop Earli
       clearLive() {},
       notice: message => notices.push(message),
     }
-    if (entry.startsWith('desktop')) actions.openFile = target => opens.push(target)
+    if (entry === 'session-aware opener') actions.openFile = target => opens.push(target)
 
     const { __testCall, document, URL, Blob, atob } = sandbox
     t.after(() => Object.assign(sandbox, { __testCall, document, URL, Blob, atob }))
@@ -901,10 +901,10 @@ for (const entry of ['plugin handoff', 'plugin Earlier messages', 'desktop Earli
     const props = {
       sessionId, actions, useRoster: hook(roster), useSessions: hook({ byId: {} }),
       useTurnClock: hook({}), useUi: hook({}), useSessionStatus: hook(new Map()),
-      useSession: hook({}), useActivity: hook({}), useLive: hook({}), showCleanHistory: true,
+      useSession: hook({}), useActivity: hook({}), useLive: hook({}), roster,
     }
     const handoff = entry === 'plugin handoff'
-    const inst = mount(handoff ? TriggerCell : HeaderPill, {
+    const inst = mount(handoff ? TriggerCell : EarlierParts, {
       ...props,
       ...(handoff ? {
         node: { key: 'handoff:1', data: { seq: 1, time: 9000, source: { kind: 'bot', handoff: true }, content: [] } },
@@ -913,14 +913,9 @@ for (const entry of ['plugin handoff', 'plugin Earlier messages', 'desktop Earli
     })
     t.after(() => inst.unmount())
     const button = (tree, label) => all(tree, n => n.type === 'button' && (n.props?.['aria-label'] === label || textOf(n).trim() === label))[0]
-    let tree = inst.render()
-    if (!handoff) {
-      assert.equal(requests.length, 0, 'closed dialog does not load history')
-      button(tree, 'Earlier messages').props.onClick()
-      inst.render()
-    }
+    inst.render()
     await tick()
-    tree = inst.render()
+    let tree = inst.render()
     assert.equal(requests[0]?.[2], true, 'earlier history must request presented files')
     assert.equal(all(tree, n => n.type === 'button' && n.props?.title === path).length, 2, 'both files with valid locators render')
     assert.equal(all(tree, n => n.type === 'button' && n.props?.title === ' ').length, 0, 'blank paths stay out of history')
@@ -941,17 +936,15 @@ for (const entry of ['plugin handoff', 'plugin Earlier messages', 'desktop Earli
     assert.ok(report, 'presented file is rendered as an actionable card')
     report.props.onClick()
     await tick()
-    if (entry.startsWith('desktop')) {
+    if (!handoff) {
       assert.equal(opens[0]?.path, path)
       assert.equal(opens[0]?.sessionId, previous)
       assert.deepEqual(downloads, [])
-      assert.equal(all(inst.render(), n => n.props?.role === 'dialog').length, 0, 'the history dialog makes way for the preview')
       await opens[0].onUnavailable()
     }
     assert.deepEqual(downloads, [{ sessionId: previous, seq: 7, index: 2, offset: 0 }])
     assert.deepEqual(clicked, ['report.md'])
-    if (entry === 'plugin Earlier messages') assert.equal(all(inst.render(), n => n.props?.role === 'dialog').length, 1)
-    if (!entry.startsWith('desktop')) {
+    if (handoff) {
       button(tree, 'Open Copy of report.md').props.onClick()
       await tick()
       assert.deepEqual(downloads.at(-1), { sessionId: previous, seq: 7, index: 3, offset: 0 })
@@ -968,11 +961,8 @@ test('group Earlier messages keep a group post’s file card once', async (t) =>
   const roster = { bots: [bot], byId: { b1: bot }, roomsById: { [sessionId]: room }, exchangeTurns: {}, closedCards: {}, prefs: {} }
   const path = '/work/group-report.md'
   const requests = []
-  const hook = snapshot => select => select(snapshot)
-  const inst = mount(HeaderPill, {
-    sessionId, showCleanHistory: true,
-    useRoster: hook(roster), useSessions: hook({ byId: {} }), useTurnClock: hook({}), useUi: hook({}),
-    useSessionStatus: hook(new Map()), useSession: hook({}), useActivity: hook({}), useLive: hook({}),
+  const inst = mount(EarlierParts, {
+    sessionId, roster,
     actions: {
       beginVisit() {},
       endVisit() {},
@@ -987,8 +977,6 @@ test('group Earlier messages keep a group post’s file card once', async (t) =>
     },
   })
   t.after(() => inst.unmount())
-  const tree = inst.render()
-  all(tree, n => n.type === 'button' && textOf(n).trim() === 'Earlier messages')[0].props.onClick()
   inst.render()
   await tick()
   assert.deepEqual(requests, [false])

@@ -626,7 +626,7 @@ test('Fix #2 & #3: Classic Chinese slash aliases (/计划, /压缩, /权限, /�
     assert.equal(recordedFeedback.length, 1)
     assert.equal(recordedFeedback[0][0], 'classic-1')
     assert.equal(recordedFeedback[0][1].text, 'Great experience')
-    const leavingBackdrop = all(tree, n => typeof n.props?.className === 'string' && n.props.className.split(/\s+/).includes('dsb-fb-backdrop') && n.props?.['data-leaving'] !== undefined)
+    const leavingBackdrop = all(tree, n => n.props?.['data-bt-dialog-mask'] !== undefined && n.props?.['data-leaving'] !== undefined)
     assert.equal(leavingBackdrop.length, 1, 'feedback dialog transitions to closing state after submit')
   } finally {
     classic.unmount()
