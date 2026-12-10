@@ -1,4 +1,4 @@
-// French (fr) localization for DS Bot client and DSH settings namespaces.
+﻿// French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
   'Code mode': 'Mode code',
@@ -513,7 +513,8 @@ export const FR = {
   "Approved": "Approuvé",
   "Declined": "Refusé",
   "Save changes": "Enregistrer les modifications",
-  "Edit": "Modifier",
+  Edit: "Modifier",
+  'Editing keeps this connector and its per-Bot access; only the name and address/command change.': "L'édition conserve ce connecteur et ses accès par Bot ; seuls le nom et l'adresse ou la commande changent.",
   "Click again to delete.": "Cliquez à nouveau pour supprimer.",
   "Ready": "Prêt",
   "Needs approval": "Approbation requise",

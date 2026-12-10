@@ -1729,6 +1729,7 @@ var init_zh = __esm({
       "ended {day}": "已于 {day} 结束",
       "Click again to remove": "再点一次删除",
       Remove: "删除",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "编辑不会改动该连接器的身份与各 Bot 的授权，只更新名称和地址/命令。",
       "Ask or update": "询问或更新",
       "Ask about or update {name}'s memory": "询问或更新 {name} 的记忆",
       Send: "发送",
@@ -4610,7 +4611,8 @@ var init_ja = __esm({
       "Approved": "承認済み",
       "Declined": "却下済み",
       "Save changes": "変更を保存",
-      "Edit": "編集",
+      Edit: "編集",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "編集してもコネクターの ID と Bot ごとのアクセス設定は変わりません。変更されるのは名前とアドレス/コマンドのみです。",
       "Click again to delete.": "もう一度クリックすると削除します。",
       "Ready": "準備完了",
       "Needs approval": "承認が必要",
@@ -9098,6 +9100,7 @@ var init_ko = __esm({
       Approved: "승인됨",
       Declined: "거절됨",
       "Save changes": "변경사항 저장",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "편집해도 커넥터의 ID와 Bot별 접근 권한은 유지되며, 이름과 주소/명령만 변경됩니다.",
       Edit: "편집",
       "Click again to delete.": "삭제하려면 한 번 더 클릭하세요.",
       Ready: "준비됨",
@@ -13629,6 +13632,7 @@ var init_es = __esm({
       Approved: "Aprobado",
       Declined: "Rechazado",
       "Save changes": "Guardar cambios",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "La edición conserva este conector y su acceso por Bot; solo cambian el nombre y la dirección/comando.",
       Edit: "Editar",
       "Click again to delete.": "Haz clic de nuevo para eliminar.",
       Ready: "Listo",
@@ -18158,7 +18162,8 @@ var init_fr = __esm({
       "Approved": "Approuvé",
       "Declined": "Refusé",
       "Save changes": "Enregistrer les modifications",
-      "Edit": "Modifier",
+      Edit: "Modifier",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "L'édition conserve ce connecteur et ses accès par Bot ; seuls le nom et l'adresse ou la commande changent.",
       "Click again to delete.": "Cliquez à nouveau pour supprimer.",
       "Ready": "Prêt",
       "Needs approval": "Approbation requise",
@@ -22646,6 +22651,7 @@ var init_de = __esm({
       Approved: "Freigegeben",
       Declined: "Abgelehnt",
       "Save changes": "Änderungen speichern",
+      "Editing keeps this connector and its per-Bot access; only the name and address/command change.": "Die Bearbeitung behält diesen Connector samt Bot-Zugriffen bei; geändert werden nur Name und Adresse/Befehl.",
       Edit: "Bearbeiten",
       "Click again to delete.": "Zum Löschen erneut klicken.",
       Ready: "Bereit",
@@ -36977,6 +36983,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     connectorClient: (id, clientId, clientSecret) => after(call2("connector-client", { id, clientId, clientSecret })),
     connectorSet: (id, patch) => after(call2("connector-set", { id, ...patch })),
     connectorAdd: (spec) => after(call2("connector-add", spec)),
+    connectorUpdate: (id, patch) => after(call2("connector-update", { id, ...patch })),
+    connectorDetail: (id) => call2("connector-detail", { id }),
     connectorRemove: (id) => after(call2("connector-remove", { id })),
     connectorImportScan: () => call2("connector-import-scan", {}),
     connectorImport: (items) => after(call2("connector-import", { items })),
@@ -58585,6 +58593,81 @@ var openSignIn = (win, id, view) => {
   }
   win.close();
 };
+function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) {
+  const [detail, setDetail] = (0, import_react47.useState)(null);
+  const [loadError, setLoadError] = (0, import_react47.useState)(null);
+  (0, import_react47.useEffect)(() => {
+    let live = true;
+    void Promise.resolve(actions.connectorDetail(connector.id)).then(
+      (value) => {
+        if (live) setDetail(value?.custom ?? value ?? {});
+      },
+      (failure) => {
+        if (live) setLoadError(failure?.message ?? String(failure));
+      }
+    );
+    return () => {
+      live = false;
+    };
+  }, [connector.id]);
+  const custom = detail ?? {};
+  const isUrl = custom.url !== void 0;
+  const [name, setName] = (0, import_react47.useState)(null);
+  const [target, setTarget] = (0, import_react47.useState)(null);
+  const [argsText, setArgsText] = (0, import_react47.useState)(null);
+  const loaded = detail !== null;
+  const nameValue = name ?? custom.name ?? "";
+  const targetValue = target ?? (isUrl ? custom.url ?? "" : custom.command ?? "");
+  const argsValue = argsText ?? JSON.stringify(custom.args ?? []);
+  const locked = disabled || !loaded;
+  const argsOk = isUrl || (() => {
+    try {
+      const parsed = JSON.parse(argsValue || "[]");
+      return Array.isArray(parsed) && parsed.every((item) => typeof item === "string");
+    } catch {
+      return false;
+    }
+  })();
+  const ready = nameValue.trim() !== "" && targetValue.trim() !== "" && argsOk;
+  const save = () => {
+    if (locked || !ready) return;
+    const patch = { name: nameValue.trim() };
+    if (isUrl) patch.url = targetValue.trim();
+    else {
+      patch.command = targetValue.trim();
+      patch.args = JSON.parse(argsValue || "[]");
+    }
+    void run2(actions.connectorUpdate(connector.id, patch), onDone);
+  };
+  if (loadError !== null) {
+    return (0, import_react47.createElement)(
+      "div",
+      { className: "bt-connector-form" },
+      (0, import_react47.createElement)("div", { className: "bt-connector-error", role: "alert" }, hostText(loadError)),
+      (0, import_react47.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onDone }, t("Cancel"))
+      )
+    );
+  }
+  return (0, import_react47.createElement)(
+    "div",
+    { className: "bt-connector-form" },
+    (0, import_react47.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, spellCheck: false, disabled: locked, onChange: (e) => setName(e.target.value) }),
+    isUrl ? (0, import_react47.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: target, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }) : [
+      (0, import_react47.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: target, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }),
+      (0, import_react47.createElement)("input", { key: "args", className: "bt-input", "aria-label": t("Arguments (JSON array)"), placeholder: '["--port", "1933"]', value: argsText, spellCheck: false, disabled: locked, onChange: (e) => setArgsText(e.target.value) })
+    ],
+    (0, import_react47.createElement)("span", { className: "bt-set-hint" }, t("Editing keeps this connector and its per-Bot access; only the name and address/command change.")),
+    (0, import_react47.createElement)(
+      "div",
+      { className: "bt-connector-form-row" },
+      (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: onDone }, t("Cancel")),
+      (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked || !ready, onClick: save }, t("Save changes"))
+    )
+  );
+}
 function ConnectorRow({ connector, actions, readOnly = false }) {
   const [form, setForm] = (0, import_react47.useState)(null);
   const [busy, setBusy] = (0, import_react47.useState)(false);
@@ -58616,14 +58699,15 @@ function ConnectorRow({ connector, actions, readOnly = false }) {
     if (connector.auth?.kind === "oauth") return connector.auth.client?.id || !connector.auth.token ? signIn() : setForm("token");
     return void 0;
   };
-  const button = (label, onClick) => (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+  const button = (label, onClick, key) => (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", key, disabled: locked, onClick: () => {
     if (!readOnly) onClick();
   } }, label);
+  const edit = connector.custom && form !== "edit" ? button(t("Edit"), () => setForm("edit"), "edit") : null;
   let actionsNode = null;
   if (pending || form || connector.state === "needs-client") actionsNode = null;
-  else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (connector.state === "error") actionsNode = [button(t("Try again"), () => void run2(actions.connectorRetry(connector.id))), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
-  else if (on) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
+  else if (connector.state === "needs-sign-in") actionsNode = [edit, button(t("Sign in again"), signIn, "signin"), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)), "disconnect")];
+  else if (connector.state === "error") actionsNode = [edit, button(t("Try again"), () => void run2(actions.connectorRetry(connector.id)), "retry"), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)), "remove")];
+  else if (on) actionsNode = [edit, button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)), "remove")];
   else {
     actionsNode = [
       connector.auth?.kind === "oauth" && connector.auth.token === true && connector.auth.client?.id ? (0, import_react47.createElement)("button", { key: "token", type: "button", className: "bt-connector-link", disabled: locked, onClick: () => {
@@ -58631,6 +58715,9 @@ function ConnectorRow({ connector, actions, readOnly = false }) {
       } }, t("Use a token instead")) : null,
       (0, import_react47.createElement)("button", { key: "connect", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: connect }, busy ? t("Connecting…") : t("Connect")),
       // An added server that has no sign-in token yet still needs a way to be removed.
+      connector.custom ? (0, import_react47.createElement)("button", { key: "edit", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
+        if (!readOnly) setForm("edit");
+      } }, t("Edit")) : null,
       connector.custom ? (0, import_react47.createElement)("button", { key: "remove", type: "button", className: "bt-soft bt-soft-sm", disabled: locked, onClick: () => {
         if (!readOnly) void run2(actions.connectorDisconnect(connector.id));
       } }, t("Remove")) : null
@@ -58662,6 +58749,10 @@ function ConnectorRow({ connector, actions, readOnly = false }) {
       if (!readOnly) setForm("token");
     } }),
     !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react47.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
+    !readOnly && form === "edit" ? (0, import_react47.createElement)(EditPanel, { connector, actions, run: run2, onDone: () => {
+      setForm(null);
+      setError(null);
+    }, disabled: busy || readOnly }) : null,
     !readOnly && form === "token" ? (0, import_react47.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
       setError(null);

@@ -732,6 +732,23 @@ export function install(rt) {
   // Explicit single-place composition of domain route tables (#3140 Step 2).
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  // New connector endpoints register through the domain registry (ratchet: the
+  // inline switch above stays frozen; `connector-update` is write-gated and
+  // therefore deliberately absent from READS/BROWSER_ALLOWED).
+  registerChannelRoutes('connectors', {
+    'connector-update': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return ok(await rt.connectorEndpoint('connector-update', body ?? {}))
+      },
+    },
+    'connector-detail': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return ok(await rt.connectorEndpoint('connector-detail', body ?? {}))
+      },
+    },
+  })
   registerChannelRoutes('sidebar', {
     'pin-order': {
       handler: async ({ body }) => {

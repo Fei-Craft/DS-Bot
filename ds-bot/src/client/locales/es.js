@@ -1,4 +1,4 @@
-// Spanish (es) localization for DS Bot client and DSH settings namespaces.
+﻿// Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
   'Code mode': 'Modo código',
@@ -516,6 +516,7 @@ export const ES = {
   Approved: 'Aprobado',
   Declined: 'Rechazado',
   'Save changes': 'Guardar cambios',
+  'Editing keeps this connector and its per-Bot access; only the name and address/command change.': 'La edición conserva este conector y su acceso por Bot; solo cambian el nombre y la dirección/comando.',
   Edit: 'Editar',
   'Click again to delete.': 'Haz clic de nuevo para eliminar.',
   Ready: 'Listo',

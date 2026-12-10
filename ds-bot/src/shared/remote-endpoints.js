@@ -18,7 +18,7 @@ export const TEAM_ENDPOINTS = new Set([
   'chatgpt', 'chatgpt-cancel', 'chatgpt-models', 'chatgpt-sign-out',
   'computer-app-answer', 'computer-stop', 'connector-add', 'connector-cancel', 'connector-client',
   'connector-connect', 'connector-disconnect',
-  'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set',
+  'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set', 'connector-detail', 'connector-update',
   'connector-sign-in-code', 'create-bot', 'create-room', 'deepseek-services',
   'deepseek-services-config', 'deepseek-synthesize', 'delete-bot', 'delete-room',
   'diagnostics', 'diagnostics-clear', 'diagnostics-log', 'dismiss-question',

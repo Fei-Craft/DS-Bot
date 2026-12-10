@@ -1670,6 +1670,7 @@ export const ZH = {
   'ended {day}': '已于 {day} 结束',
   'Click again to remove': '再点一次删除',
   Remove: '删除',
+  'Editing keeps this connector and its per-Bot access; only the name and address/command change.': '编辑不会改动该连接器的身份与各 Bot 的授权，只更新名称和地址/命令。',
   'Ask or update': '询问或更新',
   "Ask about or update {name}'s memory": '询问或更新 {name} 的记忆',
   Send: '发送',
