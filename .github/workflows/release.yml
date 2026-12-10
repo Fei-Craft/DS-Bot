@@ -54,6 +54,7 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      version: ${{ steps.version.outputs.version }}
       build_android: ${{ steps.android-scope.outputs.build_android }}
       android_fallback_version: ${{ steps.android-scope.outputs.android_fallback_version }}
       android_fallback_size: ${{ steps.android-scope.outputs.android_fallback_size }}
@@ -69,11 +70,13 @@ jobs:
         with:
           node-version: 24
       - name: Check the tag and the branch
+        id: version
         if: github.event_name == 'release'
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$TAG" != "v$version" ]; then
             echo "::error::The release tag is $TAG, but ds-bot/package.json has version $version. Tag v$version or change the version."
             exit 1
@@ -296,6 +299,59 @@ jobs:
         run: |
           npm pack
           gh release upload "$TAG" "ds-bot-$(node -p "require('./package.json').version").tgz" --clobber
+
+  # :latest remains owned by test.yml's main publisher; release builds add only version tags.
+  publish-docker:
+    name: Publish versioned Docker image
+    needs: [validate, publish]
+    if: ${{ github.event_name == 'release' && github.repository == 'Fei-Craft/DS-Bot' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: ds-bot:test
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=docker-prod
+      - run: node docker/test.mjs ds-bot:test
+      - name: Publish the versioned image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$VERSION"
+          case "$VERSION" in
+            *[!0-9A-Za-z._-]*)
+              echo "::error::Version $VERSION is not a valid Docker tag"
+              exit 1
+              ;;
+          esac
+          image="ghcr.io/${GHCR_REPOSITORY,,}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+          docker tag ds-bot:test "$image:v$VERSION"
+          docker tag ds-bot:test "$image:$VERSION"
+          docker push "$image:v$VERSION"
+          docker push "$image:$VERSION"
 
   app-windows:
     name: Desktop app installer (Windows)
