@@ -1023,6 +1023,8 @@ export const JA = {
   "Fei": "Fei",
   "General": "一般",
   "Bots": "Bot",
+  "Direct chats": "個別チャット",
+  "Group conversations by type": "会話を種類ごとにまとめる",
   "Group chats": "グループチャット",
   "Secrets": "シークレット",
   "Appearance": "外観",

@@ -6,8 +6,8 @@ import { inkFill } from './inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
-import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { groupTeamEntriesByType, orderedTeamEntries, sidebarEntryVisible } from './sidebar-order.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ChatsIcon, SideIcon, StackIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -382,7 +382,7 @@ function pileFaces(bots, roster, parsedStatuses) {
   }).sort((a, b) => a.rank - b.rank).slice(0, 3)
 }
 
-function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
+export function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec, type, onToggle }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
   const head = useRef(null)
@@ -400,7 +400,11 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
       head.current?.focus()
     }
   }, [renaming])
-  const visibleEntries = entries.filter(entry => !entry.item.hidden || (entry.kind === 'bot' && isMainOf(roster, entry.item.id)))
+  const sessionIds = useMemo(() => entries.flatMap(entrySessionIds), [entries])
+  const activeSession = useSessions(list => sessionIds.find(id => (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? '')
+  const visibleEntries = useMemo(() => entries.filter(entry => type
+    ? sidebarEntryVisible(entry, roster, activeSession)
+    : !entry.item.hidden || (entry.kind === 'bot' && isMainOf(roster, entry.item.id))), [activeSession, entries, roster, type])
   const botsInSec = useMemo(() => {
     const seen = new Set()
     const list = []
@@ -416,8 +420,6 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     }
     return list
   }, [visibleEntries, roster.byId])
-  const sessionIds = useMemo(() => entries.flatMap(entrySessionIds), [entries])
-  const activeSession = useSessions(list => sessionIds.find(id => (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? '')
   const activeEntry = useMemo(() => {
     if (activeSession === '') return undefined
     return entries.find(entry => (
@@ -426,9 +428,9 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
           : (entry.item.sessions ?? []).includes(activeSession)
     ))
   }, [entries, activeSession])
-  const shownEntries = useMemo(() => entries.filter(entry => (
+  const shownEntries = useMemo(() => type ? visibleEntries : entries.filter(entry => (
     !entry.item.hidden || entry === activeEntry || (entry.kind === 'bot' && isMainOf(roster, entry.item.id))
-  )), [entries, activeEntry, roster])
+  )), [entries, activeEntry, roster, type, visibleEntries])
   const shownSessionIds = useMemo(() => shownEntries.flatMap(entrySessionIds), [shownEntries])
   const shownBotParts = useMemo(
     () => new Set(shownEntries.filter(entry => entry.kind === 'bot').map(entry => currentPart(entry.item))),
@@ -456,12 +458,27 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
   const hasUnread = hasBotUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession)
     || shownEntries.some(entry => markedUnread[entry.item.id] === true && entry !== activeEntry)
   const statusKind = hasAlert ? 'alert' : hasWorking ? 'working' : hasUnread ? 'unread' : null
-  const faces = section.collapsed && botsInSec.length > 0 ? pileFaces(botsInSec, roster, parsedStatuses) : []
+  const faces = wide && section.collapsed && botsInSec.length > 0 ? pileFaces(botsInSec, roster, parsedStatuses) : []
   const toggle = () => {
-    void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
+    if (type) onToggle(!section.collapsed)
+    else void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
   }
+  const sectionStatus = section.collapsed && (statusKind === 'alert' ? t('Waiting for you')
+    : statusKind === 'working' ? t('Working') : statusKind === 'unread' ? t('Unread activity') : '')
+  const typeLabel = type ? [`${section.name} (${visibleEntries.length})`, sectionStatus].filter(Boolean).join(', ') : undefined
   const openSecMenu = (kind, x, y) => actions.openMenu({ kind, id: section.id, x, y })
   if (!wide) {
+    if (type) return h('div', { className: 'bt-rail-sec', 'data-sec-id': section.id, 'data-sec-type': type },
+      h('button', {
+        type: 'button', className: 'bt-rail-folder', 'aria-label': typeLabel, title: typeLabel,
+        'aria-expanded': !section.collapsed, 'aria-current': activeEntry && section.collapsed ? 'page' : undefined,
+        onClick: toggle,
+      }, h(type === 'direct' ? SideIcon : ChatsIcon),
+      h('span', { className: 'bt-sec-count', 'aria-hidden': true }, visibleEntries.length),
+      section.collapsed && statusKind ? h('span', {
+        className: 'bt-sec-status', 'data-kind': statusKind, 'aria-hidden': true,
+      }, statusKind === 'alert' ? '?' : null) : null),
+      section.collapsed ? null : entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)))
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map(bot => bot.id) }
       return h('div', { className: 'bt-rail-sec', 'data-sec-id': section.id },
@@ -493,6 +510,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
   return h('div', {
     className: 'bt-sec',
     'data-sec-id': section.id,
+    'data-sec-type': type,
     'data-collapsed': section.collapsed ? 'true' : 'false',
     'data-drop': dropTarget === section.id ? 'true' : undefined,
     onDragOver: onDragOverSec ? event => onDragOverSec(event, section.id) : undefined,
@@ -512,17 +530,20 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     : h('div', { className: 'bt-sec-head-wrap' },
         h('button', {
           ref: head, type: 'button', className: 'bt-sec-head', 'aria-expanded': !section.collapsed,
+          'aria-label': typeLabel,
           onClick: toggle,
           onKeyDown: (event) => {
+            if (type) return
             if (event.key === 'F2') {
               event.preventDefault()
               event.stopPropagation()
               actions.beginSectionRename(section.id)
             }
           },
-          onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY) },
+          onContextMenu: type ? undefined : (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY) },
         },
         h('span', { className: 'bt-sec-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
+        type ? h(type === 'direct' ? SideIcon : ChatsIcon) : null,
         section.color ? h('span', { className: 'bt-sec-dot', style: { background: inkFill(section.color) }, 'aria-hidden': true }) : null,
         h('span', { className: 'bt-sec-title' }, section.name),
         h('span', { className: 'bt-sec-count' }, visibleEntries.length),
@@ -535,7 +556,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
           section.collapsed && statusKind
             ? h('span', { className: 'bt-sec-status', 'data-kind': statusKind, 'aria-hidden': true }, statusKind === 'alert' ? '?' : null)
             : null)),
-        h('span', { className: 'bt-sec-acts' },
+        !type ? h('span', { className: 'bt-sec-acts' },
           h('button', {
             type: 'button', className: 'bt-sec-act', 'aria-label': t('Add to {name}', { name: section.name }), title: t('Add to {name}', { name: section.name }),
             onClick: (event) => {
@@ -551,7 +572,7 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
               const rect = event.currentTarget.getBoundingClientRect()
               openSecMenu('section', rect.left, rect.bottom + 4)
             },
-          }, h(DotsIcon)))),
+          }, h(DotsIcon))) : null),
   h('div', {
     className: 'bt-sec-body',
     inert: section.collapsed ? true : undefined,
@@ -703,7 +724,7 @@ function BootFailed({ actions }) {
 }
 
 export function TeamSidebar(props) {
-  const { wide, useRoster, useUi, useSessions, actions } = props
+  const { wide, useRoster, useUi, useSessions, actions, listView } = props
   const listRef = useRef(null)
   const roster = useRoster(value => value)
   const markedUnread = useUi(value => value.unread)
@@ -759,13 +780,35 @@ export function TeamSidebar(props) {
     [order, sectionSet],
   )
   const main = roster.byId[roster.mainBotId]
+  const typeMode = listView?.mode === 'type'
+  const typeFolds = listView?.folds
+  // A cold start renders the boot hint, not empty type sections: a persisted
+  // type view waits for the roster, like the Main tile does.
+  const typeSections = useMemo(() => typeMode && roster.ready ? groupTeamEntriesByType(order, typeFolds) : null,
+    [order, roster.ready, typeMode, typeFolds])
   // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
   // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
-  const glideKey = useMemo(
-    () => `${sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
-    [sections, order, wideContent],
-  )
+  const glideKey = useMemo(() => {
+    if (typeSections) {
+      const { groups, other } = typeSections
+      // Same rule as the folder list below: wide folds animate in CSS, so only the
+      // rail (which mounts and unmounts rows) tells the glide about them.
+      return `type|${groups.map(group => `${group.type}${wideContent ? '' : `:${group.collapsed ? 1 : 0}`}:${group.entries.map(entry => entry.item.id).join(',')}`).join('|')}|${other.map(entry => entry.item.id).join(',')}`
+    }
+    return `${sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`
+  }, [sections, order, typeSections, wideContent])
   useListGlide(listRef, wideContent, glideKey)
+  // Sections are not drawn in the type view, so a rename request — a new folder from
+  // the palette or a row menu, or a leftover one — would focus an input that is not
+  // mounted. Show the list it renames in instead.
+  useEffect(() => {
+    if (wideContent && typeMode && renameSection) listView?.onModeChange('original')
+  }, [typeMode, renameSection, listView, wideContent])
+  // The rail draws no section input either, so a rename asked for from its folder menu
+  // would stay pending and bounce the type view back as soon as it is chosen.
+  useEffect(() => {
+    if (!wideContent && renameSection) actions.endSectionRename?.()
+  }, [actions, renameSection, wideContent])
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const [dragId, setDragId] = useState(null)
@@ -1259,6 +1302,13 @@ export function TeamSidebar(props) {
         h(AccountLauncher, { seat: false, roster, actions }),
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
+  const listModeLabel = listView ? t('Group conversations by type') : ''
+  const listModeToggle = listView && roster.ready ? h('button', {
+    type: 'button', className: wideContent ? 'bt-soft bt-soft-sm bt-with-icon' : 'bt-round',
+    'data-bt-list-mode-toggle': '', 'aria-pressed': typeMode, 'aria-label': listModeLabel, title: listModeLabel,
+    onClick: () => listView.onModeChange(typeMode ? 'original' : 'type'),
+  }, h(StackIcon),
+    wideContent ? h('span', { className: 'bt-list-mode-label' }, listModeLabel) : null) : null
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
@@ -1269,27 +1319,37 @@ export function TeamSidebar(props) {
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
-      sections.length > 0 && wideContent
-        ? h('div', {
-            className: 'bt-sec-ungrouped',
-            'data-dragging': dragId ? 'true' : undefined,
-            'data-drop': dropTarget === '__none__' ? 'true' : undefined,
-            onDragOver: event => onDragOverSec(event, '__none__'),
-            onDrop: event => onDropSec(event, null),
-          }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)),
-      sections.map(section => h(SectionBlock, {
-        key: section.id,
-        section,
-        entries: order.filter(entry => entry.item.sectionId === section.id),
-        rowProps,
-        markedUnread,
-        renaming: renameSection === section.id,
-        dropTarget,
-        onDragStart,
-        onDragOverSec,
-        onDropSec,
-      }))),
+      listModeToggle,
+      typeSections ? h(Fragment, null,
+        typeSections.groups.map(({ type, entries, collapsed }) => h(SectionBlock, {
+          key: type,
+          section: { id: `chat-type-${type}`, name: type === 'direct' ? t('Direct chats') : t('Group chats'), collapsed },
+          entries, rowProps, markedUnread, type,
+          onToggle: next => listView.onFoldChange(type, next),
+        })),
+        typeSections.other.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)))
+        : h(Fragment, null,
+          sections.length > 0 && wideContent
+            ? h('div', {
+                className: 'bt-sec-ungrouped',
+                'data-dragging': dragId ? 'true' : undefined,
+                'data-drop': dropTarget === '__none__' ? 'true' : undefined,
+                onDragOver: event => onDragOverSec(event, '__none__'),
+                onDrop: event => onDropSec(event, null),
+              }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
+            : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)),
+          sections.map(section => h(SectionBlock, {
+            key: section.id,
+            section,
+            entries: order.filter(entry => entry.item.sectionId === section.id),
+            rowProps,
+            markedUnread,
+            renaming: renameSection === section.id,
+            dropTarget,
+            onDragStart,
+            onDragOverSec,
+            onDropSec,
+          })))),
     foot)
   const hideTitleToggle = props.hideTitleToggle === true
   return h(Fragment, null,
@@ -1882,6 +1942,14 @@ export const SIDEBAR_CSS = `
 .bt-sec-count{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
 .bt-sec-tail{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:none;transition:padding-right ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail{padding-right:48px}
+.bt-sec[data-sec-type] .bt-sec-tail{padding-right:0}
+.bt-sec[data-sec-type] .bt-sec-head>svg{flex:none}
+.bt-list>[data-bt-list-mode-toggle]{align-self:center;max-width:100%;min-width:0}
+.bt-list-mode-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-list>[data-bt-list-mode-toggle][aria-pressed=true]{background:var(--bt-active)}
+.bt-rail-sec[data-sec-type] .bt-rail-folder{height:32px;gap:4px;border-radius:8px}
+.bt-rail-sec[data-sec-type] .bt-rail-folder[aria-expanded=false]{background:var(--bt-hover)}
+.bt-rail-sec[data-sec-type] .bt-sec-status{position:absolute;top:1px;right:1px}
 .bt-sec-pile{display:inline-flex;align-items:center;animation:bt-sec-pile-in ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 @keyframes bt-sec-pile-in{from{opacity:0;transform:translateX(6px) scale(.82)}to{opacity:1;transform:none}}
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}

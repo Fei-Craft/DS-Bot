@@ -21,7 +21,7 @@ const { outputFiles } = await build({
     contents: [
       "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'",
       "export { DSH_SHELL_CSS } from './src/client/styles-dsh.js'",
-      "export { SIDEBAR_CSS, TeamSidebar, PluginsButton } from './src/client/sidebar.js'",
+      "export { SIDEBAR_CSS, TeamSidebar, PluginsButton, SectionBlock } from './src/client/sidebar.js'",
       "export { dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom } from './src/client/frame-watch.js'",
       "export { installDshAdapter } from './src/client/adapter-dsh.js'",
     ].join('\n'),
@@ -67,7 +67,7 @@ const sandbox = {
   window: viewport,
 }
 runInNewContext(outputFiles[0].text, sandbox)
-const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, PluginsButton, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom, installDshAdapter } = module.exports
+const { SHELL_CSS, botOwnCss, DSH_SHELL_CSS, SIDEBAR_CSS, TeamSidebar, PluginsButton, SectionBlock, dshCollapsed, installFrameWatch, sidebarTrackWidth, chatRoom, installDshAdapter } = module.exports
 
 function navigationSidebar(wide, { leftDrawer = false, room = { id: 'room', name: 'Team', members: [], createdAt: 2 } } = {}) {
   const calls = []
@@ -1172,6 +1172,165 @@ test('after a snap the spring stops and the drag follows the cursor', async () =
   })
 })
 
+// The rail draws a type group as one folder button per kind: its count, its fold
+// and the aria-current mark come from the same projection as the wide view, and a
+// folded group hides its rows without losing them.
+test('the rail draws the type view as two folders, folded on request', () => {
+  viewport.innerWidth = 900
+  const calls = []
+  const bots = [{ id: 'chief', name: 'Chief', createdAt: 1 }, { id: 'writer', name: 'Writer', createdAt: 2 }]
+  const rooms = [{ id: 'studio', name: 'Studio', createdAt: 3, sessionId: 's1' }]
+  const roster = {
+    bots, rooms, agents: [], byId: { chief: bots[0], writer: bots[1], studio: rooms[0] },
+    roomsById: { studio: rooms[0] }, agentOf: {},
+    mainBotId: 'chief', ready: true, exchangeTurns: {},
+  }
+  const sessions = { ids: ['s1'], byId: { s1: { retainedBy: { mainView: 1 } } } }
+  const base = {
+    wide: false,
+    useSidebarPref: () => 'rail',
+    actions: Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread', 'openInbox', 'openSettings', 'selectPanel'].map(name => [name, () => {}])),
+    useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
+    useSessions: pick => pick(sessions), useUpdate: () => ({}),
+    useSessionStatus: pick => pick(new Map()),
+    useSessionRetainInfo: () => null,
+    useActivity: pick => pick({}),
+    useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+  }
+  const listView = folds => ({
+    mode: 'type', folds,
+    onModeChange: next => calls.push(['mode', next]),
+    onFoldChange: (type, next) => calls.push(['fold', type, next]),
+  })
+  const collect = (node, match, found = []) => {
+    if (Array.isArray(node)) { node.forEach(child => collect(child, match, found)); return found }
+    if (!node || typeof node !== 'object') return found
+    if (match(node)) found.push(node)
+    collect(node.props?.children, match, found)
+    return found
+  }
+  const typeSectionsOf = tree => collect(tree, node => typeof node.props?.section?.id === 'string' && node.props.section.id.startsWith('chat-type-'))
+  const railOf = element => collect(SectionBlock({ ...element.props }), node => node.props?.className === 'bt-rail-sec')
+  const folderOf = (rail) => collect(rail, node => node.type === 'button' && node.props.className === 'bt-rail-folder')[0]
+
+  const open = TeamSidebar({ ...base, listView: listView({}) })
+  const openSections = typeSectionsOf(open)
+  assert.equal(openSections.map(element => element.props.type).join(','), 'direct,room')
+  const openRails = openSections.map(railOf)
+  const openButtons = openRails.map(rail => folderOf(rail[0]))
+  assert.equal(openButtons.map(button => button.props['aria-expanded']).join(','), 'true,true')
+  assert.equal(openButtons.map(button => button.props['aria-label']).join(','), 'Direct chats (1),Group chats (1)')
+  assert.equal(collect(openRails[0][0], node => node.type?.name === 'BotRow').length, 1, 'an open rail group draws its rows')
+
+  const folded = TeamSidebar({ ...base, listView: listView({ direct: true, room: true }) })
+  const foldedRails = typeSectionsOf(folded).map(railOf)
+  const foldedButtons = foldedRails.map(rail => folderOf(rail[0]))
+  assert.equal(foldedButtons.map(button => button.props['aria-expanded']).join(','), 'false,false')
+  assert.equal(collect(foldedRails[0][0], node => node.type?.name === 'BotRow').length, 0, 'a folded rail group draws no rows')
+  assert.equal(foldedButtons[1].props['aria-current'], 'page', 'the open chat marks its folded group')
+  assert.equal(foldedButtons[0].props['aria-current'], undefined)
+  foldedButtons[0].props.onClick()
+  assert.equal(calls.map(call => call.join(':')).join(' '), 'fold:direct:false')
+})
+
+// A cold start shows the boot hint, not an empty pair of type sections under a
+// toggle that would do nothing yet.
+test('the type toggle and its sections wait for a ready roster', () => {
+  viewport.innerWidth = 1280
+  const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: false }
+  const base = {
+    wide: true,
+    actions: Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
+    useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
+    useSessionStatus: pick => pick(new Map()),
+    useSessionRetainInfo: () => null,
+    useActivity: pick => pick({}),
+    useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+  }
+  const collect = (node, match, found = []) => {
+    if (Array.isArray(node)) { node.forEach(child => collect(child, match, found)); return found }
+    if (!node || typeof node !== 'object') return found
+    if (match(node)) found.push(node)
+    collect(node.props?.children, match, found)
+    return found
+  }
+  const tree = TeamSidebar({ ...base, listView: { mode: 'type', folds: {}, onModeChange() {}, onFoldChange() {} } })
+  assert.equal(collect(tree, node => node.props?.['data-bt-list-mode-toggle'] === '').length, 0)
+  assert.equal(collect(tree, node => typeof node.props?.section?.id === 'string' && node.props.section.id.startsWith('chat-type-')).length, 0)
+})
+
+// Grouping by conversation type is a view over the same order: the two sections are
+// not folders, so nothing about them is saved to the roster, and the toggle and the
+// folds report back to whoever owns the preference.
+test('the type view splits direct chats from group chats and reports the toggle and folds', () => {
+  viewport.innerWidth = 1280
+  const calls = []
+  const bots = [{ id: 'chief', name: 'Chief', createdAt: 1 }, { id: 'writer', name: 'Writer', createdAt: 2 }]
+  const rooms = [{ id: 'studio', name: 'Studio', createdAt: 3 }]
+  const roster = {
+    bots, rooms, agents: [], byId: { chief: bots[0], writer: bots[1], studio: rooms[0] },
+    mainBotId: 'chief', ready: true, exchangeTurns: {},
+  }
+  const listView = (mode, folds) => ({
+    mode,
+    folds,
+    onModeChange: next => calls.push(['mode', next]),
+    onFoldChange: (type, next) => calls.push(['fold', type, next]),
+  })
+  const base = {
+    wide: true,
+    actions: Object.fromEntries(['openSession', 'openAgent', 'openAgentSession', 'newAgentSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
+    useRoster: pick => pick(roster), useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
+    useSessionStatus: pick => pick(new Map()),
+    useSessionRetainInfo: () => null,
+    useActivity: pick => pick({}),
+    useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+  }
+  const find = (node, match) => {
+    if (Array.isArray(node)) return node.map(child => find(child, match)).find(Boolean)
+    if (!node || typeof node !== 'object') return undefined
+    return match(node) ? node : find(node.props?.children, match)
+  }
+  const collect = (node, match, found = []) => {
+    if (Array.isArray(node)) { node.forEach(child => collect(child, match, found)); return found }
+    if (!node || typeof node !== 'object') return found
+    if (match(node)) found.push(node)
+    collect(node.props?.children, match, found)
+    return found
+  }
+  const typeSection = node => typeof node.props?.section?.id === 'string' && node.props.section.id.startsWith('chat-type-')
+  const modeToggle = node => node.props?.['data-bt-list-mode-toggle'] === ''
+
+  const typed = TeamSidebar({ ...base, listView: listView('type', {}) })
+  const sections = collect(typed, typeSection)
+  assert.equal(sections.map(section => section.props.type).join(','), 'direct,room')
+  assert.equal(sections.map(section => section.props.section.name).join(','), 'Direct chats,Group chats')
+  assert.equal(sections[0].props.entries.map(entry => entry.item.id).join(','), 'writer', 'Main stays a pinned tile, not a row')
+  assert.equal(sections[1].props.entries.map(entry => entry.item.id).join(','), 'studio')
+  assert.equal(find(typed, typeSection).props.section.collapsed, false)
+  assert.equal(sections.every(section => typeof section.props.onToggle === 'function'), true)
+  const typedToggle = find(typed, modeToggle)
+  assert.equal(typedToggle.props['aria-pressed'], true)
+  typedToggle.props.onClick()
+  sections[1].props.onToggle(true)
+  sections[0].props.onToggle(false)
+  assert.equal(calls.map(call => call.join(':')).join(' '), 'mode:original fold:room:true fold:direct:false')
+
+  const folded = TeamSidebar({ ...base, listView: listView('type', { direct: true, room: true }) })
+  assert.equal(collect(folded, typeSection).map(section => section.props.section.collapsed).join(','), 'true,true')
+
+  const original = TeamSidebar({ ...base, listView: listView('original', {}) })
+  assert.equal(collect(original, typeSection).length, 0, 'the original list draws no type sections')
+  assert.equal(find(original, modeToggle).props['aria-pressed'], false)
+  assert.equal(
+    find(TeamSidebar(base), node => node.props?.['data-bt-list-mode-toggle'] !== undefined),
+    undefined,
+    'a host that passes no listView keeps today\'s sidebar without the toggle',
+  )
+})
+
 test('TeamSidebar subscribes to specific ui slices rather than the whole ui object', () => {
   const selectors = []
   const base = { unread: {}, leftDrawer: false, details: null, view: 'details', panelYield: false, bootFailed: false }
@@ -1812,4 +1971,51 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     document.head.replaceChildren()
     for (const name of Object.keys(globals)) delete sandbox[name]
   }
+})
+
+test('a rename asked for from the rail is cleared instead of bouncing the type view', async () => {
+  await withDom('<!doctype html><body></body>', () => {
+    const prevUseEffect = react.useEffect
+    react.useEffect = (effect) => { effect() }
+    viewport.innerWidth = 1280
+    const refs = []
+    const states = []
+    renderRefs = refs
+    refIndex = 0
+    renderStates = states
+    stateIndex = 0
+    layoutEffects = []
+    let cleared = 0
+    let modeChanges = 0
+    const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+    try {
+      TeamSidebar({
+        wide: true,
+        actions: {
+          openSession() {}, openAgent() {}, openAgentSession() {}, newAgentSession() {}, openMenu() {}, reportError() {},
+          endSectionRename() { cleared += 1 },
+        },
+        listView: { mode: 'type', folds: {}, onModeChange() { modeChanges += 1 }, onFoldChange() {} },
+        useRoster: pick => pick({
+          mainBotId: 'chief', mainBotIds: ['chief'], bots: [chief], rooms: [], agents: [],
+          sections: [], byId: { chief }, roomsById: {}, agentsById: {}, exchangeTurns: {}, ready: true,
+        }),
+        useUi: pick => pick({ unread: {}, renameSection: 'sec-1' }),
+        useRegistry: pick => pick({}),
+        useSessions: pick => pick({ ids: [], byId: {} }),
+        useUpdate: () => ({}),
+        useSidebarPref: pick => pick('rail'),
+      })
+      const effects = layoutEffects
+      layoutEffects = undefined
+      for (const effect of effects) effect()
+      assert.equal(cleared, 1, 'the rail must drop a rename it cannot show')
+      assert.equal(modeChanges, 0, 'the rail must not bounce the type view to the folder list')
+    } finally {
+      react.useEffect = prevUseEffect
+      renderRefs = undefined
+      renderStates = undefined
+      layoutEffects = undefined
+    }
+  })
 })

@@ -979,6 +979,8 @@ var init_zh = __esm({
       // Settings dialog
       General: "通用",
       Bots: "Bot",
+      "Direct chats": "私聊",
+      "Group conversations by type": "按会话类型分组",
       "Group chats": "群聊",
       Secrets: "密钥",
       Appearance: "外观",
@@ -5020,6 +5022,8 @@ var init_ja = __esm({
       "Fei": "Fei",
       "General": "一般",
       "Bots": "Bot",
+      "Direct chats": "個別チャット",
+      "Group conversations by type": "会話を種類ごとにまとめる",
       "Group chats": "グループチャット",
       "Secrets": "シークレット",
       "Appearance": "外観",
@@ -9425,6 +9429,8 @@ var init_ko = __esm({
       // Settings dialog
       General: "일반",
       Bots: "Bot",
+      "Direct chats": "개인 채팅",
+      "Group conversations by type": "대화를 유형별로 묶기",
       "Group chats": "그룹 채팅",
       Secrets: "시크릿",
       Appearance: "모양",
@@ -13856,6 +13862,8 @@ var init_es = __esm({
       // Settings dialog
       General: "General",
       Bots: "Bots",
+      "Direct chats": "Chats directos",
+      "Group conversations by type": "Agrupar conversaciones por tipo",
       "Group chats": "Chats grupales",
       Secrets: "Secretos",
       Appearance: "Apariencia",
@@ -18268,6 +18276,8 @@ var init_fr = __esm({
       "Fei": "Fei",
       "General": "Général",
       "Bots": "Bots",
+      "Direct chats": "Discussions privées",
+      "Group conversations by type": "Regrouper les conversations par type",
       "Group chats": "Discussions de groupe",
       "Secrets": "Secrets",
       "Appearance": "Apparence",
@@ -22673,6 +22683,8 @@ var init_de = __esm({
       // Settings dialog
       General: "Allgemein",
       Bots: "Bots",
+      "Direct chats": "Direktchats",
+      "Group conversations by type": "Unterhaltungen nach Typ gruppieren",
       "Group chats": "Gruppenchats",
       Secrets: "Geheimnisse",
       Appearance: "Darstellung",
@@ -43933,6 +43945,20 @@ function orderedTeamEntries(roster, updatedAtOf) {
     return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
   });
 }
+function groupTeamEntriesByType(ordered, folds = {}) {
+  const direct = { type: "direct", collapsed: folds?.direct === true, entries: [] };
+  const room2 = { type: "room", collapsed: folds?.room === true, entries: [] };
+  const other = [];
+  for (const entry of ordered) {
+    if (entry.kind === "bot") direct.entries.push(entry);
+    else if (entry.kind === "room") room2.entries.push(entry);
+    else other.push(entry);
+  }
+  return { groups: [direct, room2], other };
+}
+function sidebarEntryVisible({ kind, item }, roster, activeId) {
+  return kind === "agent" || !item.hidden || kind === "bot" && (item.id === roster.mainBotId || isMainOf(roster, item.id)) || activeId === item.id || activeId === currentPart(item);
+}
 
 // src/shared/agent-logos.js
 var AGENT_LOGOS = {
@@ -62663,7 +62689,7 @@ function pileFaces(bots, roster, parsedStatuses) {
     return face(bot, 3);
   }).sort((a, b2) => a.rank - b2.rank).slice(0, 3);
 }
-function SectionBlock({ section, entries: entries2, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
+function SectionBlock({ section, entries: entries2, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec, type, onToggle }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps;
   const input = (0, import_react58.useRef)(null);
   const head = (0, import_react58.useRef)(null);
@@ -62681,7 +62707,9 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
       head.current?.focus();
     }
   }, [renaming]);
-  const visibleEntries = entries2.filter((entry) => !entry.item.hidden || entry.kind === "bot" && isMainOf(roster, entry.item.id));
+  const sessionIds = (0, import_react58.useMemo)(() => entries2.flatMap(entrySessionIds), [entries2]);
+  const activeSession = useSessions((list) => sessionIds.find((id) => (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? "");
+  const visibleEntries = (0, import_react58.useMemo)(() => entries2.filter((entry) => type ? sidebarEntryVisible(entry, roster, activeSession) : !entry.item.hidden || entry.kind === "bot" && isMainOf(roster, entry.item.id)), [activeSession, entries2, roster, type]);
   const botsInSec = (0, import_react58.useMemo)(() => {
     const seen = /* @__PURE__ */ new Set();
     const list = [];
@@ -62703,13 +62731,11 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
     }
     return list;
   }, [visibleEntries, roster.byId]);
-  const sessionIds = (0, import_react58.useMemo)(() => entries2.flatMap(entrySessionIds), [entries2]);
-  const activeSession = useSessions((list) => sessionIds.find((id) => (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? "");
   const activeEntry = (0, import_react58.useMemo)(() => {
     if (activeSession === "") return void 0;
     return entries2.find((entry) => entry.kind === "bot" ? currentPart(entry.item) === activeSession : entry.kind === "room" ? (entry.item.sessionId ?? entry.item.id) === activeSession : (entry.item.sessions ?? []).includes(activeSession));
   }, [entries2, activeSession]);
-  const shownEntries = (0, import_react58.useMemo)(() => entries2.filter((entry) => !entry.item.hidden || entry === activeEntry || entry.kind === "bot" && isMainOf(roster, entry.item.id)), [entries2, activeEntry, roster]);
+  const shownEntries = (0, import_react58.useMemo)(() => type ? visibleEntries : entries2.filter((entry) => !entry.item.hidden || entry === activeEntry || entry.kind === "bot" && isMainOf(roster, entry.item.id)), [entries2, activeEntry, roster, type, visibleEntries]);
   const shownSessionIds = (0, import_react58.useMemo)(() => shownEntries.flatMap(entrySessionIds), [shownEntries]);
   const shownBotParts = (0, import_react58.useMemo)(
     () => new Set(shownEntries.filter((entry) => entry.kind === "bot").map((entry) => currentPart(entry.item))),
@@ -62733,12 +62759,39 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
   const hasBotUnread = useReadSectionBotCompletions((unread) => [...shownBotParts].some((id) => id !== activeSession && unread[id] === true));
   const hasUnread = hasBotUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession) || shownEntries.some((entry) => markedUnread[entry.item.id] === true && entry !== activeEntry);
   const statusKind = hasAlert ? "alert" : hasWorking ? "working" : hasUnread ? "unread" : null;
-  const faces = section.collapsed && botsInSec.length > 0 ? pileFaces(botsInSec, roster, parsedStatuses) : [];
+  const faces = wide && section.collapsed && botsInSec.length > 0 ? pileFaces(botsInSec, roster, parsedStatuses) : [];
   const toggle = () => {
-    void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch((error) => actions.reportError(error, "section"));
+    if (type) onToggle(!section.collapsed);
+    else void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch((error) => actions.reportError(error, "section"));
   };
+  const sectionStatus = section.collapsed && (statusKind === "alert" ? t("Waiting for you") : statusKind === "working" ? t("Working") : statusKind === "unread" ? t("Unread activity") : "");
+  const typeLabel = type ? [`${section.name} (${visibleEntries.length})`, sectionStatus].filter(Boolean).join(", ") : void 0;
   const openSecMenu = (kind, x, y) => actions.openMenu({ kind, id: section.id, x, y });
   if (!wide) {
+    if (type) return (0, import_react58.createElement)(
+      "div",
+      { className: "bt-rail-sec", "data-sec-id": section.id, "data-sec-type": type },
+      (0, import_react58.createElement)(
+        "button",
+        {
+          type: "button",
+          className: "bt-rail-folder",
+          "aria-label": typeLabel,
+          title: typeLabel,
+          "aria-expanded": !section.collapsed,
+          "aria-current": activeEntry && section.collapsed ? "page" : void 0,
+          onClick: toggle
+        },
+        (0, import_react58.createElement)(type === "direct" ? SideIcon : ChatsIcon),
+        (0, import_react58.createElement)("span", { className: "bt-sec-count", "aria-hidden": true }, visibleEntries.length),
+        section.collapsed && statusKind ? (0, import_react58.createElement)("span", {
+          className: "bt-sec-status",
+          "data-kind": statusKind,
+          "aria-hidden": true
+        }, statusKind === "alert" ? "?" : null) : null
+      ),
+      section.collapsed ? null : entries2.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread))
+    );
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map((bot) => bot.id) };
       return (0, import_react58.createElement)(
@@ -62793,6 +62846,7 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
     {
       className: "bt-sec",
       "data-sec-id": section.id,
+      "data-sec-type": type,
       "data-collapsed": section.collapsed ? "true" : "false",
       "data-drop": dropTarget === section.id ? "true" : void 0,
       onDragOver: onDragOverSec ? (event) => onDragOverSec(event, section.id) : void 0,
@@ -62828,21 +62882,24 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
           type: "button",
           className: "bt-sec-head",
           "aria-expanded": !section.collapsed,
+          "aria-label": typeLabel,
           onClick: toggle,
           onKeyDown: (event) => {
+            if (type) return;
             if (event.key === "F2") {
               event.preventDefault();
               event.stopPropagation();
               actions.beginSectionRename(section.id);
             }
           },
-          onContextMenu: (event) => {
+          onContextMenu: type ? void 0 : (event) => {
             event.preventDefault();
             event.stopPropagation();
             openSecMenu("section", event.clientX, event.clientY);
           }
         },
         (0, import_react58.createElement)("span", { className: "bt-sec-chev", "aria-hidden": true }, (0, import_react58.createElement)(ChevronRightIcon)),
+        type ? (0, import_react58.createElement)(type === "direct" ? SideIcon : ChatsIcon) : null,
         section.color ? (0, import_react58.createElement)("span", { className: "bt-sec-dot", style: { background: inkFill(section.color) }, "aria-hidden": true }) : null,
         (0, import_react58.createElement)("span", { className: "bt-sec-title" }, section.name),
         (0, import_react58.createElement)("span", { className: "bt-sec-count" }, visibleEntries.length),
@@ -62858,7 +62915,7 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
           section.collapsed && statusKind ? (0, import_react58.createElement)("span", { className: "bt-sec-status", "data-kind": statusKind, "aria-hidden": true }, statusKind === "alert" ? "?" : null) : null
         )
       ),
-      (0, import_react58.createElement)(
+      !type ? (0, import_react58.createElement)(
         "span",
         { className: "bt-sec-acts" },
         (0, import_react58.createElement)("button", {
@@ -62883,7 +62940,7 @@ function SectionBlock({ section, entries: entries2, rowProps, markedUnread, rena
             openSecMenu("section", rect.left, rect.bottom + 4);
           }
         }, (0, import_react58.createElement)(DotsIcon))
-      )
+      ) : null
     ),
     (0, import_react58.createElement)(
       "div",
@@ -63024,7 +63081,7 @@ function BootFailed({ actions }) {
   );
 }
 function TeamSidebar(props) {
-  const { wide, useRoster, useUi, useSessions, actions } = props;
+  const { wide, useRoster, useUi, useSessions, actions, listView } = props;
   const listRef = (0, import_react58.useRef)(null);
   const roster = useRoster((value) => value);
   const markedUnread = useUi((value) => value.unread);
@@ -63078,11 +63135,26 @@ function TeamSidebar(props) {
     [order, sectionSet]
   );
   const main = roster.byId[roster.mainBotId];
-  const glideKey = (0, import_react58.useMemo)(
-    () => `${sections.map((s) => wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
-    [sections, order, wideContent]
+  const typeMode = listView?.mode === "type";
+  const typeFolds = listView?.folds;
+  const typeSections = (0, import_react58.useMemo)(
+    () => typeMode && roster.ready ? groupTeamEntriesByType(order, typeFolds) : null,
+    [order, roster.ready, typeMode, typeFolds]
   );
+  const glideKey = (0, import_react58.useMemo)(() => {
+    if (typeSections) {
+      const { groups, other } = typeSections;
+      return `type|${groups.map((group) => `${group.type}${wideContent ? "" : `:${group.collapsed ? 1 : 0}`}:${group.entries.map((entry) => entry.item.id).join(",")}`).join("|")}|${other.map((entry) => entry.item.id).join(",")}`;
+    }
+    return `${sections.map((s) => wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`;
+  }, [sections, order, typeSections, wideContent]);
   useListGlide(listRef, wideContent, glideKey);
+  (0, import_react58.useEffect)(() => {
+    if (wideContent && typeMode && renameSection) listView?.onModeChange("original");
+  }, [typeMode, renameSection, listView, wideContent]);
+  (0, import_react58.useEffect)(() => {
+    if (!wideContent && renameSection) actions.endSectionRename?.();
+  }, [actions, renameSection, wideContent]);
   useLandOnMainBot(roster, useSessions, actions);
   useReportReady(roster.ready, roster);
   const [dragId, setDragId] = (0, import_react58.useState)(null);
@@ -63542,6 +63614,21 @@ function TeamSidebar(props) {
     (0, import_react58.createElement)(PluginsButton, { actions }),
     props.renderFooterActions?.(wideContent)
   );
+  const listModeLabel = listView ? t("Group conversations by type") : "";
+  const listModeToggle = listView && roster.ready ? (0, import_react58.createElement)(
+    "button",
+    {
+      type: "button",
+      className: wideContent ? "bt-soft bt-soft-sm bt-with-icon" : "bt-round",
+      "data-bt-list-mode-toggle": "",
+      "aria-pressed": typeMode,
+      "aria-label": listModeLabel,
+      title: listModeLabel,
+      onClick: () => listView.onModeChange(typeMode ? "original" : "type")
+    },
+    (0, import_react58.createElement)(StackIcon),
+    wideContent ? (0, import_react58.createElement)("span", { className: "bt-list-mode-label" }, listModeLabel) : null
+  ) : null;
   const content = (0, import_react58.createElement)(
     "div",
     { className: wideContent ? "bt-side" : "bt-side bt-rail", onKeyDown: typeToSearch },
@@ -63564,25 +63651,43 @@ function TeamSidebar(props) {
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react58.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react58.createElement)(BootFailed, { actions }) : (0, import_react58.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
-      sections.length > 0 && wideContent ? (0, import_react58.createElement)("div", {
-        className: "bt-sec-ungrouped",
-        "data-dragging": dragId ? "true" : void 0,
-        "data-drop": dropTarget === "__none__" ? "true" : void 0,
-        onDragOver: (event) => onDragOverSec(event, "__none__"),
-        onDrop: (event) => onDropSec(event, null)
-      }, ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart))) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread)),
-      sections.map((section) => (0, import_react58.createElement)(SectionBlock, {
-        key: section.id,
-        section,
-        entries: order.filter((entry) => entry.item.sectionId === section.id),
-        rowProps,
-        markedUnread,
-        renaming: renameSection === section.id,
-        dropTarget,
-        onDragStart,
-        onDragOverSec,
-        onDropSec
-      }))
+      listModeToggle,
+      typeSections ? (0, import_react58.createElement)(
+        import_react58.Fragment,
+        null,
+        typeSections.groups.map(({ type, entries: entries2, collapsed }) => (0, import_react58.createElement)(SectionBlock, {
+          key: type,
+          section: { id: `chat-type-${type}`, name: type === "direct" ? t("Direct chats") : t("Group chats"), collapsed },
+          entries: entries2,
+          rowProps,
+          markedUnread,
+          type,
+          onToggle: (next) => listView.onFoldChange(type, next)
+        })),
+        typeSections.other.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread))
+      ) : (0, import_react58.createElement)(
+        import_react58.Fragment,
+        null,
+        sections.length > 0 && wideContent ? (0, import_react58.createElement)("div", {
+          className: "bt-sec-ungrouped",
+          "data-dragging": dragId ? "true" : void 0,
+          "data-drop": dropTarget === "__none__" ? "true" : void 0,
+          onDragOver: (event) => onDragOverSec(event, "__none__"),
+          onDrop: (event) => onDropSec(event, null)
+        }, ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart))) : ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread)),
+        sections.map((section) => (0, import_react58.createElement)(SectionBlock, {
+          key: section.id,
+          section,
+          entries: order.filter((entry) => entry.item.sectionId === section.id),
+          rowProps,
+          markedUnread,
+          renaming: renameSection === section.id,
+          dropTarget,
+          onDragStart,
+          onDragOverSec,
+          onDropSec
+        }))
+      )
     ),
     foot
   );
@@ -64175,6 +64280,14 @@ var SIDEBAR_CSS = `
 .bt-sec-count{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
 .bt-sec-tail{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:none;transition:padding-right ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail{padding-right:48px}
+.bt-sec[data-sec-type] .bt-sec-tail{padding-right:0}
+.bt-sec[data-sec-type] .bt-sec-head>svg{flex:none}
+.bt-list>[data-bt-list-mode-toggle]{align-self:center;max-width:100%;min-width:0}
+.bt-list-mode-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-list>[data-bt-list-mode-toggle][aria-pressed=true]{background:var(--bt-active)}
+.bt-rail-sec[data-sec-type] .bt-rail-folder{height:32px;gap:4px;border-radius:8px}
+.bt-rail-sec[data-sec-type] .bt-rail-folder[aria-expanded=false]{background:var(--bt-hover)}
+.bt-rail-sec[data-sec-type] .bt-sec-status{position:absolute;top:1px;right:1px}
 .bt-sec-pile{display:inline-flex;align-items:center;animation:bt-sec-pile-in ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 @keyframes bt-sec-pile-in{from{opacity:0;transform:translateX(6px) scale(.82)}to{opacity:1;transform:none}}
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
@@ -65421,7 +65534,6 @@ function settingsPreferences(ctx) {
 }
 
 // src/client/shortcuts-model.js
-init_text();
 var STORAGE_KEY = "ds-bot.shortcuts.v1";
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
@@ -66105,22 +66217,21 @@ function resolveMouseShortcutEvent(event, {
 function matchMouseShortcutEvent(event, options = {}) {
   return resolveMouseShortcutEvent(event, options).id;
 }
-function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds) {
+function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, sectionFolds, listView) {
   if (!roster) return [];
-  const isVisible = (item, kind) => {
-    if (kind === "agent") return true;
-    if (!item.hidden) return true;
-    if (kind === "bot" && (roster.mainBotId === item.id || (roster.mainBotIds ?? []).includes(item.id))) return true;
-    return activeId === item.id || activeId === currentPart(item);
-  };
-  const ordered = orderedTeamEntries(roster, (id) => sessionsById?.[id]?.updatedAt).filter((entry) => isVisible(entry.item, entry.kind));
-  const sections = roster.sections ?? [];
-  const sectionSet = new Set(sections.map((sec) => sec.id));
+  const ordered = orderedTeamEntries(roster, (id) => sessionsById?.[id]?.updatedAt).filter((entry) => sidebarEntryVisible(entry, roster, activeId));
   const targets = [];
   const main = roster.mainBotId ? roster.byId?.[roster.mainBotId] : null;
-  if (main && isVisible(main, "bot")) {
-    targets.push({ kind: "bot", id: main.id, name: main.name });
+  if (main) targets.push({ kind: "bot", id: main.id, name: main.name });
+  if (listView?.mode === "type") {
+    const { groups, other } = groupTeamEntriesByType(ordered, listView.folds);
+    for (const entry of [...groups.flatMap((group) => group.collapsed ? [] : group.entries), ...other]) {
+      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+    }
+    return targets;
   }
+  const sections = roster.sections ?? [];
+  const sectionSet = new Set(sections.map((sec) => sec.id));
   for (const entry of ordered) {
     if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
       targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });

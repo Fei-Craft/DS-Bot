@@ -36,6 +36,7 @@ import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
+import { readSidebarListPref, writeSidebarListPref } from './sidebar-list-pref.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
 import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
@@ -383,6 +384,14 @@ export function App({ initialTeam } = {}) {
   const { hooks, actions } = team
   const views = useMemo(() => ({ ...hooks, actions }), [hooks, actions])
   const sidebarPref = hooks.useLayout(state => state.pref)
+  const [sidebarListPref, setSidebarListPref] = useState(readSidebarListPref)
+  useEffect(() => writeSidebarListPref(sidebarListPref), [sidebarListPref])
+  const sidebarListView = useMemo(() => ({
+    ...sidebarListPref,
+    onModeChange: mode => setSidebarListPref(value => value.mode === mode ? value : { ...value, mode }),
+    onFoldChange: (type, collapsed) => setSidebarListPref(value => value.folds[type] === collapsed
+      ? value : { ...value, folds: { ...value.folds, [type]: collapsed } }),
+  }), [sidebarListPref])
   const sidebarWidth = hooks.useLayout(state => state.width)
   const surfaceMode = hooks.useSurface(state => state.mode)
   const shown = hooks.useShown(id => id)
@@ -791,7 +800,7 @@ export function App({ initialTeam } = {}) {
         }
         return
       }
-      const targets = visibleSidebarTargets(rosterSnap, sessionsSnap.byId, shownId, uiSnap.sectionFolds)
+      const targets = visibleSidebarTargets(rosterSnap, sessionsSnap.byId, shownId, uiSnap.sectionFolds, sidebarListPref)
       if (targets.length === 0) return
       let target = null
       if (slot >= 0) {
@@ -810,7 +819,7 @@ export function App({ initialTeam } = {}) {
         focusComposerSoon()
       }
     }
-  }, [team, actions, closeSidebarPanel])
+  }, [team, actions, closeSidebarPanel, sidebarListPref])
 
   // Priority follows actual modal z-index stacking (75 shortcuts > 70 palette/groupSearch > 66 releaseNotes > 61 memory > 60 settings > dialogs > inbox).
   const activeModalOf = useCallback(resolveActiveModal, [])
@@ -1143,6 +1152,7 @@ export function App({ initialTeam } = {}) {
       actions: teamSidebarActions,
       useFrame: useOwnFrame,
       useSidebarPref: useOwnSidebarPref,
+      listView: sidebarListView,
       wide: effectivePref === 'open',
       hideTitleToggle: isNarrow,
       renderPluginRows,

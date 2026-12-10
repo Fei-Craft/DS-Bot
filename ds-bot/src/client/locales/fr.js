@@ -1023,6 +1023,8 @@ export const FR = {
   "Fei": "Fei",
   "General": "Général",
   "Bots": "Bots",
+  "Direct chats": "Discussions privées",
+  "Group conversations by type": "Regrouper les conversations par type",
   "Group chats": "Discussions de groupe",
   "Secrets": "Secrets",
   "Appearance": "Apparence",

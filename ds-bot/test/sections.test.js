@@ -616,3 +616,125 @@ test('wide-mode section toggle does not run stale useListGlide WAAPI jumps, whil
   assert.equal(secB._animations[0].frames[0].transform, 'translateY(90px)')
   assert.equal(botA._animations.length, 0, 'child row inside a gliding section must not double-translate')
 })
+
+test('a wide type group folds in CSS, so the glide key ignores the fold', async () => {
+  let layoutEffects = []
+  let refs = []
+  let refCursor = 0
+  const statefulReact = {
+    ...react,
+    useRef: (initial) => {
+      const idx = refCursor++
+      if (idx >= refs.length) refs.push({ current: initial })
+      return refs[idx]
+    },
+    useLayoutEffect: (fn, deps) => { layoutEffects.push({ fn, deps }) },
+  }
+  const mod2 = { exports: {} }
+  const animate = ({ offsetTop }) => {
+    const animations = []
+    return {
+      dataset: {}, offsetTop, offsetParent: null,
+      closest: () => null,
+      getAnimations: () => animations,
+      animate: (frames, opts) => {
+        const anim = { id: opts?.id, frames, opts, cancelled: false, cancel() { this.cancelled = true } }
+        animations.push(anim)
+        return anim
+      },
+      _animations: animations,
+    }
+  }
+  const direct = animate({ offsetTop: 300 })
+  direct.dataset = { secId: 'chat-type-direct', secType: 'direct' }
+  const room = animate({ offsetTop: 420 })
+  room.dataset = { secId: 'chat-type-room', secType: 'room' }
+  const listNode = {
+    children: [direct, room],
+    _rows: [direct, room],
+    querySelectorAll: () => listNode._rows,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const fakeStyle = () => ({ id: '', dataset: {}, textContent: '', sheet: { cssRules: [{ style: { setProperty() {}, removeProperty() {} } }] }, setAttribute() {}, remove() {} })
+  runInNewContext(outputFiles[0].text, {
+    module: mod2,
+    exports: mod2.exports,
+    require: name => (name === 'react' ? statefulReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+    document: {
+      body: {},
+      head: { appendChild() {}, querySelector: () => null },
+      documentElement: { hasAttribute: () => false, setAttribute() {}, removeAttribute() {} },
+      createElement: () => fakeStyle(),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    ResizeObserver: class { observe() {} disconnect() {} },
+  })
+
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+  const writer = { id: 'writer', name: 'Writer', createdAt: 2 }
+  const studio = { id: 'studio', name: 'Studio', members: ['chief', 'writer'], createdAt: 3 }
+  const actions = {
+    openSession: id => id, openAgent: id => id, openAgentSession: id => id, newAgentSession: id => id,
+    openMenu() {}, reportError() {},
+  }
+  const prevDeps = new Map()
+  const cleanups = new Map()
+  const renderSidebar = (folds, offsets = {}) => {
+    refCursor = 0
+    if (offsets.direct !== undefined) direct.offsetTop = offsets.direct
+    if (offsets.room !== undefined) room.offsetTop = offsets.room
+    layoutEffects = []
+    const roster = {
+      mainBotId: 'chief', mainBotIds: ['chief'],
+      bots: [chief, writer], rooms: [studio], agents: [],
+      sections: [], byId: { chief, writer, studio }, roomsById: { studio }, agentsById: {},
+      exchangeTurns: {}, ready: true,
+    }
+    const tree = mod2.exports.TeamSidebar({
+      wide: true, actions,
+      listView: { mode: 'type', folds, onModeChange() {}, onFoldChange() {} },
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: {} }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useSessionStatus: pick => pick(new Map()),
+      useSessionRetainInfo: (_id, pick) => pick({}),
+      useActivity: pick => pick({}),
+      useWork: pick => pick({}),
+      useUpdate: () => ({}),
+    })
+    const bindList = (node) => {
+      if (Array.isArray(node)) { node.forEach(bindList); return }
+      if (!node || typeof node !== 'object') return
+      if (typeof node.type === 'function' && node.type !== react.Fragment) { bindList(node.type(node.props ?? {})); return }
+      if (node.props?.className === 'bt-list' && node.props.ref) node.props.ref.current = listNode
+      bindList(node.props?.children)
+    }
+    bindList(tree)
+    layoutEffects.forEach((eff, i) => {
+      const prev = prevDeps.get(i)
+      const changed = !prev || !eff.deps || prev.length !== eff.deps.length || eff.deps.some((d, j) => !Object.is(d, prev[j]))
+      if (changed) {
+        cleanups.get(i)?.()
+        const cleanup = eff.fn()
+        if (typeof cleanup === 'function') cleanups.set(i, cleanup)
+        prevDeps.set(i, eff.deps)
+      }
+    })
+  }
+
+  // The first type render captures the baseline. Folding a group moves the rows below
+  // it, and the CSS grid transition already shows that, so the glide must stay out of
+  // it: a key that carried the fold would translate the group a second time.
+  renderSidebar({}, { direct: 300, room: 420 })
+  assert.equal(direct._animations.length, 0)
+  assert.equal(room._animations.length, 0)
+  renderSidebar({ direct: true }, { direct: 300, room: 320 })
+  assert.equal(direct._animations.length, 0, 'folding a type group must not glide it')
+  assert.equal(room._animations.length, 0, 'folding one type group must not glide the other')
+})
