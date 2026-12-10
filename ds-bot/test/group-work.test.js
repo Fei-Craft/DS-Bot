@@ -392,10 +392,19 @@ for (const entry of ['cancel_work', 'cancelWorkByUser', 'abandonWork', 'stop_bot
       host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: cause } })
     }
     assert.equal(rt.hasActiveWorkClaim(workId), false)
-    if (entry === 'cancel_work') await host.tool('cancel_work', { target: workId, reason: 'No longer needed' }, 'a')
+    // The guarded tools ask first: send the same call again with the receipt it issued.
+    const ask = { target: workId, reason: 'No longer needed' }
+    if (entry === 'cancel_work') {
+      const receipt = String(await host.tool('cancel_work', ask, 'a')).match(/confirm: "([^"]+)"/)?.[1]
+      await host.tool('cancel_work', { ...ask, confirm: receipt }, 'a')
+    }
     if (entry === 'cancelWorkByUser') assert.equal(await rt.cancelWorkByUser(workId), true)
     if (entry === 'abandonWork') assert.equal(rt.abandonWork(workId), true)
-    if (entry === 'stop_bot') await host.tool('stop_bot', { bot: 'Writer' }, 'a')
+    const stopArgs = { bot: 'Writer' }
+    if (entry === 'stop_bot') {
+      const receipt = String(await host.tool('stop_bot', stopArgs, 'a')).match(/confirm: "([^"]+)"/)?.[1]
+      await host.tool('stop_bot', { ...stopArgs, confirm: receipt }, 'a')
+    }
     if (entry === 'deleteBot') await rt.deleteBot('b')
     await settle(() => writer.cancelled.length !== 0)
     assert.equal(rt.hasActiveWorkClaim(workId), false)
@@ -435,7 +444,10 @@ test('stop_bot stops the original native turn after clearing a queued group deli
         if (!options?.keepInbox) writer.inbox.nextTurn.length = 0
         cancelledTurns.push(rt.live.get('gb')?.turn)
       }
-      await host.tool('stop_bot', { bot: 'Writer' }, 'a')
+      // stop_bot asks first: send the same call again with the receipt it issued.
+      const stopArgs = { bot: 'Writer' }
+      const receipt = String(await host.tool('stop_bot', stopArgs, 'a')).match(/confirm: "([^"]+)"/)?.[1]
+      await host.tool('stop_bot', { ...stopArgs, confirm: receipt }, 'a')
       assert.equal(rt.coordDb.getWork(workId).status, 'stopped')
       assert.deepEqual(writer.inbox.nextTurn, [unrelated])
       assert.deepEqual(cancelledTurns, replaceTurn ? [] : [1])
@@ -999,7 +1011,10 @@ test('cancel recovery stops a committed group turn adopted from persisted events
   assert.equal(delivery.consumed, true)
   await rt.settleRoomBatches()
   assert.equal(rt.hasActiveWorkClaim(workId), false)
-  await host.tool('cancel_work', { target: workId }, 'a')
+  // cancel_work asks first: send the same call again with the receipt it issued.
+  const cancel = { target: workId }
+  const cancelReceipt = String(await host.tool('cancel_work', cancel, 'a')).match(/confirm: "([^"]+)"/)?.[1]
+  await host.tool('cancel_work', { ...cancel, confirm: cancelReceipt }, 'a')
   assert.deepEqual(worker.cancelled, [{ kind: 'hook', reason: 'ds-bot/stopped' }])
   assert.equal(rt.hasActiveWorkClaim(workId), false)
 })
