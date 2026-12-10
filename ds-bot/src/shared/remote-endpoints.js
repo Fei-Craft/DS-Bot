@@ -25,7 +25,7 @@ export const TEAM_ENDPOINTS = new Set([
   'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
   'efforts', 'exchange', 'exchange-text', 'file-download',
   'file-text', 'folder-list', 'folder-mkdir', 'folders', 'goal-control',
-  'goal-draft', 'group-relay-replies', 'group-rows', 'group-search',
+  'goal-draft', 'group-new-part', 'group-relay-replies', 'group-rows', 'group-search',
   'hello', 'im-add', 'im-chat', 'im-login-start',
   'im-login-wait', 'im-pair', 'im-remove', 'im-retry',
   'im-unpair', 'im-update', 'image', 'learning-answer',
@@ -82,6 +82,7 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
   'local-agent-quota',
+  'local-agent-quotas',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
