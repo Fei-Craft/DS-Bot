@@ -4,7 +4,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
-import { handoffReply, questionReply, viewReply } from './parts.js'
+import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from 'deep-view/core'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
@@ -21,6 +21,7 @@ import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
 import { telemetryRoutes } from './telemetry.js'
 import { sideAppRoutes } from './side-app.js'
+import { xaiPlanRoutes } from './xai-plan.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -547,10 +548,11 @@ export function install(rt) {
     rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, ...room }) => {
       const archived = [...Object.values(segments ?? {}).flat(), ...(ownParts ?? [])]
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
+      const memberSessions = Object.fromEntries(room.members.filter(id => typeof sessions?.[id] === 'string').map(id => [id, sessions[id]]))
       const raw = (log ?? []).filter(line => line.kind === undefined).at(-1)
       const last = raw === undefined ? undefined : rt.projectRoomLine(room, raw)
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
-      return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
+      return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
@@ -730,7 +732,9 @@ export function install(rt) {
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
   registerChannelRoutes('side-app', sideAppRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
+  registerChannelRoutes('xai-plan', xaiPlanRoutes(rt))
   registerChannelRoutes('phone', phoneRoutes(rt))
+  registerChannelRoutes('parts', partsRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1224,7 +1228,10 @@ export function install(rt) {
           await rt.load()
           const bot = rt.botOf(String(body.botId ?? ''))
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
-          await rt.resumeBot(bot)
+          await rt.resumeBot(bot, {
+            sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+            roomId: typeof body.roomId === 'string' ? body.roomId : undefined,
+          })
           return ok(true)
         }
         // Start a fresh part: recovery after overflow/block/repeated failures, or manual `/new-part`.

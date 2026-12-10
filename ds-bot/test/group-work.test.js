@@ -211,9 +211,9 @@ test('roster polls do not read mention history and transcript lookups return onl
     rt.pastOwners.set(`part-${part}`, { botId: 'a' })
     rt.ledger.append(`mentions-part-${part}`, { seq: 1, lines: refs })
   }
-  for (let seq = 1; seq <= 10000; seq += 1) {
-    rt.ledger.append('mentions-a', { seq: seq + 100, lines: refs })
-  }
+  // Seed the 10k-record mention book via one flushed prepend instead of 10k sequential
+  // per-record fsyncs (which exceed the 120s timeout on Windows NTFS CI runners).
+  rt.ledger.prepend('mentions-a', Array.from({ length: 10000 }, (_, i) => ({ seq: i + 101, lines: refs })))
   await rt.ledger.flush()
   const read = t.mock.method(rt.ledger, 'records')
   const open = t.mock.method(rt.ledger, 'record')
@@ -1755,13 +1755,17 @@ test('a real caller work that finished does not swallow the hint (#2659)', async
   host.begin('gc')
   host.finish('gc', '测好了。')
   host.finish('gb', '整理好了。')
-  await loopTurn(200)
+  const callerWork = () => rt.coordDb.listWorks({ roomId: 'r1', botId: 'b', limit: 50 })
+    .find(work => String(work.workId).startsWith('rw_caller_'))
+  await settle(() => {
+    const caller = callerWork()
+    return caller !== undefined && ['done', 'failed', 'stopped'].includes(caller.status)
+  })
   first.cancel()
-  await loopTurn(100)
+  await waitRound(first, 'the cancelled round goes quiet')
 
   // `delegate_work` opened a caller work on the same room address; it is finished now.
-  const caller = rt.coordDb.listWorks({ roomId: 'r1', botId: 'b', limit: 50 })
-    .find(work => String(work.workId).startsWith('rw_caller_'))
+  const caller = callerWork()
   assert.ok(caller !== undefined, 'delegate_work opened a caller work for the group')
   assert.ok(['done', 'failed', 'stopped'].includes(caller.status), `caller work should be finished, got ${caller.status}`)
 
@@ -1792,7 +1796,7 @@ test('a progress line through postToRoom does not re-hint a member already woken
   // Stop the round instead of waiting for the child it opened: the anchor is already written,
   // and the line below needs no round running.
   first.cancel()
-  await loopTurn(100)
+  await waitRound(first, 'the cancelled round goes quiet')
 
   // A progress line posted after the round closed lands through postToRoom. Its exchange really
   // called Tester, so the @ in it asks for nothing and must not be explained.
@@ -8353,7 +8357,11 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
   const childRelay = host.takePost()
   host.emit('gb', 'tool/result', { callId: 'w-slow-leave' })
   host.finish('gb', '核对安排出去了。')
-  await settle(() => true, 500)
+  await settle(
+    () => activeCallWorks('r1').some(work => work.botId === 'b' && work.status === 'waiting'),
+    SETTLE_MS,
+    "Writer's call work parks on the queued relay",
+  )
 
   const writerWork = activeCallWorks('r1').find(work => work.botId === 'b')
   assert.ok(writerWork !== undefined, "Writer's call work is parked on the queued relay")
@@ -8365,7 +8373,10 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
 
   const round2 = host.round('c2', childRelay)
   await waitRound(round2)
-  await settle(() => true, 500)
+  await settle(() => {
+    const current = rt.coordDb.getWork(writerWork.workId)
+    return current === undefined || ['done', 'failed', 'stopped'].includes(current.status)
+  }, SETTLE_MS, () => `the parent work settles cleanly (status: ${rt.coordDb.getWork(writerWork.workId)?.status})`)
 
   assert.equal(host.agentOf('gc').calls.length, 0, 'the departed Tester is never woken')
   assert.equal(rt.coordDb.listWorks({ botId: 'c', roomId: 'r1', activeOnly: true, limit: 100 })

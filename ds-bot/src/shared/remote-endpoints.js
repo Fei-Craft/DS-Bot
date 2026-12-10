@@ -25,7 +25,7 @@ export const TEAM_ENDPOINTS = new Set([
   'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
   'efforts', 'exchange', 'exchange-text', 'file-download',
   'file-text', 'folder-list', 'folder-mkdir', 'folders', 'goal-control',
-  'goal-draft', 'group-relay-replies', 'group-rows', 'group-search',
+  'goal-draft', 'group-new-part', 'group-relay-replies', 'group-rows', 'group-search',
   'hello', 'im-add', 'im-chat', 'im-login-start',
   'im-login-wait', 'im-pair', 'im-remove', 'im-retry',
   'im-unpair', 'im-update', 'image', 'learning-answer',
@@ -52,6 +52,7 @@ export const TEAM_ENDPOINTS = new Set([
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
   'thinking', 'update-bot', 'update-check', 'update-install',
   'update-room', 'usage', 'usage-summary', 'view-reply',
+  'xai-plan', 'xai-plan-cancel', 'xai-plan-models', 'xai-plan-sign-out',
 ])
 
 // Exact endpoints that belong to the computer even though their names carry no prefix.
@@ -60,6 +61,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'folder-pick',
   // Opens the computer's external browser for the ChatGPT sign-in flow.
   'chatgpt-sign-in',
+  // Starts xAI subscription OAuth sign-in or completes a pasted loopback callback code on this computer.
+  'xai-plan-sign-in',
+  'xai-plan-code',
   // The desktop window's side of the Bot browser bridge: a remote client must not
   // impersonate the computer that serves browser reads.
   'browser-wait',

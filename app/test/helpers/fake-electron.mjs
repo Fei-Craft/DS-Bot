@@ -63,6 +63,8 @@ export const state = {
   switches: new Map(),
   safeStorageCalls: [],
   proxyConfigs: [],
+  // The same proxy configurations, by partition ('default' for the default session).
+  partitionProxies: new Map(),
   resolvedProxy: 'DIRECT',
   dock: { setIcon: () => {} },
 }
@@ -344,15 +346,23 @@ const cookieJar = {
   },
 }
 
-const makeSession = () => Object.assign(new EventEmitter(), {
+const makeSession = (partition = 'default') => Object.assign(new EventEmitter(), {
   cookies: cookieJar,
   resolveProxy: async (url) => (typeof state.resolvedProxy === 'function' ? state.resolvedProxy(url) : (state.resolvedProxy ?? 'DIRECT')),
-  setProxy: async (config) => { state.proxyConfigs.push(config) },
+  setProxy: async (config) => {
+    state.proxyConfigs.push(config)
+    if (!state.partitionProxies.has(partition)) state.partitionProxies.set(partition, [])
+    state.partitionProxies.get(partition).push(config)
+  },
+  closeAllConnections: async () => {
+    state.closedConnections ??= new Map()
+    state.closedConnections.set(partition, (state.closedConnections.get(partition) ?? 0) + 1)
+  },
 })
 
 export const session = {
   defaultSession: makeSession(),
-  fromPartition: () => makeSession(),
+  fromPartition: partition => makeSession(partition),
 }
 
 export const ipcMain = {
