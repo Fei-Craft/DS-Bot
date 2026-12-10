@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { serviceOf } from './services.js'
+import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -543,6 +544,18 @@ export function install(rt) {
     })
     return job
   }
+  const TRACKED_SESSION_IDS_MAX = 512
+  const sendOwner = Symbol('ds-bot:usage-sends')
+  const idleUnloadedSessions = new Set()
+  const trackBounded = (set, id) => {
+    if (set.has(id)) return
+    if (set.size >= TRACKED_SESSION_IDS_MAX) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+    set.add(id)
+  }
+
   ctx.effect(() => {
     const timer = setInterval(() => {
       if (!disposed && scanning === undefined && ledger !== undefined) ledger.checkpoint?.({ truncate: true })
@@ -572,6 +585,8 @@ export function install(rt) {
       journaled.clear()
       unreadable.clear()
       corruptRevisions.clear()
+      clearPendingSentRequestsByOwner(sendOwner)
+      idleUnloadedSessions.clear()
       return pending?.then(() => {
         ledger?.close()
         ledger = undefined
@@ -1294,11 +1309,22 @@ export function install(rt) {
     tag?.kind ?? (purpose === 'handoff' || purpose === 'steward' ? 'compaction' : (purpose ?? 'other'))
   )
   // A Session's own requests are in its log; every other request is metered here.
+  // This is the last `llm/stream` listener, so a Session request seen here carries
+  // every hook's rewrite (only the adapter's own projection follows): its prompt
+  // prefix is noted for cache-retention evidence.
   ctx.on('llm/stream', (options, next) => {
+    if (disposed) return next()
     const tag = tags.get(options.messages)
     const logicalSessionId = rt.originalSessionId?.(options) ?? options.sessionId
     if (tag === undefined && logicalSessionId !== undefined && options.purpose === undefined) {
       noteSession(logicalSessionId)
+      idleUnloadedSessions.delete(logicalSessionId)
+      const liveSeq = serviceOf(ctx, 'sessions')?.get?.(logicalSessionId)?.seq
+      noteSentRequest(
+        logicalSessionId,
+        options,
+        liveSeq !== undefined ? { atSeq: liveSeq, owner: sendOwner } : { owner: sendOwner },
+      )
       return next()
     }
     return (async function* meter() {
@@ -1381,9 +1407,58 @@ export function install(rt) {
     turnSyncTimers.set(sessionId, timer)
   }
   ctx.on?.('session/event', (session, event) => {
-    if (event?.type !== 'turn/end' || typeof session?.id !== 'string' || session.id === '') return
+    if (typeof session?.id !== 'string' || session.id === '') return
+    // When a step or turn ends, every request it sent has either logged its answer
+    // (the answer consumed its noted send) or settled without one; reclaim the
+    // pending prefix digests of those failed requests at once instead of letting
+    // them sit in memory until some later answer happens to arrive. Settlement
+    // follows the causal step lifecycle, not the wall clock, so a stepped-back
+    // clock cannot strand a send stamped in the future.
+    if (event?.type === 'step/end' || event?.type === 'turn/end') {
+      settleSentRequests(session.id, event.time)
+    }
+    if (event?.type !== 'turn/end') return
     if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
     scheduleTurnSync(session.id)
+  })
+
+  // Pending request digests leave with a Session that no longer answers in memory.
+  // How much of the tiny evidence goes with it depends on why it left: only a
+  // recoverable idle unload (which fires `onSessionReleased('idle-unload')` before
+  // `handle.dispose()`) or an Agent restart under a still-live Session preserves the
+  // answered baseline across reload; ordinary `session/disposed`, archiving, deletion,
+  // retirement, and part replacement release the entire entry.
+  rt.onSessionReleased?.((sessionId, { reason } = {}) => {
+    if (reason === 'idle-unload') {
+      trackBounded(idleUnloadedSessions, sessionId)
+      clearPendingSentRequests(sessionId)
+    } else {
+      idleUnloadedSessions.delete(sessionId)
+      releaseSentRequests(sessionId)
+    }
+  })
+  ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
+    idleUnloadedSessions.delete(sessionId)
+    releaseSentRequests(sessionId)
+  })
+  ctx.on?.('session/disposed', (session) => {
+    const id = session?.id
+    if (typeof id !== 'string' || id === '') return
+    if (idleUnloadedSessions.delete(id)) {
+      clearPendingSentRequests(id)
+    } else {
+      releaseSentRequests(id)
+    }
+  })
+  ctx.on?.('agent/disposed', ({ agent } = {}) => {
+    const id = agent?.id ?? agent?.session?.id
+    if (typeof id !== 'string' || id === '') return
+    const liveSession = serviceOf(ctx, 'sessions')?.get?.(id) !== undefined
+    if (idleUnloadedSessions.has(id) || liveSession) {
+      clearPendingSentRequests(id)
+    } else {
+      releaseSentRequests(id)
+    }
   })
 
   // A request DS Bot makes of a local agent CLI outside the model stream.

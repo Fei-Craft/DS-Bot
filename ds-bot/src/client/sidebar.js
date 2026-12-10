@@ -385,10 +385,20 @@ function pileFaces(bots, roster, parsedStatuses) {
 function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOverSec, onDropSec }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
+  const head = useRef(null)
+  const renameDone = useRef(false)
+  const restoreHeadFocus = useRef(false)
   useLayoutEffect(() => {
-    if (!renaming) return
-    input.current?.focus()
-    input.current?.select()
+    renameDone.current = false
+    if (renaming) {
+      input.current?.focus()
+      input.current?.select()
+      return
+    }
+    if (restoreHeadFocus.current) {
+      restoreHeadFocus.current = false
+      head.current?.focus()
+    }
   }, [renaming])
   const visibleEntries = entries.filter(entry => !entry.item.hidden || (entry.kind === 'bot' && isMainOf(roster, entry.item.id)))
   const botsInSec = useMemo(() => {
@@ -471,7 +481,10 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
         h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
       entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)))
   }
-  const commitRename = (keep) => {
+  const commitRename = (keep, refocus = false) => {
+    if (renameDone.current) return
+    renameDone.current = true
+    restoreHeadFocus.current = refocus
     const value = input.current?.value ?? ''
     actions.endSectionRename()
     if (!keep || value.trim() === '' || value.trim() === section.name) return
@@ -491,22 +504,28 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
           ref: input, defaultValue: section.name, maxLength: 32, 'aria-label': t('Rename section'),
           onKeyDown: (event) => {
             if (event.nativeEvent.isComposing) return
-            if (event.key === 'Enter') commitRename(true)
-            else if (event.key === 'Escape') commitRename(false)
+            if (event.key === 'Enter') { event.preventDefault(); commitRename(true, true) }
+            else if (event.key === 'Escape') { event.preventDefault(); commitRename(false, true) }
           },
-          onBlur: () => commitRename(true),
+          onBlur: () => commitRename(true, false),
         }))
     : h('div', { className: 'bt-sec-head-wrap' },
         h('button', {
-          type: 'button', className: 'bt-sec-head', 'aria-expanded': !section.collapsed,
+          ref: head, type: 'button', className: 'bt-sec-head', 'aria-expanded': !section.collapsed,
           onClick: toggle,
-          onDoubleClick: (event) => { event.stopPropagation(); actions.beginSectionRename(section.id) },
+          onKeyDown: (event) => {
+            if (event.key === 'F2') {
+              event.preventDefault()
+              event.stopPropagation()
+              actions.beginSectionRename(section.id)
+            }
+          },
           onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY) },
         },
         h('span', { className: 'bt-sec-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
         section.color ? h('span', { className: 'bt-sec-dot', style: { background: inkFill(section.color) }, 'aria-hidden': true }) : null,
         h('span', { className: 'bt-sec-title' }, section.name),
-        h('span', { className: `bt-sec-count${!section.collapsed ? ' bt-sec-count-hide' : ''}` }, visibleEntries.length),
+        h('span', { className: 'bt-sec-count' }, visibleEntries.length),
         h('span', { className: 'bt-sec-tail' },
           section.collapsed && botsInSec.length > 0
             ? h('span', { className: 'bt-sec-pile', 'aria-hidden': true },
@@ -542,6 +561,18 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
       entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))))
 }
 
+// Layout Y of `row` inside `list`, walking through nested offsetParents such as
+// `.bt-sec-body-in` (`position: relative`) while ignoring active transforms.
+function topInList(row, list) {
+  let top = 0
+  let node = row
+  while (node && node !== list) {
+    top += node.offsetTop
+    node = node.offsetParent
+  }
+  return node === list ? top : row.offsetTop
+}
+
 function useListGlide(listRef, layout, key) {
   const tops = useRef({ layout, map: new Map() })
   useLayoutEffect(() => {
@@ -549,38 +580,81 @@ function useListGlide(listRef, layout, key) {
     if (!list) return undefined
     const measure = (animate) => {
       const next = new Map()
+      const secDeltas = animate ? new Map() : null
       for (const row of list.querySelectorAll('[data-bot-id],[data-room-id],[data-agent-id],[data-sec-id]')) {
         if (row.closest?.('[aria-hidden="true"]')) continue
-        const id = row.dataset.secId ? `sec:${row.dataset.secId}` : (row.dataset.botId ?? row.dataset.roomId ?? row.dataset.agentId)
-        // offsetTop ignores transforms, so a glide in flight does not skew the next one.
-        const top = row.offsetTop
+        const isSec = Boolean(row.dataset.secId)
+        const id = isSec ? `sec:${row.dataset.secId}` : (row.dataset.botId ?? row.dataset.roomId ?? row.dataset.agentId)
+        const top = topInList(row, list)
         next.set(id, top)
         if (animate) {
           const before = tops.current.map.get(id)
-          if (before !== undefined && Math.abs(before - top) > 0.5) {
-            row.animate([{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], SPRING_GLIDE)
+          if (before !== undefined) {
+            const delta = before - top
+            const parentSec = isSec ? null : row.closest?.('[data-sec-id]')
+            const parentDelta = parentSec ? (secDeltas.get(parentSec) ?? 0) : 0
+            const localDelta = delta - parentDelta
+            if (isSec && Math.abs(delta) > 0.5) secDeltas.set(row, delta)
+            if (Math.abs(localDelta) > 0.5) {
+              for (const running of row.getAnimations?.() ?? []) {
+                if (running.id === 'bt-list-glide') running.cancel()
+              }
+              row.animate?.(
+                [{ transform: `translateY(${localDelta}px)` }, { transform: 'none' }],
+                { duration: SPRING_GLIDE.duration, easing: SPRING_GLIDE.easing, id: 'bt-list-glide' },
+              )
+            }
           }
         }
       }
       tops.current = { layout, map: next }
     }
-    const still = reducedMotion() || tops.current.layout !== layout || tops.current.map.size === 0
-    if (!still) {
-      measure(true)
-      return undefined
-    }
     if (reducedMotion()) {
       tops.current = { layout, map: new Map() }
       return undefined
     }
-    // Defer initial/layout-switch baseline capture past first paint so boot never
-    // triggers a forced synchronous layout for rows that have no prior position to glide from.
-    if (typeof requestAnimationFrame === 'function') {
-      const id = requestAnimationFrame(() => measure(false))
-      return () => cancelAnimationFrame(id)
+    const still = tops.current.layout !== layout || tops.current.map.size === 0
+    // Keep baseline coordinates synced whenever height transitions (section fold,
+    // DSH Agent drawer, preview wrap) shift rows without changing `key`.
+    let observer = null
+    const observe = () => {
+      if (typeof ResizeObserver !== 'function') return
+      observer?.disconnect()
+      observer = new ResizeObserver(() => {
+        if (tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()) {
+          measure(false)
+        }
+      })
+      observer.observe(list)
+      for (const child of list.children ?? []) observer.observe(child)
     }
-    measure(false)
-    return undefined
+    const onTransitionEnd = (event) => {
+      if (event.propertyName === 'grid-template-rows' && tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()) {
+        measure(false)
+      }
+    }
+    list.addEventListener?.('transitionend', onTransitionEnd)
+    let frame = 0
+    if (!still) {
+      measure(true)
+      observe()
+    } else if (typeof requestAnimationFrame === 'function') {
+      // Defer initial/layout-switch baseline capture past first paint so boot never
+      // triggers a forced synchronous layout for rows that have no prior position to glide from.
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        measure(false)
+        observe()
+      })
+    } else {
+      measure(false)
+      observe()
+    }
+    return () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+      observer?.disconnect()
+      list.removeEventListener?.('transitionend', onTransitionEnd)
+    }
   }, [layout, key])
 }
 
@@ -685,9 +759,11 @@ export function TeamSidebar(props) {
     [order, sectionSet],
   )
   const main = roster.byId[roster.mainBotId]
+  // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
+  // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
   const glideKey = useMemo(
-    () => `${sections.map(s => `${s.id}:${s.collapsed ? 1 : 0}`).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
-    [sections, order],
+    () => `${sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
+    [sections, order, wideContent],
   )
   useListGlide(listRef, wideContent, glideKey)
   useLandOnMainBot(roster, useSessions, actions)
@@ -1201,7 +1277,7 @@ export function TeamSidebar(props) {
             onDragOver: event => onDragOverSec(event, '__none__'),
             onDrop: event => onDropSec(event, null),
           }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)),
+        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)),
       sections.map(section => h(SectionBlock, {
         key: section.id,
         section,
@@ -1763,12 +1839,15 @@ export const SIDEBAR_CSS = `
 .bt-agent-ava{flex:none;width:36px;height:36px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bt-ink)}
 .bt-agent-ava.bt-run{animation:bt-agent-pulse 1.4s ease-in-out infinite}
 @keyframes bt-agent-pulse{0%,100%{opacity:1}50%{opacity:.55}}
-.bt-agent-sub{display:grid;grid-template-rows:0fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-agent-sub{display:grid;grid-template-rows:0fr;transition:grid-template-rows ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-agent-sub[data-open]{grid-template-rows:1fr}
-.bt-agent-sub-in{overflow:hidden;min-height:0;margin-left:44px;display:flex;flex-direction:column;gap:4px}
-.bt-agent-sub[data-open] .bt-agent-sub-in{padding-top:4px;padding-bottom:2px}
-.bt-agent-sub-row{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;padding:5px 10px 5px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
+.bt-agent-sub-in{overflow:hidden;min-height:0;margin-left:44px;display:flex;flex-direction:column;gap:4px;opacity:0;transition:opacity .12s ease}
+.bt-agent-sub[data-open] .bt-agent-sub-in{opacity:1;transition-duration:.18s}
+.bt-agent-sub-in>:first-child{margin-top:4px}
+.bt-agent-sub-in>:last-child{margin-bottom:2px}
+.bt-agent-sub-row{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;padding:5px 10px 5px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-agent-sub-row:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-agent-sub-row:active{background:var(--bt-active)}
 .bt-agent-sub-row[aria-current=page]{background:var(--bt-hover);color:var(--bt-ink);font-weight:500}
 /* .bt-agent-sub-in clips for the expand animation and the rows touch its edges, so the ring goes inside. */
 .bt-agent-sub-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
@@ -1780,7 +1859,7 @@ export const SIDEBAR_CSS = `
 .bt-agent-edit input{width:100%;box-sizing:border-box;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;padding:2px 8px;outline:none;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-agent-sub[data-open] .bt-agent-sub-row{animation:bt-agent-row-in .24s ease both;animation-delay:calc(var(--i, 0)*30ms)}
 @keyframes bt-agent-row-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px))}to{opacity:1;filter:none}}
-@media (prefers-reduced-motion:reduce){.bt-agent-sub{transition:none}.bt-agent-sub .bt-agent-sub-row{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-agent-sub,.bt-agent-sub-in{transition:none}.bt-agent-sub .bt-agent-sub-row{animation:none}}
 
 /* Sidebar sections: collapsible header with a 3D character pile and live status when
    folded, active conversation peek, drag-and-drop highlight, and 88px rail cluster. */
@@ -1792,17 +1871,17 @@ export const SIDEBAR_CSS = `
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}
 .bt-sec-head{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 6px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:600;cursor:pointer;width:100%;text-align:left;transition:background-color .12s ease,color .12s ease}
 .bt-sec-head-wrap:hover .bt-sec-head{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-sec-head:active{background:var(--bt-active)}
 .bt-sec-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-sec-chev{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;color:var(--bt-ink-3);transition:transform ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},color .12s ease}
+.bt-sec-chev{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;color:var(--bt-ink-3);transition:transform ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},color .12s ease}
 .bt-sec-head-wrap:hover .bt-sec-chev{color:var(--bt-ink-2)}
 .bt-sec[data-collapsed=false] .bt-sec-chev{transform:rotate(90deg)}
 .bt-sec-chev svg{width:12px;height:12px}
 .bt-sec-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;flex:none}
 .bt-sec-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
 .bt-sec-count{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
-.bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-count-hide{display:none}
-.bt-sec-tail{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:none}
-.bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-tail{padding-right:44px}
+.bt-sec-tail{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:none;transition:padding-right ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
+.bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail{padding-right:48px}
 .bt-sec-pile{display:inline-flex;align-items:center;animation:bt-sec-pile-in ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 @keyframes bt-sec-pile-in{from{opacity:0;transform:translateX(6px) scale(.82)}to{opacity:1;transform:none}}
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
@@ -1813,7 +1892,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-status[data-kind=alert]{width:12px;height:12px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:8.5px;line-height:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
 .bt-sec-status[data-kind=unread]{background:var(--bt-accent)}
 .bt-sec-acts{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
-.bt-sec-head-wrap:is(:hover,:focus-within) .bt-sec-acts{opacity:1;pointer-events:auto}
+.bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-acts{opacity:1;pointer-events:auto}
 .bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-sec-act::after{content:"";position:absolute;inset:-4px}
 .bt-sec-act:hover{background:var(--bt-active);color:var(--bt-ink)}
@@ -1822,10 +1901,11 @@ export const SIDEBAR_CSS = `
 .bt-sec-act svg{width:13px;height:13px}
 .bt-sec-edit{display:flex;align-items:center;height:30px;padding:0 4px}
 .bt-sec-edit input{width:100%;box-sizing:border-box;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:600;outline:none;box-shadow:inset 0 0 0 1.5px var(--bt-accent)}
-.bt-sec-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-sec-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-sec[data-collapsed=true] .bt-sec-body{grid-template-rows:0fr}
-.bt-sec-body-in{overflow:hidden;min-height:0;display:flex;flex-direction:column;gap:3px;padding-left:10px;position:relative}
-.bt-sec[data-collapsed=false] .bt-sec-body-in{padding-top:2px}
+.bt-sec-body-in{overflow:hidden;min-height:0;display:flex;flex-direction:column;gap:3px;padding-left:10px;position:relative;opacity:1;transition:opacity .16s ease}
+.bt-sec[data-collapsed=true] .bt-sec-body-in{opacity:0;transition-duration:.1s}
+.bt-sec-body-in>:first-child{margin-top:2px}
 .bt-sec[data-collapsed=false]:hover .bt-sec-body-in::before{content:'';position:absolute;left:3px;top:6px;bottom:6px;width:1.5px;border-radius:999px;background:var(--bt-line-2);opacity:.55;pointer-events:none}
 .bt-rail-sec{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%}
 .bt-rail-sec-div{display:flex;align-items:center;justify-content:center;width:100%;padding:5px 0 2px;cursor:pointer}
@@ -1846,5 +1926,5 @@ export const SIDEBAR_CSS = `
 .bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-sec-add-menu{max-width:260px}
 .bt-sec-add-list{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow-y:auto}
-@media (prefers-reduced-motion:reduce){.bt-sec-body,.bt-sec-chev,.bt-sec-act,.bt-rail-folder{transition:none}.bt-sec-pile,.bt-agent-ava.bt-run{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-sec-body,.bt-sec-body-in,.bt-sec-chev,.bt-sec-tail,.bt-sec-act,.bt-rail-folder{transition:none}.bt-sec-pile,.bt-agent-ava.bt-run{animation:none}}
 `

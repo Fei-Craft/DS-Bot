@@ -1032,3 +1032,30 @@ test('team-core sends include a request ID and retry an unconfirmed Web send wit
   assert.equal(await actions.send('bot-a', 'hello', { requestId: 'explicit-id' }), true)
   assert.equal(calls[3].requestId, 'explicit-id')
 })
+
+test('team-core send resolves on host confirmation without waiting on a slow background pull', async () => {
+  let pullCalls = 0
+  let resolvePull
+  let failSend = false
+  const actions = teamActions({
+    call: async (endpoint) => {
+      assert.equal(endpoint, 'send')
+      if (failSend) throw new Error('offline')
+      return true
+    },
+    after: (p) => p.then(async (value) => {
+      pullCalls += 1
+      await new Promise((resolve) => { resolvePull = resolve })
+      return value
+    }),
+    partFor: id => id,
+  })
+  const result = await actions.send('bot-a', 'hello')
+  assert.equal(result, true)
+  assert.equal(pullCalls, 1)
+  resolvePull()
+
+  failSend = true
+  await assert.rejects(() => actions.send('bot-a', 'hello'), /offline/)
+  assert.equal(pullCalls, 1)
+})

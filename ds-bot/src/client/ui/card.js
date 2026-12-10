@@ -2,7 +2,7 @@
 // `CardDock` (the stack above the composer).
 //
 // Every request card renders through ViewCard — a show_view blueprint and every host
-// card (ask_user, approvals, secrets, connectors, handoffs, app access, work-pause,
+// card (ask_user, approvals, secrets, connectors, handoffs, app access,
 // learning proposals, classic plan/questions, the model key card) alike — pending or
 // settled, inline in the transcript or raised in the composer dock:
 //
