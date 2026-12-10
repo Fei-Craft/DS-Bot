@@ -2547,12 +2547,15 @@ export function install(rt) {
     return confirmed
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, imAdmissionRefs, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
     const sessionId = resolveTarget()
-    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+    const admittedBefore = await rt.findAdmittedForSend?.({
+      ref, sessionId, requestId, callerSupplied,
+      ...(imAdmissionRefs === undefined ? {} : { refs: imAdmissionRefs, targetOnly: true }),
+    })
     if (admittedBefore?.admitted === true) {
       return {
         sessionId: admittedBefore.sessionId,

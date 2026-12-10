@@ -1562,6 +1562,40 @@ test('host R2 P1-6: a flush-failed card answer rejects retryably; the redelivery
   assert.equal(answerCount(), 1, 'the settled redelivery stays a no-op')
 })
 
+test('host: the final IM send checks former bindings without reading unrelated sessions (#3619)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedHost(s)
+  for (const id of ['former', 'unrelated']) {
+    s.rt.state.bots[id] = { id, name: id, role: 'Worker', sessionId: id, createdAt: 1 }
+  }
+  one.pastBotIds = ['former']
+  await s.rt.save()
+  const reads = []
+  s.rt.readSessionEvidence = async sid => {
+    reads.push(sid)
+    return { status: 'ok', events: [], persisted: true }
+  }
+  await dm(s, 'u1', 'one message', { messageId: 'scoped-delivery' })
+  assert.equal(s.prompts.length, 1)
+  assert.ok(reads.includes('former'))
+  assert.ok(!reads.includes('unrelated'), 'the final check must not widen the earlier receipt scan')
+
+  // A receipt can appear on a former binding between the preflight and
+  // sendUser. Narrowing the read set must not bypass this second check.
+  const send = s.rt.sendUser
+  s.rt.sendUser = async args => {
+    const read = s.rt.readSessionEvidence
+    s.rt.readSessionEvidence = async sid => sid !== 'former' ? read(sid) : {
+      status: 'ok', persisted: true,
+      events: [{ type: 'user/message', data: { source: { rpcId: args.requestId } } }],
+    }
+    return send(args)
+  }
+  await dm(s, 'u1', 'already received', { messageId: 'late-receipt' })
+  assert.equal(s.prompts.length, 1, 'a late receipt on the former bot suppresses the second prompt')
+})
+
 // R2 P1-7: an unrelated Bot's corrupt archive must never error a healthy
 // Bot's delivery — the scan failure outside the target scope is skipped.
 test('host R2 P1-7: an unrelated corrupt archive never blocks or poisons a healthy Bot delivery', async (t) => {
@@ -1580,9 +1614,8 @@ test('host R2 P1-7: an unrelated corrupt archive never blocks or poisons a healt
     if (typeof realRead === 'function') return realRead(sid, ...rest)
     return { status: 'unavailable' }
   }
-  // An ordinary first-time message: its idempotency scan sweeps the whole team
-  // (including Bot B's corrupt cold archive), yet delivery must succeed —
-  // the sweep's read failure is outside the target scope and never throws.
+  // A normal delivery stays within this chat's bindings. A caller with
+  // no binding history still gets the team-wide fallback tested below.
   await dm(s, 'u1', 'ordinary', { messageId: 'ord-1' })
   assert.equal(s.prompts.filter(prompt => prompt.content[0].text === 'ordinary').length, 1,
     "the healthy Bot's message is delivered despite the unrelated corrupt archive")
@@ -3180,11 +3213,8 @@ test('host R6 P1-3: one removed chat’s corrupt archive never poisons another c
   assert.equal(s.prompts.length, 1, 'the healthy group delivers — the corrupt archive of the removed chat never throws into its scan')
   assert.equal(s.prompts[0].content[0].text, 'healthy delivery')
   assert.equal(s.prompts[0].sessionId, 'a', 'the message reached the healthy group’s own bot')
-  // The delivery itself is the proof: before the isolation, group B's scoped
-  // receipt scan (targetOnly) inherited the removed chat's target and the
-  // corrupt archive threw into it, permanently bricking every message. The
-  // team-wide unscoped sweep may still walk x's archive — out-of-scope read
-  // failures are skipped there by design — but it can never poison the chat.
+  assert.ok(!scanned.some(sid => sid === 'x' || sid.startsWith('x-')),
+    'neither the preflight nor final send reads another group’s removed target')
   // Group A's own redelivery still scans A's own removal-time targets: the
   // isolation is per chat, never a loss of the post-removal receipt check.
   scanned.length = 0
