@@ -2359,29 +2359,6 @@ test('stream state machine: turn boundary resets the ledger for the next turn', 
   assert.ok('the short answer streamed immediately after the boundary reset')
 })
 
-// C5: the reopen-after-send placeholder is retired by turn/end — it does not
-// survive into the next turn or trigger a false watchdog.
-test('reopen placeholder after send is retired by turn/end, no false watchdog', async (t) => {
-  const fake = await fakeWecom()
-  const statuses = []
-  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
-  t.after(() => { handle.stop(); fake.close() })
-  const ws = await until(() => fake.sockets[0])
-  await until(() => statuses.some(status => status.state === 'ready'))
-  // Simulate: a send completed (reopen placeholder created) then turn ends.
-  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
-  await new Promise(done => setTimeout(done, 120))
-  handle.onReplyStream('u1', 'interim answer', 'chunk')
-  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
-  handle.onReplyStreamEnd('u1', 'interim answer')
-  await new Promise(done => setTimeout(done, 300))
-  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), true, 'the turn/end closure finished the bubble')
-  // No further typing frames after the closure.
-  const afterClose = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length
-  await new Promise(done => setTimeout(done, 300))
-  assert.equal(fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length, afterClose, 'no reopen after closure')
-})
-
 // C8: msgid replay at the state machine entrance is deduped — the state does
 // not change on a replayed trigger.
 test('stream state machine: replayed msgid does not transition', async (t) => {
@@ -2525,4 +2502,37 @@ test('a busy chat refuses a real callback without breaking the running stream', 
   fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-next-2' }, body: { msgid: 'm-next-2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'third' } } })
   await new Promise(done => setTimeout(done, 150))
   assert.equal(fake.packets.filter(packet => packet.cmd === 'aibot_send_msg').length, 1, 'the cooldown keeps a repeat refusal silent')
+})
+
+// Review #3586: the inbound length cap is opt-in (`im.wecom.inputMaxChars`,
+// off by default — the old unconditional 4000-character cut changed upstream
+// behavior), applies to the final words of a mixed message, and cuts on a
+// code-point boundary so an emoji is never split in half.
+test('an opt-in input cap truncates long text on a code-point boundary', async (t) => {
+  const fake = await fakeWecom()
+  const messages = []
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, inputMaxChars: 50 } }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // 49 ASCII characters, then one emoji (a surrogate pair) at the boundary.
+  const longText = 'x'.repeat(49) + '😀' + 'y'.repeat(50)
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-cap' }, body: { msgid: 'm-cap', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: longText } } })
+  await until(() => messages.length === 1)
+  const got = messages[0].text
+  assert.ok(got.startsWith('x'.repeat(49)), 'the text is cut at the cap')
+  assert.equal(got.includes('y'), false, 'the tail is gone')
+  assert.equal(got.includes('\ud83d'), false, 'no lone high surrogate survives the cut')
+  assert.ok(got.includes('(Input truncated after 49 characters.)'), 'the fallback copy rides the cut')
+  // Without the setting nothing is cut: the upstream default is unchanged.
+  const plain = await fakeWecom()
+  const plainMessages = []
+  const plainHandle = wecom.connect(FIELDS, env(plain), { onMessage: async msg => { plainMessages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { plainHandle.stop(); plain.close() })
+  const plainWs = await until(() => plain.sockets[0])
+  const huge = 'z'.repeat(4000) + '😀'.repeat(10)
+  plain.push(plainWs, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-plain' }, body: { msgid: 'm-plain', msgtype: 'text', chattype: 'single', from: { userid: 'u2' }, text: { content: huge } } })
+  await until(() => plainMessages.length === 1)
+  assert.equal(plainMessages[0].text, huge, 'no cap set: the text arrives whole')
 })

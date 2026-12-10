@@ -43,10 +43,14 @@ const STREAM_PLACEHOLDER = '正在处理您的选择，请稍候...'
 const QUEUE_REFUSAL_COOLDOWN_MS = 30_000
 // Wire diagnostics (W30): every onReplyStream decision lands in the wire log
 // so a missing typing frame can be traced to the exact early-return reason.
-const WIRE_DIAG_LOG = '/root/.dsh/bot/workspace/logs/wecom-wire.log'
+// The path comes from the deployment (`im.wireLog`, handed over by the core at
+// connect) and is OFF by default: an always-on hot-path append to a fixed
+// absolute path has no place upstream.
+let wireDiagLog = null
 const diag = (tag, extra = {}) => {
+  if (wireDiagLog === null) return
   try {
-    _appendDiag(WIRE_DIAG_LOG, JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
+    _appendDiag(wireDiagLog, JSON.stringify({ t: new Date().toISOString(), tag, ...extra }) + '\n')
   } catch { /* diagnostics never break the stream */ }
 }
 // Real-time typing: a stream frame no sooner than this many ms per chat, and
@@ -435,7 +439,6 @@ export default {
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
       let text = String(body.text?.content ?? body.voice?.content ?? '').trim()
-      if (text.length > 4000) text = `${text.slice(0, 4000)}\n\n(Input longer than 4000 characters; truncated)`
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
@@ -470,7 +473,17 @@ export default {
       // The core places one text part before every image, so splitting a mixed
       // message into its parts loses which caption sat beside which picture. The
       // words are joined rather than dropped: a caption is the whole instruction.
-      const words = mixedText.length === 0 ? text : [text, ...mixedText].filter(part => part !== '').join('\n')
+      let words = mixedText.length === 0 ? text : [text, ...mixedText].filter(part => part !== '').join('\n')
+      // Review #3586: the inbound cap is opt-in (`im.wecom.inputMaxChars`,
+      // 0 = off, the upstream default) and cuts the FINAL words — a mixed
+      // message's caption included — on a code-point boundary, so an emoji is
+      // never split in half.
+      const inputMaxChars = Number(env.config?.inputMaxChars) > 0 ? Number(env.config.inputMaxChars) : 0
+      if (inputMaxChars > 0 && words.length > inputMaxChars) {
+        let cut = inputMaxChars
+        if (words.charCodeAt(cut - 1) >= 0xd800 && words.charCodeAt(cut - 1) <= 0xdbff) cut -= 1
+        words = words.slice(0, cut) + copyInputTruncated(cut)
+      }
       // Reply frames go out with the callback's req_id; a failed reply is
       // logged but the message itself still lands in the core.
       if (stopped) return
@@ -813,6 +826,7 @@ export default {
     // bubble must never go blank. Localized via setCopy from the core.
     let streamEmptyCopy = 'Done.'
     let copyQueueBusy = 'A message is still being processed; please wait before sending another one.'
+    let copyInputTruncated = chars => `\n\n(Input truncated after ${chars} characters.)`
     const finishTyping = async (chatKey, held, content) => {
       // The stream is bound to the reqId it was opened on (a card submission's
       // event req_id): the passive-window lookup alone cannot see it.
@@ -872,27 +886,6 @@ export default {
       const held = typing.get(chatKey)
       if (held?.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
-    }
-    // P1-2: turn/end / abort / session-release closure — the core asks the
-    // adapter to finish the bubble with whatever was generated. Bound to the
-    // reqId the stream was opened on: if onCallback has rotated the req_id
-    // (a newer turn started), the stale state is dropped instead of written
-    // over the newer bubble.
-    const onReplyStreamEnd = (chatKey, text) => {
-      const held = typing.get(chatKey)
-      if (held === undefined || held.closed) return
-      held.closed = true
-      if (held.timer !== undefined) clearTimeout(held.timer)
-      typing.delete(chatKey)
-      if (passiveReqId(chatKey) === undefined) return
-      void (async () => {
-        try {
-          const tail = String(text ?? '').trim() === '' ? streamEmptyCopy : String(text ?? '')
-          const body = { msgtype: 'stream', stream: { id: held.id, state: 'FINAL', finish: true, content: tail } }
-          if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-          await serializePassive(passiveReqId(chatKey), () => request('aibot_respond_msg', body, passiveReqId(chatKey), { retireOnAmbiguous: true }))
-        } catch { /* best effort: the bubble just stays partial */ }
-      })()
     }
     // S5 (W34): a card submission also opens a typing stream — the answer the
     // core generates for the accepted action grows in the chat like any other
@@ -1168,17 +1161,19 @@ export default {
         void sendActiveNotice(chatKey, message ?? `Hourly token budget reached (${used}/${budget}); please try again later.`)
       }
     }
-    // The core hands over localized copies once per connection (see index.js).
+    // The core hands over localized copies and the diagnostics path once per
+    // connection (see index.js).
     const setCopy = (copy) => {
       if (copy?.streamEmpty !== undefined) streamEmptyCopy = copy.streamEmpty
       if (copy?.queueBusy !== undefined) copyQueueBusy = copy.queueBusy
+      if (copy?.inputTruncated !== undefined) copyInputTruncated = copy.inputTruncated
+      wireDiagLog = typeof copy?.wireLog === 'string' && copy.wireLog !== '' ? copy.wireLog : null
     }
     return {
       setCopy,
       onReplyStream,
       onQueueLimitReached,
       onTokenBudgetExceeded,
-      onReplyStreamEnd,
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
