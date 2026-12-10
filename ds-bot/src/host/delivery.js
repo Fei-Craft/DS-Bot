@@ -329,6 +329,8 @@ export function install(rt) {
     coordExactSeq,
     coordClaimToken,
     coordDeliveryKey,
+    ledgerDispatchSeqs,
+    roomMessageIdentities,
     shouldEnqueue,
     eventMeta,
   }) {
@@ -341,6 +343,12 @@ export function install(rt) {
     const resolvedWorkRef = workRef ?? rt.workRefOf?.(role === 'reply' ? replyTo : askWork ?? work ?? exchangeId)
     const idemKey = idempotencyKey ?? exchangeId
     const resolvedTransferId = transferId ?? (wake === false ? undefined : randomUUID())
+    const validLedgerDispatchSeqs = Array.isArray(ledgerDispatchSeqs)
+      ? ledgerDispatchSeqs.filter(Number.isInteger)
+      : []
+    const validRoomMessageIdentities = Array.isArray(roomMessageIdentities)
+      ? [...new Set(roomMessageIdentities.filter(key => typeof key === 'string' && key.trim() !== '').map(key => key.trim()))]
+      : []
     const source = {
       kind: SOURCE_KIND,
       form: 'relay',
@@ -376,6 +384,8 @@ export function install(rt) {
       ...(Number.isInteger(coordExactSeq) ? { coordExactSeq } : {}),
       ...(typeof coordClaimToken === 'string' && coordClaimToken !== '' ? { coordClaimToken } : {}),
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
+      ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
+      ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
       ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
         ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
         ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
@@ -453,6 +463,7 @@ export function install(rt) {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             await rt.ensureCapabilities?.(targetSessionId)
             const agent = await resolveAgent(targetSessionId)
+            if (shouldEnqueue?.(agent) === false) return exchangeId
             if (typeof agent.appendNote === 'function') {
               agent.appendNote(message, { idempotencyKey: idemKey })
               enqueued = true
@@ -464,7 +475,7 @@ export function install(rt) {
         await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
           await rt.ensureCapabilities?.(targetSessionId)
           const agent = await resolveAgent(targetSessionId)
-          if (shouldEnqueue?.() === false) return exchangeId
+          if (shouldEnqueue?.(agent) === false) return exchangeId
           if (steer) agent.steer(message, { idempotencyKey: idemKey })
           else agent.followup(message, { idempotencyKey: idemKey })
           enqueued = true

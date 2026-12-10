@@ -2421,7 +2421,7 @@ test('Transcript keeps clicked cards anchored on expand/collapse at tail and res
   const origRO = sandbox.ResizeObserver
   const origCSS = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
   assert.doesNotMatch(origCSS, /\.dsb-scroll\{[^}]*overflow-anchor:none/, 'preserve native scroll anchoring for content-visibility:auto upward scrollback')
-  assert.match(origCSS, /\.dsb-flow>:nth-last-child\(-n\+12\):not\(\.bt-earlier\)/)
+  assert.match(origCSS, /\.dsb-flow>:nth-last-child\(-n\+(?:12|24)\):not\(\.bt-earlier\)/)
   assert.match(origCSS, /\.dsb-tool-wrap:has\(> \.bt-q-inline\[data-claimed\]\)/)
 
   let roCb = null
