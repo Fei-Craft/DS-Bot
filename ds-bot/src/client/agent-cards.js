@@ -53,7 +53,10 @@ export function useLocalAgents(wanted) {
 // from a `--version` line so it sits cleanly beside the agent's name.
 export const shortVersion = (version) => {
   if (!version) return ''
-  return String(version)
+  // eslint-disable-next-line no-control-regex
+  const clean = String(version).replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').trim()
+  if (/^(?:error|warn(?:ing)?):/iu.test(clean) || !/\d/.test(clean)) return ''
+  return clean
     .replace(/\s*\([^)]*\)\s*$/u, '')
     .replace(/^[a-z][\w-]*\s+(?=v?\d)/iu, '')
     .trim()

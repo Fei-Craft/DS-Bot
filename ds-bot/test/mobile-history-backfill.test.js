@@ -851,17 +851,17 @@ test('image and file-download skip permanently unreadable parts when scanning mu
     throw new RemoteError('session/not-found', 'cold', {})
   }
 
-  // `image` scans newest-first (`part2` then `part1`): corrupt `part2` is skipped so `part1` serves the image.
-  pageErrors.set(part2, new SessionQueryError('stored session is corrupt', 'SESSION_QUERY_CORRUPT_SESSION'))
-  const img = await rt.mobileEndpoint('image', { sessionId: part2, attachmentId: photo.attachmentId })
-  assert.equal(Buffer.from(img.data, 'base64').toString(), 'PNG bytes')
-
-  // Transient error on `part2` must propagate for `image`.
+  // Transient error on `part2` must propagate for `image` (checked before caching the locator in `imageLocators`).
   pageErrors.set(part2, Object.assign(new Error('EACCES'), { code: 'EACCES', errno: -13, syscall: 'open' }))
   await assert.rejects(
     rt.mobileEndpoint('image', { sessionId: part2, attachmentId: photo.attachmentId }),
     { code: 'EACCES' },
   )
+
+  // `image` scans newest-first (`part2` then `part1`): corrupt `part2` is skipped so `part1` serves the image.
+  pageErrors.set(part2, new SessionQueryError('stored session is corrupt', 'SESSION_QUERY_CORRUPT_SESSION'))
+  const img = await rt.mobileEndpoint('image', { sessionId: part2, attachmentId: photo.attachmentId })
+  assert.equal(Buffer.from(img.data, 'base64').toString(), 'PNG bytes')
   pageErrors.delete(part2)
 
   // `file-download` scans `[...owned].reverse()` (`part1` then `part2`): corrupt `part1` is skipped so `part2` serves the file.

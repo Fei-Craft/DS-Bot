@@ -8,14 +8,21 @@ import {
   MAX_CONTROL_FRAME_BYTES,
   MAX_RELAY_FRAME_BYTES,
   PROTOCOL_VERSION,
+  RELAY_BINARY_CAPABILITY,
+  RELAY_CAPABILITY,
   SecureMessageCodec,
   createControlFrame,
   createMessage,
+  decodeBinaryRelayFrame,
   decodeControlFrame,
-  decodeMessage,
+  decodeMessageWithBinary,
+  encodeBinaryRelayFrame,
   encodeControlFrame,
   encodeMessage,
+  isBinaryReply,
   utf8ByteLength,
+  uuidBytesToHex,
+  uuidToBytes,
   type ConnectRequestPayload,
   type ControlFrame,
   type ControlFrameByteLimits,
@@ -30,7 +37,7 @@ import {
 import type { HostLinkStatus, HostRequest } from './host.ts'
 import { deviceIdFor, fromBase64Url, toBase64Url } from './keys.ts'
 import { NoiseIkSession, createNoisePrologue } from './noise.ts'
-import { decodeHandshakeHello, encodeHandshakeHello, type HandshakeHello } from './pairing.ts'
+import { BINARY_RPC_FEATURE, decodeHandshakeHello, encodeHandshakeHello, type HandshakeHello } from './pairing.ts'
 import type { DeviceIdentity } from './secure-transport.ts'
 import { waitForRelayCapacity } from './transport.ts'
 import { closeSocketWithHardDeadline } from './socket-close.ts'
@@ -61,6 +68,10 @@ export interface DirectHostLinkOptions {
 
 interface DirectTunnel {
   connectionId: string
+  connectionIdBytes?: Uint8Array
+  connectionIdHex?: string
+  binaryRelay: boolean
+  binaryRpc: boolean
   ws: WebSocket
   deviceId: string
   identityKey: string
@@ -83,6 +94,7 @@ interface ClientPeer {
   deviceId?: string
   identityKey?: string
   helloDone: boolean
+  binaryRelay: boolean
   lastPong: number
   acceptedAt: number
   retired: boolean
@@ -99,8 +111,6 @@ interface PhysicalSocket {
   openedAt: number
   admissionOverdraft: boolean
 }
-
-const RELAY_CAPABILITY = 'transport.relay'
 const SERVER_VERSION = 'ds-bot-direct/0.1.0'
 const MAX_CALLS_PER_TUNNEL = 32
 const MAX_EMIT_PENDING = 256
@@ -517,6 +527,7 @@ export class DirectHostLink {
       ws,
       address,
       helloDone: false,
+      binaryRelay: false,
       lastPong: Date.now(),
       acceptedAt: record.openedAt,
       retired: false,
@@ -541,7 +552,13 @@ export class DirectHostLink {
   private onPeerMessage(peer: ClientPeer, raw: RawData, isBinary: boolean): void {
     if (peer.retired || !this.peers.has(peer)) return
     try {
-      if (isBinary) throw new DirectError('INVALID_MESSAGE', 'Control frames must be text JSON.')
+      if (isBinary) {
+        if (!peer.helloDone || !peer.binaryRelay || peer.tunnel === undefined || !peer.tunnel.binaryRelay) {
+          throw new DirectError('INVALID_MESSAGE', 'Control frames must be text JSON.')
+        }
+        this.handleBinaryRelay(peer.tunnel, rawToUint8Array(raw))
+        return
+      }
       const text = typeof raw === 'string' ? raw : Buffer.isBuffer(raw) ? raw.toString('utf8') : Buffer.concat(raw as Buffer[]).toString('utf8')
       const frame = decodeControlFrame(text, LIMITS)
       if (!peer.helloDone) {
@@ -575,9 +592,11 @@ export class DirectHostLink {
     try { validKey = typeof identityKey === 'string' && typeof deviceId === 'string' && deviceIdFor(identityKey) === deviceId } catch {}
     if (!validKey) throw new DirectError('AUTH_INVALID', 'Invalid device identity.')
 
+    const hasBinaryRelay = payload.capabilities.includes(RELAY_BINARY_CAPABILITY)
     peer.deviceId = deviceId
     peer.identityKey = identityKey
     peer.helloDone = true
+    peer.binaryRelay = hasBinaryRelay
     if (peer.helloTimer !== undefined) {
       clearTimeout(peer.helloTimer)
       peer.helloTimer = undefined
@@ -597,7 +616,7 @@ export class DirectHostLink {
       heartbeatIntervalMs: HEARTBEAT_MS,
       maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
       maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES,
-      capabilities: [RELAY_CAPABILITY],
+      capabilities: hasBinaryRelay ? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY] : [RELAY_CAPABILITY],
       authMode: 'off',
     } satisfies HelloAckPayload)
   }
@@ -661,8 +680,14 @@ export class DirectHostLink {
     }
     this.makePendingRoom(clientDeviceId)
     const { identity } = this.options
+    const idBytes = peer.binaryRelay ? uuidToBytes(connectionId) : undefined
+    const idHex = idBytes === undefined ? undefined : uuidBytesToHex(idBytes)
     const tunnel: DirectTunnel = {
       connectionId,
+      connectionIdBytes: idBytes,
+      connectionIdHex: idHex,
+      binaryRelay: idBytes !== undefined,
+      binaryRpc: false,
       ws: peer.ws,
       deviceId: clientDeviceId,
       identityKey: clientIdentityKey,
@@ -691,7 +716,7 @@ export class DirectHostLink {
     }
     peer.tunnel = tunnel
     this.pendingTunnels.set(connectionId, tunnel)
-    this.sendControl(peer.ws, 'connect.accepted', { connectionId })
+    this.sendControl(peer.ws, 'connect.accepted', { connectionId, ...(tunnel.binaryRelay ? { binary: true } : {}) })
   }
 
   private async handleHandshake(tunnel: DirectTunnel, payload: Partial<SecureHandshakePayload>): Promise<void> {
@@ -712,7 +737,12 @@ export class DirectHostLink {
       }
       if (this.pendingTunnels.get(tunnel.connectionId) !== tunnel) return
       if (!allowed) throw new DirectError('NOT_PAIRED', 'The phone is not paired.')
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(this.options.name === undefined ? {} : { name: this.options.name }))
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true
+      const replyHello: HandshakeHello = {
+        ...(this.options.name === undefined ? {} : { name: this.options.name }),
+        ...(tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}),
+      }
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello))
       if (tunnel.handshakeTimer !== undefined) {
         clearTimeout(tunnel.handshakeTimer)
         tunnel.handshakeTimer = undefined
@@ -737,6 +767,21 @@ export class DirectHostLink {
     }
   }
 
+  private handleBinaryRelay(tunnel: DirectTunnel, bytes: Uint8Array): void {
+    if (tunnel.stage !== 'ready' || tunnel.connectionIdHex === undefined) {
+      throw new DirectError('INVALID_MESSAGE', 'Binary relay frame received before tunnel was ready.')
+    }
+    const decoded = decodeBinaryRelayFrame(bytes, LIMITS)
+    if (decoded.connectionIdHex !== tunnel.connectionIdHex || decoded.counter <= tunnel.lastCounter) {
+      throw new DirectError('INVALID_MESSAGE', 'Binary relay frame out of order.')
+    }
+    tunnel.lastCounter = decoded.counter
+    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext))
+    if (plain === undefined) return
+    const { message, binary } = decodeMessageWithBinary(plain)
+    void this.serve(tunnel, message, binary)
+  }
+
   private handleRelay(tunnel: DirectTunnel, payload: Partial<RelayPayload>): void {
     if (tunnel.stage !== 'ready' || !Number.isSafeInteger(payload.counter) || payload.counter! <= tunnel.lastCounter
       || typeof payload.ciphertext !== 'string') {
@@ -745,14 +790,16 @@ export class DirectHostLink {
     tunnel.lastCounter = payload.counter!
     const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)))
     if (plain === undefined) return
-    void this.serve(tunnel, decodeMessage(plain))
+    const { message, binary } = decodeMessageWithBinary(plain)
+    void this.serve(tunnel, message, binary)
   }
 
-  private async serve(tunnel: DirectTunnel, message: RemoteMessage): Promise<void> {
+  private async serve(tunnel: DirectTunnel, message: RemoteMessage, binary?: Uint8Array): Promise<void> {
     if (message.type !== 'rpc.request' || tunnel.calls.has(message.id)) return
     const { method, params } = message.payload as Partial<RpcRequestPayload>
     const requestId = message.id
     let reply: RemoteMessage
+    let replyBinary: Uint8Array | undefined
     if (typeof method !== 'string' || method.length === 0) {
       reply = createMessage('rpc.error', { requestId, code: 'INVALID_REQUEST', message: 'The call has no method.' })
     } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
@@ -761,8 +808,18 @@ export class DirectHostLink {
       const controller = new AbortController()
       tunnel.calls.set(requestId, controller)
       try {
-        const result = await this.options.handle(method, params, { deviceId: tunnel.deviceId, signal: controller.signal })
-        reply = createMessage('rpc.response', { requestId, result: result ?? null })
+        const rawResult = await this.options.handle(method, params, {
+          deviceId: tunnel.deviceId,
+          signal: controller.signal,
+          ...(binary !== undefined ? { binary } : {}),
+          supportsBinary: tunnel.binaryRpc,
+        })
+        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
+          reply = createMessage('rpc.response', { requestId, result: rawResult.value ?? null })
+          replyBinary = rawResult.binary
+        } else {
+          reply = createMessage('rpc.response', { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null })
+        }
       } catch (error) {
         const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'HOST_ERROR'
         reply = createMessage('rpc.error', { requestId, code, message: error instanceof Error ? error.message : String(error) })
@@ -772,7 +829,7 @@ export class DirectHostLink {
       if (controller.signal.aborted) return
     }
     if (this.tunnelFor(tunnel.connectionId) !== tunnel) return
-    await this.sendSecure(tunnel, encodeMessage(reply)).catch(() => this.dropTunnel(tunnel, 'SEND_FAILED'))
+    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.dropTunnel(tunnel, 'SEND_FAILED'))
   }
 
   private sendSecure(tunnel: DirectTunnel, data: Uint8Array): Promise<void> {
@@ -782,17 +839,26 @@ export class DirectHostLink {
           throw new Error('The tunnel closed.')
         }
         const ciphertext = tunnel.noise.encrypt(plaintext)
-        const frame = encodeControlFrame(createControlFrame('relay', {
-          connectionId: tunnel.connectionId,
-          targetDeviceId: tunnel.deviceId,
-          counter: tunnel.counter,
-          ciphertext: toBase64Url(ciphertext),
-        } satisfies RelayPayload), LIMITS)
-        await waitForRelayCapacity(tunnel.ws, utf8ByteLength(frame))
-        if (this.tunnelFor(tunnel.connectionId) !== tunnel || tunnel.ws.readyState !== WebSocket.OPEN) {
-          throw new Error('The tunnel closed.')
+        if (tunnel.binaryRelay && tunnel.connectionIdBytes !== undefined) {
+          const frame = encodeBinaryRelayFrame(tunnel.connectionIdBytes, tunnel.counter, ciphertext, LIMITS)
+          await waitForRelayCapacity(tunnel.ws, frame.byteLength)
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || tunnel.ws.readyState !== WebSocket.OPEN) {
+            throw new Error('The tunnel closed.')
+          }
+          tunnel.ws.send(frame, { binary: true })
+        } else {
+          const frame = encodeControlFrame(createControlFrame('relay', {
+            connectionId: tunnel.connectionId,
+            targetDeviceId: tunnel.deviceId,
+            counter: tunnel.counter,
+            ciphertext: toBase64Url(ciphertext),
+          } satisfies RelayPayload), LIMITS)
+          await waitForRelayCapacity(tunnel.ws, utf8ByteLength(frame))
+          if (this.tunnelFor(tunnel.connectionId) !== tunnel || tunnel.ws.readyState !== WebSocket.OPEN) {
+            throw new Error('The tunnel closed.')
+          }
+          tunnel.ws.send(frame)
         }
-        tunnel.ws.send(frame)
         tunnel.counter += 1
       }
     })
@@ -862,6 +928,12 @@ export class DirectHostLink {
     if (ws.readyState !== WebSocket.OPEN) throw new Error('The client connection is not open.')
     ws.send(encodeControlFrame(createControlFrame(type, payload), LIMITS))
   }
+}
+
+function rawToUint8Array(raw: RawData): Uint8Array {
+  if (raw instanceof Uint8Array) return raw
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
+  return Buffer.concat(raw)
 }
 
 function positiveLimit(value: number | undefined, fallback: number): number {

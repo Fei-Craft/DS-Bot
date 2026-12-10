@@ -7,8 +7,9 @@ import { sameVersion } from '../dsh-offer.js'
 import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
+import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
+import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -32,7 +33,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }) {
+export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -102,6 +103,50 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
     }
   }
+  const openSideApp = async (sessionId, descriptor, { auto = false, reopen = false } = {}) => {
+    const parsed = parseDescriptor(descriptor)
+    if (parsed === undefined) throw new Error('This card has no file to open.')
+    const tab = tabFromDescriptor(parsed, sessionId)
+    // A card from an earlier part reopens only after the host proves the file again against
+    // the conversation the card came from: an old card never rebinds to another folder, and
+    // a refusal leaves the panel as it was.
+    if (reopen) {
+      if (tab.app === 'live-preview') {
+        const opened = await call('live-preview-open', {
+          url: tab.displayPath,
+          title: tab.title,
+          appearance: tab.appearance,
+          viewport: tab.viewport,
+          zoom: tab.zoom,
+          sessionId: tab.sessionId,
+        })
+        if (opened?.ticketId) tab.ticketId = opened.ticketId
+      } else {
+        await call('side-app-open', reopenBody(tab))
+      }
+    }
+    const snap = roster.getSnapshot()
+    const subject = subjectOf(snap, sessionId)
+    let full = false
+    let replacedSessionId = null
+    ui.set((state) => {
+      const own = state.fileTabs?.[subject] ?? []
+      const prev = own.find(item => item.key === tab.key)
+      const result = openFileTab(own, tab)
+      full = result.full
+      if (result.full) return state
+      if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
+      const keep = auto && state.details && subjectOf(snap, state.details) !== subject
+      return {
+        ...state,
+        fileTabs: { ...state.fileTabs, [subject]: result.tabs },
+        ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
+      }
+    })
+    if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
+    if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
+    return tab
+  }
   return {
     // The pane starts at the rail's edge, so a floating drawer would stick out from under it.
     openNewChat: (mode, sectionId = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), newChat: mode, newChatSection: sectionId ?? null, inbox: false, inboxTarget: null, menu: null, palette: null, leftDrawer: false })) },
@@ -116,6 +161,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // Searching one group's own history, from its header.
     openGroupSearch: (roomId) => { if (roomId) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), groupSearch: { roomId, token: Date.now() }, palette: null, newChat: null, menu: null })) },
     closeGroupSearch: (token) => { ui.set(state => (state.groupSearch && (token === undefined || state.groupSearch.token === token) ? { ...state, groupSearch: null } : state)) },
+    openGroupActivity: (roomId, botId, since, switching) => {
+      if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return
+      ui.set(state => ({ ...state, groupActivity: { roomId, botId, since, switching } }))
+    },
+    closeGroupActivity: () => ui.set(state => (state.groupActivity ? { ...state, groupActivity: null } : state)),
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
@@ -153,7 +203,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
                 : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
-                  : state.view
+                  : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
+                    : state.view
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
     },
@@ -181,39 +232,36 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (!isSideApp(view) && view !== 'workspace') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
     },
-    // The Canvas and Reader tabs of a subject. A descriptor from a card, a tool result or
-    // an unconsumed open names the file; the host proves it again on every read. `auto`
-    // opens never move the user off the conversation they are in: they only touch the
-    // panel of the subject they belong to.
-    openSideApp: async (sessionId, descriptor, { auto = false, reopen = false } = {}) => {
-      const parsed = parseDescriptor(descriptor)
-      if (parsed === undefined) throw new Error('This card has no file to open.')
-      const tab = tabFromDescriptor(parsed, sessionId)
-      // A card from an earlier part reopens only after the host proves the file again against
-      // the conversation the card came from: an old card never rebinds to another folder, and
-      // a refusal leaves the panel as it was.
-      if (reopen) await call('side-app-open', reopenBody(tab))
-      const snap = roster.getSnapshot()
-      const subject = subjectOf(snap, sessionId)
-      let full = false
-      let replacedSessionId = null
+    toggleThreadMap: (id, force = false) => {
+      if (!id) return
       ui.set((state) => {
-        const own = state.fileTabs?.[subject] ?? []
-        const prev = own.find(item => item.key === tab.key)
-        const result = openFileTab(own, tab)
-        full = result.full
-        if (result.full) return state
-        if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
-        const keep = auto && state.details && subjectOf(snap, state.details) !== subject
-        return {
-          ...state,
-          fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-          ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
+        const snap = roster.getSnapshot()
+        const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
+        const closing = !force && sameSubject && state.view === 'chat-map' && panelFolded?.('chat-map') !== true
+        if (closing) {
+          return { ...state, details: null, view: 'details', renaming: false, tab: null, panelYield: false, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}) }
         }
+        return { ...state, inbox: false, details: id, view: 'chat-map', renaming: false, tab: null, panelYield: yieldTo(state, 'chat-map') }
       })
-      if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
-      if (full) throw new Error(`Close a file tab first: a panel holds at most ${FILE_TABS_MAX}.`)
-      return tab
+    },
+    // The Canvas, Reader and Live Preview tabs of a subject. A descriptor from a card,
+    // a tool result or an unconsumed open names the target; the host proves it again on
+    // every read. `auto` opens never move the user off the conversation they are in.
+    openSideApp,
+    openLivePreview: async (sessionId, options = {}) => {
+      const url = typeof options?.url === 'string' && options.url.trim() !== '' ? options.url.trim() : 'live-preview://new'
+      const descriptor = {
+        v: 1,
+        app: 'live-preview',
+        sessionId,
+        workspaceTag: 'live-preview',
+        displayPath: url,
+        ...(typeof options?.title === 'string' && options.title.trim() !== '' ? { title: options.title.trim() } : {}),
+        ...(options?.appearance ? { appearance: options.appearance } : {}),
+        ...(options?.viewport ? { viewport: options.viewport } : {}),
+        ...(options?.zoom ? { zoom: options.zoom } : {}),
+      }
+      return await openSideApp(sessionId, descriptor, { reopen: url !== 'live-preview://new' })
     },
     activateSideApp: (sessionId, key) => {
       ui.set((state) => {
@@ -229,6 +277,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const own = state.fileTabs?.[subject] ?? []
         const closing = own.find(tab => tab.key === key)
         if (closing === undefined) return state
+        if (closing.app === 'live-preview' && closing.ticketId) {
+          void call('live-preview-close', { ticketId: closing.ticketId }).catch(() => {})
+        }
         // Only this tab's own conversation loses its reading state.
         dropSession(key, closing.sessionId)
         const rest = closeFileTab(own, key)
@@ -343,6 +394,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setFlags: (id, flags) => after(call('set-flags', { id, ...flags })),
     saveSection,
     reorderSections: ids => after(call('section-order', { ids })),
+    reorderPinned: payload => after(call('pin-order', payload)),
     deleteSection: id => after(call('section-delete', { id })),
     beginSectionRename: id => ui.set(state => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set(state => (state.renameSection ? { ...state, renameSection: null } : state)),
@@ -400,6 +452,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
     addProvider: body => after(call('provider-add', body)),
     providerModels: body => call('provider-models', body),
+    testProvider: body => call('provider-test', body),
     providerDetail: (provider, options) => call('provider-detail', { provider, ...options }),
     saveProvider: body => after(call('provider-save', body)),
     removeProvider: provider => after(call('provider-remove', { provider })),
@@ -408,6 +461,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       const sessionId = typeof target === 'string' ? target : target?.sessionId
       return after(call('resume', { botId, ...(sessionId === undefined ? {} : { sessionId }), ...(target?.roomId === undefined ? {} : { roomId: target.roomId }) }))
     },
+    // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
+    dismissBlocked: (botIdOrItems, at) => after(call('dismiss-blocked', Array.isArray(botIdOrItems)
+      ? { items: botIdOrItems }
+      : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call('new-part', {
       botId,
@@ -447,8 +504,19 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     roomTodoCheck: (roomId, id, done) => after(call('room-todo', { roomId, id, done })),
     roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
     roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),
+    chatMapTodo: (payload) => {
+      const req = call('chat-map-todo', payload)
+      const touchesRoom = payload?.action === 'sync-room'
+        || payload?.action === 'clear-done'
+        || Boolean(payload?.syncedRoomTodoId)
+        || payload?.source === 'room'
+      return touchesRoom ? after(req) : req
+    },
     send: (sessionId, text, options = {}) => {
-      const request = options.request ?? { requestId: options.requestId ?? newSendRequestId() }
+      const explicitRequestId = typeof options.requestId === 'string' && options.requestId.trim() !== ''
+        ? options.requestId.trim()
+        : undefined
+      const request = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() }
       const payload = {
         sessionId: partFor(sessionId),
         text,
@@ -466,10 +534,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         try {
           return await dispatch(payload)
         } catch (error) {
-          if (!updateSendRequest(request, error) || options.requestId) throw error
+          if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+            request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
+          }
+          if (!updateSendRequest(request, error) || explicitRequestId) throw error
           try {
             return await dispatch({ ...payload, requestId: request.requestId })
           } catch (retryError) {
+            if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+              request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
+            }
             updateSendRequest(request, retryError)
             throw retryError
           }
@@ -545,9 +619,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     secretEncrypt: passphrase => after(call('secret-encrypt', { passphrase })),
     secretDecrypt: passphrase => after(call('secret-decrypt', { passphrase })),
     secretRefreshExternal: (providerId, resolve = false) => after(call('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) })),
-    connectorConnect: (id, payload = {}) => after(call('connector-connect', { id, ...payload })),
+    connectorConnect: (id, payload = {}) => call('connector-connect', { id, ...payload }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorDisconnect: id => after(call('connector-disconnect', { id })),
-    connectorRetry: id => after(call('connector-retry', { id })),
+    connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
     connectorCancel: id => after(call('connector-cancel', { id })),
     connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
@@ -576,7 +650,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
-    cloudAuthStart: provider => after(call('cloud-auth-start', { provider })),
+    cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
+      provider,
+      ...(opts?.remote ? { remote: true } : {}),
+      ...(opts?.mode ? { mode: opts.mode } : {}),
+    })),
+    cloudAuthComplete: callbackUrl => after(call('cloud-auth-complete', { callbackUrl })),
     cloudAuthCancel: () => after(call('cloud-auth-cancel')),
     cloudAuthSignOut: () => after(call('cloud-auth-signout')),
     apiSet: settings => after(call('api-set', settings)),
@@ -616,6 +695,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     scheduleCreate: task => call('schedule-create', task),
     scheduleDelete: (sessionId, id) => call('schedule-delete', { sessionId, id }),
     schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
+    scheduleRun: (id, dryRun = false) => call('schedule-run', { id, dryRun }),
+    scheduleTest: draft => call('schedule-test', draft),
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
@@ -652,11 +733,32 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set(state => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }))
     },
     // A message with no failure behind it (a review that expired, a window without the
-    // column, or `/new-part` feedback): a toast, but not in the client-error log.
+    // column, dictation notices, or `/new-part` feedback): a toast, not in the error log.
     notice: (text, options) => ui.set(state => ({
       ...state,
-      toast: { text, ...(options?.tone ? { tone: options.tone } : {}), token: Date.now() },
+      toast: {
+        text,
+        ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.action && typeof options.action.run === 'function' ? { action: options.action } : {}),
+        token: Date.now(),
+      },
     })),
+    // #3091: the earlier-parts surface reports how a steered jump walk ended ('done' |
+    // 'limited' | 'error'), for the jump driver's continuation channel; null clears it.
+    // The verdict carries the jump id it answers: one whose walk was superseded by a newer
+    // jump before its result arrived must not pollute the new jump's state.
+    finishEarlierJump: (status, id) => ui.set(state => (state.jumpEarlier === undefined || state.jumpEarlier === null
+      || (id !== undefined && state.jumpEarlier.id !== id)
+      ? state
+      : status === null ? { ...state, jumpEarlier: null } : { ...state, jumpEarlier: { ...state.jumpEarlier, status } })),
+    // #3091: track live EarlierParts mount count per sessionId so the plugin jump driver
+    // knows whether an earlier-parts surface is mounted to answer `jumpEarlier`.
+    noteEarlierMounted: (sessionId, mounted) => {
+      if (!earlierMounted || typeof sessionId !== 'string' || sessionId === '') return
+      const next = (earlierMounted.get(sessionId) ?? 0) + (mounted ? 1 : -1)
+      if (next > 0) earlierMounted.set(sessionId, next)
+      else earlierMounted.delete(sessionId)
+    },
     dismissToast: token => ui.set(state => (state.toast && (token === undefined || state.toast.token === token) ? { ...state, toast: null } : state)),
     noteTurnTime: (sessionId, turn, key, time) => {
       if (sessionId === undefined || !Number.isFinite(turn) || !Number.isFinite(time)) return
@@ -1287,4 +1389,160 @@ export function startComputerBridge({
     stopped = true
     for (const cleanup of cleanups) cleanup()
   }
+}
+
+// Canonical settings page ids recognized by `selectPanel` in standalone mode.
+export const SETTINGS_PANEL_IDS = new Set([
+  'overview', 'account', 'general', 'shortcuts', 'appearance',
+  'models', 'local-agents', 'bot-models', 'deepseek-services',
+  'bots', 'groups', 'schedules',
+  'connectors', 'im', 'phone', 'api',
+  'computer', 'browser', 'web-search', 'capabilities', 'secrets',
+  'plugins', 'usage', 'about', 'privacy', 'feedback',
+])
+
+// Shared action assembler: builds the complete shared-view action surface from
+// team-core controllers plus narrow host callbacks, so neither adapter defines
+// shared-view actions directly.
+export function assembleTeamActions({
+  call,
+  after,
+  store,
+  foldWrites,
+  panelFolded,
+  nav,
+  updateCtrl,
+  browserCtrl,
+  earlierMounted,
+  clearPanelYieldOnToggle = false,
+  host = {},
+  extra = {},
+}) {
+  const { roster, ui, live, cards, heldCards, turnClock, questionDrafts, partFor } = store
+  const baseActions = teamActions({
+    call,
+    after,
+    partFor,
+    roster,
+    ui,
+    live,
+    cards,
+    heldCards,
+    turnClock,
+    panelFolded,
+    questionDrafts,
+    foldWrites,
+    earlierMounted,
+  })
+  const storeActions = createStoreActions({ store, clearPanelYieldOnToggle })
+
+  const actions = {}
+  const sharedActions = {
+    ...baseActions,
+    ...storeActions,
+    ...nav.actions,
+    ...updateCtrl.actions,
+    ...browserCtrl.actions,
+
+    closePanel: () => {
+      baseActions.closePanel()
+      host.afterClosePanel?.()
+    },
+    closeOverlay: () => {
+      if (ui.getSnapshot().groupActivity) {
+        actions.closeGroupActivity()
+        return
+      }
+      const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
+      baseActions.closeOverlay()
+      if (!hadDialog) host.afterCloseOverlay?.()
+    },
+    toggleDetails: (id, force) => {
+      baseActions.toggleDetails(id, force)
+      host.afterToggleDetails?.()
+    },
+
+    openChanges: async (changes) => {
+      if (changes === null || typeof changes !== 'object'
+        || typeof changes.sessionId !== 'string'
+        || !Number.isInteger(changes.seq)
+        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
+      let available = false
+      try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
+      if (!available) { actions.notice(t('These changes are no longer available')); return }
+      await host.openChanges?.(changes, actions)
+    },
+
+    steerQueued: async (sessionId) => {
+      if (!sessionId || typeof host.steerQueued !== 'function') return
+      const tryBotBatch = async (ids) => {
+        if (roster.getSnapshot().byId?.[sessionId] === undefined) return 'fallback'
+        try {
+          const result = await actions.steerQueueBatch(sessionId, ids)
+          return result?.fallback === true ? 'fallback' : 'done'
+        } catch (error) {
+          return error?.code === 'bot/not-found' ? 'fallback' : 'failed'
+        }
+      }
+      const reportSteerError = () => {
+        actions.reportError(new Error(t('Couldn’t steer the queued messages. Try again.')), 'steer-queue')
+      }
+      await host.steerQueued(sessionId, { tryBotBatch, reportSteerError, actions })
+    },
+
+    isAgentSession: id => Boolean(host.isAgentSession?.(id)),
+    openSession: (id, message) => {
+      if (host.isAgentSession?.(id)) return actions.openAgentSession(id)
+      nav.bumpNavSeq()
+      const target = partFor(id)
+      const fromInbox = ui.getSnapshot().inbox === true
+      return host.openTeamSession?.({ id, target, fromInbox, message, actions })
+    },
+    openAgentSession: sessionId => host.openAgentSession?.(sessionId, { nav, actions }),
+    setSurface: mode => host.setSurface?.(mode, { actions }),
+
+    addAgent: (...args) => host.agent?.addAgent?.(...args),
+    openAgent: (...args) => host.agent?.openAgent?.(...args),
+    newAgentSession: (...args) => host.agent?.newAgentSession?.(...args),
+    archiveAgentSession: (...args) => host.agent?.archiveAgentSession?.(...args),
+    renameAgentSession: (...args) => host.agent?.renameAgentSession?.(...args),
+    forkSession: (...args) => host.agent?.forkSession?.(...args),
+    removeAgent: (...args) => host.agent?.removeAgent?.(...args),
+
+    selectPanel: id => host.selectPanel?.(id, actions),
+    toggleSidebar: () => (host.toggleSidebar ? host.toggleSidebar(actions) : actions.toggleLeftHidden()),
+    setSidebarWide: next => (host.setSidebarWide ? host.setSidebarWide(next, actions) : actions.setSidebarPref(next ? 'open' : 'hidden')),
+
+    canOpenFiles: () => Boolean(host.canOpenFiles?.()),
+    openFiles: () => host.openFiles?.(actions),
+    canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
+    newTerminal: () => host.newTerminal?.(actions),
+    watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
+
+    canReferenceChat: () => Boolean(host.canReferenceChat?.()),
+    referenceChat: (sessionId, arg) => host.referenceChat?.(sessionId, arg),
+
+    speech: () => host.speech?.(),
+    voiceSetup: providerId => host.voiceSetup?.(providerId) ?? null,
+    closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
+    turnFacts: sessionId => host.turnFacts?.(sessionId),
+    watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
+
+    draftFiles: ids => host.drafts?.draftFiles?.(ids) ?? [],
+    restoreDraftFiles: (sessionId, files) => host.drafts?.restoreDraftFiles?.(sessionId, files) ?? [],
+    releaseDraftFiles: ids => host.drafts?.releaseDraftFiles?.(ids),
+
+    signInEntry: () => host.account?.signInEntry?.() ?? null,
+    canSignIn: () => Boolean(host.account?.canSignIn?.()),
+    accountT: () => host.account?.accountT?.() ?? (key => key),
+
+    holdSettingsLook: () => (host.holdSettingsLook ? host.holdSettingsLook() : () => {}),
+  }
+
+  for (const key of Object.keys(extra)) {
+    if (Object.hasOwn(sharedActions, key)) {
+      throw new Error(`assembleTeamActions: extra action "${key}" collides with a shared action`)
+    }
+  }
+  return Object.assign(actions, sharedActions, extra)
 }

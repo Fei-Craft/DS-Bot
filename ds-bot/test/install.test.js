@@ -125,10 +125,16 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     // side-app.js: the write/edit diff-base capture, then the module's own cleanup.
     'on tools/execute',
     'effect ds-bot: side apps',
+    'effect ds-bot: chat-map',
     'effect ds-bot: chat index',
     'effect ds-bot: group rounds',
     'on session/event',
     'effect ds-bot: group step lines',
+    // groups.js: group inbox-to-ledger ownership handover, dispatch recovery, and pre-step backstop.
+    'on agent/created',
+    'on session/event',
+    'on agent/status',
+    'on agent/pre-step',
     'on llm/stream',
     'on agent/created',
     'on agent/disposed',
@@ -197,6 +203,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: learning',
     'on agent/disposed',
     'on workspace/session-archived',
+    'effect ds-bot: script schedules lifecycle',
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/inbox/inserted',
@@ -271,6 +278,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET,HEAD /api/bot/workspace-media',
     'route POST /api/bot',
     'effect ds-bot: load state',
+    'effect ds-bot: events',
     'effect ds-bot: local agents',
   ])
 })
