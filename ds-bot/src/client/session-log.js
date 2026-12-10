@@ -12,7 +12,7 @@
 import { assembleAssistantStream } from '@deepseek-ai/dsh-llm/assistant-stream'
 
 /** @returns {SessionLog} a log that holds nothing yet */
-export const emptyLog = () => ({ header: null, cursor: -1, events: [], hasMore: false, projections: null, writing: null, streamRevision: null, revision: 0 })
+export const emptyLog = () => ({ header: null, cursor: -1, events: [], hasMore: false, projections: null, projectionsCursor: null, writing: null, streamRevision: null, revision: 0 })
 
 const seqOf = event => event.seq
 const changed = (log, change) => ({ ...log, ...change, revision: log.revision + 1 })
@@ -81,6 +81,9 @@ export function applyFrame(log, frame) {
     const opening = frame.records.map(record => record.event)
     const { events, joined } = join(log, frame.header, opening)
     const attempt = frame.assistantStream?.activeAttempt
+    const projectionsCursor = Number.isSafeInteger(frame.projections?.asOfSeq)
+      ? frame.projections.asOfSeq
+      : (Number.isSafeInteger(frame.cursor) ? frame.cursor : -1)
     return {
       log: changed(log, {
         header: frame.header,
@@ -88,6 +91,7 @@ export function applyFrame(log, frame) {
         events,
         hasMore: joined ? log.hasMore : frame.hasMore,
         projections: frame.projections ?? null,
+        projectionsCursor,
         writing: attempt === undefined ? null : newWriting(attempt, attempt.nextIndex, attempt.stream),
         streamRevision: frame.assistantStream?.revision ?? null,
       }),
@@ -246,5 +250,5 @@ export function transcriptOf(log) {
 
 /**
  * @typedef {{ header: object | null, cursor: number, events: object[], hasMore: boolean, projections: object | null,
- *   writing: object | null, streamRevision: number | null, revision: number }} SessionLog
+ *   projectionsCursor: number | null, writing: object | null, streamRevision: number | null, revision: number }} SessionLog
  */

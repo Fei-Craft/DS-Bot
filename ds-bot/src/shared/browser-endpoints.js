@@ -13,7 +13,7 @@ export const BROWSER_ALLOWED = new Set([
   'stage-upload-start', 'stage-upload-chunk', 'stage-upload-finish', 'stage-upload-abort',
   'image', 'markdown-image',
   'file-text', 'file-download', 'stop-chat', 'stop-room-work',
-  'answer-question', 'dismiss-question', 'view-reply', 'dismiss-view',
+  'answer-question', 'dismiss-question', 'view-reply', 'dismiss-view', 'dismiss-blocked',
   'approval-answer', 'btw-delete', 'secret-cancel', 'connector-request-cancel',
   'resume-work', 'cancel-work', 'resume-room-pause',
   // Bot background tasks
