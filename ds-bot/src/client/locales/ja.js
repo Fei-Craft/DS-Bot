@@ -346,6 +346,7 @@ export const JA = {
   "Move section down": "セクションを下へ移動",
   "Ungroup section": "セクションを解除",
   "Remove from section": "セクションから外す",
+  "Move to section": "セクションへ移動",
   "Move to new section…": "新しいセクションへ移動…",
   "Add to {name}": "{name} に追加",
   "Add existing": "既存のチャットを追加",

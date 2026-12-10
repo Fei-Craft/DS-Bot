@@ -247,6 +247,7 @@ var init_zh = __esm({
       "Move section down": "下移分组",
       "Ungroup section": "解散分组",
       "Remove from section": "移出分组",
+      "Move to section": "移至分组",
       "Move to new section…": "移至新分组…",
       "Add to {name}": "添加到 {name}",
       "Add existing": "添加已有对话",
@@ -4372,6 +4373,7 @@ var init_ja = __esm({
       "Move section down": "セクションを下へ移動",
       "Ungroup section": "セクションを解除",
       "Remove from section": "セクションから外す",
+      "Move to section": "セクションへ移動",
       "Move to new section…": "新しいセクションへ移動…",
       "Add to {name}": "{name} に追加",
       "Add existing": "既存のチャットを追加",
@@ -8788,6 +8790,7 @@ var init_ko = __esm({
       "Move section down": "섹션 아래로 이동",
       "Ungroup section": "섹션 해제",
       "Remove from section": "섹션에서 제거",
+      "Move to section": "섹션으로 이동",
       "Move to new section…": "새 섹션으로 이동…",
       "Add to {name}": "{name}에 추가",
       "Add existing": "기존 대화 추가",
@@ -13248,6 +13251,7 @@ var init_es = __esm({
       "Move section down": "Bajar sección",
       "Ungroup section": "Desagrupar sección",
       "Remove from section": "Quitar de la sección",
+      "Move to section": "Mover a sección",
       "Move to new section…": "Mover a nueva sección…",
       "Add to {name}": "Añadir a {name}",
       "Add existing": "Añadir existente",
@@ -17707,6 +17711,7 @@ var init_fr = __esm({
       "Move section down": "Descendre la section",
       "Ungroup section": "Dissocier la section",
       "Remove from section": "Retirer de la section",
+      "Move to section": "Déplacer vers une section",
       "Move to new section…": "Déplacer vers une nouvelle section…",
       "Add to {name}": "Ajouter à {name}",
       "Add existing": "Ajouter une discussion existante",
@@ -22123,6 +22128,7 @@ var init_de = __esm({
       "Move section down": "Abschnitt nach unten",
       "Ungroup section": "Abschnitt auflösen",
       "Remove from section": "Aus Abschnitt entfernen",
+      "Move to section": "In Abschnitt verschieben",
       "Move to new section…": "In neuen Abschnitt verschieben…",
       "Add to {name}": "Zu {name} hinzufügen",
       "Add existing": "Vorhandenen Chat hinzufügen",
@@ -40593,6 +40599,12 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-menu[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
 .bt-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-menu-hint{flex:none;color:var(--bt-ink-3);font-size:12px;font-variant-numeric:tabular-nums}
+.bt-menu button.bt-menu-sub-trigger[aria-expanded=true]{background:var(--bt-hover)}
+.bt-menu button.bt-menu-sub-trigger .bt-menu-hint{margin-left:4px;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px}
+.bt-menu-chev{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);margin-right:-2px}
+.bt-menu button .bt-menu-chev svg{width:14px;height:14px;margin:0}
+.bt-menu.bt-submenu{min-width:196px;max-width:min(280px,calc(100vw - 16px));max-height:min(320px,calc(100vh - 16px));max-height:min(320px,calc(100dvh - 16px));overflow-y:auto}
+.bt-menu.bt-submenu button{flex:none}
 .bt-palette-layer{position:fixed;inset:var(--bt-chrome-top,0px) 0 0;z-index:70;pointer-events:auto;font-family:var(--bt-font)}
 .bt-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.18);animation:bt-fade .22s ease-out}
 body[data-ds-dark-theme] .bt-backdrop{background:rgba(0,0,0,.38)}
@@ -92973,22 +92985,287 @@ var import_react116 = require("react");
 init_text();
 init_i18n();
 var SECTION_COLORS = ["blue", "orange", "green", "violet", "rose"];
-function sectionMoveItems(entry, roster, actions) {
-  const sections = roster.sections ?? [];
-  return [
-    ...sections.map((sec) => [
-      sec.name,
-      FolderIcon,
-      () => actions.setFlags(entry.id, { sectionId: entry.sectionId === sec.id ? null : sec.id }),
-      false,
-      entry.sectionId === sec.id
-    ]),
-    entry.sectionId ? [t("Remove from section"), FolderIcon, () => actions.setFlags(entry.id, { sectionId: null })] : null,
-    [t("Move to new section…"), PlusIcon, async () => {
-      const sec = await actions.saveSection({ items: [entry.id] });
-      if (sec?.id) actions.beginSectionRename(sec.id);
-    }]
-  ].filter(Boolean);
+var SUBMENU_EXIT_MS = 120;
+var SUBMENU_CLOSE_DELAY_MS = 160;
+var isTouchOnly = () => typeof window !== "undefined" && noHover();
+function menuSize(node, box) {
+  return {
+    width: node && Number.isFinite(node.offsetWidth) && node.offsetWidth > 0 ? node.offsetWidth : box.width,
+    height: node && Number.isFinite(node.offsetHeight) && node.offsetHeight > 0 ? node.offsetHeight : box.height
+  };
+}
+function clampMenuPlace(menu, node) {
+  const box = node?.getBoundingClientRect?.();
+  if (!box) return null;
+  const { width, height } = menuSize(node, box);
+  return {
+    left: Math.max(8, Math.min(menu.x, window.innerWidth - width - 8)),
+    top: Math.max(8, Math.min(menu.y, viewBottom() - height - 8))
+  };
+}
+function createSectionAction(entry, actions) {
+  return async () => {
+    const sec = await actions.saveSection({ items: [entry.id] });
+    if (sec?.id) actions.beginSectionRename(sec.id);
+  };
+}
+function sectionMenuGroup(entry, sections, actions) {
+  if (!entry) return [];
+  if (sections.length > 0) return [{ kind: "section-submenu" }];
+  return [[t("Move to new section…"), PlusIcon, createSectionAction(entry, actions)]];
+}
+function useSectionSubmenu({ menuRef, mainPlace, entry, sections, actions, leaving, onError }) {
+  const hasSections = Boolean(entry) && sections.length > 0;
+  const [open, setOpen] = (0, import_react116.useState)(false);
+  const [scrollTick, setScrollTick] = (0, import_react116.useState)(0);
+  const [subPlace, setSubPlace] = (0, import_react116.useState)(null);
+  const subRef = (0, import_react116.useRef)(null);
+  const subTriggerRef = (0, import_react116.useRef)(null);
+  const closeTimerRef = (0, import_react116.useRef)(null);
+  const openSourceRef = (0, import_react116.useRef)(null);
+  const pendingFocusRef = (0, import_react116.useRef)(false);
+  const stateRef = (0, import_react116.useRef)({ open: false, hasSections: false });
+  const active = open && !leaving && hasSections;
+  stateRef.current = { open: active, hasSections };
+  const [shown, subLeaving] = useLinger(active, SUBMENU_EXIT_MS);
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+  const focusFirstSubItem = () => {
+    const first = subRef.current?.querySelector?.('button[role^="menuitem"]:not(:disabled)');
+    first?.focus?.();
+  };
+  const openNow = (source, focusFirst = false) => {
+    clearCloseTimer();
+    if (!stateRef.current.hasSections) return;
+    openSourceRef.current = source;
+    if (focusFirst) {
+      if (stateRef.current.open) {
+        focusFirstSubItem();
+        return;
+      }
+      pendingFocusRef.current = true;
+    }
+    setOpen(true);
+  };
+  const closeNow = (restoreFocus = false) => {
+    clearCloseTimer();
+    pendingFocusRef.current = false;
+    openSourceRef.current = null;
+    setOpen(false);
+    if (restoreFocus) subTriggerRef.current?.focus?.();
+  };
+  const scheduleClose = () => {
+    if (!stateRef.current.open) return;
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      openSourceRef.current = null;
+      setOpen(false);
+    }, SUBMENU_CLOSE_DELAY_MS);
+  };
+  useEscape(() => closeNow(true), active, { priority: ESCAPE_PRIORITY.MENU + 1 });
+  (0, import_react116.useEffect)(() => () => clearCloseTimer(), []);
+  (0, import_react116.useEffect)(() => {
+    if (!active || !pendingFocusRef.current) return;
+    pendingFocusRef.current = false;
+    focusFirstSubItem();
+  }, [active]);
+  (0, import_react116.useEffect)(() => {
+    const node = menuRef.current;
+    if (!active || !node || typeof node.addEventListener !== "function") return void 0;
+    const onScroll = () => setScrollTick((value) => value + 1);
+    node.addEventListener("scroll", onScroll, { passive: true });
+    return () => node.removeEventListener("scroll", onScroll);
+  }, [active, menuRef]);
+  const tick = useViewport(active);
+  (0, import_react116.useLayoutEffect)(() => {
+    if (!active || typeof window === "undefined") return;
+    const triggerNode = subTriggerRef.current;
+    const subNode = subRef.current;
+    const triggerBox = triggerNode?.getBoundingClientRect?.();
+    const subBox = subNode?.getBoundingClientRect?.();
+    if (!triggerBox || !subBox) return;
+    const menuNode = menuRef.current;
+    const menuBox = menuNode?.getBoundingClientRect?.();
+    const gap = 4;
+    const pad2 = 8;
+    const hasMenuLayout = Boolean(menuNode && Number.isFinite(menuNode.offsetWidth) && menuNode.offsetWidth > 0);
+    const anchorLeft = hasMenuLayout ? mainPlace.left : menuBox ? menuBox.left : triggerBox.left;
+    const anchorRight = hasMenuLayout ? mainPlace.left + menuNode.offsetWidth : menuBox ? menuBox.right : triggerBox.right;
+    const rightStart = anchorRight + gap;
+    const leftEnd = anchorLeft - gap;
+    const vw = window.innerWidth;
+    const vh = viewBottom();
+    const { width: subW, height: subH } = menuSize(subNode, subBox);
+    let left;
+    let originX;
+    if (rightStart + subW <= vw - pad2) {
+      left = rightStart;
+      originX = "left";
+    } else if (leftEnd - subW >= pad2) {
+      left = leftEnd - subW;
+      originX = "right";
+    } else if (vw - rightStart >= leftEnd) {
+      left = Math.max(pad2, Math.min(rightStart, vw - subW - pad2));
+      originX = "left";
+    } else {
+      left = Math.max(pad2, Math.min(leftEnd - subW, vw - subW - pad2));
+      originX = "right";
+    }
+    const triggerTop = hasMenuLayout && triggerNode.offsetParent === menuNode && Number.isFinite(triggerNode.offsetTop) ? mainPlace.top + triggerNode.offsetTop - (menuNode.scrollTop || 0) : triggerBox.top;
+    const rawTop = triggerTop - 6;
+    const top = Math.max(pad2, Math.min(rawTop, vh - subH - pad2));
+    const originY = top < rawTop - 16 ? "bottom" : "top";
+    const origin = `${originY} ${originX}`;
+    setSubPlace((prev) => prev && prev.left === left && prev.top === top && prev["--bt-origin"] === origin ? prev : { left, top, "--bt-origin": origin });
+  }, [active, tick, mainPlace.left, mainPlace.top, scrollTick, sections.length, menuRef]);
+  const handlersRef = (0, import_react116.useRef)(null);
+  handlersRef.current = {
+    handleKeyDown(event) {
+      const activeEl = typeof document === "undefined" ? null : document.activeElement;
+      if (stateRef.current.open) {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          closeNow(true);
+          return true;
+        }
+        if (subRef.current && activeEl && subRef.current.contains?.(activeEl)) {
+          return stepMenuFocus(subRef.current, event, subTriggerRef.current);
+        }
+        if (event.key === "ArrowRight" && activeEl && activeEl === subTriggerRef.current) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          focusFirstSubItem();
+          return true;
+        }
+        return false;
+      }
+      if (stateRef.current.hasSections && event.key === "ArrowRight" && activeEl && activeEl === subTriggerRef.current) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        openNow("keyboard", true);
+        return true;
+      }
+      return false;
+    },
+    onMainFocusMoved() {
+      const activeEl = typeof document === "undefined" ? null : document.activeElement;
+      if (stateRef.current.open && activeEl !== subTriggerRef.current) closeNow(false);
+    }
+  };
+  const runSubAction = (run2) => {
+    clearCloseTimer();
+    actions.closeMenu();
+    void Promise.resolve(run2()).catch(onError);
+  };
+  const currentSection = hasSections && entry?.sectionId ? sections.find((sec) => sec.id === entry.sectionId) : void 0;
+  const renderTrigger = () => (0, import_react116.createElement)(
+    "button",
+    {
+      key: "section-submenu",
+      ref: subTriggerRef,
+      type: "button",
+      role: "menuitem",
+      className: "bt-menu-sub-trigger",
+      "aria-haspopup": "menu",
+      "aria-expanded": active,
+      onMouseEnter: () => {
+        if (!isTouchOnly()) openNow("hover", false);
+      },
+      onMouseLeave: () => {
+        if (!isTouchOnly()) scheduleClose();
+      },
+      onClick: () => {
+        clearCloseTimer();
+        if (!stateRef.current.open) openNow("click", false);
+        else if (openSourceRef.current === "hover") openSourceRef.current = "click";
+        else closeNow(false);
+      },
+      onKeyDown: (event) => {
+        if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          openNow("keyboard", true);
+        } else if (event.key === "ArrowLeft" && stateRef.current.open) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          closeNow(true);
+        }
+      }
+    },
+    (0, import_react116.createElement)(FolderIcon),
+    (0, import_react116.createElement)("span", { className: "bt-menu-label" }, t("Move to section")),
+    currentSection ? (0, import_react116.createElement)("span", { className: "bt-menu-hint" }, currentSection.name) : null,
+    (0, import_react116.createElement)("span", { className: "bt-menu-chev", "aria-hidden": true }, (0, import_react116.createElement)(ChevronRightIcon))
+  );
+  const renderSubmenu = () => {
+    if (!shown || !hasSections) return null;
+    return (0, import_react116.createElement)(
+      "div",
+      {
+        ref: subRef,
+        className: "bt-menu bt-submenu",
+        role: "menu",
+        "aria-label": t("Move to section"),
+        style: subPlace ?? { left: 0, top: 0 },
+        "data-leaving": subLeaving || void 0,
+        onMouseEnter: () => {
+          if (!isTouchOnly()) clearCloseTimer();
+        },
+        onMouseLeave: () => {
+          if (!isTouchOnly()) scheduleClose();
+        },
+        onKeyDown: (event) => {
+          if (event.defaultPrevented) return;
+          if (event.key === "ArrowLeft" || event.key === "Escape") {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            closeNow(true);
+          }
+        }
+      },
+      sections.map((sec) => (0, import_react116.createElement)(
+        "button",
+        {
+          key: sec.id,
+          type: "button",
+          role: "menuitem",
+          onClick: () => runSubAction(() => actions.setFlags(entry.id, { sectionId: entry.sectionId === sec.id ? null : sec.id }))
+        },
+        (0, import_react116.createElement)(FolderIcon),
+        (0, import_react116.createElement)("span", { className: "bt-menu-label" }, sec.name),
+        entry.sectionId === sec.id ? (0, import_react116.createElement)("span", { className: "bt-menu-check" }, (0, import_react116.createElement)(CheckIcon)) : null
+      )),
+      (0, import_react116.createElement)("div", { className: "bt-menu-sep", role: "separator" }),
+      entry.sectionId ? (0, import_react116.createElement)("button", {
+        key: "remove-from-section",
+        type: "button",
+        role: "menuitem",
+        onClick: () => runSubAction(() => actions.setFlags(entry.id, { sectionId: null }))
+      }, (0, import_react116.createElement)(FolderIcon), (0, import_react116.createElement)("span", { className: "bt-menu-label" }, t("Remove from section"))) : null,
+      (0, import_react116.createElement)("button", {
+        key: "move-to-new-section",
+        type: "button",
+        role: "menuitem",
+        onClick: () => runSubAction(createSectionAction(entry, actions))
+      }, (0, import_react116.createElement)(PlusIcon), (0, import_react116.createElement)("span", { className: "bt-menu-label" }, t("Move to new section…")))
+    );
+  };
+  return {
+    close: () => closeNow(false),
+    handleKeyDown: (event) => handlersRef.current.handleKeyDown(event),
+    onMainFocusMoved: () => handlersRef.current.onMainFocusMoved(),
+    onOtherItemEnter: () => {
+      if (!isTouchOnly()) scheduleClose();
+    },
+    renderTrigger,
+    renderSubmenu
+  };
 }
 var useNullWork = () => "null";
 var useNullSessions = () => null;
@@ -93008,12 +93285,34 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const ref = (0, import_react116.useRef)(null);
   const trigger = (0, import_react116.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [armedDelete, setArmedDelete] = (0, import_react116.useState)(false);
+  const [place, setPlace] = (0, import_react116.useState)({ left: menu.x, top: menu.y });
+  const tick = useViewport();
+  (0, import_react116.useLayoutEffect)(() => {
+    const next = clampMenuPlace(menu, ref.current);
+    if (next) setPlace(next);
+  }, [menu.x, menu.y, tick]);
+  const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
+  const bot = isSpecial ? void 0 : roster.byId[menu.id];
+  const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
+  const entry = bot ?? room2;
+  const isTile = roster.mainBotId === menu.id;
+  const sections = roster.sections ?? [];
+  const submenu = useSectionSubmenu({
+    menuRef: ref,
+    mainPlace: place,
+    entry: isTile ? null : entry,
+    sections,
+    actions,
+    leaving,
+    onError: (error) => actions.reportError(error, "menu")
+  });
   (0, import_react116.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
     };
     const onKey = (event) => {
-      stepMenuFocus(ref.current, event, trigger.current);
+      if (submenu.handleKeyDown(event)) return;
+      if (stepMenuFocus(ref.current, event, trigger.current)) submenu.onMainFocusMoved();
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
@@ -93022,16 +93321,6 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       window.removeEventListener("keydown", onKey, true);
     };
   }, []);
-  const [place, setPlace] = (0, import_react116.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
-  (0, import_react116.useLayoutEffect)(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
-  const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
-  const bot = isSpecial ? void 0 : roster.byId[menu.id];
-  const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
   const useReadWork = useWork ?? useNullWork;
   const waitsRaw = useReadWork((work) => JSON.stringify(bot ? work.waiting?.[bot.id] ?? null : null));
   const waits = (0, import_react116.useMemo)(() => JSON.parse(waitsRaw), [waitsRaw]);
@@ -93043,10 +93332,8 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   });
   if (menu.kind === "agent" || menu.kind === "agent-session") return (0, import_react116.createElement)(AgentMenu, { menu, roster, actions, leaving });
   if (menu.kind === "section" || menu.kind === "section-add") return (0, import_react116.createElement)(SectionMenu, { menu, roster, actions, leaving });
-  const entry = bot ?? room2;
   if (entry === void 0) return null;
   const isMainBot2 = isMainOf(roster, menu.id);
-  const isTile = roster.mainBotId === menu.id;
   const mainCount = (roster.mainBotIds ?? []).length;
   const isPrivate = bot?.private === true;
   const deleteLabel = armedDelete ? t("Click again to delete") : room2 ? t("Delete group") : t("Delete");
@@ -93056,7 +93343,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       [t("Mark as Unread"), UnreadIcon, () => actions.markUnread(menu.id)],
       [isMuted(entry.id) ? t("Unmute notifications") : t("Mute notifications"), UnreadIcon, () => toggleMuted(entry.id)]
     ],
-    isTile ? [] : sectionMoveItems(entry, roster, actions),
+    isTile ? [] : sectionMenuGroup(entry, sections, actions),
     [
       bot ? [t("Rename Bot"), PencilIcon, () => actions.renameBot(bot.id)] : null,
       bot ? [t("Edit Bot"), GearIcon, () => actions.openSettings("bots", bot.id)] : null,
@@ -93084,28 +93371,39 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     ]
   ].map((group) => group.filter(Boolean)).filter((group) => group.length > 0);
   return (0, import_react116.createElement)(
-    "div",
-    { ref, className: "bt-menu", role: "menu", "aria-label": t("{name} actions", { name: bot?.name ?? room2.name }), style: place, "data-leaving": leaving || void 0 },
-    groups.map((group, index) => (0, import_react116.createElement)(
-      import_react116.Fragment,
-      { key: index },
-      index > 0 ? (0, import_react116.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
-      group.map(([label, Icon, run2, danger, checked, confirm]) => (0, import_react116.createElement)("button", {
-        key: confirm ? "delete" : label,
-        type: "button",
-        role: "menuitem",
-        className: danger ? "bt-danger" : void 0,
-        "data-confirm": confirm && armedDelete ? "" : void 0,
-        onClick: () => {
-          if (confirm && !armedDelete) {
-            setArmedDelete(true);
-            return;
-          }
-          actions.closeMenu();
-          void Promise.resolve(run2()).catch((error) => actions.reportError(error, "menu"));
-        }
-      }, (0, import_react116.createElement)(Icon), (0, import_react116.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react116.createElement)("span", { className: "bt-menu-check" }, (0, import_react116.createElement)(CheckIcon)) : null))
-    ))
+    import_react116.Fragment,
+    null,
+    (0, import_react116.createElement)(
+      "div",
+      { ref, className: "bt-menu", role: "menu", "aria-label": t("{name} actions", { name: bot?.name ?? room2.name }), style: place, "data-leaving": leaving || void 0 },
+      groups.map((group, index) => (0, import_react116.createElement)(
+        import_react116.Fragment,
+        { key: index },
+        index > 0 ? (0, import_react116.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+        group.map((item) => {
+          if (!Array.isArray(item) && item.kind === "section-submenu") return submenu.renderTrigger();
+          const [label, Icon, run2, danger, checked, confirm] = item;
+          return (0, import_react116.createElement)("button", {
+            key: confirm ? "delete" : label,
+            type: "button",
+            role: "menuitem",
+            className: danger ? "bt-danger" : void 0,
+            "data-confirm": confirm && armedDelete ? "" : void 0,
+            onMouseEnter: submenu.onOtherItemEnter,
+            onClick: () => {
+              if (confirm && !armedDelete) {
+                submenu.close();
+                setArmedDelete(true);
+                return;
+              }
+              actions.closeMenu();
+              void Promise.resolve(run2()).catch((error) => actions.reportError(error, "menu"));
+            }
+          }, (0, import_react116.createElement)(Icon), (0, import_react116.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react116.createElement)("span", { className: "bt-menu-check" }, (0, import_react116.createElement)(CheckIcon)) : null);
+        })
+      ))
+    ),
+    submenu.renderSubmenu()
   );
 }
 function SectionMenu({ menu, roster, actions, leaving }) {
@@ -93121,9 +93419,8 @@ function SectionMenu({ menu, roster, actions, leaving }) {
   const [place, setPlace] = (0, import_react116.useState)({ left: menu.x, top: menu.y });
   const tick = useViewport();
   (0, import_react116.useLayoutEffect)(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
+    const next = clampMenuPlace(menu, ref.current);
+    if (next) setPlace(next);
   }, [menu.x, menu.y, tick]);
   const sections = roster.sections ?? [];
   const index = sections.findIndex((sec2) => sec2.id === menu.id);
@@ -93265,27 +93562,37 @@ function SectionMenu({ menu, roster, actions, leaving }) {
 function AgentMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react116.useRef)(null);
   const trigger = (0, import_react116.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const [place, setPlace] = (0, import_react116.useState)({ left: menu.x, top: menu.y });
+  const tick = useViewport();
+  (0, import_react116.useLayoutEffect)(() => {
+    const next = clampMenuPlace(menu, ref.current);
+    if (next) setPlace(next);
+  }, [menu.x, menu.y, tick]);
+  const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
+  const sections = roster.sections ?? [];
+  const submenu = useSectionSubmenu({
+    menuRef: ref,
+    mainPlace: place,
+    entry: menu.kind === "agent" ? agent : null,
+    sections,
+    actions,
+    leaving,
+    onError: (error) => console.warn("[ds-bot]", error)
+  });
   (0, import_react116.useEffect)(() => {
     const onKey = (event) => {
-      stepMenuFocus(ref.current, event, trigger.current);
+      if (submenu.handleKeyDown(event)) return;
+      if (stepMenuFocus(ref.current, event, trigger.current)) submenu.onMainFocusMoved();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
-  const [place, setPlace] = (0, import_react116.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
-  (0, import_react116.useLayoutEffect)(() => {
-    const box = ref.current?.getBoundingClientRect();
-    if (!box) return;
-    setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
-  const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
   if (agent === void 0) return null;
   const groups = menu.kind === "agent" ? [
     [
       [agent.pinned ? t("Unpin") : t("Pin"), PinIcon, () => actions.setFlags(agent.id, { pinned: !agent.pinned })]
     ],
-    sectionMoveItems(agent, roster, actions),
+    sectionMenuGroup(agent, sections, actions),
     [
       [t("Remove DSH Agent"), TrashIcon, () => actions.removeAgent(agent.id), true]
     ]
@@ -93299,23 +93606,33 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     ]
   ];
   return (0, import_react116.createElement)(
-    "div",
-    { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? "DSH Agent" : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
-    groups.map((group, index) => (0, import_react116.createElement)(
-      import_react116.Fragment,
-      { key: index },
-      index > 0 ? (0, import_react116.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
-      group.map(([label, Icon, run2, danger, checked]) => (0, import_react116.createElement)("button", {
-        key: label,
-        type: "button",
-        role: "menuitem",
-        className: danger ? "bt-danger" : void 0,
-        onClick: () => {
-          actions.closeMenu();
-          void Promise.resolve(run2()).catch((error) => console.warn("[ds-bot]", error));
-        }
-      }, (0, import_react116.createElement)(Icon), (0, import_react116.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react116.createElement)("span", { className: "bt-menu-check" }, (0, import_react116.createElement)(CheckIcon)) : null))
-    ))
+    import_react116.Fragment,
+    null,
+    (0, import_react116.createElement)(
+      "div",
+      { ref, className: "bt-menu", role: "menu", "aria-label": menu.kind === "agent" ? "DSH Agent" : t("Session actions"), style: place, "data-leaving": leaving || void 0 },
+      groups.map((group, index) => (0, import_react116.createElement)(
+        import_react116.Fragment,
+        { key: index },
+        index > 0 ? (0, import_react116.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+        group.map((item) => {
+          if (!Array.isArray(item) && item.kind === "section-submenu") return submenu.renderTrigger();
+          const [label, Icon, run2, danger, checked] = item;
+          return (0, import_react116.createElement)("button", {
+            key: label,
+            type: "button",
+            role: "menuitem",
+            className: danger ? "bt-danger" : void 0,
+            onMouseEnter: submenu.onOtherItemEnter,
+            onClick: () => {
+              actions.closeMenu();
+              void Promise.resolve(run2()).catch((error) => console.warn("[ds-bot]", error));
+            }
+          }, (0, import_react116.createElement)(Icon), (0, import_react116.createElement)("span", { className: "bt-menu-label" }, label), checked ? (0, import_react116.createElement)("span", { className: "bt-menu-check" }, (0, import_react116.createElement)(CheckIcon)) : null);
+        })
+      ))
+    ),
+    submenu.renderSubmenu()
   );
 }
 

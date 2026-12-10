@@ -347,6 +347,7 @@ export const ES = {
   'Move section down': 'Bajar sección',
   'Ungroup section': 'Desagrupar sección',
   'Remove from section': 'Quitar de la sección',
+  'Move to section': 'Mover a sección',
   'Move to new section…': 'Mover a nueva sección…',
   'Add to {name}': 'Añadir a {name}',
   'Add existing': 'Añadir existente',

@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
+import { makeStatefulReact } from './stateful-react.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
@@ -615,4 +616,326 @@ test('wide-mode section toggle does not run stale useListGlide WAAPI jumps, whil
   assert.equal(secB._animations.length, 1)
   assert.equal(secB._animations[0].frames[0].transform, 'translateY(90px)')
   assert.equal(botA._animations.length, 0, 'child row inside a gliding section must not double-translate')
+})
+
+test('ContextMenu and AgentMenu collapse many sections into a sibling Move to section submenu with keyboard, hover, flip, and 0-section fallback', async () => {
+  const { React, render, unmount } = makeStatefulReact()
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const addTo = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set())
+    map.get(type).add(fn)
+  }
+  const removeFrom = (map, type, fn) => { map.get(type)?.delete(fn) }
+  const doc = {
+    body: {},
+    activeElement: null,
+    documentElement: { hasAttribute: () => false },
+    addEventListener: (type, fn) => addTo(docListeners, type, fn),
+    removeEventListener: (type, fn) => removeFrom(docListeners, type, fn),
+  }
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false }),
+    addEventListener: (type, fn) => addTo(winListeners, type, fn),
+    removeEventListener: (type, fn) => removeFrom(winListeners, type, fn),
+  }
+  const dispatchKey = (key) => {
+    const event = {
+      key,
+      isComposing: false,
+      keyCode: 0,
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() { this.defaultPrevented = true },
+      stopPropagation() { this.stopped = true },
+    }
+    for (const fn of Array.from(winListeners.get('keydown') ?? [])) {
+      fn(event)
+      if (event.stopped) return event
+    }
+    for (const fn of Array.from(docListeners.get('keydown') ?? [])) {
+      fn(event)
+      if (event.stopped) return event
+    }
+    return event
+  }
+  const modSub = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: modSub,
+    exports: modSub.exports,
+    require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+    window: win,
+    document: doc,
+    setTimeout,
+    clearTimeout,
+  })
+  const Menu = modSub.exports.ContextMenu
+
+  const findAll = (tree, pred, out = []) => {
+    if (Array.isArray(tree)) { tree.forEach(child => findAll(child, pred, out)); return out }
+    if (!tree || typeof tree !== 'object') return out
+    if (pred(tree)) out.push(tree)
+    for (const child of tree.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const labelOf = btn => findAll(btn, n => n.props?.className === 'bt-menu-label')[0]?.children?.join('') ?? ''
+  const hintOf = btn => findAll(btn, n => n.props?.className === 'bt-menu-hint')[0]?.children?.join('') ?? ''
+
+  const sections = Array.from({ length: 12 }, (_, i) => ({ id: `sec-${i + 1}`, name: `Section ${i + 1}` }))
+  const chief = { id: 'chief', name: 'Chief', createdAt: 1 }
+  const writer = { id: 'writer', name: 'Writer', sectionId: 'sec-3', createdAt: 2 }
+  const agent = { id: 'a1', name: 'DSH Agent', createdAt: 3 }
+  const roster = {
+    mainBotId: 'chief',
+    mainBotIds: ['chief'],
+    bots: [chief, writer],
+    rooms: [],
+    agents: [agent],
+    sections,
+    byId: { chief, writer },
+    roomsById: {},
+    agentsById: { a1: agent },
+    exchangeTurns: {},
+    ready: true,
+  }
+
+  let closed = 0
+  const flagged = []
+  const saved = []
+  const renamed = []
+  const actions = {
+    closeMenu: () => { closed += 1 },
+    setFlags: (id, patch) => { flagged.push([id, patch]); return Promise.resolve() },
+    saveSection: async (payload) => { saved.push(payload); return { id: 'sec-new' } },
+    beginSectionRename: id => renamed.push(id),
+    markUnread() {},
+    renameBot() {},
+    openSettings() {},
+    duplicateBot: async () => ({ id: 'copy' }),
+    openSession() {},
+    setMain() {},
+    deleteBot() {},
+    deleteRoom() {},
+    removeAgent() {},
+    reportError() {},
+  }
+
+  let mainRect = { left: 100, right: 320, top: 80, bottom: 420, width: 220, height: 340 }
+  let triggerRect = { left: 106, right: 314, top: 180, bottom: 210, width: 208, height: 30 }
+  const subRect = { left: 0, right: 220, top: 0, bottom: 320, width: 220, height: 320 }
+  let triggerEl = null
+  let firstSubBtnEl = null
+  let subEl = null
+
+  const attachRefs = (tree) => {
+    const menus = findAll(tree, n => n.type === 'div' && typeof n.props?.className === 'string' && n.props.className.split(' ').includes('bt-menu'))
+    const mainMenu = menus.find(m => !m.props.className.includes('bt-submenu'))
+    const subMenu = menus.find(m => m.props.className.includes('bt-submenu'))
+    const triggerBtn = findAll(mainMenu, n => n.type === 'button' && n.props?.className === 'bt-menu-sub-trigger')[0]
+    if (triggerBtn?.props?.ref) {
+      if (!triggerEl) triggerEl = { focus() { doc.activeElement = triggerEl }, getBoundingClientRect: () => triggerRect }
+      triggerBtn.props.ref.current = triggerEl
+    } else {
+      triggerEl = null
+    }
+    if (mainMenu?.props?.ref) {
+      mainMenu.props.ref.current = {
+        getBoundingClientRect: () => mainRect,
+        querySelectorAll: () => (triggerEl ? [triggerEl] : []),
+        addEventListener() {},
+        removeEventListener() {},
+      }
+    }
+    if (subMenu?.props?.ref) {
+      const subBtns = findAll(subMenu, n => n.type === 'button' && n.props?.role === 'menuitem')
+      const subBtnEls = subBtns.map((btn, idx) => {
+        const el = { index: idx, label: labelOf(btn), focus() { doc.activeElement = el } }
+        return el
+      })
+      firstSubBtnEl = subBtnEls[0] ?? null
+      subEl = {
+        getBoundingClientRect: () => subRect,
+        querySelector: () => subBtnEls[0] ?? null,
+        querySelectorAll: () => subBtnEls,
+        contains: el => subBtnEls.includes(el),
+      }
+      subMenu.props.ref.current = subEl
+    } else {
+      subEl = null
+      firstSubBtnEl = null
+    }
+  }
+
+  try {
+    // 1. Multi-section Bot ContextMenu collapses 12 sections into 1 top-level row
+    const botProps = { menu: { kind: 'bot', id: 'writer', x: 100, y: 100 }, roster, actions }
+    let tree = render(React.createElement(Menu, botProps), attachRefs)
+    let menus = findAll(tree, n => n.type === 'div' && typeof n.props?.className === 'string' && n.props.className.split(' ').includes('bt-menu'))
+    assert.equal(menus.length, 1, 'submenu must start closed')
+    const topItems = findAll(menus[0], n => n.type === 'button' && n.props?.role === 'menuitem')
+    const topLabels = topItems.map(labelOf)
+    assert.equal(topLabels.includes('Move to section'), true, 'top-level menu must show Move to section row')
+    assert.equal(topLabels.includes('Section 1'), false, 'top-level menu must not flatten individual sections')
+    assert.equal(topLabels.includes('Section 12'), false, 'top-level menu must not flatten individual sections')
+    assert.equal(topLabels.includes('Delete'), true, 'Delete action stays reachable in compact top-level menu')
+    const triggerBtn = topItems.find(btn => btn.props.className === 'bt-menu-sub-trigger')
+    assert.equal(triggerBtn.props['aria-haspopup'], 'menu')
+    assert.equal(triggerBtn.props['aria-expanded'], false)
+    assert.equal(hintOf(triggerBtn), 'Section 3', 'trigger row shows current section hint')
+    assert.equal(findAll(triggerBtn, n => n.props?.className === 'bt-menu-chev').length, 1, 'trigger row renders right chevron')
+
+    // 2. Hover opens sibling .bt-submenu outside main .bt-menu, anchored to right edge (320 + 4 = 324)
+    triggerBtn.props.onMouseEnter()
+    tree = render(React.createElement(Menu, botProps), attachRefs)
+    tree = render(React.createElement(Menu, botProps), attachRefs)
+    menus = findAll(tree, n => n.type === 'div' && typeof n.props?.className === 'string' && n.props.className.split(' ').includes('bt-menu'))
+    assert.equal(menus.length, 2, 'submenu mounts as sibling outside main .bt-menu')
+    const [mainMenu, subMenu] = menus
+    assert.equal(findAll(mainMenu, n => n.props?.className?.includes('bt-submenu')).length, 0, 'submenu must not nest inside main .bt-menu')
+    assert.equal(subMenu.props.style.left, 324, 'submenu anchors to right side (rect.right + 4)')
+    assert.equal(subMenu.props.style.top, 174, 'submenu aligns first row with trigger row')
+    const subItems = findAll(subMenu, n => n.type === 'button' && n.props?.role === 'menuitem')
+    assert.equal(subItems.length, 14, 'submenu lists 12 sections + Remove from section + Move to new section…')
+    assert.deepEqual(subItems.slice(0, 12).map(labelOf), sections.map(s => s.name))
+    assert.equal(labelOf(subItems[12]), 'Remove from section')
+    assert.equal(labelOf(subItems[13]), 'Move to new section…')
+    const checkedLabels = subItems.filter(btn => findAll(btn, n => n.props?.className === 'bt-menu-check').length > 0).map(labelOf)
+    assert.deepEqual(checkedLabels, ['Section 3'], 'only the current section shows CheckIcon')
+
+    // 3. Flip to left side when near right edge of viewport (1040 - 220 - 4 = 816)
+    mainRect = { left: 1040, right: 1260, top: 80, bottom: 420, width: 220, height: 340 }
+    triggerRect = { left: 1046, right: 1254, top: 180, bottom: 210, width: 208, height: 30 }
+    const flippedProps = { menu: { kind: 'bot', id: 'writer', x: 1040, y: 80 }, roster, actions }
+    // Render 1 commits main place update; render 2 commits submenu layout measurement; render 3 reflects updated subPlace.
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    const flippedSub = findAll(tree, n => n.props?.className?.includes('bt-submenu'))[0]
+    assert.equal(flippedSub.props.style.left, 816, 'submenu flips to left when right side lacks room')
+
+    // 4. Hover-leave delay is cancelled when entering submenu (safe diagonal movement)
+    const currentTrigger = findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0]
+    currentTrigger.props.onMouseLeave()
+    flippedSub.props.onMouseEnter()
+    await new Promise(resolve => setTimeout(resolve, 200))
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    assert.equal(findAll(tree, n => n.props?.className?.includes('bt-submenu')).length, 1, 'entering submenu cancels close delay')
+
+    // 5. Clicking section items, Remove from section, and Move to new section… invoke actions & closeMenu
+    const latestSubItems = findAll(findAll(tree, n => n.props?.className?.includes('bt-submenu'))[0], n => n.type === 'button')
+    latestSubItems[6].props.onClick() // Section 7
+    latestSubItems[2].props.onClick() // Section 3 (toggle off)
+    latestSubItems[12].props.onClick() // Remove from section
+    latestSubItems[13].props.onClick() // Move to new section…
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(JSON.parse(JSON.stringify(flagged)), [
+      ['writer', { sectionId: 'sec-7' }],
+      ['writer', { sectionId: null }],
+      ['writer', { sectionId: null }],
+    ])
+    assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{ items: ['writer'] }])
+    assert.deepEqual(renamed, ['sec-new'])
+    assert.equal(closed, 4)
+
+    // 6. Escape closes submenu first and restores focus to trigger; second Escape closes main menu
+    doc.activeElement = firstSubBtnEl
+    dispatchKey('Escape')
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    assert.equal(closed, 4, 'first Escape closes only submenu, not main menu')
+    assert.equal(doc.activeElement, triggerEl, 'closing submenu via Escape returns focus to trigger')
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0].props['aria-expanded'], false)
+
+    // Re-open with ArrowRight -> focuses first submenu item; ArrowLeft closes and returns focus to trigger
+    dispatchKey('ArrowRight')
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0].props['aria-expanded'], true)
+    assert.equal(doc.activeElement, firstSubBtnEl, 'ArrowRight opens submenu and moves focus to first item')
+    dispatchKey('ArrowLeft')
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0].props['aria-expanded'], false)
+    assert.equal(doc.activeElement, triggerEl, 'ArrowLeft closes submenu and restores focus to trigger')
+
+    // Re-open with Enter on trigger button
+    findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0].props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0].props['aria-expanded'], true)
+    dispatchKey('Escape')
+    tree = render(React.createElement(Menu, flippedProps), attachRefs)
+    assert.equal(closed, 4)
+    dispatchKey('Escape')
+    assert.equal(closed, 5, 'Escape closes main menu once submenu is already closed')
+  } finally {
+    unmount()
+  }
+
+  // 7. 0 sections shows Move to new section… directly at top level without a submenu
+  try {
+    const emptyRoster = { ...roster, sections: [], byId: { chief, writer: { ...writer, sectionId: undefined } } }
+    const tree = render(React.createElement(Menu, { menu: { kind: 'bot', id: 'writer', x: 100, y: 100 }, roster: emptyRoster, actions }), attachRefs)
+    const items = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem')
+    const labels = items.map(labelOf)
+    assert.equal(labels.includes('Move to section'), false, '0 sections must not wrap in an empty submenu')
+    assert.equal(labels.includes('Move to new section…'), true, '0 sections shows Move to new section… directly')
+  } finally {
+    unmount()
+  }
+
+  // 8. AgentMenu also uses Move to section submenu when sections exist, and direct item when 0 sections
+  try {
+    const agentProps = { menu: { kind: 'agent', id: 'a1', x: 100, y: 100 }, roster, actions }
+    let tree = render(React.createElement(Menu, agentProps), attachRefs)
+    const agentTopLabels = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem').map(labelOf)
+    assert.equal(agentTopLabels.includes('Move to section'), true, 'AgentMenu collapses sections into Move to section')
+    assert.equal(agentTopLabels.includes('Section 1'), false, 'AgentMenu must not flatten section names at top level')
+    const agentTrigger = findAll(tree, n => n.props?.className === 'bt-menu-sub-trigger')[0]
+    agentTrigger.props.onClick()
+    tree = render(React.createElement(Menu, agentProps), attachRefs)
+    const agentSubItems = findAll(findAll(tree, n => n.props?.className?.includes('bt-submenu'))[0], n => n.type === 'button')
+    // Agent is not in any section, so Remove from section is omitted: 12 sections + Move to new section… = 13
+    assert.equal(agentSubItems.length, 13)
+    assert.equal(agentSubItems.map(labelOf).includes('Remove from section'), false)
+    agentSubItems[0].props.onClick()
+    assert.deepEqual(JSON.parse(JSON.stringify(flagged.at(-1))), ['a1', { sectionId: 'sec-1' }])
+  } finally {
+    unmount()
+  }
+
+  try {
+    const emptyRoster = { ...roster, sections: [] }
+    const tree = render(React.createElement(Menu, { menu: { kind: 'agent', id: 'a1', x: 100, y: 100 }, roster: emptyRoster, actions }), attachRefs)
+    const labels = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitem').map(labelOf)
+    assert.equal(labels.includes('Move to section'), false)
+    assert.equal(labels.includes('Move to new section…'), true)
+  } finally {
+    unmount()
+  }
+
+  // 9. Main menu clamping uses untransformed offsetHeight/offsetWidth so bt-pop-drop scale(.96) never clips bottom Delete
+  try {
+    let clampedPlace = null
+    const scaledMain = {
+      offsetWidth: 224,
+      offsetHeight: 438,
+      getBoundingClientRect: () => ({ left: 144, right: 359, top: 500, bottom: 920.48, width: 215.04, height: 420.48 }),
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    const attachScaled = (tree) => {
+      const m = findAll(tree, n => n.type === 'div' && n.props?.className === 'bt-menu')[0]
+      if (m?.props?.ref) m.props.ref.current = scaledMain
+    }
+    const nearBottomProps = { menu: { kind: 'bot', id: 'writer', x: 144, y: 500 }, roster, actions }
+    render(React.createElement(Menu, nearBottomProps), attachScaled)
+    const tree2 = render(React.createElement(Menu, nearBottomProps), attachScaled)
+    clampedPlace = findAll(tree2, n => n.type === 'div' && n.props?.className === 'bt-menu')[0].props.style
+    assert.equal(clampedPlace.top, 354, 'main menu top must clamp by resting offsetHeight (800 - 438 - 8 = 354), not scale(.96) rect')
+  } finally {
+    unmount()
+  }
+
+  // 10. Submenu CSS enforces viewport-bounded scrollable height
+  assert.ok(SHELL_CSS.includes('.bt-menu.bt-submenu{') && SHELL_CSS.includes('max-height:min(320px,calc(100dvh - 16px))') && SHELL_CSS.includes('overflow-y:auto'))
 })

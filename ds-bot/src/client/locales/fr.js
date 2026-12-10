@@ -346,6 +346,7 @@ export const FR = {
   "Move section down": "Descendre la section",
   "Ungroup section": "Dissocier la section",
   "Remove from section": "Retirer de la section",
+  "Move to section": "Déplacer vers une section",
   "Move to new section…": "Déplacer vers une nouvelle section…",
   "Add to {name}": "Ajouter à {name}",
   "Add existing": "Ajouter une discussion existante",

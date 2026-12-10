@@ -347,6 +347,7 @@ export const DE = {
   'Move section down': 'Abschnitt nach unten',
   'Ungroup section': 'Abschnitt auflösen',
   'Remove from section': 'Aus Abschnitt entfernen',
+  'Move to section': 'In Abschnitt verschieben',
   'Move to new section…': 'In neuen Abschnitt verschieben…',
   'Add to {name}': 'Zu {name} hinzufügen',
   'Add existing': 'Vorhandenen Chat hinzufügen',

@@ -1326,6 +1326,12 @@ body[data-ds-dark-theme] .bt-menu{background:color-mix(in srgb,var(--bt-card) 96
 .bt-menu[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
 .bt-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-menu-hint{flex:none;color:var(--bt-ink-3);font-size:12px;font-variant-numeric:tabular-nums}
+.bt-menu button.bt-menu-sub-trigger[aria-expanded=true]{background:var(--bt-hover)}
+.bt-menu button.bt-menu-sub-trigger .bt-menu-hint{margin-left:4px;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px}
+.bt-menu-chev{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);margin-right:-2px}
+.bt-menu button .bt-menu-chev svg{width:14px;height:14px;margin:0}
+.bt-menu.bt-submenu{min-width:196px;max-width:min(280px,calc(100vw - 16px));max-height:min(320px,calc(100vh - 16px));max-height:min(320px,calc(100dvh - 16px));overflow-y:auto}
+.bt-menu.bt-submenu button{flex:none}
 .bt-palette-layer{position:fixed;inset:var(--bt-chrome-top,0px) 0 0;z-index:70;pointer-events:auto;font-family:var(--bt-font)}
 .bt-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.18);animation:bt-fade .22s ease-out}
 body[data-ds-dark-theme] .bt-backdrop{background:rgba(0,0,0,.38)}
