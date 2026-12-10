@@ -389,3 +389,62 @@ test('the title a branded page was served with stays until the first state answe
   installTitle(host, Observer, { getSnapshot: () => ({ ...EMPTY_ROSTER }), subscribe: () => () => {} })
   assert.equal(host.title, 'DS Bot')
 })
+
+const GOOD_FILL = GOOD_SVG.replace('<rect class="x"', '<rect class="x" fill="url(#a)" stroke="url(#a)"')
+
+test('processing instructions are refused; only the XML declaration at the start is allowed', () => {
+  assert.equal(svgProblem('<?xml version="1.0" encoding="UTF-8"?>\n' + GOOD_SVG), null)
+  assert.equal(svgProblem(GOOD_FILL), null)
+  const refused = {
+    'xml-stylesheet before the root': '<?xml-stylesheet type="text/xsl" href="x.xsl"?>' + GOOD_SVG,
+    'xml-stylesheet after the declaration': '<?xml version="1.0"?><?xml-stylesheet type="text/css" href="x.css"?>' + GOOD_SVG,
+    'xml-stylesheet inside the root': GOOD_SVG.replace('<defs>', '<?xml-stylesheet href="x.css"?><defs>'),
+    'a second XML declaration': GOOD_SVG + '<?xml version="1.0"?>',
+    'a declaration that is not at the start': GOOD_SVG.replace('<defs>', '<?xml version="1.0"?><defs>'),
+    'any other instruction': '<?php echo 1 ?>' + GOOD_SVG,
+  }
+  for (const [what, text] of Object.entries(refused)) assert.notEqual(svgProblem(text), null, what)
+  withFiles({ 'sheet.svg': refused['xml-stylesheet before the root'] }, (dir) => {
+    assert.equal(readIcon(join(dir, 'sheet.svg'), () => {}), null)
+  })
+})
+
+test('a link into another file is refused in any attribute, however it is written', () => {
+  const refused = {
+    'fill': GOOD_FILL.replace('fill="url(#a)"', 'fill="url(//example.test/t.svg#p)"'),
+    'stroke': GOOD_FILL.replace('stroke="url(#a)"', 'stroke="url( http://example.test/t.svg#p )"'),
+    'filter': GOOD_FILL.replace('<rect', '<rect filter="url(http://example.test/f.svg#x)"'),
+    'clip-path': GOOD_FILL.replace('<rect', '<rect clip-path="url(other.svg#c)"'),
+    'mask': GOOD_FILL.replace('<rect', '<rect mask="url(other.svg#m)"'),
+    'marker-start': GOOD_FILL.replace('<rect', '<rect marker-start="url(//example.test/m.svg#a)"'),
+    'cursor': GOOD_FILL.replace('<rect', '<rect cursor="url(//example.test/c.cur), auto"'),
+    'a character reference': GOOD_FILL.replace('fill="url(#a)"', 'fill="&#x75;rl(//example.test/t.svg#p)"'),
+    'a CSS escape': GOOD_FILL.replace('fill="url(#a)"', 'fill="\\75rl(//example.test/t.svg#p)"'),
+    'a "<" in a value': GOOD_FILL.replace('<rect', '<rect id="a<b"'),
+  }
+  for (const [what, text] of Object.entries(refused)) assert.notEqual(svgProblem(text), null, what)
+})
+
+test('style text and style attributes cannot load a file through entities, escapes or image-set', () => {
+  assert.equal(svgProblem(GOOD_SVG.replace('<rect', '<rect style="fill:url(#a);opacity:.5"')), null)
+  const refused = {
+    'style attribute with a character reference': GOOD_SVG.replace('<rect', '<rect style="fill:&#x75;rl(//example.test/c.svg#g)"'),
+    'style attribute with a CSS escape': GOOD_SVG.replace('<rect', '<rect style="fill:\\75rl(//example.test/c.svg#g)"'),
+    'style attribute with image-set': GOOD_SVG.replace('<rect', '<rect style="fill:image-set(\'//example.test/a.png\' 1x)"'),
+    'style attribute with -webkit-image-set': GOOD_SVG.replace('<rect', '<rect style="fill:-webkit-image-set(\'//example.test/a.png\' 1x)"'),
+    'style block with an @import written as a character reference': GOOD_SVG.replace('.x{', '&#x40;import "//example.test/a.css"; .x{'),
+    'style block with a CSS escape': GOOD_SVG.replace('.x{fill:url(#a)}', '.x{fill:\\75rl(//example.test/b.svg#g)}'),
+    'style block with image-set': GOOD_SVG.replace('.x{fill:url(#a)}', '.x{fill:image-set("//example.test/a.png" 1x)}'),
+    'style block with a remote url': GOOD_SVG.replace('url(#a)', 'url(//example.test/b.svg#g)'),
+  }
+  for (const [what, text] of Object.entries(refused)) assert.notEqual(svgProblem(text), null, what)
+})
+
+test('a quoted comment marker in a DOCTYPE cannot hide an entity declaration', () => {
+  const trick = '<!DOCTYPE svg "<!--" [<!ENTITY a "b">] "-->">\n' + GOOD_SVG
+  assert.notEqual(svgProblem(trick), null)
+  assert.equal(svgProblem('<!-- logo -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<!-- more -->\n' + GOOD_SVG), null)
+  withFiles({ 'trick.svg': trick }, (dir) => {
+    assert.equal(readIcon(join(dir, 'trick.svg'), () => {}), null)
+  })
+})

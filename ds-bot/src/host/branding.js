@@ -15,18 +15,26 @@ const SVG_ELEMENTS = new Set(['svg', 'g', 'defs', 'title', 'desc', 'path', 'rect
 const SVG_FILTER = /^fe[a-z]+$/
 const SVG_TAG = /<(\/?)([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)([^>]*?)(\/?)>/g
 const SVG_ATTR = /\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/y
-const SVG_CSS_ACTIVE = /@import|expression\s*\(|javascript:|url\(\s*(?!['"]?#)/i
+// Style text and every attribute value are read as CSS by the browser after the XML parser
+// has decoded character references and CSS has decoded backslash escapes, so neither is
+// allowed to appear. `url(` may point only into the same file (`#id`), and `image-set(`
+// loads a file from a plain string, so it is refused too.
+const SVG_CSS_ACTIVE = /[&\\]|@import|expression\s*\(|javascript:|image-set\s*\(|url\s*\(\s*(?!['"]?#)/i
+// What may come before the root element: the XML declaration (only at the very start, with
+// a space after `xml`, so `<?xml-stylesheet` is not taken for it), comments and one plain
+// DOCTYPE. Anything else starting with `<!` or `<?` is refused.
+const SVG_PROLOG = /^\s*(?:<!--[\s\S]*?-->|<!DOCTYPE svg [^>[]*>)/i
 
 // The reason an SVG is refused, or null. A prefix such as `s:script` is dropped before the
 // name is looked up, so it cannot hide an element; a link must start with `#`, which also
 // rules out `javascript:` written as character references.
 export function svgProblem(text) {
-  const body = text
-    .replace(/^﻿/, '')
-    .replace(/<\?xml[^>]*\?>/i, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!DOCTYPE svg [^>[]*>/i, '')
-  if (body.includes('<!')) return 'has a declaration other than a plain DOCTYPE or a comment'
+  let body = text.replace(/^\uFEFF/, '').replace(/^\s*<\?xml\s[^>]*\?>/i, '')
+  // The DOCTYPE goes before the comments inside the markup do: a quoted `<!--` in its
+  // identifiers is not a comment.
+  while (SVG_PROLOG.test(body)) body = body.replace(SVG_PROLOG, '')
+  body = body.replace(/<!--[\s\S]*?-->/g, '')
+  if (body.includes('<!') || body.includes('<?')) return 'has a declaration or processing instruction other than the XML declaration, a plain DOCTYPE or a comment'
   let bad = false
   let tags = 0
   const styles = []
@@ -43,7 +51,7 @@ export function svgProblem(text) {
       from = SVG_ATTR.lastIndex
       const key = match[1].slice(match[1].indexOf(':') + 1).toLowerCase()
       const value = match[2] ?? match[3] ?? ''
-      if (key.startsWith('on') || (key === 'href' && !value.startsWith('#')) || (key === 'style' && SVG_CSS_ACTIVE.test(value))) bad = true
+      if (key.startsWith('on') || (key === 'href' && !value.startsWith('#')) || value.includes('<') || SVG_CSS_ACTIVE.test(value)) bad = true
     }
     if (attributes.slice(from).trim() !== '') bad = true
     return local === 'style' ? '<style>' : ''
@@ -89,7 +97,7 @@ export function readIcon(path, warn) {
     return { type: 'image/png', sizes: `${width}x${height}`, bytes }
   }
   const text = bytes.toString('utf8')
-  if (/^(?:\uFEFF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg [^>[]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
+  if (/^(?:\uFEFF)?\s*(?:<\?xml\s[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE svg [^>[]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) {
     const problem = svgProblem(text)
     if (problem !== null) return fail(`is an SVG that ${problem}`)
     return { type: 'image/svg+xml', sizes: 'any', bytes }
