@@ -599,6 +599,55 @@ test('/v1/providers advertises sanitized TRUSTED_RELAY_ORIGINS when configured',
   }
 })
 
+test('mobile callbacks fail closed on a storage fault and never exchange or expose the upstream code', async t => {
+  resetRateLimits()
+  const env = await makeEnv()
+  t.after(() => env.DB.close())
+  const { challenge } = await pkcePair()
+  const nowMs = Date.parse('2026-12-09T07:00:00Z')
+  let exchanges = 0
+  const fetchFn = async () => { exchanges++; throw new Error('unexpected provider exchange') }
+  for (const provider of ['google', 'github']) {
+    const start = await handleRequest(new Request(
+      `${ISSUER}/v1/oauth/${provider}/start?client_type=mobile&redirect_uri=dsbot%3A%2F%2Fauth%2Fcallback&code_challenge=${challenge}&code_challenge_method=S256`,
+    ), env, { nowMs })
+    const state = new URL(start.headers.get('location')).searchParams.get('state')
+    assert.ok(state)
+    const url = `${ISSUER}/oauth/${provider}/callback?code=private-code&state=${state}`
+    const callback = (accept, lang) => handleRequest(new Request(url, {
+      headers: { accept, 'accept-language': lang },
+    }), env, { nowMs, fetchFn })
+    await env.DB.prepare(`CREATE TRIGGER fail_claim BEFORE DELETE ON auth_requests
+      BEGIN SELECT RAISE(ABORT, 'private storage detail'); END`).bind().run()
+    const browser = await callback('text/html', 'zh-CN')
+    assert.equal(browser.status, 503)
+    assert.equal(browser.headers.get('location'), null)
+    assert.equal(browser.headers.get('cache-control'), 'no-store')
+    assert.equal(browser.headers.get('referrer-policy'), 'no-referrer')
+    const page = await browser.text()
+    assert.match(page, /重新发起登录/)
+    assert.doesNotMatch(page, /private-code|private storage detail|dsbot:\/\/|<script/i)
+    assert.ok(!page.includes(state))
+    const api = await callback('application/json', 'en')
+    assert.equal(api.status, 503)
+    assert.deepEqual(await api.json(), { error: 'storage_unavailable' })
+    assert.equal(exchanges, 0)
+    await env.DB.prepare('DROP TRIGGER fail_claim').bind().run()
+    // The aborted DELETE left this state intact. Only the original provider
+    // can take it and only one of two overlapping callbacks may finish.
+    const denied = url.replace('code=private-code', 'error=access_denied')
+    const other = provider === 'google' ? 'github' : 'google'
+    const finish = target => handleRequest(new Request(target), env, { nowMs, fetchFn })
+    const wrong = await finish(denied.replace(`/${provider}/`, `/${other}/`))
+    assert.equal(wrong.status, 400)
+    const results = await Promise.all([finish(denied), finish(denied)])
+    assert.deepEqual(results.map(r => r.status).sort(), [302, 400])
+    assert.deepEqual(await results.find(r => r.status === 400).json(), { error: 'invalid_state' })
+    assert.match(results.find(r => r.status === 302).headers.get('location'), /^dsbot:\/\/auth\/callback\?error=access_denied/)
+    assert.equal(exchanges, 0)
+  }
+})
+
 test('mobile browser OAuth callback renders nonce-locked HTML handoff page with clickable button and copyable callback link', async () => {
   resetRateLimits()
   const env = await makeEnv()

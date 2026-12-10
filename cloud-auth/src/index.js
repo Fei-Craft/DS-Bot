@@ -491,42 +491,50 @@ async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
   if (!provider || !provider.isConfigured(env)) {
     return jsonResponse({ error: 'provider_unavailable' }, { status: 404, request, env })
   }
-  if (!env?.DB) return jsonResponse({ error: 'storage_unavailable' }, { status: 503, request, env })
-
   const url = new URL(request.url)
   const state = url.searchParams.get('state') ?? ''
   const upstreamError = url.searchParams.get('error')
   const upstreamCode = url.searchParams.get('code') ?? ''
 
-  const invalidStateResponse = () => {
-    if (wantsHtml(request)) {
-      const lang = preferredLang(request)
-      return htmlResponse(renderErrorPage({
-        title: lang === 'zh' ? '登录链接已失效' : 'Sign-in link expired',
-        message: lang === 'zh'
-          ? '该登录回调已使用或已过期，请返回 DS Bot 重新发起登录。'
-          : 'This sign-in callback has already been used or expired. Return to DS Bot and try again.',
-        code: 'invalid_state',
-        lang,
-      }), { status: 400, extraHeaders: { 'referrer-policy': 'no-referrer' } })
-    }
-    return jsonResponse({ error: 'invalid_state' }, { status: 400, request, env })
+  const callbackError = (code) => {
+    const unavailable = code === 'storage_unavailable'
+    const status = unavailable ? 503 : 400
+    const extraHeaders = { 'referrer-policy': 'no-referrer' }
+    if (!wantsHtml(request)) return jsonResponse({ error: code }, { status, request, env, extraHeaders })
+    const lang = preferredLang(request)
+    const copy = unavailable
+      ? {
+          title: lang === 'zh' ? '登录暂时不可用' : 'Sign-in temporarily unavailable',
+          message: lang === 'zh'
+            ? '暂时无法验证这次登录。请稍后返回 DS Bot 重新发起登录。'
+            : 'We could not verify this sign-in. Return to DS Bot and start a new sign-in in a few moments.',
+        }
+      : {
+          title: lang === 'zh' ? '登录链接已失效' : 'Sign-in link expired',
+          message: lang === 'zh'
+            ? '该登录回调已使用或已过期，请返回 DS Bot 重新发起登录。'
+            : 'This sign-in callback has already been used or expired. Return to DS Bot and try again.',
+        }
+    return htmlResponse(renderErrorPage({ ...copy, code, lang }), { status, extraHeaders })
   }
 
-  if (state === '') return invalidStateResponse()
+  if (state === '') return callbackError('invalid_state')
+  if (!env?.DB) return callbackError('storage_unavailable')
 
-  const authReq = await env.DB.prepare(
-    'SELECT state, provider, client_type, redirect_uri, client_state, code_challenge, expires_at FROM auth_requests WHERE state = ?',
-  ).bind(state).first()
-
-  if (!authReq || authReq.provider !== provider.id) {
-    return invalidStateResponse()
+  // Only the provider that started the request may consume it. Read the
+  // redirect and PKCE data from the exact row this callback won, in one write.
+  let authReq
+  try {
+    authReq = await env.DB.prepare(
+      `DELETE FROM auth_requests WHERE state = ? AND provider = ?
+       RETURNING state, provider, client_type, redirect_uri, client_state, code_challenge, expires_at`,
+    ).bind(state, provider.id).first()
+  } catch {
+    // The write may have committed even if no result reached the Worker.
+    // Never retry a claim, exchange a code or redirect without a verified row.
+    return callbackError('storage_unavailable')
   }
-
-  const consumed = await env.DB.prepare('DELETE FROM auth_requests WHERE state = ?').bind(state).run()
-  if ((consumed?.meta?.changes ?? 0) !== 1) {
-    return invalidStateResponse()
-  }
+  if (!authReq) return callbackError('invalid_state')
 
   if (authReq.client_type === 'oauth_idp') {
     return handleOAuth2IdpCallback(request, env, {
