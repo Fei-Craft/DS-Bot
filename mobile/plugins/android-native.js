@@ -77,13 +77,29 @@ function patchManifest(manifest) {
     }
   }
 
-  // Package visibility for discovering UnifiedPush distributors on Android 11+.
+  // Package visibility for discovering UnifiedPush distributors and external
+  // browsers (OAuth sign-in via Linking.openURL) on Android 11+ / HarmonyOS.
   const queries = ensureList(root, 'queries')
   const queryBlock = queries[0] ?? (queries.push({}) && queries[0])
   const queryIntents = ensureList(queryBlock, 'intent')
   const upAction = 'org.unifiedpush.android.distributor.REGISTER'
   if (!queryIntents.some(intent => Array.isArray(intent?.action) && intent.action.some(a => a?.$?.['android:name'] === upAction))) {
     queryIntents.push({ action: [{ $: { 'android:name': upAction } }] })
+  }
+  for (const scheme of ['https', 'http']) {
+    const hasScheme = queryIntents.some(intent =>
+      Array.isArray(intent?.action)
+      && intent.action.some(a => a?.$?.['android:name'] === 'android.intent.action.VIEW')
+      && Array.isArray(intent?.data)
+      && intent.data.some(d => d?.$?.['android:scheme'] === scheme && !d?.$?.['android:host'] && !d?.$?.['android:mimeType']),
+    )
+    if (!hasScheme) {
+      queryIntents.push({
+        action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
+        category: [{ $: { 'android:name': 'android.intent.category.BROWSABLE' } }],
+        data: [{ $: { 'android:scheme': scheme } }],
+      })
+    }
   }
 
   const app = root.application?.[0]

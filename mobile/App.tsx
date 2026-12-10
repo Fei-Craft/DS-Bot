@@ -148,8 +148,8 @@ function Boot({ lang }: { lang?: string }) {
       }
       const authCb = parseMobileAuthCallbackUrl(url)
       if (authCb !== null) {
-        const finished = await completeCloudSignIn(authCb, { isWeb: false })
-        if (active && finished.pendingOffer) {
+        const finished = await completeCloudSignIn(authCb, { isWeb: false }).catch(() => null)
+        if (active && finished?.ok && finished.pendingOffer) {
           setOffer(finished.pendingOffer)
           setAdding(true)
         }
@@ -180,11 +180,11 @@ function Boot({ lang }: { lang?: string }) {
       const webAuthCb = takeWebAuthCallbackParams(window.location, window.history)
       if (webAuthCb !== null) {
         void completeCloudSignIn(webAuthCb, { isWeb: true }).then((finished) => {
-          if (active && finished.pendingOffer) {
+          if (active && finished.ok && finished.pendingOffer) {
             setOffer(finished.pendingOffer)
             setAdding(true)
           }
-        })
+        }).catch(() => {})
       }
       const uri = takePairingFragment(window.location, window.history)
       if (uri !== undefined) { setOffer(uri); setAdding(true) }

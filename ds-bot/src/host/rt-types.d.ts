@@ -510,6 +510,8 @@ export interface HostRuntime {
   ensureForegroundWorkForBot: any
   /** @owner src/host/local-agents/index.js */
   ensureLocalAgentForkCapability: any
+  /** @owner src/host/groups.js */
+  ensureRoomLog: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
   /** @owner src/host/chat-index.js */
@@ -790,6 +792,8 @@ export interface HostRuntime {
   isDurableProofStillValid: any
   /** @owner src/host/folders.js */
   isFolder: any
+  /** @owner src/host/parts.js */
+  isGroupNewPartActive: any
   /** @owner src/host/bot-tasks.js */
   isHandingOff: any
   /** @owner src/host/turns.js */
@@ -830,6 +834,8 @@ export interface HostRuntime {
   isProtectedData: any
   /** @owner src/host/store.js */
   isRetiring: any
+  /** @owner src/host/groups.js */
+  isRoomMemberActive: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
   /** @owner src/host/bot-tasks.js */
@@ -1254,6 +1260,8 @@ export interface HostRuntime {
   recordUsage: any
   /** @owner src/host/handoffs.js */
   recordWorkProgress: any
+  /** @owner src/host/parts.js */
+  recoverGroupNewPart: any
   /** @owner src/host/secrets.js */
   recoverGroupSecretAnswers: any
   /** @owner src/host/parts.js */
@@ -1758,6 +1766,8 @@ export interface HostRuntime {
   userQuestionsView: any
   /** @owner src/host/roster.js */
   userWrote: any
+  /** @owner src/host/parts.js */
+  waitForGroupNewPart: any
   /** @owner src/host/models.js */
   waitForModel: any
   /** @owner src/host/store.js */
@@ -1818,6 +1828,12 @@ export interface HostRuntime {
   workView: any
   /** @owner src/host/store.js */
   writeSegmentNote: any
+  /** @owner src/host/xai-plan.js */
+  xaiPlanEndpoint: any
+  /** @owner src/host/xai-plan.js */
+  xaiPlanInternals: any
+  /** @owner src/host/xai-plan.js */
+  xaiPlanStatus: any
   /** @owner src/host/groups.js */
   yieldRoomTurn: any
   /** @owner src/host/dsh-adapter.js */

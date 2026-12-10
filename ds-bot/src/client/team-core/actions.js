@@ -391,6 +391,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     chatgptCancel: () => call('chatgpt-cancel'),
     chatgptSignOut: () => call('chatgpt-sign-out'),
     chatgptModels: () => call('chatgpt-models'),
+    xaiPlan: () => call('xai-plan'),
+    xaiPlanSignIn: body => call('xai-plan-sign-in', body),
+    xaiPlanCode: body => call('xai-plan-code', body),
+    xaiPlanCancel: () => call('xai-plan-cancel'),
+    xaiPlanSignOut: () => call('xai-plan-sign-out'),
+    xaiPlanModels: () => call('xai-plan-models'),
     setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
     addProvider: body => after(call('provider-add', body)),
     providerModels: body => call('provider-models', body),
@@ -408,6 +414,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ...(sessionId ? { sessionId } : {}),
       ...(options?.manual ? { manual: true } : {}),
       ...(options?.clean ? { clean: true } : {}),
+    })),
+    // Manual `/new-part` in a group chat: clean-rotates idle target Bots (or all idle members).
+    groupNewPart: (roomId, options) => after(call('group-new-part', {
+      roomId,
+      ...(Array.isArray(options?.botIds) && options.botIds.length > 0 ? { botIds: options.botIds } : {}),
     })),
     folders: () => call('folders'),
     folderPick: () => call('folder-pick'),
@@ -464,7 +475,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           }
         }
       }
-      return after(send())
+      return send().then((value) => {
+        // Refresh team state in the background once the host confirms durability so a slow
+        // `state` pull never keeps the composer locked on an already-accepted draft.
+        void Promise.resolve(after(Promise.resolve(value))).catch(() => {})
+        return value
+      })
     },
     stageImage: (mediaType, data, name, signal) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }, signal),
     stageFile: (name, data, mediaType, signal) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }, signal),
@@ -636,8 +652,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set(state => ({ ...state, toast: { text: error?.message ?? String(error), token: Date.now() } }))
     },
     // A message with no failure behind it (a review that expired, a window without the
-    // column): a toast, but not in the client-error log.
-    notice: text => ui.set(state => ({ ...state, toast: { text, token: Date.now() } })),
+    // column, or `/new-part` feedback): a toast, but not in the client-error log.
+    notice: (text, options) => ui.set(state => ({
+      ...state,
+      toast: { text, ...(options?.tone ? { tone: options.tone } : {}), token: Date.now() },
+    })),
     dismissToast: token => ui.set(state => (state.toast && (token === undefined || state.toast.token === token) ? { ...state, toast: null } : state)),
     noteTurnTime: (sessionId, turn, key, time) => {
       if (sessionId === undefined || !Number.isFinite(turn) || !Number.isFinite(time)) return
