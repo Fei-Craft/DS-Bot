@@ -1255,6 +1255,20 @@ export function install(rt) {
     const now = Date.now()
     return (tokenUsage.get(senderKey) ?? []).filter((e) => now - e.ts <= 3_600_000).reduce((s, e) => s + e.tokens, 0)
   }
+  // Reverse a charge whose turn never reached the engine: subtract the amount
+  // from the sender's newest window entries so the window sum drops by exactly
+  // the refunded amount.
+  const tokenRefund = (senderKey, tokens) => {
+    const entries = tokenUsage.get(senderKey)
+    if (entries === undefined) return
+    let left = tokens
+    for (let i = entries.length - 1; i >= 0 && left > 0; i -= 1) {
+      const taken = Math.min(entries[i].tokens, left)
+      entries[i].tokens -= taken
+      left -= taken
+    }
+    tokenUsage.set(senderKey, entries.filter(entry => entry.tokens > 0))
+  }
   const streamTyping = new Map() // sessionId → { attemptId, text }
   const STREAM_TYPING_MAX = 200
   // Wire diagnostics (W30): feed stream events and origin misses land in the
@@ -2525,6 +2539,24 @@ export function install(rt) {
         }
         return
       }
+      // W61 review: the token budget is checked before ANY side effect — no
+      // quote transcription, no upload, no remembered request — and pre-charged
+      // so concurrent admissions cannot overshoot; the charge is refunded when
+      // the turn never reaches the engine. The estimate reads the message body
+      // (a quoted transcription is not counted).
+      const senderKeyForTurn = `${conn.platform}:${msg.sender.id}`
+      const turnEstimate = Math.ceil(String(effectiveBody ?? '').length / 1.6) + 4000 + (msg.images?.length ?? 0) * 1000
+      const usedTokens = tokenWindowSum(senderKeyForTurn)
+      if (USER_TOKEN_BUDGET_PER_HOUR > 0 && usedTokens + turnEstimate > USER_TOKEN_BUDGET_PER_HOUR) {
+        const handle = runners.get(conn.id)?.handle
+        if (handle?.onTokenBudgetExceeded !== undefined) {
+          try { handle.onTokenBudgetExceeded(msg.chat.key, usedTokens, USER_TOKEN_BUDGET_PER_HOUR, text('tokenBudget', { used: usedTokens, budget: USER_TOKEN_BUDGET_PER_HOUR })) } catch { /* isolate adapter faults */ }
+        } else {
+          void sendText(conn, msg.chat, text('tokenBudget', { used: usedTokens, budget: USER_TOKEN_BUDGET_PER_HOUR })).catch(() => {})
+        }
+        return
+      }
+      let charged = false
       try {
         // The receipt has to sit on the Session that takes the message. A group's own
         // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
@@ -2559,16 +2591,8 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-        // W61: per-user token budget (0 = unlimited) — charged at admission
-        const senderKeyForTurn = `${conn.platform}:${msg.sender.id}`
-        const turnEstimate = Math.ceil(String(said ?? '').length / 1.6) + 4000 + (msg.images?.length ?? 0) * 1000
-        const usedTokens = tokenWindowSum(senderKeyForTurn)
-        if (USER_TOKEN_BUDGET_PER_HOUR > 0 && usedTokens + turnEstimate > USER_TOKEN_BUDGET_PER_HOUR) {
-          try { runners.get(conn.id)?.handle?.onTokenBudgetExceeded?.(msg.chat.key, usedTokens, USER_TOKEN_BUDGET_PER_HOUR, text('tokenBudget', { used: usedTokens, budget: USER_TOKEN_BUDGET_PER_HOUR })) } catch { /* isolate adapter faults */ }
-          releaseInboundSeen()
-          return
-        }
         tokenCharge(senderKeyForTurn, turnEstimate)
+        charged = true
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
@@ -2597,6 +2621,10 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        // A turn the engine never admitted frees its budget charge; one that
+        // WAS admitted (`durable: false` — unconfirmed but inside DSH) keeps
+        // it, because the turn still runs.
+        if (charged && error?.durable !== false) tokenRefund(senderKeyForTurn, turnEstimate)
         // Only a failure that never reached DSH drops the route: when the
         // request WAS admitted but its durability could not be confirmed, the
         // redelivery must still find this exact chat's route entry, or the
