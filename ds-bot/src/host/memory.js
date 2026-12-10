@@ -38,7 +38,7 @@ import { assembleLlmStream } from './models.js'
 import { stableCacheKey } from './cache-key.js'
 import { inside, pendingPath, read as readPending, readAsync as readPendingAsync, record as pendingRecord, relativePath, serialize as serializePending } from './memory-pending.js'
 import { linesFor } from './steward.js'
-import { estimateTokens, splitRef, textOf, unquote } from './text.js'
+import { estimateTokens, splitRef, stripReasoning, textOf, unquote } from './text.js'
 import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
 import { entryWords, pickRecalled, rankEntries } from './memory-search.js'
 import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
@@ -3141,7 +3141,20 @@ export function install(rt) {
         if (attempt !== 0 || !mayBeEmpty) throw providerFailure(failure)
         continue
       }
-      const reply = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      const rawReply = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      let reply = rawReply
+      if (rawReply !== '') {
+        let validJson = false
+        let probe = rawReply
+        if (probe.startsWith('```') && probe.endsWith('```')) {
+          const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(probe)
+          if (fenced) probe = fenced[1].trim()
+        }
+        if (probe.startsWith('{') && probe.endsWith('}')) {
+          try { JSON.parse(probe); validJson = true } catch {}
+        }
+        if (!validJson) reply = stripReasoning(rawReply).trim()
+      }
       if (finish.kind !== 'max-tokens' && reply !== '') return reply
       // Drop the incomplete reply and try once with more output room.
       lastKind = finish.kind
