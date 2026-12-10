@@ -80,6 +80,7 @@ export function failureText(code, { name, provider, status }) {
     case 'UNSUPPORTED_REASONING_EFFORT': return t('This model does not support the chosen thinking level.')
     case 'EMPTY_RESPONSE': return t('The model returned an empty reply. Try again.')
     case 'STREAM_CLOSED': return t('The connection closed before the model finished. Try again.')
+    case 'INVALID_TOOL_ARGUMENTS':
     case 'MALFORMED_RESPONSE': return t('The model returned an unreadable reply. Try again.')
     case 'INVALID_CONFIG': return t('The model configuration is invalid. Check model settings or pick another model.')
     case 'CLIENT_UPGRADE_REQUIRED': return t('DS Bot needs to be updated to use this model service.')
@@ -393,16 +394,11 @@ export const TURN_ERROR_CSS = `
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
-.bt-event.bt-fail-row{flex-direction:column;align-items:stretch;gap:6px;margin:6px auto;max-width:min(580px,92%);padding:8px 12px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);text-align:left;box-sizing:border-box}
-.bt-event.bt-fail-row .bt-fail-row-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
-.bt-event.bt-fail-row .bt-fail-row-dot{flex:none;width:7px;height:7px;margin-top:5px;border-radius:50%;background:var(--bt-danger)}
-.bt-event.bt-fail-row .bt-fail-row-text{flex:1;min-width:0;font-size:12.5px;line-height:18px;color:var(--bt-ink);overflow-wrap:anywhere}
-.bt-event.bt-fail-row .bt-fail-row-toggle{flex:none;height:22px;padding:0 8px;border-radius:999px;font-size:11.5px;color:var(--bt-ink-2)}
-.bt-event.bt-fail-row .bt-fail-row-reason{margin-left:15px;padding:5px 9px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:16px;overflow-wrap:anywhere;user-select:text}
-.bt-event.bt-fail-row .bt-fail-row-details{margin-left:15px;padding-top:6px;border-top:1px solid var(--bt-line);font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
+.bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
-.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11.5px}
+.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer}
 .bt-event.bt-fail-row .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 `

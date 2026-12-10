@@ -4,6 +4,7 @@ import { Component, Suspense, createElement as h, useEffect } from 'react'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { createChunkLoader, createRetryableLazy, reloadWindowSafely, scheduleIdlePreload } from './retryable-lazy.js'
+import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
 const LazySettingsDialog = createRetryableLazy(
   createChunkLoader(
@@ -72,15 +73,20 @@ class SettingsEntryBoundary extends Component {
     if (!this.state.failed) return this.props.children
     const close = () => { this.props.onClose?.() }
     const needsReload = this.state.retryCount >= 1
-    return h('div', { className: 'bt-settings-layer' },
-      h('div', { className: 'bt-scrim', onMouseDown: close }),
-      h('div', { className: 'bt-settings', role: 'dialog', 'aria-modal': true, 'aria-label': t('Settings') },
+    return h(Dialog, {
+      variant: 'console',
+      size: 'xl',
+      registerEscape: false,
+      label: t('Settings'),
+      onClose: close,
+      className: 'bt-settings',
+    },
         h('div', { className: 'dsb-slot-error', role: 'alert', style: { margin: 'auto' } },
           h('span', null, this.state.reloadNotice ?? t('This view could not be shown.')),
           needsReload
             ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => this.reload() }, t('Reload window'))
             : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => this.retry() }, t('Retry')),
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: close }, t('Close')))))
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: close }, t('Close'))))
   }
 }
 
@@ -115,6 +121,10 @@ export function SettingsDialog(props) {
         mod.BotModelsPage?.preload?.()
         mod.ProvidersPage?.preload?.()
         mod.ShortcutsPage?.preload?.()
+        // One level into Team: a Bot's or a group's page, and New Bot.
+        mod.BotSettingsForm?.preload?.()
+        mod.GroupSettingsForm?.preload?.()
+        mod.CreateBot?.preload?.()
       })
       .catch(() => {})
   }, 120, 400), [])

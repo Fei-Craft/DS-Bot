@@ -211,9 +211,9 @@ test('roster polls do not read mention history and transcript lookups return onl
     rt.pastOwners.set(`part-${part}`, { botId: 'a' })
     rt.ledger.append(`mentions-part-${part}`, { seq: 1, lines: refs })
   }
-  for (let seq = 1; seq <= 10000; seq += 1) {
-    rt.ledger.append('mentions-a', { seq: seq + 100, lines: refs })
-  }
+  // Seed the 10k-record mention book via one flushed prepend instead of 10k sequential
+  // per-record fsyncs (which exceed the 120s timeout on Windows NTFS CI runners).
+  rt.ledger.prepend('mentions-a', Array.from({ length: 10000 }, (_, i) => ({ seq: i + 101, lines: refs })))
   await rt.ledger.flush()
   const read = t.mock.method(rt.ledger, 'records')
   const open = t.mock.method(rt.ledger, 'record')
@@ -3819,6 +3819,23 @@ test('the team view says when each Session\'s running turn began, for the clock 
   host.emit('gb', 'tool/result', { callId: 'k1' })
   host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.deepEqual((await host.call('state', {})).value.work.turns, {})
+})
+
+test('running group round publishes its server start timestamp in work.turns and clears it when done (#2656)', async (t) => {
+  const host = await start(t)
+  const before = Date.now()
+  const result = host.round('c1', host.say('@Tester 帮我看看'))
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  const during = (await host.call('state', {})).value
+  assert.ok(during.work.turns.r1 >= before && during.work.turns.r1 <= Date.now(), 'active group round exposes server startedAt in work.turns')
+  const firstStartedAt = during.work.turns.r1
+  host.begin('gc')
+  const whileSpeaking = (await host.call('state', {})).value
+  assert.equal(whileSpeaking.work.turns.r1, firstStartedAt, 'round start timestamp stays anchored while member is speaking')
+  host.finish('gc', '看完了。')
+  await settle(() => result() !== undefined)
+  const after = (await host.call('state', {})).value
+  assert.equal(after.work.turns.r1, undefined, 'group round start timestamp clears once round completes')
 })
 
 // 公开#124: a Bot deleted while it worked stayed "thinking" until DSH restarted, and the
@@ -9052,4 +9069,30 @@ test('a line is watched through its own room write, not another room line', asyn
     rt.ledger.written = realWritten
   }
   void host
+})
+
+// #3481: a room restored at sequence 0 over a large on-disk ledger must recover
+// without throwing and must number its next line after the ledger, never reusing
+// an existing sequence. 150k rows exceed V8's argument limit, so a spread of the
+// recovered seqs into Math.max blows the stack; a failed recovery that still marks
+// the room reconciled then reuses seq 1 on the retry.
+test('recovering a large group ledger keeps the next message sequence unique', async (t) => {
+  const host = await start(t)
+  const room = { ...rt.roomOf('r1'), id: 'restored', seq: 0, log: [] }
+  const count = 150_000
+  const records = Array.from({ length: count }, (_, index) => JSON.stringify({
+    seq: index + 1, time: index + 1, who: 'Writer', text: 'Test entry',
+    ...(index === count - 1 ? { kind: 'working' } : {}),
+  }))
+  const dir = join(host.home, 'ledger')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'group-restored.jsonl'), `${records.join('\n')}\n`)
+
+  const appended = rt.logRoom(room, { who: 'User', text: 'New message' })
+  await rt.ledger.written('group-restored')
+  assert.equal(room.seq, count + 1)
+  assert.equal(room.log.length, 60)
+  assert.equal(room.log.at(-2).seq, count - 1)
+  assert.equal(appended.seq, count + 1)
+  assert.equal(rt.ledger.record('group-restored', 1).text, 'Test entry')
 })

@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { install, bookFile, parseBook } from '../src/host/ledger.js'
-import { syncDir, syncDirSync, writeFileFlushedSync } from '../src/host/files.js'
+import { syncDir, syncDirRequiredSync, syncDirSync, syncFile, writeFileFlushedSync } from '../src/host/files.js'
 
 const cjsFs = createRequire(import.meta.url)('node:fs')
 
@@ -563,6 +563,62 @@ test('syncDirSync propagates real errors, tolerates unsupported-fsync platforms,
   Object.defineProperty(process, 'platform', { value: 'win32' })
   try {
     syncDirSync(join(dir, 'missing-on-purpose'))
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test('syncDirRequiredSync codes real errors and unsupported-fsync platforms as EDURABILITY, and only degrades on Windows', (t) => {
+  const cleanup = createCleanup(t)
+  const dir = cleanup.dir('ds-bot-sdrs-')
+
+  // The success path proves durability and returns true on POSIX; on Windows
+  // the documented degradation returns false without throwing.
+  assert.equal(syncDirRequiredSync(dir), process.platform !== 'win32')
+
+  if (process.platform !== 'win32') {
+    // A real open failure (ENOENT here) is an EDURABILITY-coded barrier
+    // failure — never a naked ENOENT a caller could mistake for an ordinary
+    // lookup miss.
+    assert.throws(
+      () => syncDirRequiredSync(join(dir, 'missing')),
+      (error) => error?.code === 'EDURABILITY' && error?.durable === false && error?.cause?.code === 'ENOENT',
+      'a real error is wrapped into the EDURABILITY barrier failure with its cause kept',
+    )
+
+    // A POSIX filesystem that cannot even attempt the fsync (EINVAL) is the
+    // one divergence from the lenient helper: tolerated there, a failure of
+    // the strict barrier here.
+    const origOpenSync = cjsFs.openSync
+    cjsFs.openSync = function () { throw Object.assign(new Error('unsupported'), { code: 'EINVAL' }) }
+    syncBuiltinESMExports()
+    assert.throws(
+      () => syncDirRequiredSync(dir),
+      (error) => error?.code === 'EDURABILITY' && error?.durable === false,
+      'an unfsyncable directory fails the strict barrier instead of passing degraded',
+    )
+    cjsFs.openSync = origOpenSync
+    syncBuiltinESMExports()
+
+    // A real fsync failure propagates wrapped as well.
+    const origFsyncSync = cjsFs.fsyncSync
+    cjsFs.fsyncSync = function () { throw Object.assign(new Error('failing fsync'), { code: 'EIO' }) }
+    syncBuiltinESMExports()
+    assert.throws(
+      () => syncDirRequiredSync(dir),
+      (error) => error?.code === 'EDURABILITY' && error?.durable === false && error?.cause?.code === 'EIO',
+      'EIO from the fsync itself is an EDURABILITY barrier failure with its cause kept',
+    )
+    cjsFs.fsyncSync = origFsyncSync
+    syncBuiltinESMExports()
+  }
+
+  // Windows: the barrier degrades to the documented no-op exactly like the
+  // lenient helper — false, never a throw, even for paths that do not exist.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  try {
+    assert.equal(syncDirRequiredSync(join(dir, 'missing-on-purpose')), false)
   } finally {
     Object.defineProperty(process, 'platform', platform)
   }
@@ -1554,4 +1610,161 @@ test('R3-P1-1: flush/written/empty-merge serialize pendingRepair truncation with
     assert.deepEqual(diskIds, ['r1', 'r3'], `${scenario.name}: r3 must survive on disk`)
     assert.deepEqual(memIds, ['r1', 'r3'], `${scenario.name}: memory must match disk`)
   }
+})
+
+test('append() rejects directory handles as EISDIR without writing or reporting clean size 0 (Windows semantics)', async (t) => {
+  const cleanup = createCleanup(t)
+  const { rt, file } = host(t, cleanup)
+  const book = 'group-win-dir'
+  const target = file(book)
+  mkdirSync(target, { recursive: true })
+
+  let writeAttempted = false
+  let closed = false
+  const origOpen = fsp.open
+  fsp.open = async (p, flags, ...rest) => {
+    if (p === target && flags === 'r+') {
+      // Simulate Windows libuv FILE_FLAG_BACKUP_SEMANTICS succeeding on a directory with size 0.
+      return {
+        async stat() {
+          return { size: 0, ino: 0, dev: 0, isDirectory: () => true }
+        },
+        async write() {
+          writeAttempted = true
+          throw Object.assign(new Error('invalid handle write'), { code: 'EINVAL' })
+        },
+        async close() {
+          closed = true
+        },
+      }
+    }
+    return origOpen(p, flags, ...rest)
+  }
+  syncBuiltinESMExports()
+  cleanup.restore(() => {
+    fsp.open = origOpen
+    syncBuiltinESMExports()
+  })
+
+  rt.ledger.append(book, { seq: 1, text: 'cannot land' })
+  await assert.rejects(rt.ledger.written(book), { code: 'EISDIR' })
+  assert.equal(writeAttempted, false, 'append must reject a directory handle before calling fh.write')
+  assert.equal(closed, true, 'directory FileHandle must be closed in finally')
+  assert.deepEqual(rt.ledger.records(book), [], 'failed append must roll back record from memory')
+  assert.equal(rt.ledger.open(book).size, -1, 'failed append on a directory must keep entry.size at -1')
+})
+
+test('syncFile() rejects directory handles as EISDIR without calling fh.sync() (Windows/POSIX fallback)', async (t) => {
+  const cleanup = createCleanup(t)
+  const dir = cleanup.dir('ds-bot-syncfile-dir-')
+  let syncAttempted = false
+  let closed = 0
+  let mode = 'r+-handle'
+  const origOpen = fsp.open
+  fsp.open = async (p, flags, ...rest) => {
+    if (p === dir) {
+      if (mode === 'r+-handle' && flags === 'r+') {
+        return {
+          async stat() { return { size: 0, ino: 0, dev: 0, isDirectory: () => true } },
+          async sync() { syncAttempted = true },
+          async close() { closed += 1 },
+        }
+      }
+      if (mode === 'r+-eperm' && flags === 'r+') {
+        throw Object.assign(new Error('access denied on dir'), { code: 'EPERM' })
+      }
+      if (mode === 'rofs-fallback') {
+        if (flags === 'r+') throw Object.assign(new Error('read-only fs'), { code: 'EROFS' })
+        if (flags === 'r') {
+          return {
+            async stat() { return { size: 0, ino: 0, dev: 0, isDirectory: () => true } },
+            async sync() { syncAttempted = true },
+            async close() { closed += 1 },
+          }
+        }
+      }
+    }
+    return origOpen(p, flags, ...rest)
+  }
+  syncBuiltinESMExports()
+  cleanup.restore(() => {
+    fsp.open = origOpen
+    syncBuiltinESMExports()
+  })
+
+  await assert.rejects(syncFile(dir), { code: 'EISDIR' })
+  assert.equal(closed, 1, 'r+ directory FileHandle must be closed in finally')
+
+  mode = 'r+-eperm'
+  await assert.rejects(syncFile(dir), { code: 'EISDIR' })
+
+  if (process.platform !== 'win32') {
+    mode = 'rofs-fallback'
+    await assert.rejects(syncFile(dir), { code: 'EISDIR' })
+    assert.equal(closed, 2, 'POSIX read-only fallback directory FileHandle must be closed in finally')
+  }
+  assert.equal(syncAttempted, false, 'syncFile must reject a directory handle before calling fh.sync')
+})
+
+test('append() normalizes Windows r+ EPERM on a directory to EISDIR, preserves real file EPERM, and passes unmocked', async (t) => {
+  const cleanup = createCleanup(t)
+  const { rt, file } = host(t, cleanup)
+
+  // 1. Unmocked pre-existing directory: cold append fails with EISDIR and keeps entry.size === -1.
+  const coldBook = 'group-real-dir-cold'
+  mkdirSync(file(coldBook), { recursive: true })
+  rt.ledger.append(coldBook, { seq: 1, text: 'blocked' })
+  await assert.rejects(rt.ledger.written(coldBook), { code: 'EISDIR' })
+  assert.deepEqual(rt.ledger.records(coldBook), [])
+  assert.equal(rt.ledger.open(coldBook).size, -1)
+
+  // 2. Unmocked cached non-empty book replaced by directory: resets entry.size to -1 and keeps prior record.
+  const swapBook = 'group-real-dir-swap'
+  rt.ledger.append(swapBook, { seq: 1, text: 'kept' })
+  await rt.ledger.written(swapBook)
+  assert.ok(rt.ledger.open(swapBook).size > 0)
+  rmSync(file(swapBook))
+  mkdirSync(file(swapBook))
+  rt.ledger.append(swapBook, { seq: 2, text: 'blocked' })
+  await assert.rejects(rt.ledger.written(swapBook), { code: 'EISDIR' })
+  assert.deepEqual(rt.ledger.records(swapBook).map(r => r.text), ['kept'])
+  assert.equal(rt.ledger.open(swapBook).size, -1)
+
+  // 3. Simulated Windows libuv r+ EPERM: directory (incl. cached size > 0) normalizes to EISDIR; real file keeps EPERM.
+  const swapEpermBook = 'group-win-eperm-dir-swap'
+  rt.ledger.append(swapEpermBook, { seq: 1, text: 'cached' })
+  await rt.ledger.written(swapEpermBook)
+  assert.ok(rt.ledger.open(swapEpermBook).size > 0)
+  rmSync(file(swapEpermBook))
+  mkdirSync(file(swapEpermBook))
+
+  const regularBook = 'group-real-file-eperm'
+  rt.ledger.append(regularBook, { seq: 1, text: 'ok' })
+  await rt.ledger.written(regularBook)
+  const regularSize = rt.ledger.open(regularBook).size
+  assert.ok(regularSize > 0)
+
+  const dirTarget = file(swapEpermBook)
+  const fileTarget = file(regularBook)
+  const origOpen = fsp.open
+  fsp.open = async (p, flags, ...rest) => {
+    if (flags === 'r+' && (p === dirTarget || p === fileTarget)) {
+      throw Object.assign(new Error('simulated EPERM'), { code: 'EPERM' })
+    }
+    return origOpen(p, flags, ...rest)
+  }
+  syncBuiltinESMExports()
+  cleanup.restore(() => {
+    fsp.open = origOpen
+    syncBuiltinESMExports()
+  })
+
+  rt.ledger.append(swapEpermBook, { seq: 2, text: 'dir-eperm' })
+  await assert.rejects(rt.ledger.written(swapEpermBook), { code: 'EISDIR' })
+  assert.deepEqual(rt.ledger.records(swapEpermBook).map(r => r.text), ['cached'])
+  assert.equal(rt.ledger.open(swapEpermBook).size, -1, 'Windows r+ EPERM on directory must normalize to EISDIR and reset entry.size')
+
+  rt.ledger.append(regularBook, { seq: 2, text: 'file-eperm' })
+  await assert.rejects(rt.ledger.written(regularBook), { code: 'EPERM' })
+  assert.equal(rt.ledger.open(regularBook).size, regularSize, 'real regular-file EPERM must preserve cached entry.size')
 })

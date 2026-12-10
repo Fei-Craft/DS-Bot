@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { isAbsolute, sep } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import { BlockAssembler, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { stableCacheKey } from './cache-key.js'
 import { splitRef, textOf } from './text.js'
@@ -68,9 +68,18 @@ const AUTH_LEVELS = ['unknown', 'low', 'medium', 'high']
 const AUTH_RANK = { unknown: 0, low: 1, medium: 2, high: 3 }
 const REVIEW_KEYS = ['risk_level', 'user_authorization', 'outcome', 'rationale']
 
+// Strips a standalone Markdown ```json ... ``` fence when the entire reply is one fenced
+// JSON object, while still rejecting any leading/trailing prose outside the fence.
+function stripStandaloneFence(text) {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return trimmed
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(trimmed)
+  return fenced ? fenced[1].trim() : trimmed
+}
+
 export function parseReview(text) {
   let value
-  try { value = JSON.parse(String(text).trim()) } catch {
+  try { value = JSON.parse(stripStandaloneFence(text)) } catch {
     throw reviewError('invalid-response', 'The approval model returned an invalid decision')
   }
   const invalid = () => reviewError('invalid-response', 'The approval model returned an invalid decision')
@@ -100,7 +109,7 @@ export function parseReview(text) {
 // The model may also answer with an inspection request instead of a verdict.
 export function parseInspection(text) {
   let value
-  try { value = JSON.parse(String(text).trim()) } catch { return undefined }
+  try { value = JSON.parse(stripStandaloneFence(text)) } catch { return undefined }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const keys = Object.keys(value)
   if (keys.length !== 1 || keys[0] !== 'inspect') return undefined
@@ -697,14 +706,26 @@ async function inspectTarget(rt, { cwd }, target, signal) {
   if (!fs?.resolve || !fs.stat || !fs.lstat) return { data: { error: 'filesystem services unavailable' }, observations: [] }
   if (typeof cwd !== 'string' || !isAbsolute(cwd)) return { data: { error: 'the action directory is unavailable' }, observations: [] }
   if (typeof target !== 'string' || target === '') return { data: { error: 'a relative target inside the action scope is required' }, observations: [] }
-  // The target must relate to this action: no absolute escapes, no drives,
-  // no parent traversal beyond the working directory tree.
-  if (isAbsolute(target) || /^[a-zA-Z]:/.test(target) || target.includes('..') || /[*?]/.test(target)) {
+  // The target must relate to this action: no escapes outside cwd, no parent traversal,
+  // no NUL bytes, and no wildcards. Run traversal/wildcard checks on the raw target BEFORE
+  // normalizing in-cwd absolute paths so `path.relative()` never collapses `symlink/../x`.
+  if (target.includes('..') || target.includes('\0') || /[*?]/.test(target)) {
+    return { data: { error: 'target outside the action scope' }, observations: [] }
+  }
+  let relTarget = target
+  if (isAbsolute(relTarget)) {
+    const rel = relative(cwd, relTarget)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      return { data: { error: 'target outside the action scope' }, observations: [] }
+    }
+    relTarget = rel
+  }
+  if (/^[a-zA-Z]:/.test(relTarget) || relTarget.includes('..')) {
     return { data: { error: 'target outside the action scope' }, observations: [] }
   }
   const observations = []
   try {
-    const path = `${cwd}${sep}${target}`
+    const path = `${cwd}${sep}${relTarget}`
     const link = await fs.lstat(path, { signal })
     const resolved = await fs.resolve(path, { signal })
     const info = await fs.stat(resolved, signal)
@@ -727,7 +748,7 @@ async function inspectTarget(rt, { cwd }, target, signal) {
       link: link?.type === 'symlink' ? 'symlink' : undefined,
       ...(escaped ? { linkEscapesScope: true } : {}),
     }
-    const secretish = SECRETISH_PATH.test(target) || (typeof processPath === 'string' && SECRETISH_PATH.test(processPath))
+    const secretish = SECRETISH_PATH.test(relTarget) || (typeof processPath === 'string' && SECRETISH_PATH.test(processPath))
     if (secretish && !escaped) {
       result.secretish = true
       result.withheld = 'credential-bearing target; plaintext is not disclosed'

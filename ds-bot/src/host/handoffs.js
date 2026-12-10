@@ -4,13 +4,13 @@
 // All coordination state lives in SQLite (`rt.coordDb`): works, calls, inbox, waits, ready.
 // No state.works / closedWorks / pairLoops / abandonedWorks / imReplyOrigins / workSeq,
 // and no hardcoded WORK_ASK_BACK_LIMIT or WORK_REWORK_CHECKPOINT counters.
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
-import { replaceFileSync } from './files.js'
+import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
@@ -244,9 +244,46 @@ export function install(rt) {
   const hasExistingCoordDb = () => existingCoordDb() !== null
   const writableCoordDb = () => hasCoordDb() && rt.coordDb.readonly !== true && writes()
 
-  // In-memory cache of full result bodies written during this process lifetime,
+  // Bounded LRU in-memory cache of full result bodies written during this process lifetime
+  // (resultText() transparently falls back to <home>/handoff-results/<id>.txt on eviction),
   // and bounded fallback map for non-work reply exchange IM origins (never written to state.json).
   const whole = new Map()
+  const unbackedWhole = new Map()
+  let wholeChars = 0
+  const WHOLE_CACHE_MAX = 32
+  const WHOLE_CACHE_MAX_CHARS = 4 * 1024 * 1024
+  const setWhole = (id, body) => {
+    unbackedWhole.delete(id)
+    if (whole.has(id)) {
+      wholeChars -= whole.get(id).length
+      whole.delete(id)
+    }
+    if (body.length > WHOLE_CACHE_MAX_CHARS) return
+    whole.set(id, body)
+    wholeChars += body.length
+    while (whole.size > WHOLE_CACHE_MAX || wholeChars > WHOLE_CACHE_MAX_CHARS) {
+      const oldest = whole.keys().next().value
+      if (oldest === undefined) break
+      wholeChars -= whole.get(oldest).length
+      whole.delete(oldest)
+    }
+  }
+  const setUnbackedWhole = (id, body) => {
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+    unbackedWhole.set(id, body)
+  }
+  const deleteWhole = (id) => {
+    unbackedWhole.delete(id)
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+  }
   const transientImOrigins = new Map()
   const TRANSIENT_IM_MAX = 200
   // Bounded process-local cache of abandoned work metadata so late subagent/reply checks stay O(1).
@@ -284,7 +321,25 @@ export function install(rt) {
   }
 
   // --- Large result files (`<home>/handoff-results/`) ---
-  const resultsDir = join(rt.home, 'handoff-results')
+  const homeDir = resolve(rt.home)
+  const resultsDir = join(homeDir, 'handoff-results')
+  // Directories of the handoff-results chain whose entry flush genuinely ran
+  // in THIS process. The set starts empty on every startup — a process cannot
+  // know whether its predecessor crashed between mkdir and fsync, so the first
+  // write of a process re-proves the chain. Entries are added only after the
+  // flush actually succeeded, so an interrupted (EIO), permission-blocked
+  // (EACCES), or impossible flush is retried by the next write instead of being
+  // lost forever.
+  const syncedDirs = new Set()
+  // Directories whose entry flush is still OWED. Every write flushes each of
+  // them again, and a directory only leaves this set behind the fsync that
+  // genuinely ran — never behind a mere attempt or a heuristic exemption. This
+  // is what keeps a failed flush retryable at all: without it, a recursive
+  // mkdir that fails to flush an intermediate ancestor on its first write never
+  // retries it, because the second write's mkdir creates nothing new and the
+  // candidate chain shrinks to homeDir alone.
+  const pendingSyncDirs = new Set()
+  let ancestorChainSeeded = false
   const resultPath = name => join(resultsDir, name)
   const resultName = (id) => {
     const text = String(id)
@@ -306,21 +361,122 @@ export function install(rt) {
   function keepResult(id, text) {
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || !writes()) return undefined
-    whole.set(id, body)
     const name = resultName(id)
     const path = resultPath(name)
-    const temp = `${path}.${process.pid}.tmp`
+    // Unique random suffix: a leftover temp from a dead process can never be
+    // truncated/reused by a later write, so the 0600 create-mode always applies
+    // to a freshly created file and no stale bytes survive inside the window.
+    const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+    // Detect the deepest already-existing ancestor BEFORE calling recursive
+    // mkdirSync so that even if mkdirSync creates partial levels and throws
+    // partway through, every ancestor from homeDir up to that existing base is
+    // already recorded as owed in pendingSyncDirs for the next retry.
+    let deepestExisting = resultsDir
+    while (!existsSync(deepestExisting)) {
+      const parent = dirname(deepestExisting)
+      if (parent === deepestExisting) break
+      deepestExisting = parent
+    }
+    if (deepestExisting !== resultsDir) {
+      for (let dir = homeDir; ;) {
+        syncedDirs.delete(dir)
+        pendingSyncDirs.add(dir)
+        if (dir === deepestExisting) break
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    let createdDir
     try {
-      mkdirSync(resultsDir, { recursive: true })
-      writeFileSync(temp, body, 'utf8')
+      // mkdirSync recursive resolves to the first (outermost) directory it
+      // actually created — undefined when every level already existed.
+      createdDir = mkdirSync(resultsDir, { recursive: true })
+    } catch (error) {
+      rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
+      return undefined
+    }
+    // Every directory that gained an entry from this mkdir must be flushed
+    // BEFORE the result file publishes durably inside it: the entry for
+    // handoff-results/ lives in homeDir, the entry for a newly created homeDir
+    // lives in its own parent, and so on up to the parent of the outermost
+    // created directory. On a fresh host instance / restart, `ancestorChainSeeded`
+    // starts false, so the first write also seeds every ancestor from homeDir up
+    // to the filesystem root — re-proving any intermediate ancestor whose flush
+    // failed in a previous process before restart.
+    if (createdDir !== undefined) {
+      const stop = dirname(resolve(createdDir))
+      for (let dir = homeDir; ;) {
+        syncedDirs.delete(dir)
+        pendingSyncDirs.add(dir)
+        if (dir === stop) break
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    }
+    if (!ancestorChainSeeded) {
+      ancestorChainSeeded = true
+      for (let dir = homeDir; ;) {
+        if (!syncedDirs.has(dir)) pendingSyncDirs.add(dir)
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
+    } else if (!syncedDirs.has(homeDir)) {
+      pendingSyncDirs.add(homeDir)
+    }
+    // Direct iteration is safe: the loop body is fully synchronous and the
+    // only mutations are this loop's own delete() calls, which a live Set
+    // iterator tolerates by contract.
+    for (const dir of pendingSyncDirs) {
+      try {
+        const proven = syncDirSync(dir)
+        // Windows flushes nothing (documented no-op), so there is no debt to
+        // retry; on POSIX a directory the filesystem cannot fsync stays owed
+        // and warns explicitly instead of silently pretending it is durable.
+        if (proven === true || process.platform === 'win32') {
+          pendingSyncDirs.delete(dir)
+          syncedDirs.add(dir)
+        } else {
+          rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s (directory fsync unsupported), so a power loss may lose it', dir)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
+      }
+    }
+    try {
+      // Flushed before the rename publishes it: after a crash or power loss, a
+      // renamed result file whose bytes never reached the disk can come back
+      // empty, and the coordination row pointing at it would read as a lost
+      // result instead of the whole text (#2238). The temp file carries mode
+      // 0o600 — result bodies are user content and never world-readable.
+      writeFileFlushedSync(temp, body, { encoding: 'utf8', mode: 0o600 })
       replaceFileSync(temp, path)
-      if (!startupSweepDone) uncommittedStartupResults.add(name)
-      return name
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
+    // The rename is already published atomically, so a directory-fsync failure
+    // can never un-publish it: the file is already what a reader finds, and the
+    // owed flush only decides whether the entry survives a power loss before the
+    // next write flushes this directory. Warn and keep the result counted as kept.
+    try {
+      const resultsProven = syncDirSync(resultsDir)
+      if (resultsProven !== true && process.platform !== 'win32') {
+        rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed (directory fsync unsupported), so a power loss before the next write may lose the file', id)
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
+    }
+    setWhole(id, body)
+    if (!startupSweepDone) uncommittedStartupResults.add(name)
+    return name
   }
 
   function readResultFile(refOrName) {
@@ -335,7 +491,15 @@ export function install(rt) {
 
   function resultText(result) {
     if (result == null) return { text: '', whole: true }
-    if (result.id !== undefined && whole.has(result.id)) return { text: whole.get(result.id), whole: true }
+    if (result.id !== undefined) {
+      if (unbackedWhole.has(result.id)) return { text: unbackedWhole.get(result.id), whole: true }
+      if (whole.has(result.id)) {
+        const hit = whole.get(result.id)
+        whole.delete(result.id)
+        whole.set(result.id, hit)
+        return { text: hit, whole: true }
+      }
+    }
     const ref = result.file ?? result.resultRef ?? result.bodyRef
     const fromDisk = readResultFile(ref)
     if (fromDisk !== undefined && (result.length === undefined || fromDisk.length === result.length)) {
@@ -875,7 +1039,7 @@ export function install(rt) {
       : existing?.kind === 'foreground' ? 'in its own chat' : visible ? `as work${ref}` : ''
     const held = mergeSkipped === 'held'
     const stateWord = held
-      ? (existing?.status === 'needs_verification' ? 'paused waiting for the user to verify' : 'paused')
+      ? (existing?.status === 'needs_verification' ? 'paused (needs verification)' : 'paused')
       : undefined
     const message = collision?.via === 'goal'
       ? held && visible
@@ -887,7 +1051,7 @@ export function install(rt) {
     const tail = merged
       ? ' What you sent was added as a revision to that work: the existing execution reads it, so nothing is lost and nothing runs twice.'
       : held && visible
-        ? ' Nothing was delivered anywhere: the work is suspended, so added input would sit unread. Resume or cancel the existing work first, or rephrase the goal so it does not name the same references.'
+        ? ' Nothing was delivered anywhere: the work is suspended, so added input would sit unread. Cancel the existing work first, or rephrase the goal so it does not name the same references.'
         : mergeSkipped === 'destination_mismatch' && visible
           ? ` Nothing was delivered anywhere: that existing work replies to its original caller or group rather than directly to the user in ${targetName}'s chat. Wait for its result or cancel the existing work first if you want a user-facing reply.`
           : mergeSkipped === 'room_log' && visible
@@ -1360,7 +1524,7 @@ export function install(rt) {
         },
       },
     })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
     if (res.wokenParents?.length > 0 || res.wokenAskers?.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
@@ -1406,7 +1570,7 @@ export function install(rt) {
       return { resumed: true, resumedWorkIds: [work.workId], queuedWorkIds: [] }
     }
     const res = rt.coordDb.resumeWork(work.workId, { resumeChain, resetProgress, reason })
-    if (res.resumed) {
+    if (res.resumed && res.queuedWorkIds.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
     return res
@@ -1506,7 +1670,7 @@ export function install(rt) {
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status)) return
     rt.coordDb.stopWork(work.workId, { reason: 'dropped', cascadeChildren: false, notifyParents: false })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
   }
 
   // Gives up waiting on one child work/call: settles it as stopped with an explicit result
@@ -1737,7 +1901,42 @@ export function install(rt) {
   const checkPairLoop = () => ({ ok: true })
   const noteWorkCompleted = () => {}
   const resetPairLoop = () => {}
-  const resetBotLoops = () => {}
+  // Release a held foreground work (`paused` / `needs_verification`) when the user writes
+  // directly in that Bot's chat so future delegated results still wake it after WorkPauseCard
+  // removal, without lazily creating `coordination.sqlite`, clearing `session_log_corrupt`,
+  // replaying unverified pre-crash deliveries under a fresh delivery key, or re-running
+  // interrupted child works (`resumeChain: false`).
+  const resetBotLoops = (botId) => {
+    if (typeof botId !== 'string' || botId === '' || !writes()) return
+    try {
+      const db = existingCoordDb()
+      if (db === null || db.isClosed?.() || db.readonly === true) return
+      let releasedSession
+      const res = db.transaction(() => {
+        const fg = db.getForegroundWork(botId)
+        if (fg === undefined || (fg.status !== 'paused' && fg.status !== 'needs_verification')) return null
+        if (fg.pauseReason === 'session_log_corrupt') return null
+        releasedSession = fg.sessionId
+        if (fg.status === 'needs_verification') {
+          const attemptedBound = Math.max(
+            Number.isInteger(fg.lastConsumedSeq) ? fg.lastConsumedSeq : 0,
+            Number.isInteger(fg.lastDeliveredSeq) ? fg.lastDeliveredSeq : 0,
+            Number.isInteger(fg.claimedInboxSeq) ? fg.claimedInboxSeq : 0,
+          )
+          if (attemptedBound > 0) db.ackInbox(fg.workId, attemptedBound)
+        }
+        return db.resumeWork(fg.workId, { resumeChain: false, resetProgress: true, reason: 'user_message' })
+      })
+      if (!res?.resumed || res.queuedWorkIds.length === 0) return
+      const currentSession = rt.chatOf?.(botId)
+      const hasLiveTurn = (sid) => typeof sid === 'string' && sid !== '' && rt.live?.get?.(sid)?.turn !== undefined
+      if (!hasLiveTurn(currentSession) && !hasLiveTurn(releasedSession)) {
+        void rt.kickScheduler?.({ workId: res.work?.workId }).catch(() => {})
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: releasing held foreground work for %s on user message failed: %s', botId, error?.message ?? error)
+    }
+  }
   const markWorkWorked = () => {}
   const taken = () => {}
   const lateWork = () => {}
@@ -1924,7 +2123,13 @@ export function install(rt) {
       for (const work of activeWorks) {
         if (work.originKind === 'request_dedup') continue
         if (work.status === 'paused' || work.status === 'needs_verification') {
-          lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; waiting for the user to continue or cancel)`)
+          if (work.status === 'needs_verification' && work.kind !== 'foreground') {
+            // #1656: a delegated work interrupted mid-turn must never read as "still working"
+            // or as waiting for the user — it is held for verification and its caller decides.
+            lines.push(`interrupted work ${work.workRef ?? work.workId} (paused awaiting verification after a mid-turn transport failure; its caller was notified to cancel it or delegate it afresh)`)
+          } else {
+            lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          }
           continue
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })
@@ -2023,6 +2228,7 @@ export function install(rt) {
     workRef,
     follows,
     length,
+    displayLength,
     files,
     replyTo,
     audience,
@@ -2046,7 +2252,13 @@ export function install(rt) {
       time: now,
       ...(workRef ? { workRef } : {}),
       ...(follows ? { follows } : {}),
-      ...(length !== undefined ? { length, ...(Array.isArray(files) ? { files } : {}) } : {}),
+      ...(length !== undefined
+        ? {
+            length,
+            ...(Number.isFinite(displayLength) ? { displayLength } : {}),
+            ...(Array.isArray(files) ? { files } : {}),
+          }
+        : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(roomId ? { roomId } : {}),
@@ -2206,6 +2418,8 @@ export function install(rt) {
 
   const offAdopted = rt.onAdopted?.(() => {
     whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
     heldAnswers.clear()
     deliveredPairMarks.clear()
     resetWorkRefSeq()
@@ -2232,6 +2446,8 @@ export function install(rt) {
       offAdopted?.()
       await waitForResultPrunes()
       whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
       heldAnswers.clear()
       transientImOrigins.clear()
       abandonedCache.clear()
