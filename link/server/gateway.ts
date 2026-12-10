@@ -212,6 +212,12 @@ export class Gateway {
     peer.ws.send(JSON.stringify(frame))
   }
 
+  private sendRaw(peer: Peer, rawText: string): void {
+    if (peer.ws.readyState !== WebSocket.OPEN) return
+    if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) { this.disconnectPeer(peer, 'SLOW_CONSUMER'); return }
+    peer.ws.send(rawText)
+  }
+
   private drop(link: Link, code: string): void {
     if (!this.links.delete(link.id)) return
     for (const key of [link.hostKey, link.clientKey]) {
@@ -268,8 +274,12 @@ export class Gateway {
       let frame: ControlFrame | undefined
       try {
         if (binary) throw new LinkError('INVALID_MESSAGE')
+        const size = Buffer.isBuffer(raw)
+          ? raw.byteLength
+          : Array.isArray(raw)
+            ? raw.reduce((total, buf) => total + buf.byteLength, 0)
+            : raw.byteLength
         const text = raw.toString()
-        const size = Buffer.byteLength(text)
         if (Date.now() - windowStart >= 1_000) { windowStart = Date.now(); frames = 0; bytes = 0 }
         if (++frames > MAX_RELAY_FRAMES_PER_SECOND || (bytes += size) > MAX_RELAY_BYTES_PER_SECOND) throw new LinkError('RATE_LIMITED')
         this.chargeBytes(peer?.accountId ? `acct:${peer.accountId}` : address, size)
@@ -316,7 +326,7 @@ export class Gateway {
           return
         }
         if (this.peers.get(peer.key) !== peer) throw new LinkError('AUTH_INVALID')
-        this.handle(peer, frame)
+        this.handle(peer, frame, text)
       } catch (error) {
         const code = error instanceof LinkError ? error.code : 'INVALID_MESSAGE'
         // A fault in one link must not close the computer's other phones.
@@ -473,7 +483,7 @@ export class Gateway {
     }))
   }
 
-  private handle(peer: Peer, frame: ControlFrame): void {
+  private handle(peer: Peer, frame: ControlFrame, rawText: string): void {
     const p = frame.payload as Record<string, unknown>
     if (frame.type === 'ping') { this.send(peer, createControlFrame('pong', { nonce: p.nonce })); return }
     if (frame.type === 'pong') {
@@ -518,7 +528,7 @@ export class Gateway {
     } else {
       throw new LinkError('INVALID_MESSAGE')
     }
-    this.send(other, frame)
+    this.sendRaw(other, rawText)
   }
 
   private connectRequest(peer: Peer, request: Partial<ConnectRequestPayload>): void {

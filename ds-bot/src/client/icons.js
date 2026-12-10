@@ -163,9 +163,20 @@ export const PuzzleIcon = lineIcon(['M8 3.5a1.5 1.5 0 0 1 3 0v1.25h3.5a1 1 0 0 1
 export const ResetIcon = lineIcon(['M4 8.2A6.2 6.2 0 1 1 5.4 14.3', 'M3.6 4.4v3.9h3.9'])
 export const LockIcon = lineIcon(['M6.5 9V7a3.5 3.5 0 0 1 7 0v2', 'M4.5 9h11a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z'])
 export const WarnIcon = lineIcon(['M10 3.5l7 12.5H3z', 'M10 8.5v3.5', 'M10 14.2h.01'])
+export const BoltIcon = lineIcon(['M11 2.75L4.75 11H10l-1 6.25L15.25 9H10l1-6.25z'])
 export const SETTINGS_ICONS = { guide: CompassIcon, general: GearIcon, appearance: PaletteIcon, bots: PeopleIcon, groups: ChatsIcon, im: SendIcon, usage: GaugeIcon }
 export function OverviewIcon() {
   return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },
     h('rect', { x: 3, y: 3, width: 6, height: 6, rx: 1.8 }), h('rect', { x: 11, y: 3, width: 6, height: 6, rx: 1.8 }),
     h('rect', { x: 3, y: 11, width: 6, height: 6, rx: 1.8 }), h('rect', { x: 11, y: 11, width: 6, height: 6, rx: 1.8 }))
+}
+// Vertical timeline with a side branch that forks out and merges back: Thread map Side App.
+export function ThreadMapIcon() {
+  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.55, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('circle', { cx: 6, cy: 4.5, r: 2 }),
+    h('circle', { cx: 6, cy: 15.5, r: 2 }),
+    h('circle', { cx: 14, cy: 10, r: 2 }),
+    h('path', { d: 'M6 6.5v7' }),
+    h('path', { d: 'M6 7c0 2.1 2.2 3 6 3' }),
+    h('path', { d: 'M12 10c-3.8 0-6 .9-6 3' }))
 }

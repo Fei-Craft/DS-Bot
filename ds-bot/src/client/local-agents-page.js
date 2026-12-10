@@ -99,6 +99,7 @@ export function AgentSignInRow({ agent, account = null, ...rest }) {
     version: agent.version,
     path: agent.path,
     signIn: agent.signIn,
+    signInCheckable: agent.signInCheckable,
     signedIn: signedInOf(agent.signedIn),
   }
   const paths = uniquePaths([resolved.path, resolved.configDir])

@@ -800,6 +800,9 @@ export function install(rt, {
     return {
       route: entry.route, name: entry.name, path: entry.path, version: entry.version ?? null, signIn: entry.signIn,
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
+      // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
+      // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
+      signInCheckable: signedInFor(ENGINES[entry.route], entry.path) !== undefined,
       supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
       quota,
       cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),

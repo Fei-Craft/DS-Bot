@@ -113,6 +113,11 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const marker = late === undefined ? '' : LATE_ANSWER
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
+  const displayLength = long === undefined || !Number.isFinite(long.displayLength)
+    ? undefined
+    : late === undefined
+      ? long.displayLength
+      : long.displayLength + marker.length
   const failureRequestId = typeof options?.failure?.requestId === 'string' && options.failure.requestId !== ''
     ? options.failure.requestId
     : undefined
@@ -122,7 +127,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     toId,
     ...(target ? { sessionId: target } : {}),
     text: body,
-    ...(length === undefined ? {} : { files: long.files, length }),
+    ...(length === undefined ? {} : { files: long.files, length, ...(displayLength !== undefined ? { displayLength } : {}) }),
     role: 'reply',
     replyTo: source.exchangeId,
     exchangeId,
@@ -139,7 +144,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       toId,
       ...(target ? { sessionId: target } : {}),
       text: `${said}${long?.text ?? text}`,
-      ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length }),
+      ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: said.length + long.displayLength } : {}) }),
       role: 'reply',
       replyTo: source.exchangeId,
       ...(work ? { work } : {}),

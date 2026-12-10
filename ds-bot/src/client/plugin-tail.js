@@ -38,6 +38,7 @@ export function InteractionTail({ ctx }) {
     ?? ctx.pendingInteraction
   const apv = interactionApprovalOf(raw)
   const drawn = ctx.use.cards(state => (apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false))
+  const botName = ctx.use.roster(r => (ctx.botId ? (r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? '') : ''))
   const question = interactionQuestionOf(raw)
   if (question) {
     return h(QuestionCard, {
@@ -52,6 +53,7 @@ export function InteractionTail({ ctx }) {
       h(ToolApprovalCard, {
         key: apv.key,
         approval: apv.approval,
+        botName,
         onAnswer: apv.answer ?? undefined,
         actions: ctx.actions,
         readOnly: ctx.readOnly,

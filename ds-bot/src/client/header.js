@@ -3,16 +3,15 @@ import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon, ThreadMapIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
 import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from './cells.js'
+import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, PartSwitchPauseIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
-import { Modal } from './dsh-primitives.js'
-import { OverlayBoundary } from './overlay-boundary.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
@@ -68,24 +67,127 @@ export function ConnectionIslandPod({ status, onReconnect }) {
   })
 }
 
-function CleanPartHistory({ sessionId, roster, actions, useUi }) {
-  const [open, setOpen] = useState(false)
-  const close = () => setOpen(false)
-  const label = t('Earlier messages')
-  return h(Fragment, null,
-    h('button', {
-      type: 'button', className: 'bt-soft bt-soft-sm bt-head-search',
-      'aria-haspopup': 'dialog', onClick: () => setOpen(true),
-    }, label),
-    h(OverlayBoundary, { name: 'earlier messages', reset: open, onDismiss: close, actions },
-      h(Modal, { open, title: label, closeLabel: t('Close'), onClose: close, className: 'bt-clean-history' },
-        h('div', { 'data-bt-history': '' },
-          h('div', { className: 'bt-dialog-log' },
-            h(EarlierParts, {
-              sessionId, roster, actions, useUi,
-              renderUserAttachments: row => h(EarlierUserAttachments, { row, sessionId }),
-            })),
-          h('div', { 'data-bt-history-popups': '' })))))
+function findCleanHistoryAnchor(scope, ownHost) {
+  const hasForeignEarlier = (root) => {
+    for (const node of root.querySelectorAll('.bt-earlier')) {
+      if (!ownHost || !ownHost.contains(node)) return true
+    }
+    return false
+  }
+  const flow = scope.querySelector('[data-bt-flow]')
+  if (flow) {
+    if (hasForeignEarlier(flow)) return null
+    return flow.parentElement ? { parent: flow.parentElement, before: flow } : null
+  }
+  const scroller = scope.querySelector('[data-bt-scroll]')
+  if (!scroller) return null
+  const column = scroller.querySelector('[data-bt-column]')
+  if (!column || hasForeignEarlier(column)) return null
+  return { parent: column, before: column.firstChild }
+}
+
+// In stock DSH plugin mode, a clean part (`/new-part` or content-blocked recovery) has no
+// model-facing handoff cell to host `EarlierParts`. Mount `EarlierParts` directly at the top
+// of the chat transcript column so earlier history stays inline in the chat panel itself.
+export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMountedChange }) {
+  const [portal, setPortal] = useState(null)
+  const mountedRef = useRef(onMountedChange)
+  mountedRef.current = onMountedChange
+  useEffect(() => {
+    let lastMounted = null
+    const report = (mounted) => {
+      if (mounted === lastMounted) return
+      lastMounted = mounted
+      mountedRef.current?.(mounted)
+    }
+    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) {
+      setPortal(null)
+      report(false)
+      return undefined
+    }
+    const host = document.createElement('div')
+    host.className = 'bt-clean-earlier'
+    host.setAttribute('data-bt-clean-earlier', '')
+    let frame = 0
+    let scheduled = false
+    let active = true
+    const scopeOf = () => {
+      if (headRef) {
+        const head = headRef.current
+        if (!head?.isConnected) return null
+        syncHostAncestors(head)
+        return head.closest?.('[data-bt-center]') ?? null
+      }
+      return document.querySelector('[data-bt-center]') ?? null
+    }
+    const sync = () => {
+      scheduled = false
+      frame = 0
+      if (!active) return
+      const scope = scopeOf()
+      const target = scope ? findCleanHistoryAnchor(scope, host) : null
+      if (!target) {
+        if (host.isConnected) host.remove()
+        setPortal(null)
+        report(false)
+        return
+      }
+      const { parent, before } = target
+      if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
+        parent.insertBefore(host, before)
+      }
+      const scroller = scope.querySelector('[data-bt-scroll]') ?? parent
+      setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
+      report(true)
+    }
+    const schedule = () => {
+      if (scheduled) return
+      scheduled = true
+      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
+      if (scheduled) frame = id
+    }
+    const root = document.body ?? document.documentElement
+    const observer = typeof MutationObserver === 'function' && root
+      ? new MutationObserver((records) => {
+        if (records.every(record => host.contains(record.target))) return
+        const scope = host.isConnected ? scopeOf() : null
+        if (scope && scope.contains(host)) {
+          const touchesScope = records.some(record => (
+            record.target === scope
+            || scope.contains(record.target)
+            || Boolean(record.target?.contains?.(scope))
+          ))
+          if (!touchesScope) return
+        }
+        schedule()
+      })
+      : null
+    observer?.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column'] })
+    sync()
+    return () => {
+      active = false
+      if (frame) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+        else clearTimeout(frame)
+      }
+      observer?.disconnect()
+      host.remove()
+      setPortal(null)
+      report(false)
+    }
+  }, [sessionId, headRef])
+  if (!portal) return null
+  return createPortal(
+    h(EarlierParts, {
+      sessionId,
+      roster,
+      actions,
+      useUi,
+      scrollRoot: portal.scroller,
+      renderUserAttachments: row => h(EarlierUserAttachments, { row, sessionId }),
+    }),
+    portal.host,
+  )
 }
 
 function followsCleanPart(owner, parts, sessionId) {
@@ -94,7 +196,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, showCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -106,15 +208,24 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
   const visit = useUi(state => state.visits?.[sessionId])
+  const bot = roster.byId[sessionId]
+  const room = roster.roomsById[sessionId]
+  const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === 'function'
+    && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
+  const [cleanHistoryMounted, setCleanHistoryMounted] = useState(false)
+  useEffect(() => {
+    if (!cleanHistory) setCleanHistoryMounted(false)
+  }, [cleanHistory])
   // The opening separator has no turn before it, so the transcript column draws it,
-  // unless the opening is unread: then the first trigger draws it under the divider.
+  // unless the opening is unread or inline clean-part history is actually mounted above it.
   const opening = useTurnClock((state) => {
     const first = openingTurn(state[sessionId], firstTurns, hiddenTurns)
     return first && !unseenSince(visit, first.start) ? clockLabel(first.start) : ''
   })
+  const suppressOpeningSep = cleanHistory && cleanHistoryMounted
   useEffect(() => {
     if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
-    const next = opening ? JSON.stringify(opening) : ''
+    const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : ''
     const style = document.body?.style
     if (!style) return undefined
     const cur = style.getPropertyValue?.('--bt-first-sep')
@@ -127,11 +238,10 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       const nowVal = style.getPropertyValue?.('--bt-first-sep')
       if (next && (nowVal === undefined || nowVal === next)) style.removeProperty('--bt-first-sep')
     }
-  }, [opening])
+  }, [opening, suppressOpeningSep])
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
   const owner = roster.byId[sessionId]?.id ?? sessionId
   const doing = useActivity(map => map[owner])
-  const bot = roster.byId[sessionId]
   const failed = lastTurnFailed(bot, useSessions(list => (bot ? latestTurnOf(list, currentPart(bot)) : undefined)))
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer)
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer)
@@ -146,9 +256,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     handoff,
     pending: botPendingOf(roster, bot),
   }) : 'idle'
-  const room = roster.roomsById[sessionId]
-  const cleanHistory = showCleanHistory && !away && typeof actions.earlier === 'function'
-    && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
   const goal = room?.goal
   // Goal panels are keyed by the group, never by its current Session: `composeGoal` and
   // `toggleGoal` store `room.id`, and a group's Session moves to a fresh part when its
@@ -249,7 +356,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       const tailApv = pendingApprovalKey ? JSON.parse(pendingApprovalKey) : null
       return JSON.parse(workApprovalsKey)
         .filter((entry) => {
-          if (drawnMap && isApprovalDrawnInAny(drawnMap, [sessionId], entry)) return false
+          if (!entry.taskId && drawnMap && isApprovalDrawnInAny(drawnMap, [sessionId], entry)) return false
           if (tailApv && !entry.taskId) {
             if (tailApv.callId && entry.callId && entry.callId === tailApv.callId) return false
             if (tailApv.id && entry.id && entry.id === tailApv.id) return false
@@ -264,6 +371,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const goalShown = room !== undefined && !away && goal !== undefined
   const subjectId = bot?.id ?? room?.id ?? sessionId
   const detailsOpen = useUi(state => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
+  const mapOpen = useUi(state => Boolean(state.details) && state.view === 'chat-map' && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
   const name = bot?.name ?? room?.name ?? ''
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []
@@ -455,8 +563,19 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const headRef = useRef(null)
   return h('div', { ref: headRef, className: 'bt-head' },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
-    cleanHistory ? h(CleanPartHistory, { key: sessionId, sessionId, roster, actions, useUi }) : null,
+    cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
+    (bot !== undefined || room !== undefined) && !away && typeof actions?.toggleThreadMap === 'function'
+      ? h('button', {
+        type: 'button',
+        className: 'bt-icon-btn bt-head-search bt-head-map',
+        'aria-label': t('Thread map'),
+        'aria-pressed': mapOpen,
+        'data-thread-map-toggle': '',
+        title: t('Thread map'),
+        onClick: () => actions.toggleThreadMap(sessionId),
+      }, h(ThreadMapIcon))
+      : null,
     room !== undefined && !away
       ? h('button', {
         type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),

@@ -1,6 +1,7 @@
 import { createElement as h, useMemo, useState } from 'react'
 import { t } from './i18n.js'
 import { sliceMentionRefs } from '../shared/mentions.js'
+import { visibleCharCount } from '../shared/text-count.js'
 
 // A message past FOLD_AT shows folded: its first lines, then "Show all". A Bot's reply in
 // its own chat is what the user reads, so it folds only past FOLD_HUGE, where rendering
@@ -111,9 +112,11 @@ export function foldView(text, limit = FOLD_AT, markdown = true) {
 // The line a long message that went as a file starts with (the host's attachLong) is
 // for the model; the chat shows "Show all" instead.
 export { stripLongNote } from '../shared/assistant-text.js'
+export { visibleCharCount } from '../shared/text-count.js'
 
 // `shown`: the text to show now; `control`: what goes under it (null for a short text).
-// `whole`, when `text` is only the start of the message: its `length`, and `load()`,
+// `whole`, when `text` is only the start of the message: its `length`, optional
+// `displayLength` (visible character count without Markdown markup), and `load()`,
 // which reads it whole ({ text, whole }). `live`: still streaming, never folded.
 // `markdown`: false for plain text.
 export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown = true, mentionRefs } = {}) {
@@ -122,6 +125,20 @@ export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown =
   const cut = whole !== undefined && whole.length > text.length
   // A message kept only in part folds whatever the length of its start.
   const view = useMemo(() => (live ? null : foldView(text, cut ? ALWAYS : limit, markdown)), [text, live, limit, markdown, cut])
+  // Legacy records without `displayLength` fall back to raw `whole.length`, while
+  // locally unfolded prefixes always count visible characters.
+  const visibleCount = useMemo(() => {
+    if (view === null) return 0
+    if (cut) return Number.isFinite(whole?.displayLength) ? whole.displayLength : whole.length
+    return visibleCharCount(text, { markdown })
+  }, [view, cut, whole?.displayLength, whole?.length, text, markdown])
+  const loaded = typeof read?.text === 'string' ? read : undefined
+  const loadedCount = useMemo(
+    () => (loaded !== undefined && !loaded.whole && loaded.text.length > text.length
+      ? visibleCharCount(loaded.text, { markdown })
+      : null),
+    [loaded, text.length, markdown],
+  )
   if (view === null) return { shown: text, control: null, shownMentionRefs: mentionRefs }
   // Expansion and copying share the same full text, including attachment posts.
   const readWhole = async () => {
@@ -138,7 +155,7 @@ export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown =
     return full
   }
   const shown = code === undefined ? view.head : view.prose
-  const count = (cut ? whole.length : text.length).toLocaleString()
+  const count = visibleCount.toLocaleString()
   if (!open) {
     const show = async () => {
       setOpen(true)
@@ -150,9 +167,9 @@ export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown =
       control: h('span', { className: 'bt-fold' }, h('button', { type: 'button', className: 'bt-more', onClick: show }, t('Show all · {count} characters', { count }))),
     }
   }
-  const loaded = typeof read?.text === 'string' ? read : undefined
   const note = !cut || read === undefined || read === 'loading' || loaded?.whole ? null
-    : loaded !== undefined && loaded.text.length > text.length ? t('Showing the first {count} characters', { count: loaded.text.length.toLocaleString() })
+    : loadedCount !== null
+      ? t('Showing the first {count} characters', { count: loadedCount.toLocaleString() })
       : t('Only the start of this message is kept here')
   return {
     shown: loaded?.text ?? text,

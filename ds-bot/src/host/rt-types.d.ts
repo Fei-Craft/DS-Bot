@@ -268,6 +268,10 @@ export interface HostRuntime {
   chatgptSignOut: any
   /** @owner src/host/chatgpt.js */
   chatgptStatus: any
+  /** @owner src/host/chat-map.js */
+  chatMapDropScope: any
+  /** @owner src/host/chat-map.js */
+  chatMapEndpoint: any
   /** @owner src/host/store.js */
   chatOf: any
   /** @owner src/host/store.js */
@@ -354,6 +358,10 @@ export interface HostRuntime {
   cloudAuthToken: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeDeltaFor: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeFor: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -916,6 +924,8 @@ export interface HostRuntime {
   liveRoomActivityJobTurn: any
   /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
   load: any
+  /** @owner src/host/capabilities.js */
+  loadedPacksOf: any
   /** @owner src/host/secrets.js */
   loadSecrets: any
   /** @owner src/host/local-agents/index.js */
@@ -1186,6 +1196,8 @@ export interface HostRuntime {
   privateClash: any
   /** @owner src/host/privacy.js */
   privateOwnerOf: any
+  /** @owner src/host/bot-code-mode.js */
+  projectCodeModeHistory: any
   /** @owner src/host/secrets.js */
   projectGroupFile: any
   /** @owner src/host/memory.js */
@@ -1746,6 +1758,8 @@ export interface HostRuntime {
   terminalDispose: any
   /** @owner src/host/workspace-panel.js */
   terminalEndpoint: any
+  /** @owner src/host/providers.js */
+  testProvider: any
   /** @owner src/host/thinking.js */
   thinkingOf: any
   /** @owner src/host/memory.js */
@@ -1788,6 +1802,8 @@ export interface HostRuntime {
   updateView: any
   /** @owner src/host/handoffs.js */
   upstreamOf: any
+  /** @owner src/host/usage.js */
+  usageDayRows: any
   /** @owner src/host/usage.js */
   usageView: any
   /** @owner src/host/capabilities.js */

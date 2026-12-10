@@ -14,6 +14,7 @@ import { lookOf } from '../../../ds-bot/src/client/mark.js'
 import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
 import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
+import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
@@ -931,7 +932,9 @@ export function App({ initialTeam } = {}) {
     })
     const offCloseActive = bridge.onCloseActive?.(() => closeActiveRef.current())
     const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView } = {}) => reloadActiveRef.current({ fromBrowserView }))
+    const offReloadTeam = bridge.onReloadTeam?.(({ go, cancel }) => requestWindowReload({ reload: go, onCancel: cancel }))
     return () => {
+      if (typeof offReloadTeam === 'function') offReloadTeam()
       offStore()
       if (typeof offShortcut === 'function') offShortcut()
       if (typeof offCloseActive === 'function') offCloseActive()
@@ -1102,12 +1105,26 @@ export function App({ initialTeam } = {}) {
     setSessionControlsState({ sessionId: activeControlSessionId, value: null })
     if (!activeControlSessionId) return undefined
     fetchSessionControlsRef.current()
-    const offFeed = team.chat?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) {
+    let debounceTimer = 0
+    const scheduleRefresh = () => {
+      if (debounceTimer) return
+      debounceTimer = setTimeout(() => {
+        debounceTimer = 0
         fetchSessionControlsRef.current()
+      }, 250)
+    }
+    const offFeed = team.chat?.on?.((event, data) => {
+      if (event === 'hello' && data?.resumed !== true) {
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        fetchSessionControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        scheduleRefresh()
       }
     })
-    return () => { offFeed?.() }
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      offFeed?.()
+    }
   }, [activeControlSessionId, team.chat])
   return h('div', {
     className: 'dsb-frame',
@@ -1187,7 +1204,7 @@ export function App({ initialTeam } = {}) {
               onOpenSubagent: handleOpenClassicSubagent,
               feed: team.chat,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent, showCleanHistory: true }))),
+            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent }))),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, {
           key: chatKey,

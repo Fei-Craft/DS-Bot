@@ -121,16 +121,39 @@ export function interactionQuestionOf(pendingInteraction) {
 /**
  * Checks whether an approval is already drawn inline in the transcript of `sessionId`.
  * Fail-open: when neither a non-empty `callId` nor `id` matches `shown`, returns `false`.
+ * Cross-session safety: `approval:id:<id>` is globally unique per approval request, while
+ * `approval:call:<callId>` only matches when `entry.sessionId` is absent or equals `sessionId`,
+ * so a parent session's `call_0` never suppresses a subagent's or task's `call_0`.
  */
 export function isApprovalDrawnInSession(cardsState, sessionId, entry) {
   if (!cardsState || !sessionId || !entry) return false
   const bucket = cardsState[sessionId]
   if (!bucket) return false
-  const byCall = approvalCallKey(entry.callId ?? entry.toolCallId)
-  if (byCall && bucket[byCall] > 0) return true
   const byId = approvalCardKey(entry.id)
   if (byId && bucket[byId] > 0) return true
+  const entrySession = nonEmptyString(entry.sessionId)
+  if (entrySession && entrySession !== sessionId) return false
+  const byCall = approvalCallKey(entry.callId ?? entry.toolCallId)
+  if (byCall && bucket[byCall] > 0) return true
   return false
+}
+
+/**
+ * Matches pending foreground tool approvals to the specific tool call that triggered them,
+ * requiring exact `sessionId` + `callId` + ownership + optional `callTurn` so inline cards
+ * never collide across subagents or historical turns.
+ */
+export function matchCallApprovals(approvals, { sessionId = null, botId = null, callId = null, turn = undefined } = {}) {
+  if (!Array.isArray(approvals) || approvals.length === 0 || !callId || !sessionId) return EMPTY_APPROVALS
+  return approvals.filter((entry) => {
+    if (!entry || entry.answerable === false || entry.roomId || entry.taskId) return false
+    if (entry.callId !== callId) return false
+    if (entry.sessionId !== sessionId) return false
+    const belongs = botId ? entry.botId === botId : !entry.botId
+    if (!belongs) return false
+    if (typeof entry.callTurn === 'number' && typeof turn === 'number' && entry.callTurn !== turn) return false
+    return true
+  })
 }
 
 /**

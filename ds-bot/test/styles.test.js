@@ -463,6 +463,27 @@ test('full-window modal layers keep a top drag strip in frameless windows while 
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-ui-dialog-mask\[data-variant="console"\]\[data-leaving\] \.bt-mem::before\{-webkit-app-region:initial;app-region:initial\}/)
 })
 
+test('main-Bot tile grows to fit its name and role chip without overflowing', () => {
+  const { window, module } = bench([])
+  const style = window.document.createElement('style')
+  style.textContent = module.exports.SHELL_CSS
+  window.document.head.appendChild(style)
+  const ruleOf = selector => [...style.sheet.cssRules].find(rule => rule.selectorText === selector)
+  const tile = ruleOf('.bt-tile')
+  const name = ruleOf('.bt-tile-name')
+  const chip = ruleOf('.bt-chip')
+  assert.ok(tile && name && chip)
+  assert.equal(tile.style.getPropertyValue('width'), '')
+  assert.equal(tile.style.getPropertyValue('min-width'), '95px')
+  assert.equal(tile.style.getPropertyValue('max-width'), '100%')
+  assert.equal(tile.style.getPropertyValue('box-sizing'), 'border-box')
+  assert.equal(name.style.getPropertyValue('max-width'), '100%')
+  assert.equal(name.style.getPropertyValue('box-sizing'), 'border-box')
+  assert.equal(chip.style.getPropertyValue('display'), 'inline-block')
+  assert.equal(chip.style.getPropertyValue('max-width'), '100%')
+  assert.equal(chip.style.getPropertyValue('box-sizing'), 'border-box')
+})
+
 test('plugin mode reserves the Windows DSH caption-menu band above the sidebar top row (#2901, #2896)', () => {
   const sharedCss = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
   const dshCss = readFileSync(new URL('../src/client/styles-dsh.js', import.meta.url), 'utf8')
@@ -546,6 +567,22 @@ test('Windows frameless right panel compacts drawer top and subhead below the ca
   const mac = evalPanelRow('data-windows-titlebar=""', 'macos')
   assert.equal(mac.drawerTop.minHeight, '52px')
   assert.equal(mac.drawerTop.paddingTop, '11px')
+})
+
+test('sidebar list scrollbars auto-hide when idle and reveal on scroll or thumb hover', () => {
+  const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
+
+  assert.match(css, /@property --bt-sb-alpha\{syntax:'<number>';inherits:true;initial-value:0\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list\{[^}]*margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;--bt-sb-alpha:0;transition:--bt-sb-alpha \.32s ease\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list\[data-scrolling\]\{--bt-sb-alpha:\.22;transition-duration:\.08s\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list::-webkit-scrollbar-thumb\{border:4px solid transparent;border-radius:6px;background:color-mix\(in srgb,var\(--bt-ink\) calc\(var\(--bt-sb-alpha\) \* 100%\),transparent\) padding-box\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list::-webkit-scrollbar-thumb:hover,\.bt-side:not\(\.bt-rail\)>\.bt-list::-webkit-scrollbar-thumb:active\{background:color-mix\(in srgb,var\(--bt-ink\) 32%,transparent\) padding-box\}/)
+  assert.match(css, /\.bt-rail \.bt-list\{[^}]*scrollbar-width:none\}/)
+  assert.match(css, /\.bt-rail \.bt-list::-webkit-scrollbar\{display:none\}/)
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.bt-side:not\(\.bt-rail\)>\.bt-list[^}]*transition:none\}/)
+  assert.match(sidebar, /useAutoHideScrollbar/)
+  assert.match(sidebar, /onScroll:\s*onListScroll/)
 })
 
 test('lively alert question badge stays inside sidebar tile, row, and rail highlight bounds across standard and compact density', async () => {

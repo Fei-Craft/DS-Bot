@@ -8,7 +8,7 @@ import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
+import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -32,7 +32,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }) {
+export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -153,7 +153,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
                 : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
-                  : state.view
+                  : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
+                    : state.view
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
     },
@@ -180,6 +181,18 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== 'workspace') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
+    },
+    toggleThreadMap: (id, force = false) => {
+      if (!id) return
+      ui.set((state) => {
+        const snap = roster.getSnapshot()
+        const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
+        const closing = !force && sameSubject && state.view === 'chat-map' && panelFolded?.('chat-map') !== true
+        if (closing) {
+          return { ...state, details: null, view: 'details', renaming: false, tab: null, panelYield: false, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        }
+        return { ...state, inbox: false, details: id, view: 'chat-map', renaming: false, tab: null, panelYield: yieldTo(state, 'chat-map') }
+      })
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card, a tool result or
     // an unconsumed open names the file; the host proves it again on every read. `auto`
@@ -401,6 +414,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
     addProvider: body => after(call('provider-add', body)),
     providerModels: body => call('provider-models', body),
+    testProvider: body => call('provider-test', body),
     providerDetail: (provider, options) => call('provider-detail', { provider, ...options }),
     saveProvider: body => after(call('provider-save', body)),
     removeProvider: provider => after(call('provider-remove', { provider })),
@@ -448,6 +462,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     roomTodoCheck: (roomId, id, done) => after(call('room-todo', { roomId, id, done })),
     roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
     roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),
+    chatMapTodo: (payload) => {
+      const req = call('chat-map-todo', payload)
+      const touchesRoom = payload?.action === 'sync-room'
+        || payload?.action === 'clear-done'
+        || Boolean(payload?.syncedRoomTodoId)
+        || payload?.source === 'room'
+      return touchesRoom ? after(req) : req
+    },
     send: (sessionId, text, options = {}) => {
       const request = options.request ?? { requestId: options.requestId ?? newSendRequestId() }
       const payload = {
@@ -546,9 +568,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     secretEncrypt: passphrase => after(call('secret-encrypt', { passphrase })),
     secretDecrypt: passphrase => after(call('secret-decrypt', { passphrase })),
     secretRefreshExternal: (providerId, resolve = false) => after(call('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) })),
-    connectorConnect: (id, payload = {}) => after(call('connector-connect', { id, ...payload })),
+    connectorConnect: (id, payload = {}) => call('connector-connect', { id, ...payload }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorDisconnect: id => after(call('connector-disconnect', { id })),
-    connectorRetry: id => after(call('connector-retry', { id })),
+    connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
     connectorCancel: id => after(call('connector-cancel', { id })),
     connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
@@ -670,6 +692,22 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         token: Date.now(),
       },
     })),
+    // #3091: the earlier-parts surface reports how a steered jump walk ended ('done' |
+    // 'limited' | 'error'), for the jump driver's continuation channel; null clears it.
+    // The verdict carries the jump id it answers: one whose walk was superseded by a newer
+    // jump before its result arrived must not pollute the new jump's state.
+    finishEarlierJump: (status, id) => ui.set(state => (state.jumpEarlier === undefined || state.jumpEarlier === null
+      || (id !== undefined && state.jumpEarlier.id !== id)
+      ? state
+      : status === null ? { ...state, jumpEarlier: null } : { ...state, jumpEarlier: { ...state.jumpEarlier, status } })),
+    // #3091: track live EarlierParts mount count per sessionId so the plugin jump driver
+    // knows whether an earlier-parts surface is mounted to answer `jumpEarlier`.
+    noteEarlierMounted: (sessionId, mounted) => {
+      if (!earlierMounted || typeof sessionId !== 'string' || sessionId === '') return
+      const next = (earlierMounted.get(sessionId) ?? 0) + (mounted ? 1 : -1)
+      if (next > 0) earlierMounted.set(sessionId, next)
+      else earlierMounted.delete(sessionId)
+    },
     dismissToast: token => ui.set(state => (state.toast && (token === undefined || state.toast.token === token) ? { ...state, toast: null } : state)),
     noteTurnTime: (sessionId, turn, key, time) => {
       if (sessionId === undefined || !Number.isFinite(turn) || !Number.isFinite(time)) return

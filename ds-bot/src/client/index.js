@@ -22,7 +22,7 @@ import { appearanceCss, backgroundShown, disposePictureCache, effectiveBackgroun
 import { dshAppearanceCss } from './appearance-dsh.js'
 import { readSkinSurfaceVars, writeSkinSurfaceVars } from './skin.js'
 import { MENTION_ORIGIN, currentPart } from './text.js'
-import { jumpToMountedMessage, messageJumpTarget } from './message-jump.js'
+import { createEarlierContinuation, jumpToMessageThroughHistory, messageJumpTarget, sessionHistoryPaging } from './message-jump.js'
 import { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles, RETURN_TOKENS } from './styles.js'
 import { UI_CSS } from './ui/index.js'
 import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
@@ -521,10 +521,14 @@ export function apply(ctx) {
   })
   // Navigation and review polling are singletons for this plugin instance: a newer click
   // cancels the older timer, and plugin disposal leaves neither one running.
+  const clearEarlierJump = () => ui.set(state => (state.jumpEarlier === undefined || state.jumpEarlier === null ? state : { ...state, jumpEarlier: null }))
+  const earlierMounted = new Map()
   let cancelMessageJump = null
   ctx.effect(() => () => {
     cancelMessageJump?.()
     cancelMessageJump = null
+    clearEarlierJump()
+    earlierMounted.clear()
   }, 'ds-bot: message jump')
   let changesReviewTimer = 0
   const cancelChangesReview = () => {
@@ -651,8 +655,34 @@ export function apply(ctx) {
       })
     }
   }
+  // The session history behind one chat, for a message jump that reaches past the
+  // mounted window. Resolve `binding(sessionId)?.session` lazily on every poll so a
+  // jump opened while `show(target)` is still refreshing the session list still pages
+  // once the binding lands.
+  const historyPaging = (sessionId) => {
+    if (typeof ctx.sessions?.binding !== 'function') return null
+    return sessionHistoryPaging(() => {
+      try {
+        return ctx.sessions.binding(sessionId)?.session
+      } catch {
+        return undefined
+      }
+    })
+  }
+  // #3091: a group chat's messages continue in its collapsed earlier parts only when
+  // inline handoff earlier parts exist (not single-part or clean-part rooms). The jump
+  // driver starts that walk through the ui store; EarlierParts — the surface that owns
+  // the cursor — does the paging and reports 'done' | 'limited' | 'error' back through
+  // `finishEarlierJump`.
+  const earlierContinuation = (sessionId, messageId) => createEarlierContinuation({
+    sessionId,
+    messageId,
+    room: roster.getSnapshot().roomsById[sessionId],
+    ui,
+    isMounted: id => (earlierMounted.get(id) ?? 0) > 0,
+  })
   const actions = {
-    ...teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites }),
+    ...teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }),
     ...createStoreActions({ store, clearPanelYieldOnToggle: true }),
     ...nav.actions,
     ...updateCtrl.actions,
@@ -694,8 +724,18 @@ export function apply(ctx) {
       const jump = messageJumpTarget(id, message)
       const seq = nav.actions.navSeq()
       cancelMessageJump?.()
+      clearEarlierJump()
       cancelMessageJump = jump && target === id
-        ? jumpToMountedMessage(document, jump, mainView, () => seq === nav.actions.navSeq())
+        ? jumpToMessageThroughHistory(document, jump, mainView, () => seq === nav.actions.navSeq(), historyPaging(target), {
+          continuation: jump.group === true ? earlierContinuation(target, jump.messageId) : undefined,
+          onFinished: (outcome) => {
+            clearEarlierJump()
+            // #3091: a jump that cannot land must be told, not dropped in silence.
+            if (outcome === 'exhausted') actions.notice(t('Message not found in history'))
+            else if (outcome === 'limited') actions.notice(t('Message is further back; scroll up to load more'))
+            else if (outcome === 'unavailable') actions.notice(t('Could not load earlier messages'))
+          },
+        })
         : null
     },
     // The conversation replacements withdraw for a plain Session; set the surface
@@ -704,6 +744,7 @@ export function apply(ctx) {
       nav.bumpNavSeq()
       cancelMessageJump?.()
       cancelMessageJump = null
+      clearEarlierJump()
       const fromInbox = ui.getSnapshot().inbox === true
       ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
       setPlain(true)
@@ -1090,7 +1131,7 @@ export function apply(ctx) {
   const shadow = (name, options, component) => ctx.slots.inject(name, () => ctx.slots.register({
     name, ...options, ...(options.priority === undefined ? {} : { priority: freePriority(ctx.slots.entries(name), options) }),
   }, options.inject === undefined ? component : pinActions(component)))
-  const installHeader = () => ctx.slots.inject('conversation.session.header', () => installHeaderNavigation(ctx.slots, () => ({ ...face(), PendingLearning, showCleanHistory: true }), pinActions(HeaderPill), BOT_PRIORITY))
+  const installHeader = () => ctx.slots.inject('conversation.session.header', () => installHeaderNavigation(ctx.slots, () => ({ ...face(), PendingLearning, inlineCleanHistory: true }), pinActions(HeaderPill), BOT_PRIORITY))
 
   // The "@" menu's Bot group and the chats "+" references. The composer's controller
   // for a Session is the shell's own, so the chats open at its caret.

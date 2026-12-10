@@ -37,8 +37,14 @@ export function ReloadConfirmHost() {
   const cancelRef = useRef(null)
 
   useEffect(() => registerReloadConfirmHost((req) => { setPending(req) }), [])
+  const pendingRef = useRef(null)
+  pendingRef.current = pending
 
-  const close = () => { setPending(null) }
+  const close = () => {
+    const cancel = pendingRef.current?.cancel
+    setPending(null)
+    cancel?.()
+  }
 
   if (!shown) return null
 

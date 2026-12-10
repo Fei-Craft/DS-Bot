@@ -80,7 +80,11 @@ export function ExchangeDialog({ pair, paneLeft, roster, actions }) {
                     h('div', { className: 'bt-event' }, label))
                 }
                 // A long message comes with its start only; the rest is read on request.
-                const whole = entry.length === undefined ? undefined : { length: entry.length, load: () => actions.exchangeText(entry.id, entry.from, entry.to) }
+                const whole = entry.length === undefined ? undefined : {
+                  length: entry.length,
+                  ...(Number.isFinite(entry.displayLength) ? { displayLength: entry.displayLength } : {}),
+                  load: () => actions.exchangeText(entry.id, entry.from, entry.to),
+                }
                 const lead = h('span', { className: 'bt-lead' }, h(BotMark, { bot: bot, size: 22 }))
                 const tag = roleTagOf(entry.role)
                 const knownBot = roster.byId[entry.from]

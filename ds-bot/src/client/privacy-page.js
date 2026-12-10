@@ -49,18 +49,18 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
   const disabled = state?.envDisabled === true
   const recent = state?.recentSent ?? []
   const logText = recent.length === 0
-    ? t('No telemetry data has been sent yet.')
+    ? t('No data has been sent yet.')
     : JSON.stringify(recent, null, 2)
 
   return [
     disabled
       ? h('div', { key: 'env', className: 'bt-note bt-priv-banner', role: 'status' },
-          t('Telemetry is disabled by {env}.', { env: state.envReason }))
+          t('Data sharing is disabled by {env}.', { env: state.envReason }))
       : null,
-    h(Section, { key: 'dsbot', title: t('DS Bot telemetry') },
+    h(Section, { key: 'dsbot', title: t('DS Bot data') },
       h(Row, {
         label: t('Anonymous usage statistics'),
-        hint: t('Daily active count, versions, OS, and built-in feature overview. Sent at most once per day.'),
+        hint: t('Daily active count, versions, OS, built-in features, and rough token totals.'),
       }, h(Switch, {
         label: t('Anonymous usage statistics'),
         on: !disabled && state?.usage === true && state?.noticeAccepted === true,
@@ -162,7 +162,7 @@ export function TelemetryNotice({ actions, leaving = false, onDone }) {
     h('div', { className: 'bt-set-row bt-priv-row' },
       h('div', { className: 'bt-set-copy' },
         h('span', null, t('Anonymous usage statistics')),
-        h('span', { className: 'bt-set-hint' }, t('Daily active count, versions, OS, and built-in feature toggles. Random ID rotates monthly.'))),
+        h('span', { className: 'bt-set-hint' }, t('Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.'))),
       h('div', { className: 'bt-set-control' },
         h(Switch, { label: t('Anonymous usage statistics'), on: usage, disabled: busy, onChange: setUsage }))),
     h('div', { className: 'bt-set-row bt-priv-row' },

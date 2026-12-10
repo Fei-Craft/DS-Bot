@@ -3,7 +3,7 @@ import { FishLogo } from './dsh-primitives.js'
 import { isMainOf } from './sources.js'
 import { currentPart, stripHeader } from './text.js'
 import { activityTime } from '../shared/conversation-order.js'
-import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, UnreadIcon } from './icons.js'
+import { PlusIcon, SearchIcon, PeopleIcon, CloseIcon, GearIcon, FolderIcon, GlobeIcon, KeyboardIcon, SwitchIcon, ThreadMapIcon, UnreadIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { sessionEventMessageId } from './message-jump.js'
 import { Dialog } from './ui/dialog.js'
@@ -158,6 +158,14 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
         title: t('Toggle Bot browser'),
         shortcut: 'browser',
         run: () => (typeof actions.toggleBrowser === 'function' ? actions.toggleBrowser(browserTargetId) : actions.openBrowser(browserTargetId)),
+      }
+      : null,
+    !inAgentMode && typeof actions.toggleThreadMap === 'function' && (activeSessionId && (roster.byId?.[activeSessionId] || roster.roomsById?.[activeSessionId]) ? activeSessionId : activeBotId)
+      ? {
+        key: 'cmd:chat-map',
+        icon: h(ThreadMapIcon),
+        title: t('Toggle Thread map'),
+        run: () => actions.toggleThreadMap(activeSessionId && (roster.byId?.[activeSessionId] || roster.roomsById?.[activeSessionId]) ? activeSessionId : activeBotId),
       }
       : null,
     typeof actions.saveSection === 'function'

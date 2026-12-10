@@ -317,32 +317,54 @@ test('with Enter sending on, a plain Enter sends the draft and clears it', async
   assert.equal(textarea(tree()).props.value, '')
 })
 
-test('the draft remains visible and cannot be submitted twice while awaiting the Web send acknowledgment', async () => {
+test('pressing Enter clears the draft immediately without double-submitting while awaiting host confirmation', async () => {
   let acknowledge
   const waitForSend = () => new Promise(resolve => { acknowledge = resolve })
   const { sent, tree, unmount } = view({ enterToSend: true }, true, undefined, { waitForSend })
   try {
     textarea(tree()).props.onKeyDown(enter())
     await tick()
-    assert.equal(textarea(tree()).props.value, 'hi')
-    const sendingBtn = sendButton(tree())
-    assert.equal(sendingBtn.props.disabled, true)
-    assert.equal(sendingBtn.props['data-sending'], '')
-    assert.equal(sendingBtn.props['aria-busy'], true)
-    assert.equal(sendingBtn.props['data-blocked'], undefined)
-    assert.equal(sendingBtn.props['aria-label'], 'Sending…')
-    assert.equal(all(sendingBtn, n => n.props?.className === 'dsb-send-spin').length, 1)
+    assert.equal(textarea(tree()).props.value, '')
+    const emptyBtn = sendButton(tree())
+    assert.equal(emptyBtn.props.disabled, true)
+    assert.equal(emptyBtn.props['data-blocked'], undefined)
+    // Pressing Enter again immediately while the send is in flight must not submit twice.
     textarea(tree()).props.onKeyDown(enter())
     await tick()
     assert.deepEqual(plain(sent), [['b1', 'hi']])
     acknowledge(true)
     await tick()
     assert.equal(textarea(tree()).props.value, '')
-    const emptyBtn = sendButton(tree())
-    assert.equal(emptyBtn.props.disabled, true)
-    assert.equal(emptyBtn.props['data-sending'], undefined)
-    assert.equal(emptyBtn.props['aria-busy'], undefined)
-    assert.equal(emptyBtn.props['data-blocked'], undefined)
+  } finally {
+    unmount()
+  }
+})
+
+test('a failed send restores into an empty composer with the same requestId for idempotent retry', async () => {
+  const ids = []
+  let rejectFirst
+  const waitForSend = ({ requestId }) => {
+    ids.push(requestId)
+    if (ids.length === 1) return new Promise((_, reject) => { rejectFirst = reject })
+    if (ids.length === 2) throw Object.assign(new Error('offline'), { code: 'bot/unavailable', details: { requestId } })
+    return true
+  }
+  const { tree, unmount } = view({ enterToSend: true }, true, undefined, { waitForSend })
+  try {
+    textarea(tree()).props.onKeyDown(enter())
+    await tick()
+    assert.equal(textarea(tree()).props.value, '')
+    rejectFirst(Object.assign(new Error('offline'), { code: 'bot/unavailable', details: { requestId: ids[0] } }))
+    await tick()
+    await tick()
+    assert.equal(textarea(tree()).props.value, 'hi')
+    assert.ok(all(tree(), n => n.type === 'p' && n.props?.className === 'dsb-composer-error').length === 1)
+    textarea(tree()).props.onKeyDown(enter())
+    await tick()
+    assert.equal(textarea(tree()).props.value, '')
+    assert.equal(ids.length, 3)
+    assert.equal(ids[1], ids[0])
+    assert.equal(ids[2], ids[0])
   } finally {
     unmount()
   }
@@ -534,11 +556,12 @@ test('acknowledging sent text leaves a follow-up attachment without the sent tex
   try {
     sendButton(tree()).props.onClick()
     await tick()
+    assert.equal(textarea(tree()).props.value, '')
     const file = { name: 'follow-up.txt', type: 'text/plain', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
     const picker = all(tree(), n => n.type === 'input' && n.props?.type === 'file')[0]
     picker.props.onChange({ target: { files: [file], value: '' } })
     await tick()
-    assert.equal(textarea(tree()).props.value, 'hi')
+    assert.equal(textarea(tree()).props.value, '')
     acknowledge(true)
     await tick()
     assert.equal(textarea(tree()).props.value, '')
@@ -1875,6 +1898,8 @@ test('adaptRoomItem preserves presented files on group Bot messages for ChatRows
   assert.equal(adapted.messageId, 'line:1')
   assert.equal(adapted.kind, 'post')
   assert.deepEqual(adapted.presented, [file])
+  assert.equal(adaptRoomItem({ id: '42', kind: 'user', text: 'Hello', time: 101 }).seq, 42)
+  assert.equal(adaptRoomItem({ id: 'call-1:0', kind: 'user', text: 'Steered', time: 102 }).seq, undefined)
 })
 
 test('composer stays editable when bot.waiting has a model, focuses on card click, and respects IME composition end', async () => {

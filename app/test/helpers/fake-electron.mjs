@@ -57,6 +57,7 @@ export const state = {
   packaged: false,
   // No page of the browser comes through.
   rejectLoads: false,
+  holdLoads: false,
   // The cookies of the browser: the Host's address keeps one after the launch URL was used.
   cookies: [],
   paths: {},
@@ -128,17 +129,26 @@ export class FakeWindow extends EventEmitter {
   moveAbove() {}
   getMediaSourceId() { return 'window:1:0' }
   flashFrame() {}
+  hold() {
+    return new Promise((_resolve, reject) => {
+      this.webContents.once('render-process-gone', () => { reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3 })) })
+    })
+  }
   async loadURL(url) {
     this.url = url
     this.webContents.mainFrame.url = url
     this.loaded.push(url)
     if (state.rejectLoads || this.rejectLoads) throw new Error(`the page ${url} did not load`)
+    // 'request': the load stalls before the Host answers, so no cookie comes of it.
+    if (state.holdLoads === 'request') await this.hold()
     // The Host trades the token of the launch URL for a cookie of the browser's session.
     try {
       const parsed = new URL(url)
       const token = parsed.searchParams.get('token')
       if (token !== null) state.cookies.push({ name: 'dsh-auth', value: token, domain: parsed.hostname, path: '/' })
     } catch { /* a page without an address of its own */ }
+    // A page that hangs on its first load: the load ends only when its renderer goes.
+    if (state.holdLoads === true) await this.hold()
     // The window is on the screen once its first page is there.
     if (!this.ready) {
       this.ready = true
@@ -178,6 +188,7 @@ class FakeWebContents extends EventEmitter {
     this.isDestroyed = () => this.win.destroyed
     this.getURL = () => this.win.url
     this.isLoading = () => false
+    this.isLoadingMainFrame = () => false
     this.getTitle = () => 'DS Bot'
     this.sent = []
     this.send = (...args) => {
@@ -190,6 +201,16 @@ class FakeWebContents extends EventEmitter {
     this.loadURL = async url => { await this.win.loadURL(url) }
     this.reloads = 0
     this.reload = () => { this.reloads += 1 }
+    this.osPid = 0
+    this.getOSProcessId = () => this.osPid
+    this.crashed = false
+    this.isCrashed = () => this.crashed
+    this.forcedCrashes = 0
+    this.forcefullyCrashRenderer = () => {
+      this.forcedCrashes += 1
+      this.crashed = true
+      setImmediate(() => { this.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1 }) })
+    }
     this.drags = []
     this.startDrag = (item) => { this.drags.push(item) }
   }
@@ -256,6 +277,11 @@ export const WebContentsView = class {
   constructor(options) { this.options = options; this.webContents = new FakeWebContents({ destroyed: false, url: '' }) }
   setBounds() {}
   setVisible() {}
+}
+
+// Crashpad's options; the minidumps would go into app.getPath('crashDumps').
+export const crashReporter = {
+  start: (options) => { state.crashReporter = options },
 }
 
 export const Menu = {

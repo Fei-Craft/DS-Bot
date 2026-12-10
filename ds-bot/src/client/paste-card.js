@@ -1,6 +1,7 @@
 import { createElement as h } from 'react'
 import { TextIcon } from './icons.js'
 import { t } from './i18n.js'
+import { visibleCharCount } from '../shared/text-count.js'
 
 // -------------------------------------------------------------------------
 // A long paste lands in the box as a card, not as a wall of text (#256). The text
@@ -57,7 +58,7 @@ export function putBackText({ block, inputActions, draft = '' }) {
 export function PasteCard({ text, onPutBack, onRemove }) {
   return h('div', { className: 'bt-paste-card' },
     h('span', { className: 'bt-paste-icon', 'aria-hidden': true }, h(TextIcon)),
-    h('span', { className: 'bt-paste-label' }, t('Pasted text · {count} characters', { count: text.length.toLocaleString() })),
+    h('span', { className: 'bt-paste-label' }, t('Pasted text · {count} characters', { count: visibleCharCount(text).toLocaleString() })),
     onPutBack === undefined ? null : h('button', {
       type: 'button', className: 'bt-paste-put', title: t('Put back into the box'), onClick: onPutBack,
     }, t('Put back')),

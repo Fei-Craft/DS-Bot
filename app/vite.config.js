@@ -112,6 +112,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['model-menu.js', resolve(lazyClientDir, 'model-menu-lazy.js')],
   ['side-app-card.js', resolve(lazyClientDir, 'side-app-card-lazy.js')],
   ['reload-recovery.js', resolve(lazyClientDir, 'reload-recovery-lazy.js')],
+  ['approval-card.js', resolve(lazyClientDir, 'approval-tail-lazy.js')],
   ['handoff-card.js', resolve(lazyClientDir, 'handoff-card-lazy.js')],
   ['changes-card.js', resolve(lazyClientDir, 'changes-card-lazy.js')],
   ['feedback.js', resolve(lazyClientDir, 'feedback-lazy.js')],

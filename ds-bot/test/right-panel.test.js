@@ -14,7 +14,10 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const document = attrs => new JSDOM(`<!doctype html><body><div ${attrs}><div data-rightbar-col></div></div></body>`).window.document
 
 const bundle = await build({
-  entryPoints: [fileURLToPath(new URL('../src/client/details-drawer.js', import.meta.url))],
+  stdin: {
+    contents: "import './src/client/browser-pane.js'\nexport { DetailsDrawer } from './src/client/details-drawer.js'",
+    resolveDir: PLUGIN,
+  },
   bundle: true, format: 'cjs', platform: 'node', write: false,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -162,32 +165,36 @@ test('a newer Session switch restarts the window and the old settle is stale', (
 // The drawer's top row, bundled once and run with a minimal React stand-in; the
 // row's components are vnodes, so only the drawer's own body runs.
 
-test('the drawer `···` lists browser, a side chat, and the column tabs', () => {
+test('the drawer `···` lists browser, a side chat, column tabs, and built-in menu side apps', () => {
   const picks = { openBrowser: 0, newSideChat: 0, newTerminal: 0, openFiles: 0 }
+  const views = []
   const actions = {
     ...Object.fromEntries(Object.keys(picks).map(name => [name, () => { picks[name] += 1 }])),
+    setPanelView: view => { views.push(view) },
     canOpenTerminal: () => true,
     canOpenFiles: () => true,
   }
   const browseRoster = { ...roster, browser: true }
   const withBrowser = drawer('a', actions, browseRoster)
-  assert.deepEqual(menuKeys(withBrowser), ['browser', 'side', 'sep', 'terminal', 'files'])
+  assert.deepEqual(menuKeys(withBrowser), ['browser', 'side', 'sep', 'terminal', 'files', 'sep', 'side-app:chat-map'])
   for (const key of ['browser', 'side', 'terminal', 'files']) {
     const action = { browser: 'openBrowser', side: 'newSideChat', terminal: 'newTerminal', files: 'openFiles' }[key]
     menuItem(withBrowser, key).onPick()
     assert.equal(picks[action], 1, `${key} runs ${action}`)
   }
+  menuItem(withBrowser, 'side-app:chat-map').onPick()
+  assert.deepEqual(views, ['chat-map'])
 })
 
-test('a bot in a window without a browser still gets Side chat in the `···`', () => {
-  assert.deepEqual(menuKeys(drawer('a', {})), ['side'])
+test('a bot in a window without a browser still gets Side chat and Thread map in the `···`', () => {
+  assert.deepEqual(menuKeys(drawer('a', {})), ['side', 'sep', 'side-app:chat-map'])
 })
 
-test('a group keeps only the column tabs, and nothing when they are absent', () => {
+test('a group keeps column tabs and built-in menu side apps', () => {
   const actions = { canOpenTerminal: () => true, canOpenFiles: () => true, newTerminal: () => {}, openFiles: () => {} }
-  assert.deepEqual(menuKeys(drawer('g', actions)), ['terminal', 'files'])
-  assert.equal(moreButton(drawer('g', {})), null)
-  assert.equal(moreButton(drawer('g', { canOpenTerminal: () => false })), null)
+  assert.deepEqual(menuKeys(drawer('g', actions)), ['terminal', 'files', 'sep', 'side-app:chat-map'])
+  assert.deepEqual(menuKeys(drawer('g', {})), ['side-app:chat-map'])
+  assert.deepEqual(menuKeys(drawer('g', { canOpenTerminal: () => false })), ['side-app:chat-map'])
 })
 
 test('a non-team surface shows no `···`', () => {

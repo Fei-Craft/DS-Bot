@@ -7157,6 +7157,17 @@ export function install(rt) {
     .trim()
 
   function displayItems(partId, events, session, seedTurn, options = {}) {
+    if (!Array.isArray(events) || events.length === 0) return []
+    if (events.length === 1) {
+      const ev = events[0]
+      const et = ev?.type
+      if (
+        et !== 'user/message'
+        && et !== 'assistant/message'
+        && !(et === 'tool/call' && (ev.data?.name === 'show_view' || ev.data?.name === 'ask_user'))
+        && !(et === 'deliverables/presented' && options.deliverables === true)
+      ) return []
+    }
     const fileMetadata = file => rt.projectGroupFile?.(partId, file) ?? file
     const safeText = text => rt.redactGroupVault?.(partId, text) ?? text
     const hidden = options.taskView === true ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
@@ -7364,7 +7375,12 @@ export function install(rt) {
           ...(source.changes === undefined ? {} : { changes: source.changes }),
           text: safeText(textOf(content).replace(/^\[Group post from (?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/, '')),
           ...(mentionRefs === undefined ? {} : { mentionRefs }),
-          ...(file ? { file, length: source.length, ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }) } : {}),
+          ...(file ? {
+            file,
+            length: source.length,
+            ...(Number.isFinite(source.displayLength) ? { displayLength: source.displayLength } : {}),
+            ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }),
+          } : {}),
           ...(presented.length > 0 ? { presented } : {}),
           time: event.time,
         })
