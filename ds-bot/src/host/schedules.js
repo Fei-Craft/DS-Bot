@@ -8,6 +8,7 @@
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isContextOnlySource } from './context-messages.js'
+import { createScriptSchedules, isScriptTaskId } from './script-schedules.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 
@@ -312,6 +313,18 @@ export function install(rt) {
     return rt.groupOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)
   }
 
+  const scripts = createScriptSchedules(rt)
+  rt.canScriptSchedule = (sessionId) => {
+    if (!scripts.isAvailable() || rt.readOnly?.() !== undefined || rt.isBotSession?.(sessionId) !== true || rt.taskOwners?.has(sessionId)) return false
+    if (rt.chatOwners?.has(sessionId)) return rt.botOf(rt.chatOwners.get(sessionId)) !== undefined
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    if (groupOwner !== undefined) {
+      const room = rt.roomOf(groupOwner.roomId)
+      return room !== undefined && room.members?.includes(groupOwner.botId) && rt.botOf(groupOwner.botId) !== undefined
+    }
+    return false
+  }
+
   function groupScheduleRoomFor(sessionId) {
     if (rt.chatOwners.has(sessionId) || rt.taskOwners.has(sessionId)) return undefined
     const owner = rt.groupOwners.get(sessionId)
@@ -431,10 +444,11 @@ export function install(rt) {
   async function roomsMatchingSchedules(mask) {
     const schedule = service
     try {
+      const rooms = new Set(scripts.roomsMatching(mask))
       if (schedule === null) {
-        return schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null ? Object.keys(state.rooms) : []
+        if (schedulesPending() || await findScheduleTarget(pluginManagerOf()) !== null) return Object.keys(state.rooms)
+        return [...rooms]
       }
-      const rooms = new Set()
       for (const entry of await schedule.catalog()) {
         const roomId = roomOfSchedule(entry)
         if (roomId !== undefined && redactDeep(entry, mask) !== entry) rooms.add(roomId)
@@ -561,8 +575,18 @@ export function install(rt) {
   }
 
   async function schedulesView({ remote = false } = {}) {
+    const scriptReady = scripts.isAvailable()
+    if (scriptReady || scripts.hasTasks()) await rt.loadSecrets?.()
+    const scriptTasks = scripts.hasTasks() ? scripts.listViewTasks(Date.now()) : []
     if (service === null) {
-      if (restartRequired) return { available: false, tasks: [], restartRequired: true }
+      if (restartRequired) {
+        return {
+          available: false,
+          tasks: scriptTasks,
+          restartRequired: true,
+          ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady, canPause: true } : {}),
+        }
+      }
       const pm = pluginManagerOf()
       const target = await findScheduleTarget(pm)
       let canEnable = false
@@ -602,7 +626,8 @@ export function install(rt) {
       }
       return {
         available: false,
-        tasks: [],
+        tasks: scriptTasks,
+        ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady, canPause: true } : {}),
         ...(canEnable ? { canEnable: true } : {}),
         ...(reason !== undefined ? { reason } : {}),
         ...(error !== undefined ? { error } : {}),
@@ -625,8 +650,17 @@ export function install(rt) {
       const mask = rt.groupVaultMask(sessionId)
       tasks.push(mask === undefined ? task : projectSchedule(task, mask))
     }
+    const merged = scriptTasks.length > 0
+      ? [...tasks, ...scripts.listViewTasks(now)]
+        .sort((a, b) => String(a.scheduledAt ?? '').localeCompare(String(b.scheduledAt ?? '')) || String(a.id).localeCompare(String(b.id)))
+      : tasks
     // DSH 0.2.1 keeps tasks by Session and has no pause.
-    return { available: true, canPause: hostWide(service), tasks }
+    return {
+      available: true,
+      canPause: hostWide(service),
+      ...(scriptReady || scriptTasks.length > 0 ? { scriptAvailable: scriptReady } : {}),
+      tasks: merged,
+    }
   }
 
   const endpoints = {
@@ -680,7 +714,12 @@ export function install(rt) {
       })().finally(() => { enableInFlight = null })
       return enableInFlight
     },
-    async 'schedule-create'(body) {
+    async 'schedule-create'(body, meta) {
+      if (body.mode === 'script') {
+        if (meta?.remote) throw refused('Check-script tasks can only be created on this computer.')
+        await scripts.createTask(body)
+        return schedulesView(meta)
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       const bot = rt.botOf(body.target)
       const room = rt.roomOf(body.target)
@@ -697,6 +736,10 @@ export function install(rt) {
       return schedulesView()
     },
     async 'schedule-delete'(body) {
+      if (isScriptTaskId(body.id)) {
+        await scripts.deleteTask(body.id)
+        return schedulesView()
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
@@ -712,6 +755,10 @@ export function install(rt) {
     // The edit names the version it read, so a delivery that ended a one-time task or a
     // Bot's own change in between is not overwritten; a conflict reads the task again.
     async 'schedule-pause'(body) {
+      if (isScriptTaskId(body.id)) {
+        await scripts.setPaused(body.id, body.active === true)
+        return schedulesView()
+      }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
       const active = body.active === true
@@ -741,6 +788,15 @@ export function install(rt) {
         return schedulesView()
       }
       throw invalid('The task just changed. Try again.')
+    },
+    async 'schedule-run'(body) {
+      if (!isScriptTaskId(body.id)) throw invalid('Only check-script tasks can run here.')
+      const result = await scripts.runTask(body.id, { dryRun: body.dryRun === true, scheduled: false })
+      return { result, view: await schedulesView() }
+    },
+    async 'schedule-test'(body) {
+      const result = await scripts.testDraft(body)
+      return { result }
     },
   }
 
@@ -1043,5 +1099,5 @@ export function install(rt) {
   }
 
   Object.assign(rt, { scheduleEndpoint: (endpoint, body, meta) => endpoints[endpoint](body ?? {}, meta ?? {}), moveSchedules, schedulesPending,
-    blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep })
+    blockedScheduleSessionIds, roomsMatchingSchedules, projectScheduleContent, projectScheduledStep, scriptSchedules: scripts })
 }

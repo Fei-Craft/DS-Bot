@@ -60,7 +60,15 @@ function useLang(): string | undefined {
 function ThemeProvider({ children }: { children: React.ReactNode }) {
   const dark = useDark()
   const { team } = useTeam()
-  const value = useMemo(() => ({ dark, p: palette(dark, team?.prefs?.theme, team?.prefs?.accent) }), [dark, team?.prefs?.theme, team?.prefs?.accent])
+  const prefs = team?.prefs
+  const theme = prefs?.theme
+  const accent = prefs?.accent
+  const themesKey = JSON.stringify(prefs?.themes ?? null)
+  const value = useMemo(
+    () => ({ dark, p: palette(dark, { theme, accent, themes: prefs?.themes }) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dark, theme, accent, themesKey],
+  )
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }
 
@@ -72,7 +80,15 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   // strings; the saved navigation state keeps the user where they were.
   const navState = useRef<NavigationState | undefined>(undefined)
   const { team } = useTeam()
-  const value = useMemo(() => ({ dark, p: palette(dark, team?.prefs?.theme, team?.prefs?.accent) }), [dark, team?.prefs?.theme, team?.prefs?.accent])
+  const prefs = team?.prefs
+  const theme = prefs?.theme
+  const accent = prefs?.accent
+  const themesKey = JSON.stringify(prefs?.themes ?? null)
+  const value = useMemo(
+    () => ({ dark, p: palette(dark, { theme, accent, themes: prefs?.themes }) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dark, theme, accent, themesKey],
+  )
   // The marks move at the computer's motion levels (Settings → Appearance there), set
   // before the marks below are made (their effects run after this one).
   useLayoutEffect(() => { avatarClock.setPrefs(team?.prefs) }, [team?.prefs])
@@ -148,8 +164,8 @@ function Boot({ lang }: { lang?: string }) {
       }
       const authCb = parseMobileAuthCallbackUrl(url)
       if (authCb !== null) {
-        const finished = await completeCloudSignIn(authCb, { isWeb: false })
-        if (active && finished.pendingOffer) {
+        const finished = await completeCloudSignIn(authCb, { isWeb: false }).catch(() => null)
+        if (active && finished?.ok && finished.pendingOffer) {
           setOffer(finished.pendingOffer)
           setAdding(true)
         }
@@ -180,11 +196,11 @@ function Boot({ lang }: { lang?: string }) {
       const webAuthCb = takeWebAuthCallbackParams(window.location, window.history)
       if (webAuthCb !== null) {
         void completeCloudSignIn(webAuthCb, { isWeb: true }).then((finished) => {
-          if (active && finished.pendingOffer) {
+          if (active && finished.ok && finished.pendingOffer) {
             setOffer(finished.pendingOffer)
             setAdding(true)
           }
-        })
+        }).catch(() => {})
       }
       const uri = takePairingFragment(window.location, window.history)
       if (uri !== undefined) { setOffer(uri); setAdding(true) }

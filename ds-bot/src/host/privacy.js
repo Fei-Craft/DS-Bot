@@ -11,6 +11,7 @@ import { within } from './folders.js'
 import { unquote } from './text.js'
 import { openSessions, retiredTaskSessionIds } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
+import { chatMapFile } from './chat-map.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
 const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
@@ -4696,6 +4697,7 @@ export function install(rt) {
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
     join(rt.home, 'side', `${bot.id}.json`),
+    join(rt.home, 'chat-map', chatMapFile(bot.id)),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())
@@ -6130,10 +6132,10 @@ export function install(rt) {
     }
   }
 
-  // Host-owned state, secret store, SQLite indexes, and DSH credential files are always
-  // off-limits to every Bot, even in teams with no private Bots. Unrelated workspace files
-  // that happen to share generic basenames (e.g. `<project>/state.json` or `secrets.json`)
-  // remain accessible unless the path resolves into `<home>` / `<dshHome>`.
+  // Host-owned state, secret store, SQLite indexes, connector credential stores, and DSH
+  // credential files are always off-limits to every Bot, even in teams with no private Bots.
+  // Unrelated workspace files that happen to share generic basenames (e.g. `<project>/state.json`
+  // or `secrets.json`) remain accessible unless the path resolves into `<home>` / `<dshHome>`.
   const hostProtectedSet = async (memo = new Map()) => {
     const dshRoots = [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
     const rawFiles = [
@@ -6141,7 +6143,10 @@ export function install(rt) {
       ...PRIVACY_LISTS.hostProtectedBotHomeFiles.map(rel => joinManifestPath(rt.home, rel)),
       ...dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeFiles.map(rel => joinManifestPath(root, rel))),
     ].filter(Boolean)
-    const rawDirs = dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeDirs.map(rel => joinManifestPath(root, rel)))
+    const rawDirs = [
+      ...PRIVACY_LISTS.hostProtectedBotHomeDirs.map(rel => joinManifestPath(rt.home, rel)),
+      ...dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeDirs.map(rel => joinManifestPath(root, rel))),
+    ]
     const rawContainers = [rt.home, ...dshRoots].filter(Boolean)
     const [fileLists, dirLists, containerLists] = await Promise.all([
       Promise.all([...new Set(rawFiles)].map(file => spellings(file, memo))),

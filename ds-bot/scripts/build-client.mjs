@@ -39,6 +39,7 @@ export async function bundleClient() {
     logLevel: 'silent',
   })
   if (result.warnings.length > 0) throw new Error(`esbuild warnings:\n${result.warnings.map(warning => warning.text).join('\n')}`)
+  if (result.outputFiles.length !== 1) throw new Error(`bundleClient expected 1 output file, got ${result.outputFiles.length}`)
   return [
     '// Generated from src/client by `npm run build` (scripts/build-client.mjs). Do not edit by hand.',
     'window.__ModuleLoader__.load({',
@@ -73,6 +74,7 @@ export async function bundleOffice() {
     },
   })
   if (result.warnings.length > 0) throw new Error(`esbuild warnings:\n${result.warnings.map(warning => warning.text).join('\n')}`)
+  if (result.outputFiles.length !== 1) throw new Error(`bundleOffice expected 1 output file, got ${result.outputFiles.length}`)
   return result.outputFiles[0].text
 }
 

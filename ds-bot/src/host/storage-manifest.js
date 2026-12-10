@@ -148,6 +148,21 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
   entry({
+    name: 'xai-plan.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/xai-plan.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Mode 0600 temp+chmod+replaceFile metadata for the xAI subscription OAuth connection (account, expiry, established flag); tokens live separately in secrets.json.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+  entry({
     name: 'secrets.lock',
     scope: 'bot-home',
     kind: 'file',
@@ -210,6 +225,23 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Code Mode scheduled tasks ---
+  entry({
+    name: 'script-schedules.json',
+    scope: 'bot-home',
+    kind: 'file',
+    owner: 'src/host/script-schedules.js',
+    writeDiscipline: 'atomic-replace',
+    writeLeaseRequired: true,
+    recovery: 'Serialized temp+replaceFile store fenced by assertTeamWriteLease; holds Code Mode check-script scheduled tasks and bounded per-task KV cursors.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'unambiguous',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
   // --- Conversation ledger ---
   entry({
     name: 'ledger',
@@ -219,6 +251,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     writeDiscipline: 'append-only',
     writeLeaseRequired: true,
     recovery: 'Append-only JSONL books (<book>.jsonl) fenced by assertTeamWriteLease on append/prepend/merge/drop; torn trailing lines are skipped on parse and separated by newline on the next append.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'private-shared',
+    privacyShared: true,
+  }),
+
+  // --- Event probes, subscriptions & dead-letters ---
+  entry({
+    name: 'events',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/events/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Pull probe configs, runtime ETag/cursor snapshots, subscriptions, and dead-letters written via mode 0600 temp+flush+rename under assertTeamWriteLease; runtime cursors rebuild cleanly on next baseline.',
     rebuildable: false,
     hideFromBots: true,
     moveWithData: true,
@@ -641,6 +689,26 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
   entry({
+    name: 'connectors',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/connectors/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Connector-owned storage namespace. Holds per-connector credential stores written by the connectors themselves (e.g. the X connector Grok CLI auth.json under connectors/x/grok); the credential file is wiped on disconnect and rebuilt by an explicit sign-in. Always fenced from every Bot in every team as host-owned credential state.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    // Generic name anchored against the bot home (like credentials under DSH
+    // home): inline-interpreter and run_code dynamic path construction must
+    // combine HOME/DS_BOT_HOME with the bot-home relative segments before the
+    // guard fires, so workspace <project>/connectors directories stay open.
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
+  }),
+  entry({
     name: 'btw',
     scope: 'bot-home',
     kind: 'dir',
@@ -665,6 +733,20 @@ export const STORAGE_MANIFEST = Object.freeze([
     hideFromBots: false,
     moveWithData: true,
     privacyTier: 'bot-region',
+  }),
+  entry({
+    name: 'chat-map',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/chat-map.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Per-conversation Thread Map cache and follow-up to-dos (<scopeId>.json) written atomically; timeline nodes are rebuildable from Session history while manual to-dos persist.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'private-shared',
+    privacyShared: true,
   }),
   entry({
     name: 'avatars',
@@ -948,6 +1030,11 @@ export function derivePrivacyLists() {
       .filter(item => item.scope === 'bot-home' && item.kind === 'file' && item.privacyTier === 'host')
       .flatMap(expandFileEntry),
   )
+  const hostProtectedBotHomeDirs = uniqueFrozen(
+    STORAGE_MANIFEST
+      .filter(item => item.scope === 'bot-home' && item.kind === 'dir' && item.privacyTier === 'host')
+      .map(item => item.name),
+  )
   const hostProtectedDshHomeFiles = uniqueFrozen(
     STORAGE_MANIFEST
       .filter(item => item.scope === 'dsh-home' && item.kind === 'file' && item.privacyTier === 'host')
@@ -958,9 +1045,13 @@ export function derivePrivacyLists() {
       .filter(item => item.scope === 'dsh-home' && item.kind === 'dir' && item.privacyTier === 'host')
       .map(item => item.name),
   )
+  // Unlike files-only hostProtectedBotHomeFiles, the bare-name fallback in
+  // run_code covers host-owned directories too (mirroring dsh-home's
+  // credentials dir): a bare "connectors" mention with cwd inside the bot
+  // home targets the credential store just as much as bare "secrets.json".
   const hostRunCodeHomeFileNames = uniqueFrozen(
     STORAGE_MANIFEST
-      .filter(item => item.scope === 'bot-home' && item.kind === 'file' && item.privacyTier === 'host' && item.excludeRunCodeBareName !== true)
+      .filter(item => item.scope === 'bot-home' && item.privacyTier === 'host' && item.excludeRunCodeBareName !== true)
       .map(item => item.name),
   )
   const hostRunCodeDshFileNames = uniqueFrozen(
@@ -981,6 +1072,7 @@ export function derivePrivacyLists() {
     apiProtectedPrefixes,
     apiProtectedDirs,
     hostProtectedBotHomeFiles,
+    hostProtectedBotHomeDirs,
     hostProtectedDshHomeFiles,
     hostProtectedDshHomeDirs,
     hostRunCodeHomeFileNames,
