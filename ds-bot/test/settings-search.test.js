@@ -341,25 +341,29 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   let currentPage = 'overview'
   const scrollCalls = []
   const focusedAttrs = []
-  const makeTarget = (top) => ({
-    offsetWidth: 100,
-    getBoundingClientRect: () => ({ top }),
-    setAttribute: (k, v) => { if (k === 'data-search-focus') focusedAttrs.push({ top, set: true, v }) },
+  const box = {
+    scrollTop: 0,
+    clientHeight: 500,
+    scrollHeight: 2000,
+    getBoundingClientRect: () => ({ left: 200, top: 80, right: 860, bottom: 580, width: 660, height: 500 }),
+    querySelector: sel => targets[sel] ?? null,
+    querySelectorAll: () => [],
+    scrollTo: (opts) => { box.scrollTop = opts.top; scrollCalls.push(opts.top) },
+  }
+  const makeTarget = (docTop) => ({
+    offsetWidth: 420,
+    closest: sel => (sel === '.bt-settings-scroll' ? box : null),
+    getBoundingClientRect: () => {
+      const top = 80 + docTop - box.scrollTop
+      return { left: 220, top, right: 640, bottom: top + 56, width: 420, height: 56 }
+    },
+    setAttribute: (k, v) => { if (k === 'data-search-focus') focusedAttrs.push({ top: docTop, set: true, v }) },
     removeAttribute: () => {},
   })
   const targets = {
     '[data-setting="show-thinking"]': makeTarget(920),
     '[data-setting="color-sidebar"]': makeTarget(540),
     '[data-setting="memory-limit-group"]': makeTarget(780),
-  }
-  const box = {
-    scrollTop: 0,
-    clientHeight: 500,
-    scrollHeight: 2000,
-    getBoundingClientRect: () => ({ top: 0 }),
-    querySelector: sel => targets[sel] ?? null,
-    querySelectorAll: () => [],
-    scrollTo: opts => scrollCalls.push(opts.top),
   }
   const actions = {
     openSettings: (page) => { currentPage = page },
@@ -376,7 +380,14 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
     const scroller = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
     if (scroller?.props?.ref) scroller.props.ref.current = box
     const dialog = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-settings'))[0]
-    if (dialog?.props?.ref) dialog.props.ref.current = { querySelector: sel => (sel === '.bt-settings-scroll' ? box : null) }
+    if (dialog?.props?.ref) {
+      dialog.props.ref.current = {
+        querySelector: sel => (sel === '.bt-settings-scroll' ? box : null),
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 860, bottom: 720, width: 860, height: 720 }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }
+    }
     return tree
   }
 
@@ -397,6 +408,11 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   assert.equal(currentPage, 'appearance')
   assert.ok(scrollCalls.some(top => top > 700), `expected scroll to show-thinking anchor, got ${JSON.stringify(scrollCalls)}`)
   assert.ok(focusedAttrs.some(entry => entry.top === 920), 'show-thinking anchor received data-search-focus highlight')
+  // Re-render to observe the SettingsTour-style spotlight ring (.bt-tour-spot.bt-search-spot).
+  tree = draw()
+  const spotEl = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-spot') && n.props.className.includes('bt-search-spot'))[0]
+  assert.ok(spotEl, 'renders shared SettingsTour spotlight ring (.bt-tour-spot.bt-search-spot) around matched setting')
+  assert.ok(spotEl.props.style.width > 0 && spotEl.props.style.height > 0, 'spotlight ring has non-zero geometry')
 
   // Pick a folded color setting ("侧栏") -> expands ColorsSection more settings and scrolls to color-sidebar.
   scrollCalls.length = 0

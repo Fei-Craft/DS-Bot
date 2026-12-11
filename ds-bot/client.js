@@ -43700,11 +43700,6 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-search-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-set-search-mark{background:none;color:var(--bt-accent);font-weight:600}
 .bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@keyframes bt-set-focus-pulse{0%{background-color:color-mix(in srgb,var(--bt-accent) 16%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}50%{background-color:color-mix(in srgb,var(--bt-accent) 11%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}100%{background-color:transparent;box-shadow:inset 3px 0 0 transparent}}
-.bt-set-row[data-search-focus],.bt-sc-item[data-search-focus]>.bt-set-row,.bt-dsh-item[data-search-focus]>.bt-set-row,.bt-look-themes[data-search-focus]{animation:bt-set-focus-pulse 2.2s ease-out}
-.bt-set-section[data-search-focus]>.bt-set-card{border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line));box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 18%,transparent);transition:border-color .35s ease,box-shadow .35s ease}
-body[data-bt-effects=off] :is(.bt-set-row[data-search-focus],.bt-sc-item[data-search-focus]>.bt-set-row,.bt-dsh-item[data-search-focus]>.bt-set-row,.bt-look-themes[data-search-focus]){animation:none;background-color:color-mix(in srgb,var(--bt-accent) 12%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-set-row[data-search-focus],.bt-sc-item[data-search-focus]>.bt-set-row,.bt-dsh-item[data-search-focus]>.bt-set-row,.bt-look-themes[data-search-focus]{animation:none;background-color:color-mix(in srgb,var(--bt-accent) 12%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}}
 .bt-set-search-empty{padding:16px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-settings-nav{position:relative;width:var(--bt-set-nav-w);flex:none;padding:16px 12px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:color-mix(in srgb,var(--bt-sidebar) 88%,var(--bt-main));box-sizing:border-box}
 .bt-settings-rail>.bt-settings-nav{width:100%;flex:1;min-height:0;padding:4px 12px 20px;border-right:0;background:none}
@@ -43932,6 +43927,10 @@ body[data-ds-dark-theme] .bt-set-palette{border-color:var(--bt-line-2)}
 body[data-ds-dark-theme] .bt-tour-backdrop-dim{background:rgba(0,0,0,.56)}
 .bt-tour-spot{position:absolute;border-radius:12px;border:2px solid var(--bt-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent),0 0 0 9999px rgba(0,0,0,.38);pointer-events:none;box-sizing:border-box;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")},${spring(SPRING_SHAPE, "width")},${spring(SPRING_SHAPE, "height")};animation:bt-veil-in .18s ease-out}
 body[data-ds-dark-theme] .bt-tour-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent),0 0 0 9999px rgba(0,0,0,.58)}
+.bt-search-spot{z-index:var(--bt-z-coach);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent);transition:opacity .32s ease-out}
+body[data-ds-dark-theme] .bt-search-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-search-spot[data-leaving]{opacity:0}
+body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-tour-card{position:absolute;width:304px;max-width:calc(100% - 24px);padding:14px 16px;border-radius:16px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);pointer-events:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;outline:none;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")};animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .18s ease-out}
 .bt-tour-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .bt-tour-head-end{flex:none;display:flex;align-items:center;gap:6px}
@@ -83812,12 +83811,11 @@ function resolveStep(dialogEl, step) {
   const fallback = findTourTarget(dialogEl, step.fallback.target);
   return fallback ? { step: step.fallback, targetEl: fallback } : { step, targetEl: null };
 }
-function measureSpotlight(dialogEl, targetKey) {
-  const el = findTourTarget(dialogEl, targetKey);
-  if (!el || typeof dialogEl.getBoundingClientRect !== "function") return null;
+function measureSpotlightElement(dialogEl, el) {
+  if (!el || !dialogEl || typeof dialogEl.getBoundingClientRect !== "function" || typeof el.getBoundingClientRect !== "function") return null;
   const dialogRect = dialogEl.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
-  if (dialogRect.width <= 0 || dialogRect.height <= 0) return null;
+  if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 && rect.height <= 0) return null;
   let left = rect.left - dialogRect.left - PAD;
   let top = rect.top - dialogRect.top - PAD;
   let right = rect.right - dialogRect.left + PAD;
@@ -83850,6 +83848,9 @@ function measureSpotlight(dialogEl, targetKey) {
     dialogW: Math.round(dialogRect.width),
     dialogH: Math.round(dialogRect.height)
   };
+}
+function measureSpotlight(dialogEl, targetKey) {
+  return measureSpotlightElement(dialogEl, findTourTarget(dialogEl, targetKey));
 }
 function placeCard(spot, cardW, cardH) {
   if (!spot) return null;
@@ -104059,6 +104060,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const [advancedToken, setAdvancedToken] = (0, import_react104.useState)(0);
   const [moreColorsToken, setMoreColorsToken] = (0, import_react104.useState)(0);
   const [settingFocusToken, setSettingFocusToken] = (0, import_react104.useState)(0);
+  const [searchSpot, setSearchSpot] = (0, import_react104.useState)(null);
   const [tour, setTour] = (0, import_react104.useState)(() => !leaving && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const dialogRef = (0, import_react104.useRef)(null);
   const scrollRef = (0, import_react104.useRef)(null);
@@ -104112,6 +104114,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const startTour = (0, import_react104.useCallback)((mode) => {
     closeActiveQuotaPopover();
     setPalette(false);
+    clearSearchHighlight();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
   }, []);
@@ -104122,6 +104125,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const openPalette = (0, import_react104.useCallback)(() => {
     closeActiveQuotaPopover();
     if (tourRef.current) dismissTour();
+    clearSearchHighlight();
     setPalette(true);
   }, [dismissTour]);
   (0, import_react104.useEffect)(() => {
@@ -104272,28 +104276,71 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const userScrolled = (0, import_react104.useRef)(false);
   const pendingAdvancedScroll = (0, import_react104.useRef)(false);
   const pendingSettingRef = (0, import_react104.useRef)(null);
-  const highlightedRef = (0, import_react104.useRef)({ el: null, timer: 0 });
+  const highlightedRef = (0, import_react104.useRef)({ el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null });
   const heading = (0, import_react104.useRef)(null);
   const headingTimer = (0, import_react104.useRef)(0);
+  const clearSearchHighlight = () => {
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
+    highlightedRef.current = { el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
+    setSearchSpot(null);
+  };
   (0, import_react104.useEffect)(() => () => {
     clearTimeout(headingTimer.current);
-    clearTimeout(highlightedRef.current.timer);
-    highlightedRef.current.el?.removeAttribute?.("data-search-focus");
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
   }, []);
+  const syncSearchSpot = (el) => {
+    const dialogEl = dialogRef.current;
+    if (!el || !dialogEl) {
+      setSearchSpot(null);
+      return;
+    }
+    const measured = measureSpotlightElement(dialogEl, el);
+    setSearchSpot((prev) => {
+      if (!measured) return null;
+      if (prev && prev.left === measured.left && prev.top === measured.top && prev.width === measured.width && prev.height === measured.height) return prev;
+      return { ...measured, leaving: Boolean(prev?.leaving) };
+    });
+  };
   const flashSetting = (el) => {
     if (!el?.setAttribute) return;
-    clearTimeout(highlightedRef.current.timer);
-    highlightedRef.current.el?.removeAttribute?.("data-search-focus");
-    el.removeAttribute?.("data-search-focus");
-    void el.offsetWidth;
+    clearSearchHighlight();
     el.setAttribute("data-search-focus", "");
-    highlightedRef.current = {
-      el,
-      timer: setTimeout(() => {
-        el.removeAttribute?.("data-search-focus");
-        if (highlightedRef.current.el === el) highlightedRef.current.el = null;
-      }, 2300)
+    syncSearchSpot(el);
+    const dialogEl = dialogRef.current;
+    let raf = 0;
+    const track = () => {
+      if (highlightedRef.current.el !== el) return;
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(() => syncSearchSpot(el));
+      else syncSearchSpot(el);
     };
+    const onResize2 = () => track();
+    const onScroll = () => track();
+    if (typeof window !== "undefined") window.addEventListener?.("resize", onResize2);
+    dialogEl?.addEventListener?.("scroll", onScroll, true);
+    track();
+    const stopTrack = () => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (typeof window !== "undefined") window.removeEventListener?.("resize", onResize2);
+      dialogEl?.removeEventListener?.("scroll", onScroll, true);
+    };
+    const fadeTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return;
+      setSearchSpot((prev) => prev ? { ...prev, leaving: true } : null);
+    }, 1900);
+    const clearTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return;
+      clearSearchHighlight();
+    }, 2250);
+    highlightedRef.current = { el, fadeTimer, clearTimer, stopTrack };
   };
   const findSettingEl = (box, settingId) => {
     if (!box || !settingId) return null;
@@ -104315,6 +104362,8 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (!req.highlighted) {
       req.highlighted = true;
       flashSetting(target);
+    } else if (highlightedRef.current.el === target) {
+      syncSearchSpot(target);
     }
     return true;
   };
@@ -104531,6 +104580,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
+    clearSearchHighlight();
     if (tabbed) {
       userScrolled.current = false;
       pendingAdvancedScroll.current = false;
@@ -104612,6 +104662,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const goUser = (nextPage, nextId) => {
     if (tourRef.current) dismissTour();
     pendingSettingRef.current = null;
+    clearSearchHighlight();
     go(nextPage, nextId);
   };
   const groupButton = (group) => {
@@ -104922,6 +104973,12 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       onClose: () => setPalette(false),
       returnFocus: true
     })) : null,
+    searchSpot && !tour && !leaving ? (0, import_react104.createElement)("div", {
+      className: "bt-tour-spot bt-search-spot",
+      "data-leaving": searchSpot.leaving ? "" : void 0,
+      "aria-hidden": true,
+      style: { left: searchSpot.left, top: searchSpot.top, width: searchSpot.width, height: searchSpot.height }
+    }) : null,
     leaving ? null : (0, import_react104.createElement)(SettingsTour, {
       tour,
       currentPage: activePart ?? shown,

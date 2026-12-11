@@ -14,7 +14,7 @@ import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
-import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen } from './settings-tour.js'
+import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
@@ -577,6 +577,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const [advancedToken, setAdvancedToken] = useState(0)
   const [moreColorsToken, setMoreColorsToken] = useState(0)
   const [settingFocusToken, setSettingFocusToken] = useState(0)
+  const [searchSpot, setSearchSpot] = useState(null)
   const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const dialogRef = useRef(null)
   const scrollRef = useRef(null)
@@ -635,6 +636,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const startTour = useCallback((mode) => {
     closeActiveQuotaPopover()
     setPalette(false)
+    clearSearchHighlight()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
   }, [])
@@ -645,6 +647,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const openPalette = useCallback(() => {
     closeActiveQuotaPopover()
     if (tourRef.current) dismissTour()
+    clearSearchHighlight()
     setPalette(true)
   }, [dismissTour])
   // ⌘K on a Mac, Ctrl+K elsewhere, toggles search from anywhere in Settings. Ctrl+K on a
@@ -838,28 +841,68 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const userScrolled = useRef(false)
   const pendingAdvancedScroll = useRef(false)
   const pendingSettingRef = useRef(null)
-  const highlightedRef = useRef({ el: null, timer: 0 })
+  const highlightedRef = useRef({ el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null })
   const heading = useRef(null)
   const headingTimer = useRef(0)
+  const clearSearchHighlight = () => {
+    const cur = highlightedRef.current
+    clearTimeout(cur.fadeTimer)
+    clearTimeout(cur.clearTimer)
+    cur.stopTrack?.()
+    cur.el?.removeAttribute?.('data-search-focus')
+    highlightedRef.current = { el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null }
+    setSearchSpot(null)
+  }
   useEffect(() => () => {
     clearTimeout(headingTimer.current)
-    clearTimeout(highlightedRef.current.timer)
-    highlightedRef.current.el?.removeAttribute?.('data-search-focus')
+    const cur = highlightedRef.current
+    clearTimeout(cur.fadeTimer)
+    clearTimeout(cur.clearTimer)
+    cur.stopTrack?.()
+    cur.el?.removeAttribute?.('data-search-focus')
   }, [])
+  const syncSearchSpot = (el) => {
+    const dialogEl = dialogRef.current
+    if (!el || !dialogEl) { setSearchSpot(null); return }
+    const measured = measureSpotlightElement(dialogEl, el)
+    setSearchSpot(prev => {
+      if (!measured) return null
+      if (prev && prev.left === measured.left && prev.top === measured.top && prev.width === measured.width && prev.height === measured.height) return prev
+      return { ...measured, leaving: Boolean(prev?.leaving) }
+    })
+  }
   const flashSetting = (el) => {
     if (!el?.setAttribute) return
-    clearTimeout(highlightedRef.current.timer)
-    highlightedRef.current.el?.removeAttribute?.('data-search-focus')
-    el.removeAttribute?.('data-search-focus')
-    void el.offsetWidth
+    clearSearchHighlight()
     el.setAttribute('data-search-focus', '')
-    highlightedRef.current = {
-      el,
-      timer: setTimeout(() => {
-        el.removeAttribute?.('data-search-focus')
-        if (highlightedRef.current.el === el) highlightedRef.current.el = null
-      }, 2300),
+    syncSearchSpot(el)
+    const dialogEl = dialogRef.current
+    let raf = 0
+    const track = () => {
+      if (highlightedRef.current.el !== el) return
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+      if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(() => syncSearchSpot(el))
+      else syncSearchSpot(el)
     }
+    const onResize = () => track()
+    const onScroll = () => track()
+    if (typeof window !== 'undefined') window.addEventListener?.('resize', onResize)
+    dialogEl?.addEventListener?.('scroll', onScroll, true)
+    track()
+    const stopTrack = () => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+      if (typeof window !== 'undefined') window.removeEventListener?.('resize', onResize)
+      dialogEl?.removeEventListener?.('scroll', onScroll, true)
+    }
+    const fadeTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return
+      setSearchSpot(prev => (prev ? { ...prev, leaving: true } : null))
+    }, 1900)
+    const clearTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return
+      clearSearchHighlight()
+    }, 2250)
+    highlightedRef.current = { el, fadeTimer, clearTimer, stopTrack }
   }
   const findSettingEl = (box, settingId) => {
     if (!box || !settingId) return null
@@ -884,6 +927,8 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     if (!req.highlighted) {
       req.highlighted = true
       flashSetting(target)
+    } else if (highlightedRef.current.el === target) {
+      syncSearchSpot(target)
     }
     return true
   }
@@ -1079,6 +1124,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const goPart = (key) => {
     if (tourRef.current) dismissTour()
     pendingSettingRef.current = null
+    clearSearchHighlight()
     if (tabbed) {
       userScrolled.current = false
       pendingAdvancedScroll.current = false
@@ -1166,6 +1212,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const goUser = (nextPage, nextId) => {
     if (tourRef.current) dismissTour()
     pendingSettingRef.current = null
+    clearSearchHighlight()
     go(nextPage, nextId)
   }
 
@@ -1395,6 +1442,12 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         onClose: () => setPalette(false),
         returnFocus: true,
       })) : null,
+      searchSpot && !tour && !leaving ? h('div', {
+        className: 'bt-tour-spot bt-search-spot',
+        'data-leaving': searchSpot.leaving ? '' : undefined,
+        'aria-hidden': true,
+        style: { left: searchSpot.left, top: searchSpot.top, width: searchSpot.width, height: searchSpot.height },
+      }) : null,
       leaving ? null : h(SettingsTour, {
         tour,
         currentPage: activePart ?? shown,
