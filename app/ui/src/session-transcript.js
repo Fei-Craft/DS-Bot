@@ -360,9 +360,12 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
   const lastAssistantText = new Map()
   const closingReplies = new Map()
   const userMessages = []
-  const bareHandoffTurns = cachedBareHandoffState(events).bare
-  const hidden = turn => (roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
-    || (Number.isInteger(turn) && bareHandoffTurns.has(turn))
+  const turnState = cachedBareHandoffState(events)
+  const bareHandoffTurns = turnState.bare
+  const userInputTurns = turnState.userTurns
+  const hidden = turn => !(Number.isInteger(turn) && userInputTurns.has(turn))
+    && ((roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
+      || (Number.isInteger(turn) && bareHandoffTurns.has(turn)))
   let openTurn
   let currentTurn
   for (const event of Array.isArray(events) ? events : []) {
@@ -435,18 +438,33 @@ const isRealTurnOverrideSource = (source) => {
   return false
 }
 
-// Identifies idle bare-handoff turns directly from the session's own events so the UI
-// never flashes `HANDOFF_ACK` text or a Stop button while waiting for `roster.exchangeTurns`.
+const isHumanInputSource = source => source?.kind === 'user' || source?.kind === 'user-question-reply'
+
+// Identifies idle bare-handoff turns and mixed Bot+human collision turns directly from
+// the session's own events so the UI never flashes `HANDOFF_ACK` text while waiting for
+// `roster.exchangeTurns` and never hides the assistant reply when a human message landed
+// in the same turn as a Bot relay trigger (#3325).
 function bareHandoffStateOf(events) {
   const bare = new Set()
   const overridden = new Set()
+  const botTurns = new Set()
+  const humanTurns = new Set()
+  const userOverrideTurns = new Set()
   let currentTurn
   let pendingBare = false
   let pendingOverride = false
+  let pendingBot = false
+  let pendingHuman = false
+  const recordPair = (turn) => {
+    if (botTurns.has(turn) && humanTurns.has(turn)) userOverrideTurns.add(turn)
+  }
   for (const event of Array.isArray(events) ? events : []) {
     if (event?.type === 'turn/start') {
       currentTurn = Number.isInteger(event.data?.turn) ? event.data.turn : undefined
       if (Number.isInteger(currentTurn)) {
+        if (pendingBot) botTurns.add(currentTurn)
+        if (pendingHuman) humanTurns.add(currentTurn)
+        recordPair(currentTurn)
         if (pendingOverride) {
           overridden.add(currentTurn)
           bare.delete(currentTurn)
@@ -456,14 +474,20 @@ function bareHandoffStateOf(events) {
       }
       pendingBare = false
       pendingOverride = false
+      pendingBot = false
+      pendingHuman = false
     } else if (event?.type === 'turn/end') {
       currentTurn = undefined
       pendingBare = false
       pendingOverride = false
+      pendingBot = false
+      pendingHuman = false
     } else if (event?.type === 'user/message') {
       const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
       const source = event.data?.source
       if (!Number.isInteger(turn)) {
+        if (source?.kind === 'bot') pendingBot = true
+        if (isHumanInputSource(source)) pendingHuman = true
         if (isBareHandoffSource(source)) {
           if (!pendingOverride) pendingBare = true
         } else if (isRealTurnOverrideSource(source)) {
@@ -472,6 +496,9 @@ function bareHandoffStateOf(events) {
         }
         continue
       }
+      if (source?.kind === 'bot') botTurns.add(turn)
+      if (isHumanInputSource(source)) humanTurns.add(turn)
+      recordPair(turn)
       if (isBareHandoffSource(source)) {
         if (!overridden.has(turn)) bare.add(turn)
       } else if (isRealTurnOverrideSource(source)) {
@@ -480,11 +507,11 @@ function bareHandoffStateOf(events) {
       }
     }
   }
-  return { bare, openTurn: currentTurn }
+  return { bare, userTurns: userOverrideTurns, openTurn: currentTurn }
 }
 
 const bareHandoffCache = new WeakMap()
-const EMPTY_BARE_STATE = { bare: new Set(), openTurn: undefined }
+const EMPTY_BARE_STATE = { bare: new Set(), userTurns: new Set(), openTurn: undefined }
 
 function cachedBareHandoffState(events) {
   if (!Array.isArray(events) || events.length === 0) return EMPTY_BARE_STATE
@@ -500,6 +527,12 @@ export function isBareHandoffTurn(log, turn) {
   const state = cachedBareHandoffState(log?.events)
   const target = Number.isInteger(turn) ? turn : state.openTurn
   return Number.isInteger(target) && state.bare.has(target)
+}
+
+export function hasUserInputTurn(log, turn) {
+  const state = cachedBareHandoffState(log?.events)
+  const target = Number.isInteger(turn) ? turn : state.openTurn
+  return Number.isInteger(target) && state.userTurns.has(target)
 }
 
 // Committed rows of one events array never change afterwards: a stream chunk only grows
@@ -597,7 +630,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     bareHandoffCache.set(events, bareHandoffState)
   }
   const bareHandoffTurns = bareHandoffState.bare
-  const hidden = turn => hiddenTurn(roster, sessionId, turn) || (Number.isInteger(turn) && bareHandoffTurns.has(turn))
+  const userInputTurns = bareHandoffState.userTurns
+  const hidden = turn => !(Number.isInteger(turn) && userInputTurns.has(turn))
+    && (hiddenTurn(roster, sessionId, turn) || (Number.isInteger(turn) && bareHandoffTurns.has(turn)))
 
   const settleOpenRetries = ({ turn, step, nextState }) => {
     for (const row of retriesById.values()) {
@@ -1237,7 +1272,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
-  return { rows, callsById, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
+  return { rows, callsById, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
 }
 
 // Live in-progress reply rows from DSH's BlockAssembler, rebuilt per stream chunk. They
@@ -1250,10 +1285,13 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
   const writingTurn = log.writing?.turn
   const writingStep = log.writing?.step
   const effectiveWritingTurn = Number.isInteger(writingTurn) ? writingTurn : committed.openTurn
+  const userVisibleWritingTurn = Number.isInteger(effectiveWritingTurn) && committed.userInputTurns?.has(effectiveWritingTurn)
   if (
     writing.length === 0
-    || hiddenTurn(roster, sessionId, writingTurn)
-    || (Number.isInteger(effectiveWritingTurn) && committed.bareHandoffTurns?.has(effectiveWritingTurn))
+    || (!userVisibleWritingTurn && (
+      hiddenTurn(roster, sessionId, writingTurn)
+      || (Number.isInteger(effectiveWritingTurn) && committed.bareHandoffTurns?.has(effectiveWritingTurn))
+    ))
   ) return { rows, suppressedCommittedKeys: null }
   const taken = new Set()
   const attemptId = log.writing?.attemptId ?? 'live'

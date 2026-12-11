@@ -6182,10 +6182,37 @@ export function install(rt) {
     // turn/start from the page before, so seed that turn when the projection has
     // it — or when the caller walked the log back to it (no live session).
     let turn = seedTurn ?? openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
+      ?? (events.length === 1 && typeof events[0]?.data?.turn === 'number' && Number.isInteger(events[0].data.turn) ? events[0].data.turn : undefined)
+    if (hidden.size > 0 && events.length > 1) {
+      let scanTurn = turn
+      let pendingHuman = false
+      for (const event of events) {
+        if (event.type === 'turn/start' && typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) {
+          scanTurn = event.data.turn
+          if (pendingHuman) {
+            hidden.delete(scanTurn)
+            pendingHuman = false
+          }
+        } else if (event.type === 'turn/end') {
+          scanTurn = undefined
+          pendingHuman = false
+        } else if (event.type === 'user/message') {
+          const src = event.data?.source
+          if (src?.kind === 'user' || src?.kind === REPLY_KIND) {
+            const humanTurn = typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn) ? event.data.turn : scanTurn
+            if (humanTurn !== undefined) hidden.delete(humanTurn)
+            else pendingHuman = true
+          }
+        }
+      }
+    }
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
       && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
     const live = options.taskView === true ? undefined : rt.live?.get(partId)
-    const liveBotTriggered = live !== undefined && isBotRelayTrigger(live.info)
+    const isLiveUserTurn = (eventTurn) => live !== undefined && live.userInput === true
+      && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
+    const isHidden = (eventTurn) => hidden.has(eventTurn) && !isLiveUserTurn(eventTurn)
+    const liveBotTriggered = live !== undefined && live.userInput !== true && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
     const stamp = (event, item) => {
@@ -6206,19 +6233,19 @@ export function install(rt) {
         )) : []
         const deliveryTurn = event.data?.turn ?? turn
         if (files.length > 0 && options.deliverables === true) {
-          if (!hidden.has(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
+          if (!isHidden(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
         } else if (files.length > 0) {
           presented.push({ turn: deliveryTurn, seq: event.seq, files })
         }
         continue
       }
       if (event.type === 'assistant/message') {
-        if (hidden.has(event.data?.turn ?? turn)) continue
+        const eventTurn = event.data?.turn ?? turn
+        if (isHidden(eventTurn)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
         // Suppress silent [PASS]/stub replies on Bot-triggered own-chat turns immediately
         // (before turn/end records exchangeTurns) so live feed and sidebar preview never flash [PASS].
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
-        const eventTurn = event.data?.turn ?? turn
         const isLiveBotTurn = !sawTurnBoundary && liveBotTriggered
           && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
         if (options.taskView !== true && (turnKind === 'bot' || isLiveBotTurn) && isSilentTurnText(textOf(content))) continue
@@ -6273,11 +6300,11 @@ export function install(rt) {
             ? exactClosed
             : (hasSeqClosedForCall || legacyPendingSameCall ? undefined : closed)
           if (isPendingView) {
-            if (!hidden.has(event.data?.turn ?? turn)) {
+            if (!isHidden(event.data?.turn ?? turn)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })
             }
           } else if (shown.error === undefined && !shown.interactive && args?.await_reply !== true) {
-            if (!hidden.has(event.data?.turn ?? turn)) items.push({ kind: 'view', title: shown.title, view, callId, time: event.time })
+            if (!isHidden(event.data?.turn ?? turn)) items.push({ kind: 'view', title: shown.title, view, callId, time: event.time })
           } else if (shown.error === undefined && closedView !== undefined) {
             items.push({ kind: 'closed', closed: closedView, title: shown.title, view, callId, time: event.time })
           }
