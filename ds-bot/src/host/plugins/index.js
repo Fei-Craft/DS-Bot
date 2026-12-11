@@ -1877,6 +1877,10 @@ function oversizedConsentMessage(hashError) {
   // and retried on the next reconcile — never silently dropped.
   async function enforceBundleGateAlignment() {
     if (stopped || isReadOnly()) return
+    // Bundles disabled in this pass only because their approved content changed: they are reported
+    // as one line at the end of the pass, so a batch of them reads as one "re-approve these" event
+    // instead of a pile of per-plugin warnings that look like plugins fighting each other.
+    const pendingReapproval = []
     const pm = pluginManager()
     if (!pm || typeof pm.setBundleEnabled !== 'function') return
     await killListStore.load()
@@ -1947,25 +1951,38 @@ function oversizedConsentMessage(hashError) {
       if (invalid) {
         if (bundle.enabled) {
           enforcementDisabled.add(bundle.name)
-          if (!enforcementWarned.has(bundle.name)) {
-            enforcementWarned.add(bundle.name)
-            const why = unverifiable
-              ? `its files cannot be verified (${unverifiableError?.message ?? unverifiableError})`
-              : killHit
-                ? `the kill list disabled it${killHit.reason ? `: ${killHit.reason}` : ''}`
-                : oversizedUnconsented
-                  ? `its files exceed the content hash limit (${oversizedError?.message ?? oversizedError})`
-                  : 'its content changed since it was approved'
-            rt.warn?.('ds-bot: disabling plugin bundle %s in the profile: %s. It will not run at the next startup; approve it again in Settings → Plugins to re-enable.', bundle.name, why)
-          }
+          // Which gate fired, as a value the batching below can branch on: deciding by the
+          // message text would break silently the day someone rewords it.
+          const reason = unverifiable ? 'unverifiable' : killHit ? 'killed' : oversizedUnconsented ? 'oversized' : 'content-changed'
+          const why = unverifiable
+            ? `its files cannot be verified (${unverifiableError?.message ?? unverifiableError})`
+            : killHit
+              ? `the kill list disabled it${killHit.reason ? `: ${killHit.reason}` : ''}`
+              : oversizedUnconsented
+                ? `its files exceed the content hash limit (${oversizedError?.message ?? oversizedError})`
+                : 'its content changed since it was approved'
+          // Report only once the profile really has it disabled: announcing it before the write
+          // would promise "it will not run at the next startup" for a bundle that is still enabled,
+          // and would consume the once-per-bundle mark so a later successful retry stayed silent.
+          let disabled = false
           try {
             const res = await pm.setBundleEnabled(bundle.name, false)
             if (res?.application === 'failed' || res?.application === 'cancelled') {
               rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, res.error?.diagnostic ?? res.error?.code ?? 'unknown error')
+            } else {
+              disabled = true
             }
             await refreshBundles()
           } catch (error) {
             rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, error?.message ?? error)
+          }
+          if (disabled && !enforcementWarned.has(bundle.name)) {
+            enforcementWarned.add(bundle.name)
+            // A changed approval is the ordinary case and the one that arrives in batches: it is
+            // collected for the pass summary below. The other reasons are distinct problems and
+            // keep their own line.
+            if (reason === 'content-changed') pendingReapproval.push(bundle.name)
+            else rt.warn?.('ds-bot: disabling plugin bundle %s in the profile: %s. It will not run at the next startup; approve it again in Settings → Plugins to re-enable.', bundle.name, why)
           }
         }
         // Surface the blocked state on the item the user will look at: the first
@@ -1983,6 +2000,9 @@ function oversizedConsentMessage(hashError) {
         continue
       }
 
+      // The bundle is valid again (re-approved, or its bytes are back): forget that an earlier
+      // disable was reported, so the next drift is reported again instead of staying silent.
+      enforcementWarned.delete(bundle.name)
       // Bytes are consented (or never consented yet). Clear any prior blocked security
       // status across non-native keys and consented native keys for this bundle; for
       // unconsented native keys, clear stale `killed`/`unverifiable` (e.g. after a
@@ -2026,6 +2046,14 @@ function oversizedConsentMessage(hashError) {
           }
         }
       }
+    }
+    if (pendingReapproval.length > 0) {
+      rt.warn?.(
+        'ds-bot: disabled %d plugin bundle%s in the profile whose content changed since it was approved: %s. They will not run at the next startup; approve them again in Settings → Plugins to re-enable.',
+        pendingReapproval.length,
+        pendingReapproval.length === 1 ? '' : 's',
+        pendingReapproval.join(', '),
+      )
     }
   }
 
@@ -3329,6 +3357,9 @@ function oversizedConsentMessage(hashError) {
         const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.slice('dsh:'.length))
         const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
         removedPkg = pkgName
+        // The package is going away: a mark from an earlier disable must not silence a future
+        // install of the same name.
+        enforcementWarned.delete(pkgName)
         if (prefixes.length === 0) {
           const retired = findRetiredSlotBundle(pkgName)
           if (retired?.toolPrefixes?.length) prefixes = cleanPrefixes(retired.toolPrefixes)
