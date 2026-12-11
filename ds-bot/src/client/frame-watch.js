@@ -8,13 +8,17 @@ export { chatRoom }
 
 const DESKTOP_SIDEBAR_SURFACE = '.dshDesktopSidebarSurface'
 
+function reservesTrack(track) {
+  const position = typeof getComputedStyle === 'function' ? getComputedStyle(track).position : ''
+  return position !== 'absolute' && position !== 'fixed'
+}
+
 export const sidebarTrackWidth = (column = typeof document === 'undefined' ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (!column) return null
   // Desktop's inner icon rail can stay 56px wide while the grid track changes.
   const track = column.closest?.(DESKTOP_SIDEBAR_SURFACE) ?? column
-  const position = typeof getComputedStyle === 'function' ? getComputedStyle(track).position : ''
   // A drawer overlays the grid; its visible strip does not reserve a track.
-  if (position === 'absolute' || position === 'fixed') return 0
+  if (!reservesTrack(track)) return 0
   return trackRoom(track.getBoundingClientRect())
 }
 
@@ -54,7 +58,7 @@ export function installFrameWatch(frame) {
     const collapsed = dshCollapsed(column)
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth })
     // A fullscreen preview overlays the chat; only a docked column reserves a track.
-    const reserved = rightColumn && !rightColumn.closest('[data-rightbar-collapsed],[data-rightbar-fullscreen]')
+    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest('[data-rightbar-collapsed],[data-rightbar-fullscreen]')
       ? rightColumn.getBoundingClientRect().width : 0
     const viewport = Math.max(0, window.innerWidth - reserved)
     frame.set((state) => {

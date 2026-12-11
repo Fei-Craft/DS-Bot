@@ -1394,7 +1394,8 @@ test('advanced Darwin applies the Bot rail margin to its conversation surface', 
 })
 
 test('installFrameWatch reserves the live width of a docked preview and releases it on close', async () => {
-  await withDom('<main><aside data-rightbar-col></aside></main>', async ({ document }) => {
+  await withDom('<main><aside data-rightbar-col></aside></main>', async ({ document, getComputedStyle }) => {
+    sandbox.getComputedStyle = getComputedStyle
     viewport.innerWidth = 865
     const right = document.querySelector('aside')
     const shell = right.parentElement
@@ -1427,7 +1428,13 @@ test('installFrameWatch reserves the live width of a docked preview and releases
       shell.removeAttribute('data-rightbar-collapsed')
       await settle()
       assert.equal(frame.getSnapshot().viewport, 456)
-    } finally { stop(); delete sandbox.ResizeObserver }
+      for (const position of ['absolute', 'fixed', 'static']) {
+        right.style.position = position
+        notify()
+        await settle()
+        assert.equal(frame.getSnapshot().viewport, position === 'static' ? 456 : 865)
+      }
+    } finally { stop(); delete sandbox.ResizeObserver; delete sandbox.getComputedStyle }
   })
 })
 

@@ -86023,11 +86023,14 @@ function createSwitchWindow(settle) {
 
 // src/client/frame-watch.js
 var DESKTOP_SIDEBAR_SURFACE = ".dshDesktopSidebarSurface";
+function reservesTrack(track) {
+  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
+  return position !== "absolute" && position !== "fixed";
+}
 var sidebarTrackWidth = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (!column) return null;
   const track = column.closest?.(DESKTOP_SIDEBAR_SURFACE) ?? column;
-  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
-  if (position === "absolute" || position === "fixed") return 0;
+  if (!reservesTrack(track)) return 0;
   return trackRoom(track.getBoundingClientRect());
 };
 var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
@@ -86053,7 +86056,7 @@ function installFrameWatch(frame3) {
     const width = animating ? null : sidebarTrackWidth(column);
     const collapsed = dshCollapsed2(column);
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth });
-    const reserved = rightColumn && !rightColumn.closest("[data-rightbar-collapsed],[data-rightbar-fullscreen]") ? rightColumn.getBoundingClientRect().width : 0;
+    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest("[data-rightbar-collapsed],[data-rightbar-fullscreen]") ? rightColumn.getBoundingClientRect().width : 0;
     const viewport = Math.max(0, window.innerWidth - reserved);
     frame3.set((state) => {
       const next = { ...state, viewport, collapsedWidth, collapsed: collapsed === true };
