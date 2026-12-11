@@ -1,11 +1,12 @@
 // Extra folders: a Bot, or every member of a group, works in more folders than the one
-// its Session was made in. DSH fences workspace-write to that one folder and names extra
-// writable folders only for the whole deployment, so when a file tool asks to escalate a
-// change that lands in the Session's folder or one of its extra folders, DS Bot answers
-// the approval itself. The paths of a shell command cannot be read reliably, so a shell
-// command still asks the user.
+// its Session was made in. When DSH supports per-session writable roots, DS Bot registers
+// each validated extra folder on `ctx.sandboxPolicy` so file tools work on the first try
+// under `workspace-write` (POSIX shells also inherit them; Windows process confinement
+// keeps file tools only). On older hosts without `registerWritableRoot`, DS Bot falls back
+// to auto-approving file-tool escalations for these folders.
+import { realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, relative } from 'node:path'
 import { within } from './folders.js'
 import { toolSchemasByName, toolSchemasOf } from './tools.js'
 import { unquote } from './text.js'
@@ -60,10 +61,208 @@ export function install(rt) {
     }
   }
 
+  // Validate a configured extra folder against the same physical-directory rule enforced
+  // by `@deepseek-ai/dsh-sandbox`'s `additionalRoot`: absolute, no NUL, existing directory,
+  // and not a symlink alias (preventing `SANDBOX_INVALID_ROOT` poisoning and symlink swaps).
+  const physicalWritableDir = (dir) => {
+    if (typeof dir !== 'string' || !isAbsolute(dir) || dir.includes('\0')) return undefined
+    try {
+      const physical = realpathSync.native(dir)
+      if (!statSync(physical).isDirectory()) return undefined
+      if (relative(dir, physical) !== '') return undefined
+      return physical
+    } catch {
+      return undefined
+    }
+  }
+
+  let syncActiveWritableRoots
+
+  const attachWritableRoots = (scope) => {
+    const svc = scope.get?.('sandboxPolicy') ?? scope.sandboxPolicy
+    if (typeof svc?.registerWritableRoot !== 'function') return
+    let disposed = false
+    const trackedSessions = new Map()
+    const sessionGens = new WeakMap()
+    const disposedSessions = new WeakSet()
+
+    const safeDispose = (dispose) => {
+      try {
+        dispose?.()
+      } catch (error) {
+        rt.warn?.('ds-bot: releasing extra folder writable root failed: %s', error)
+      }
+    }
+
+    const releaseSessionRoots = (session) => {
+      const entry = trackedSessions.get(session)
+      if (entry === undefined) return
+      trackedSessions.delete(session)
+      for (const dispose of entry.handles.values()) safeDispose(dispose)
+      entry.handles.clear()
+    }
+
+    const clearWritableRoots = (agent) => {
+      const session = agent?.session
+      if (!session) return
+      disposedSessions.add(session)
+      sessionGens.set(session, (sessionGens.get(session) ?? 0) + 1)
+      releaseSessionRoots(session)
+    }
+
+    const clearAllWritableRoots = () => {
+      for (const session of trackedSessions.keys()) {
+        sessionGens.set(session, (sessionGens.get(session) ?? 0) + 1)
+        releaseSessionRoots(session)
+      }
+    }
+
+    const syncWritableRoots = async (agent) => {
+      const session = agent?.session
+      const sessionId = session?.id ?? agent?.id
+      if (!session || sessionId === undefined || disposed || disposedSessions.has(session)) return
+      const gen = (sessionGens.get(session) ?? 0) + 1
+      sessionGens.set(session, gen)
+      if (!rt.hasLoaded?.()) {
+        await rt.load()
+        if (disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen) return
+      }
+      const botId = rt.selfOf(sessionId)
+      const bot = botId === undefined ? undefined : rt.botOf(botId)
+      if (bot === undefined || bot.private === true || onLocalAgent(bot)) {
+        releaseSessionRoots(session)
+        return
+      }
+      const roomId = rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId
+      const room = rt.roomOf(roomId)
+      const rawExtras = extraDirsOf({ botId, roomId })
+      if (rawExtras.length === 0) {
+        releaseSessionRoots(session)
+        return
+      }
+
+      const physicalCandidates = []
+      const physicalSet = new Set()
+      for (const dir of rawExtras) {
+        const physical = physicalWritableDir(dir)
+        if (physical !== undefined && !physicalSet.has(physical)) {
+          physicalSet.add(physical)
+          physicalCandidates.push(physical)
+        }
+      }
+
+      // Prune removed, narrowed, or vanished/swapped roots synchronously before any await
+      // so revocations and disk deletions take effect immediately without poisoning writes.
+      const existing = trackedSessions.get(session)
+      if (existing !== undefined) {
+        for (const [dir, dispose] of existing.handles) {
+          if (!physicalSet.has(dir)) {
+            existing.handles.delete(dir)
+            safeDispose(dispose)
+          }
+        }
+        if (existing.handles.size === 0) trackedSessions.delete(session)
+      }
+      if (physicalCandidates.length === 0) return
+
+      const clashOpts = room?.workDir !== undefined ? {} : { except: botId }
+      const allowed = []
+      for (const physical of physicalCandidates) {
+        if (await rt.guarded(physical)) continue
+        if (await rt.privateClash?.(physical, clashOpts)) continue
+        if (disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen) return
+        if (physicalWritableDir(physical) !== physical) continue
+        allowed.push(physical)
+      }
+      if (disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen) return
+
+      const allowedSet = new Set(allowed)
+      let entry = trackedSessions.get(session)
+      if (entry !== undefined) {
+        for (const [dir, dispose] of entry.handles) {
+          if (!allowedSet.has(dir)) {
+            entry.handles.delete(dir)
+            safeDispose(dispose)
+          }
+        }
+      }
+      if (allowed.length === 0) {
+        if (entry !== undefined && entry.handles.size === 0) trackedSessions.delete(session)
+        return
+      }
+      if (entry === undefined) {
+        entry = { agent, handles: new Map() }
+        trackedSessions.set(session, entry)
+      } else {
+        entry.agent = agent
+      }
+      for (const dir of allowed) {
+        if (entry.handles.has(dir)) continue
+        try {
+          const dispose = svc.registerWritableRoot(session, dir)
+          if (typeof dispose === 'function') entry.handles.set(dir, dispose)
+        } catch (error) {
+          rt.warn?.('ds-bot: registering extra folder writable root %s failed: %s', dir, error)
+        }
+      }
+      if (entry.handles.size === 0) trackedSessions.delete(session)
+    }
+
+    const syncAllLiveAgents = () => {
+      const seen = new Set()
+      const targets = []
+      for (const { agent } of trackedSessions.values()) {
+        if (agent?.session && !seen.has(agent.session)) {
+          seen.add(agent.session)
+          targets.push(agent)
+        }
+      }
+      const liveAgents = ctx.get?.('agents')?.list?.() ?? []
+      for (const agent of liveAgents) {
+        if (agent?.session && !seen.has(agent.session)) {
+          seen.add(agent.session)
+          targets.push(agent)
+        }
+      }
+      for (const agent of targets) {
+        void syncWritableRoots(agent).catch(error => rt.warn?.('ds-bot: syncing extra folder writable roots failed: %s', error))
+      }
+    }
+
+    syncActiveWritableRoots = syncWritableRoots
+    scope.on('agent/created', async ({ agent }) => {
+      await syncWritableRoots(agent)
+    })
+    scope.on('agent/pre-step', async ({ agent }, next) => {
+      await syncWritableRoots(agent)
+      return next()
+    })
+    scope.on('agent/disposed', ({ agent }) => {
+      clearWritableRoots(agent)
+    })
+    const offSaved = rt.onSaved?.(() => {
+      syncAllLiveAgents()
+    })
+    scope.effect(() => () => {
+      disposed = true
+      if (syncActiveWritableRoots === syncWritableRoots) syncActiveWritableRoots = undefined
+      offSaved?.()
+      clearAllWritableRoots()
+    }, 'ds-bot: extra folder writable roots')
+    syncAllLiveAgents()
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['sandboxPolicy'], scope => attachWritableRoots(scope))
+  } else if (typeof ctx.get?.('sandboxPolicy')?.registerWritableRoot === 'function') {
+    attachWritableRoots(ctx)
+  }
+
   // The file tool calls that ask for an escalation, while they run, by Session and call.
   const escalating = new Map()
   const callKey = (sessionId, callId) => `${sessionId}\n${callId}`
   ctx.on('tools/execute', async (exec, next) => {
+    await syncActiveWritableRoots?.(exec.agent)
     const sessionId = exec.agent?.session?.id ?? exec.agent?.id
     if (exec.arguments?.sandbox_permissions === undefined || exec.callId === undefined || sessionId === undefined) return next()
     const targets = targetsOf(exec.name, exec.arguments)
@@ -134,6 +333,14 @@ export function install(rt) {
     }
     const fileTools = patchParserAvailable ? 'write, edit or apply_patch' : 'write or edit'
     const workingDirHint = hasWorkingDirectoryTool(agent) ? ' working_directory can take this conversation into one of these folders.' : ''
+    if (typeof ctx.get?.('sandboxPolicy')?.registerWritableRoot === 'function') {
+      return [
+        '## Your extra folders',
+        `Besides your working folder, you also work in ${extras.length === 1 ? 'this folder' : 'these folders'}:`,
+        ...extras.map(dir => `- ${dir}`),
+        `Use full paths for files there. File tools (${fileTools}) can edit files there directly under workspace-write. On Windows, sandboxed shell commands (such as PowerShell) do not inherit extra folders, so prefer file tools for changes there; a shell command that writes outside its sandbox asks the user.${workingDirHint}`,
+      ].join('\n')
+    }
     return [
       '## Your extra folders',
       `Besides your working folder, you also work in ${extras.length === 1 ? 'this folder' : 'these folders'}:`,
