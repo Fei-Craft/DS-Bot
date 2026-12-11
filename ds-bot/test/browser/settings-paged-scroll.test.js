@@ -211,7 +211,8 @@ test('pushing past the bottom detent after settling charges the cue and flips to
     await scrollPanelToBottom(page)
     // Let the gesture fully settle past gestureGapMs + edgeSettleMs.
     await page.waitForTimeout(420)
-    // First deliberate push engages the detent: cue appears with the target label.
+    // The flick's momentum was absorbed by the latch; the first push after the pause
+    // is the deliberate restart and charges the detent immediately.
     await push(page, 90)
     await page.waitForTimeout(60)
     assert.equal(await detent(page).count(), 1, 'the detent cue appears while charging')
@@ -234,13 +235,48 @@ test('pushing past the bottom detent after settling charges the cue and flips to
   } finally { await page.close() }
 })
 
+test('a hard flick on a page too short to scroll never flips or charges by itself', async (t) => {
+  const page = await openFixture(t)
+  if (!page) return
+  try {
+    // groups fits without scrolling: sh == ch, every input lands on both boundaries.
+    await page.locator('#bt-anchor-groups').click()
+    await page.waitForFunction(() => window.__probe().page === 'groups')
+    const metrics = await probe(page)
+    assert.ok(metrics.scrollHeight - metrics.clientHeight < 2, 'groups must be non-scrollable for this test')
+    // Trackpad-style dense flick straight at the boundary: no scroll events ever fire.
+    const box = await activePanel(page).boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    for (let i = 0; i < 40; i += 1) {
+      await page.mouse.wheel(0, 34)
+      await page.waitForTimeout(8)
+    }
+    await page.waitForTimeout(500)
+    const after = await probe(page)
+    assert.equal(after.page, 'groups', `a flick on a short page must not flip, got ${after.page}`)
+    assert.deepEqual(after.flips, [])
+    assert.equal(await detent(page).count(), 0, 'the flick never even shows the charge cue')
+    // The user then deliberately pushes after the pause: charging engages normally.
+    await push(page, 105)
+    await page.waitForTimeout(170)
+    await push(page, 105)
+    await page.waitForFunction(() => window.__probe().page === 'schedules', null, { timeout: 2000 })
+    assert.deepEqual((await probe(page)).flips, ['groups>schedules'], 'deliberate pushes after the pause still flip')
+  } finally { await page.close() }
+})
+
 test('the post-flip cooldown absorbs the continuing gesture so pages cannot be chain-skipped', async (t) => {
   const page = await openFixture(t)
   if (!page) return
   try {
     await scrollPanelToBottom(page)
     await page.waitForTimeout(420)
-    await push(page, 105, { times: 2, gapMs: 40 })
+    // Deliberate pushes past the settled flick charge and flip (threshold needs two events).
+    await push(page, 105)
+    await page.waitForTimeout(170)
+    await push(page, 105)
+    await page.waitForTimeout(60)
+    await push(page, 105)
     await page.waitForFunction(() => window.__probe().page === 'groups', null, { timeout: 2000 })
     // The same gesture keeps firing on the freshly mounted short page (always at boundary).
     await push(page, 105, { times: 2, gapMs: 40 })
@@ -248,9 +284,14 @@ test('the post-flip cooldown absorbs the continuing gesture so pages cannot be c
     const state = await probe(page)
     assert.equal(state.page, 'groups', `cooldown must block the chain flip, got ${state.page}`)
     assert.deepEqual(state.flips, ['bots>groups'])
-    // After the gesture fully ends past the cooldown, a fresh deliberate push flips again.
+    // After the gesture fully ends past the cooldown, a fresh push is absorbed once as
+    // the first touch, and the restarted pushes flip normally.
     await page.waitForTimeout(1100)
-    await push(page, 105, { times: 2, gapMs: 40 })
+    await push(page, 105)
+    await page.waitForTimeout(170)
+    await push(page, 105)
+    await page.waitForTimeout(60)
+    await push(page, 105)
     await page.waitForFunction(() => window.__probe().page === 'schedules', null, { timeout: 2000 })
     const later = await probe(page)
     assert.equal(later.page, 'schedules', 'a fresh gesture after cooldown flips normally')
@@ -263,7 +304,11 @@ test('pushing past the top detent flips back to the previous page', async (t) =>
   try {
     await page.locator('#bt-anchor-groups').click()
     await page.waitForFunction(() => window.__probe().page === 'groups')
-    // groups is short: atTop and atBottom both true; upward pushes charge the top detent.
+    // groups is short: atTop and atBottom both true. The first upward push is absorbed
+    // as the first touch on this non-scrolling page; only the next pushes charge.
+    await push(page, -105)
+    await page.waitForTimeout(170)
+    assert.equal(await detent(page).count(), 0, 'the first touch is absorbed even on a short page')
     await push(page, -105)
     await page.waitForTimeout(60)
     assert.equal(await detent(page).count(), 1)
@@ -281,6 +326,8 @@ test('reversing direction while charging cancels the flip', async (t) => {
   try {
     await scrollPanelToBottom(page)
     await page.waitForTimeout(420)
+    await push(page, 90)
+    await page.waitForTimeout(170)
     await push(page, 90)
     await page.waitForTimeout(60)
     assert.equal(await detent(page).count(), 1, 'charging shows the cue')

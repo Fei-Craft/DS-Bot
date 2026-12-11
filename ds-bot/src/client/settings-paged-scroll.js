@@ -227,9 +227,15 @@ export function createPagedScrollEngine(overrides = {}) {
       }
     }
 
-    // Inertia discrimination: if the container just scrolled into this boundary, latch
-    // and absorb decaying momentum tail events until either the gesture pauses or the
-    // user delivers an unmistakably intentional continued push.
+    // Inertia discrimination: latch and absorb momentum-like input at the boundary until
+    // the gesture genuinely pauses or the user delivers an unmistakably intentional push.
+    // The latch arms when (a) the container just scrolled into this edge — the classic
+    // trackpad flick whose tail keeps arriving — or (b) input lands on a boundary without
+    // any recent gesture context, which is how a flick behaves on a page too short to
+    // scroll: with no scroll events there is nothing to prove intent, so the first touch
+    // is absorbed and only a paused-and-restarted push may charge. Without (b) a hard
+    // flick on a short page charges immediately and chain-flips several pages in one
+    // gesture, exactly what the detent exists to prevent.
     if (inertiaLockDir === dir) {
       if (dt >= config.gestureGapMs) {
         clearInertia()
@@ -255,8 +261,10 @@ export function createPagedScrollEngine(overrides = {}) {
       }
     } else if (
       chargeDir !== dir
-      && lastScrolledDir === dir
-      && (now - lastScrolledAt) < config.edgeSettleMs
+      && (
+        (lastScrolledDir === dir && (now - lastScrolledAt) < config.edgeSettleMs)
+        || dt >= config.gestureGapMs
+      )
     ) {
       inertiaLockDir = dir
       inertiaStartedAt = now

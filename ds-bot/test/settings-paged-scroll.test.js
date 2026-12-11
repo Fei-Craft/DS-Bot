@@ -57,72 +57,108 @@ test('a push after the gesture settles charges the detent and crossing the thres
   assert.equal(push3.preventDefault, true)
 })
 
-test('a single huge flick cannot flip without a second push (minChargeEvents)', () => {
+test('a single huge first-touch input is absorbed, never charged, no matter how large', () => {
   const engine = createPagedScrollEngine()
   const huge = wheel(engine, { now: 1000, deltaY: 900 })
-  assert.equal(huge.action, 'charge')
-  assert.ok(huge.progress < 1, 'per-event contribution caps below the threshold')
-  assert.equal(huge.detent.ready, false, 'one event never reads as ready no matter how large the flick')
+  assert.equal(huge.action, 'absorb', 'the first input that lands on a boundary is absorbed as a first touch')
+  assert.equal(huge.detent.active, false, 'one input never shows the detent no matter how large the flick')
+})
+
+test('a flick on a page too short to scroll can never flip by itself', () => {
+  const engine = createPagedScrollEngine()
+  // No scroll events at all: the page fits and never moves. A hard dense flick arrives.
+  const first = wheel(engine, { now: 1000, deltaY: 120 })
+  assert.equal(first.action, 'absorb', 'the first touch on a non-scrolling page is absorbed')
+  for (const [index, now] of [1010, 1020, 1030, 1040].entries()) {
+    const outcome = wheel(engine, { now, deltaY: 90 - index * 15 })
+    assert.equal(outcome.action, 'absorb', `the decaying dense tail at ${now}ms keeps absorbing`)
+    assert.notEqual(outcome.action, 'flip')
+  }
+  // Only after the gesture pauses may a restarted push begin charging.
+  const restarted = wheel(engine, { now: 1040 + DEFAULTS.gestureGapMs + 30, deltaY: 105 })
+  assert.equal(restarted.action, 'charge', 'a paused-and-restarted push charges normally')
 })
 
 test('the inertia tail that continues past a page flip is absorbed by the cooldown without flipping again', () => {
   const engine = createPagedScrollEngine()
-  // Charge and flip with two quick pushes.
-  assert.equal(wheel(engine, { now: 0, deltaY: 105 }).action, 'charge')
-  assert.equal(wheel(engine, { now: 40, deltaY: 105 }).action, 'flip')
+  engine.onScrollMoved(1, 100)
+  assert.equal(wheel(engine, { now: 120, deltaY: 105 }).action, 'absorb')
+  // Pause past the gesture gap, then push deliberately until the flip.
+  assert.equal(wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 105 }).action, 'charge')
+  const flipAt = 120 + DEFAULTS.gestureGapMs + 70
+  assert.equal(wheel(engine, { now: flipAt, deltaY: 105 }).action, 'flip')
   // The same gesture's tail keeps arriving on the freshly mounted next page.
-  for (const [index, now] of [70, 100, 130].entries()) {
-    const outcome = wheel(engine, { now, deltaY: 60 - index * 10 })
-    assert.equal(outcome.action, 'absorb', `inertia tail at ${now}ms must not flip the new page`)
+  for (const [index, offset] of [30, 60, 90].entries()) {
+    const outcome = wheel(engine, { now: flipAt + offset, deltaY: 60 - index * 10 })
+    assert.equal(outcome.action, 'absorb', `inertia tail at +${offset}ms must not flip the new page`)
   }
   engine.onPageChanged()
-  const stillTail = wheel(engine, { now: 160, deltaY: 40 })
+  const stillTail = wheel(engine, { now: flipAt + 120, deltaY: 40 })
   assert.notEqual(stillTail.action, 'flip')
-  // Once the gesture stops longer than gestureGapMs, a deliberate new push may charge again.
-  const fresh = wheel(engine, { now: 160 + DEFAULTS.maxCooldownMs + DEFAULTS.gestureGapMs, deltaY: 105 })
-  assert.equal(fresh.action, 'charge', 'after cooldown a new deliberate push charges normally')
+  // Once the gesture stops long enough, a deliberate new push is absorbed once as the
+  // first touch on this edge, and the follow-up after a quiet gap charges normally.
+  const firstFresh = flipAt + DEFAULTS.maxCooldownMs + DEFAULTS.gestureGapMs
+  assert.equal(wheel(engine, { now: firstFresh, deltaY: 105 }).action, 'absorb', 'the first touch on the new edge is absorbed, not charged')
+  const second = wheel(engine, { now: firstFresh + DEFAULTS.gestureGapMs + 20, deltaY: 105 })
+  assert.equal(second.action, 'charge', 'the paused-and-restarted push charges normally')
 })
 
 test('cooldown prevents immediate multi-page skipping while the gesture continues', () => {
   const engine = createPagedScrollEngine()
-  wheel(engine, { now: 0, deltaY: 105 })
-  assert.equal(wheel(engine, { now: 30, deltaY: 105 }).action, 'flip')
+  engine.onScrollMoved(1, 100)
+  wheel(engine, { now: 120, deltaY: 105 })
+  wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 105 })
+  const flipAt = 120 + DEFAULTS.gestureGapMs + 70
+  assert.equal(wheel(engine, { now: flipAt, deltaY: 105 }).action, 'flip')
   engine.onPageChanged()
   // User keeps pushing hard in the same direction within the cooldown window.
-  const again = wheel(engine, { now: 60, deltaY: 200 })
+  const again = wheel(engine, { now: flipAt + 40, deltaY: 200 })
   assert.notEqual(again.action, 'flip', 'no back-to-back flip inside the cooldown window')
-  const stillNo = wheel(engine, { now: 90, deltaY: 200 })
+  const stillNo = wheel(engine, { now: flipAt + 70, deltaY: 200 })
   assert.notEqual(stillNo.action, 'flip')
 })
 
 test('reversing direction while charging cancels the detent cleanly', () => {
   const engine = createPagedScrollEngine()
-  assert.equal(wheel(engine, { now: 0, deltaY: 60 }).action, 'charge')
-  const reverse = wheel(engine, { now: 60, deltaY: 60, dir: 'up', atBottom: true, atTop: false })
+  engine.onScrollMoved(1, 100)
+  wheel(engine, { now: 120, deltaY: 60 })
+  assert.equal(wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 60 }).action, 'charge')
+  const reverse = wheel(engine, { now: 360, deltaY: 60, dir: 'up', atBottom: true, atTop: false })
   assert.equal(reverse.action, 'cancel')
-  // After the cancel, charge starts from zero: a single new push does not flip.
-  const next = wheel(engine, { now: 140, deltaY: 60 })
-  assert.equal(next.action, 'charge')
-  assert.ok(next.progress < 0.5, 'the cancelled charge does not leak into the next gesture')
+  // After the cancel, charge starts from zero: the first new touch is absorbed and the
+  // follow-up only begins to charge — a cancelled charge never completes the flip.
+  const next = wheel(engine, { now: 520, deltaY: 60 })
+  assert.equal(next.action, 'absorb', 'the first touch after the cancel is absorbed')
+  const charged = wheel(engine, { now: 520 + DEFAULTS.gestureGapMs + 20, deltaY: 60 })
+  assert.equal(charged.action, 'charge')
+  assert.ok(charged.progress < 0.5, 'the cancelled charge does not leak into the next gesture')
 })
 
 test('idle pauses decay the charge so a slow accidental trickle never flips', () => {
   const engine = createPagedScrollEngine()
-  assert.equal(wheel(engine, { now: 0, deltaY: 90 }).action, 'charge')
+  engine.onScrollMoved(1, 100)
+  wheel(engine, { now: 120, deltaY: 90 })
+  assert.equal(wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 90 }).action, 'charge')
   engine.onIdleDecay()
-  const later = wheel(engine, { now: DEFAULTS.decayIdleMs + 20, deltaY: 90 })
-  assert.equal(later.action, 'charge')
-  assert.ok(later.progress <= 0.5, 'decayed charge restarts instead of accumulating across idle gaps')
+  const later = wheel(engine, { now: 700, deltaY: 90 })
+  assert.equal(later.action, 'absorb', 'the first touch after a long idle gap is absorbed')
+  const resumed = wheel(engine, { now: 700 + DEFAULTS.gestureGapMs + 20, deltaY: 90 })
+  assert.equal(resumed.action, 'charge')
+  assert.ok(resumed.progress <= 0.5, 'decayed charge restarts instead of accumulating across idle gaps')
 })
 
 test('scrolling away from the boundary clears any active charge', () => {
   const engine = createPagedScrollEngine()
-  assert.equal(wheel(engine, { now: 0, deltaY: 90 }).action, 'charge')
-  const moved = engine.onScrollMoved(-1, 40)
+  engine.onScrollMoved(1, 100)
+  wheel(engine, { now: 120, deltaY: 90 })
+  assert.equal(wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 90 }).action, 'charge')
+  const moved = engine.onScrollMoved(-1, 340)
   assert.equal(moved.changed, true)
   const fresh = wheel(engine, { now: 3000, deltaY: 90 })
-  assert.equal(fresh.action, 'charge')
-  assert.ok(fresh.progress < 0.9, 'charge restarted from zero after the page scrolled')
+  assert.equal(fresh.action, 'absorb', 'returning to the edge absorbs the first touch')
+  const resumed = wheel(engine, { now: 3000 + DEFAULTS.gestureGapMs + 20, deltaY: 90 })
+  assert.equal(resumed.action, 'charge')
+  assert.ok(resumed.progress < 0.9, 'charge restarted from zero after the page scrolled')
 })
 
 test('a boundary without a sibling page never charges', () => {
@@ -145,8 +181,10 @@ test('mid-page wheel input never engages the detent at all', () => {
 
 test('wheel input blocked by an inner scroller never charges and cancels any active charge', () => {
   const engine = createPagedScrollEngine()
-  assert.equal(wheel(engine, { now: 0, deltaY: 90 }).action, 'charge')
-  const inner = wheel(engine, { now: 60, deltaY: 90, innerBlocked: true })
+  engine.onScrollMoved(1, 100)
+  wheel(engine, { now: 120, deltaY: 90 })
+  assert.equal(wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 90 }).action, 'charge')
+  const inner = wheel(engine, { now: 340, deltaY: 90, innerBlocked: true })
   assert.equal(inner.action, 'cancel')
   assert.equal(inner.preventDefault, false, 'inner scroller keeps its own wheel input')
 })
@@ -164,10 +202,12 @@ test('discrete mouse-wheel notches spaced past the settle window charge without 
 
 test('upward pushes at the top boundary charge and flip backwards', () => {
   const engine = createPagedScrollEngine()
-  const up1 = wheel(engine, { now: 0, deltaY: 105, dir: 'up', atTop: true, atBottom: false })
+  engine.onScrollMoved(-1, 100)
+  assert.equal(wheel(engine, { now: 120, deltaY: 105, dir: 'up', atTop: true, atBottom: false }).action, 'absorb')
+  const up1 = wheel(engine, { now: 120 + DEFAULTS.gestureGapMs + 30, deltaY: 105, dir: 'up', atTop: true, atBottom: false })
   assert.equal(up1.action, 'charge')
   assert.equal(up1.detent.dir, -1)
-  const up2 = wheel(engine, { now: 40, deltaY: 105, dir: 'up', atTop: true, atBottom: false })
+  const up2 = wheel(engine, { now: 330, deltaY: 105, dir: 'up', atTop: true, atBottom: false })
   assert.equal(up2.action, 'flip')
   assert.equal(up2.dir, -1)
 })
@@ -187,9 +227,12 @@ test('page changes reset the boundary memory so stale inertia cannot skip the ne
   engine.onScrollMoved(1, 100)
   assert.equal(wheel(engine, { now: 110, deltaY: 105 }).action, 'absorb')
   engine.onPageChanged()
-  // A push right after mounting the new page is treated as fresh input, not absorbed inertia.
-  const fresh = wheel(engine, { now: 500, deltaY: 105 })
-  assert.equal(fresh.action, 'charge')
+  // Stale momentum must not flip the freshly mounted page: the first input there is
+  // absorbed as a first touch, and only a paused-and-restarted push may charge.
+  const first = wheel(engine, { now: 500, deltaY: 105 })
+  assert.equal(first.action, 'absorb')
+  const restarted = wheel(engine, { now: 500 + DEFAULTS.gestureGapMs + 20, deltaY: 105 })
+  assert.equal(restarted.action, 'charge')
 })
 
 test('normalizeWheelDeltaY converts line and page delta modes to pixels', () => {
