@@ -127,7 +127,7 @@ export const describeImpact = (rt, tool, args, exec) => {
       if (work?.botId === undefined) continue
       if (insideRoom && work.botId === self) continue
       const name = rt.botOf?.(work.botId)?.name ?? work.botId
-      lines.push(`stops ${name}'s queued work${work.task === undefined ? '' : ` (${work.task})`}`)
+      lines.push(`stops ${name}'s queued work${work.note === undefined ? '' : ` (${work.note})`}`)
     }
     const round = room !== undefined && rt.roomActive?.(room.id) === true
     if (round) lines.push('cancels the group\'s running round')
