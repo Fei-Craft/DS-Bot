@@ -4,6 +4,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { Elapsed, Shimmer, PHRASES, localActivityNote } from './cells.js'
 import { noteClientError } from './diagnostics.js'
 import { reducedEffects, reducedMotion } from './motion.js'
+import { currentPart } from './text.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -86,18 +87,36 @@ function useRunningHost(active) {
     let frame = 0
     let currentHost = null
     let currentSlot = null
+    let narrowMode = false
+    const attachSubtree = () => {
+      narrowMode = false
+      observer.disconnect()
+      observer.observe(document.querySelector('[data-bt-scroll]') ?? document.body, { childList: true, subtree: true })
+    }
+    const attachNarrow = (node) => {
+      narrowMode = true
+      observer.disconnect()
+      observer.observe(node, { childList: true })
+      if (node.parentElement) observer.observe(node.parentElement, { childList: true })
+    }
     const find = () => {
       frame = 0
       const node = findHost()
       currentHost = node
       currentSlot = node && runningSlot?.host === node ? runningSlot.slot : null
+      if (currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute('data-bt-running') && currentHost.contains(currentSlot)) {
+        if (!narrowMode) attachNarrow(currentHost)
+      } else if (narrowMode) {
+        attachSubtree()
+      }
       setHost(prev => (prev === node ? prev : node))
     }
     const observer = new MutationObserver(() => {
       if (currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute('data-bt-running') && currentHost.contains(currentSlot)) return
+      if (narrowMode) attachSubtree()
       if (!frame) frame = requestAnimationFrame(find)
     })
-    observer.observe(document.querySelector('[data-bt-scroll]') ?? document.body, { childList: true, subtree: true })
+    attachSubtree()
     find()
     return () => { cancelAnimationFrame(frame); observer.disconnect(); releaseHost() }
   }, [active])
@@ -174,20 +193,52 @@ function useRowEntrances(replacing) {
   }, [])
 }
 
+// Resolve the server-side start timestamp for a running conversation so switching
+// away and back continues the elapsed timer instead of resetting to client mount time.
+export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
+  const validTime = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
+  const direct = validTime(work?.turns?.[sessionId])
+  if (direct !== undefined) return direct
+  if (room !== undefined) {
+    const part = currentPart(room)
+    const roomTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[room.id])
+    if (roomTurn !== undefined) return roomTurn
+    const entries = (work?.rooms?.[room.id] ?? []).filter(item => item?.switching !== true && validTime(item?.since) !== undefined)
+    const active = entries.filter(item => item.tool !== 'task')
+    const pool = active.length > 0 ? active : entries
+    if (pool.length > 0) return Math.min(...pool.map(item => item.since))
+  }
+  if (bot !== undefined) {
+    const part = currentPart(bot)
+    const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[bot.id])
+    if (botTurn !== undefined) return botTurn
+    const entry = work?.bots?.[bot.id]
+    if (entry && entry.roomId === undefined && entry.switching !== true) {
+      const since = validTime(entry.since)
+      if (since !== undefined) return since
+    }
+  }
+  if (agentId !== undefined) {
+    const since = validTime(work?.agents?.[agentId]?.since)
+    if (since !== undefined) return since
+  }
+  return undefined
+}
+
 export function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive, useSession, useWork, actions }) {
   const roster = useRoster(value => value)
+  const bot = roster.byId[sessionId]
+  const room = roster.roomsById[sessionId]
+  const agentId = !bot && !room ? roster.agentOf?.[sessionId] : undefined
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
-  const turnAt = useWork?.(work => work.turns?.[sessionId])
+  const turnAt = useWork?.(work => serverTurnStart({ sessionId, bot, room, agentId, work }))
   // Until the host reports the turn's start, the clock counts from when this window
   // saw the run begin.
   const runAt = useRef(0)
   if (!running) runAt.current = 0
   else if (runAt.current === 0) runAt.current = Date.now()
-  const liveKey = useLive(state => JSON.stringify(state[sessionId] ?? {}))
   const steeredAt = useWork?.(work => work.steered?.[sessionId])
   const pendingInput = useSession(snapshot => freshInputAt(snapshot?.pendingSubmissions, steeredAt))
-  const bot = roster.byId[sessionId]
-  const room = roster.roomsById[sessionId]
   // The one switch the row names: a working-folder move jumps the chat to a fresh
   // part while a turn is not running, so without it the conversation just empties.
   const moveAt = useWork?.((work) => {
@@ -211,11 +262,24 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     const parsed = JSON.parse(localWorkKey)
     return localActivityNote(parsed.note, parsed.tool)
   }, [localWorkKey])
+  const waitingLocal = localNote?.waiting === true
+  const liveKey = useLive((state) => {
+    const bucket = state[sessionId]
+    if (!bucket) return '{}'
+    if (waitingLocal) return JSON.stringify(bucket)
+    // Outside local-agent subagent wait, `len` is unused — ignore growing char counts
+    // so streaming tokens do not trigger 60 extra React commits/sec in ActivityIndicator.
+    const compact = {}
+    for (const key of Object.keys(bucket)) {
+      const entry = bucket[key]
+      compact[key] = entry?.text ? { text: true } : entry
+    }
+    return JSON.stringify(compact)
+  })
   const entries = useMemo(() => Object.values(JSON.parse(liveKey)), [liveKey])
   const textEntries = entries.filter(entry => entry.text)
   const streaming = textEntries.length > 0
   const textProgressKey = textEntries.map(entry => `${entry.at ?? 0}:${entry.len ?? 0}`).join('|')
-  const waitingLocal = localNote?.waiting === true
   const [pausedKey, setPausedKey] = useState(null)
   const waitKey = running && streaming && waitingLocal ? `${sessionId}:${textProgressKey}` : null
   const streamPaused = waitKey !== null && pausedKey === waitKey

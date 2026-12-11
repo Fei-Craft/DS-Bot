@@ -6,7 +6,7 @@ import { canSendCloudTokenToRelay, getCloudAccessToken, invalidateRelayAuthInfo,
 import type { ConnectorsView } from './team/connectors.ts'
 import type { LearningProposal } from './screens/chat/learning.ts'
 
-type BotResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }
+type BotResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } }
 
 export interface BotTask {
   id: string
@@ -49,6 +49,8 @@ export interface Bot {
   tasks?: BotTask[]
   waiting?: boolean
   pinned?: boolean
+  pinOrder?: number
+  sectionId?: string
   hidden?: boolean
   createdAt?: number
   lastAt?: number
@@ -71,6 +73,8 @@ export interface Room {
   named?: boolean
   sessionId?: string
   pinned?: boolean
+  pinOrder?: number
+  sectionId?: string
   hidden?: boolean
   createdAt?: number
 }
@@ -130,6 +134,12 @@ export interface Approval {
 export interface SecretRequest {
   id: string
   name?: string
+  // fill: the vault has no value and the user types one; allow: a value exists and
+  // the user only approves the Bot's use of it (host secrets.js).
+  kind?: 'fill' | 'allow'
+  purpose?: string
+  roomId?: string
+  sessionId?: string
   scope?: string | string[]
   status?: string
 }
@@ -179,7 +189,7 @@ export interface TeamState {
   browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }>
   computerLive?: {
     asks?: Record<string, { id: string; botId: string; appName?: string; roomId?: string }>
-    holds?: Record<string, { by?: string; fromBot?: boolean; reason?: string; note?: string; callId?: string }>
+    holds?: Record<string, { id?: string; by?: string; fromBot?: boolean; reason?: string; note?: string; callId?: string }>
   }
   inbox?: { count: number; counts: Record<'decide' | 'fix' | 'suggest', number>; items: InboxItem[] } | null
   btwCards?: Record<string, { id: string; partId?: string; question?: string; answer?: string; failure?: string; status?: string }[]>
@@ -201,7 +211,16 @@ export interface TeamState {
   // Per-Bot own-chat tail updates carried on live() for unchanged-revision polls.
   botTails?: Record<string, { lastAt?: number; lastBotAt?: number; latestTurn?: number; preview?: string }>
   exchangeTurns?: Record<string, number[]>
-  prefs?: { theme?: string; accent?: string; layout?: string; width?: number; flatWidth?: number; enterToSend?: boolean; motion?: string; effects?: string; usageModelColors?: Record<string, string> }
+  imageLimits?: {
+    maxImageBytes?: number
+    maxFileBytes?: number
+    maxBatchBytes?: number
+    maxImagesPerMessage?: number
+    maxMessageImageBytes?: number
+    mediaTypes?: string[]
+  }
+  sections?: { id: string; name?: string; collapsed?: boolean; color?: string }[]
+  prefs?: { theme?: string; accent?: string; themes?: Record<string, unknown>; layout?: string; width?: number; flatWidth?: number; enterToSend?: boolean; motion?: string; effects?: string; usageModelColors?: Record<string, string> }
 }
 
 /** A card as the computer keeps it: `view` is the root node of the blueprint. */
@@ -221,6 +240,16 @@ export interface MailRequest {
   status?: string
 }
 
+export interface OpenLinkOptions {
+  /** Aborting closes a dial in flight at once, because a newer one has taken over. */
+  signal?: AbortSignal
+  /**
+   * How long each handshake (the Server's control channel, then the encrypted one with the
+   * computer) may take. Omitted keeps the transports' 10 s default.
+   */
+  handshakeTimeoutMs?: number
+}
+
 function openAndroidRelaySocket(url: string): WebSocket {
   // React Native extends the browser constructor with native request headers.
   const NativeWebSocket = WebSocket as new (url: string, protocols: undefined, options: { headers: Record<string, string> }) => WebSocket
@@ -232,9 +261,9 @@ export async function openLink(
   computer: SavedComputer,
   identity: PhoneIdentity,
   pairingCode?: string,
-  options?: { signal?: AbortSignal },
+  options: OpenLinkOptions = {},
 ): Promise<RpcClient> {
-  const signal = options?.signal
+  const { signal, handshakeTimeoutMs } = options
   const throwIfAborted = () => {
     if (signal?.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
@@ -255,19 +284,25 @@ export async function openLink(
     const session = allowCloudToken ? await loadCloudSession() : null
     throwIfAborted()
     const expectedIssuer = session
-      ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer })
+      ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
       : null
     throwIfAborted()
     const relay = new RelayTransport(computer.server, {
       deviceId: identity.deviceId,
       identityKey: identity.publicKey,
       accessToken: identity.accessToken,
+      // Gateway and DirectHostLink emit heartbeats every 25s (75s timeout); keep client
+      // watchdog silence past one server beat so idle cellular/VPN links avoid unnecessary probes.
+      watchdogSilenceMs: 30_000,
+      probeTimeoutMs: 15_000,
       ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
       ...(expectedIssuer ? { getAccountToken: () => getCloudAccessToken({ issuer: expectedIssuer, forceRefresh }) } : {}),
       targetDeviceId: computer.hostDeviceId,
+      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
     })
     const secure = new SecureTransport(relay, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
       hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
+      ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
     })
     const client = new RpcClient(secure)
     const onAbort = () => { void client.close().catch(() => {}) }
@@ -306,8 +341,21 @@ export async function openLink(
 /** Calls one DS Bot endpoint on the computer, the same one its window calls. */
 export async function callBot<T>(client: RpcClient, endpoint: string, payload: unknown = {}, signal?: AbortSignal): Promise<T> {
   const result = await client.rpc<BotResult<T>>('bot', { endpoint, payload }, { signal })
-  if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
+  if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code, details: result.error.details })
   return result.value
+}
+
+/** Calls one DS Bot endpoint with an optional raw binary request/response sidecar (zero base64). */
+export async function callBotBinary<T>(
+  client: RpcClient,
+  endpoint: string,
+  payload: unknown = {},
+  binary?: Uint8Array,
+  signal?: AbortSignal,
+): Promise<{ value: T; binary?: Uint8Array }> {
+  const { result, binary: replyBinary } = await client.rpcBinary<BotResult<T>>('bot', { endpoint, payload }, binary, { signal })
+  if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code, details: result.error.details })
+  return { value: result.value, binary: replyBinary }
 }
 
 /**
@@ -317,6 +365,6 @@ export async function callBot<T>(client: RpcClient, endpoint: string, payload: u
  */
 export async function callBotState<T>(client: RpcClient, endpoint: string, payload: unknown, state: unknown, signal?: AbortSignal): Promise<{ value: T; state?: TeamState }> {
   const result = await client.rpc<BotResult<T> & { state?: TeamState }>('bot', { endpoint, payload, state }, { signal })
-  if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
+  if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code, details: result.error.details })
   return { value: result.value, state: result.state }
 }

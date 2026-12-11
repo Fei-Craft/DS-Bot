@@ -34,7 +34,9 @@ export function BotConnectors({ bot, roster, actions, run, Card, disabled = fals
       },
     })
   }
-  const localNote = local && list.length > 0
+  const bridged = list.filter(c => c.bridged === true || c.id === 'x')
+  const mcpOnly = list.filter(c => c.bridged !== true && c.id !== 'x')
+  const localNote = local && mcpOnly.length > 0
     ? t('MCP connectors do not reach local agents. Local agents use their own integrations.')
     : null
   const note = localNote
@@ -44,9 +46,9 @@ export function BotConnectors({ bot, roster, actions, run, Card, disabled = fals
     : null
   const content = local
     ? [
-        ...mailRow.map(connector => switchFor(connector)),
+        ...[...mailRow, ...bridged].map(connector => switchFor(connector)),
         ...(note ? [note] : []),
-        ...list.map(connector => switchFor(connector, { blocked: true })),
+        ...mcpOnly.map(connector => switchFor(connector, { blocked: true })),
       ]
     : [...list, ...mailRow].map(connector => switchFor(connector))
   if (Card) return h(Card, { title: t('Connectors') }, content)

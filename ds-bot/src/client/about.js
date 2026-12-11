@@ -7,6 +7,7 @@ import { dateLocale, hostText, t } from './i18n.js'
 import { CompassIcon, StarLineIcon } from './icons.js'
 import { SPRING_POP } from './motion.js'
 import { SelectMenu } from './select-menu.js'
+import { useStableBusyWidth } from './ui/controls.js'
 import { BotMark } from './mark.js'
 import { MAIN_LOOK } from './characters.js'
 import { showsDshRow } from './dsh-offer.js'
@@ -86,6 +87,9 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
   const phase = update.phase ?? 'idle'
   const dsh = update.dsh
   const dshPhase = dsh?.phase ?? 'idle'
+  const botBusy = checking || phase === 'installing'
+  const botBtnStable = useStableBusyWidth(botBusy)
+  const dshBtnStable = useStableBusyWidth(dshPhase === 'installing')
   useEffect(() => { if (phase === 'installed' || phase === 'updated' || dshPhase === 'installed') setCheer(true) }, [phase, dshPhase])
   const markState = checking ? 'searching' : phase === 'installing' || dshPhase === 'installing' ? 'working' : cheer ? 'done' : 'idle'
   // Same rule as the sidebar card.
@@ -104,14 +108,14 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
   const botControl = ownRow !== null ? ownControl
     : phase === 'installed' || phase === 'updated' || update.source === 'app' ? null
     : update.available || phase === 'installing'
-      ? h('button', { type: 'button', className: 'bt-fb-primary', disabled: phase === 'installing', onClick: () => run(actions.installUpdate()) },
+      ? h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: botBtnStable.style, disabled: phase === 'installing', 'aria-busy': phase === 'installing' || undefined, onClick: () => { botBtnStable.capture(); void run(actions.installUpdate()) } },
           phase === 'installing' ? t('Updating…') : phase === 'failed' ? t('Try again') : t('Update'))
-      : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: checking || update.enabled === false, onClick: check }, checking ? t('Checking…') : t('Check for updates'))
+      : h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-soft bt-soft-sm', style: botBtnStable.style, disabled: checking || update.enabled === false, 'aria-busy': checking || undefined, onClick: () => { botBtnStable.capture(); check() } }, checking ? t('Checking…') : t('Check for updates'))
   const dshControl = !dshNew || dshPhase === 'installed' ? null
     : dsh.kind === 'app'
       ? dsh.available ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openAppUpdates(dsh.verified)) }, t('Open updates')) : null
       : dsh.available || dshPhase !== 'idle'
-        ? h('button', { type: 'button', className: 'bt-fb-primary', disabled: dshPhase === 'installing', onClick: () => run(actions.installDshUpdate()) },
+        ? h('button', { ref: dshBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: dshBtnStable.style, disabled: dshPhase === 'installing', 'aria-busy': dshPhase === 'installing' || undefined, onClick: () => { dshBtnStable.capture(); void run(actions.installDshUpdate()) } },
             dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update'))
         : null
   const repo = update.repoUrl
