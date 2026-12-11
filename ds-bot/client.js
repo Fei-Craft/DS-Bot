@@ -252,6 +252,8 @@ var init_zh = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
       "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
       "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
+      "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
+      "Automatic learning must be on or off": "请开启或关闭自动学习建议",
       "Review for me": "替我审批",
       "Permissions: {permission}": "权限：{permission}",
       "Read files only; changes require approval.": "只读文件；任何修改都需审批。",
@@ -4417,6 +4419,8 @@ var init_ja = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
       "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
       "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
+      "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
+      "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
       "Review for me": "代わりに審査",
       "Permissions: {permission}": "権限：{permission}",
       "Read files only; changes require approval.": "ファイルの閲覧のみ。変更には承認が必要です。",
@@ -8986,6 +8990,8 @@ var init_ko = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
       "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
       "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
+      "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
+      "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
       "Review for me": "대신 검토",
       "Permissions: {permission}": "권한: {permission}",
       "Read files only; changes require approval.": "파일 읽기만 가능하며 변경 시 승인이 필요합니다.",
@@ -13600,6 +13606,8 @@ var init_es = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
       "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
       "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
+      "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
+      "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
       "Review for me": "Revisar por mí",
       "Permissions: {permission}": "Permisos: {permission}",
       "Read files only; changes require approval.": "Solo lectura; los cambios requieren aprobación.",
@@ -18214,6 +18222,8 @@ var init_fr = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La révision automatique de la mémoire envoie des extraits de conversation et les entrées de mémoire enregistrées pertinentes au fournisseur du modèle sélectionné.",
       "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
       "Automatic memory review must be on or off": "Activez ou désactivez la révision automatique de la mémoire",
+      "Automatic skill & AGENTS.md suggestions": "Suggestions automatiques de compétences et d’AGENTS.md",
+      "Automatic learning must be on or off": "Activez ou désactivez les suggestions d’apprentissage automatiques",
       "Review for me": "Examiner pour moi",
       "Permissions: {permission}": "Autorisations : {permission}",
       "Read files only; changes require approval.": "Lecture seule ; toute modification demande votre accord.",
@@ -22783,6 +22793,8 @@ var init_de = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
       "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
       "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
+      "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
+      "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
       "Review for me": "Für mich prüfen",
       "Permissions: {permission}": "Berechtigungen: {permission}",
       "Read files only; changes require approval.": "Nur Lesen; Änderungen erfordern eine Genehmigung.",
@@ -28140,6 +28152,352 @@ var init_text = __esm({
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
     formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+  }
+});
+
+// src/client/read-page.js
+var read_page_exports = {};
+__export(read_page_exports, {
+  READ_LIMITS: () => READ_LIMITS,
+  READ_PAGE_SCRIPT: () => READ_PAGE_SCRIPT,
+  readPage: () => readPage,
+  readPageScript: () => readPageScript
+});
+function readPage(limits) {
+  const started = performance.now();
+  const SKIP2 = /* @__PURE__ */ new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link", "svg", "object", "embed", "audio", "video", "source", "track", "map", "datalist", "option", "optgroup"]);
+  const ITEM = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=switch], [role=radio], [contenteditable=""], [contenteditable=true]';
+  const ROLES = { a: "link", button: "button", select: "select", textarea: "textbox", summary: "button" };
+  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", submit: "button", button: "button", reset: "button", image: "button", search: "searchbox", range: "slider", file: "button", color: "button" };
+  const NO_VALUE_TYPES = /* @__PURE__ */ new Set(["checkbox", "radio", "submit", "button", "reset", "image", "file", "color"]);
+  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin)([-_\s]|$)/i;
+  const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
+  const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
+  const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
+  const items = [];
+  const stash = [];
+  const stats = { nodes: 0, frames: 0 };
+  let chars = 0;
+  let stop = "";
+  const collapse = (value) => String(value || "").replace(/\s+/g, " ").trim();
+  const isSecret = (el) => {
+    if (el.localName !== "input" && el.localName !== "textarea") return false;
+    const auto = String(el.getAttribute("autocomplete") || "").toLowerCase();
+    return el.type === "password" || /(^|\s)(cc-|one-time-code)/.test(auto) || SECRET_HINT.test(`${el.getAttribute("name") || ""} ${el.id || ""}`);
+  };
+  const keep = (text2, end = "") => {
+    if (text2 === "") return "";
+    stash.push(text2);
+    return `
+
+${stash.length - 1}${end}
+
+`;
+  };
+  const expand = (text2) => text2.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]));
+  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, "\n").trim();
+  const block = (text2) => expand(flow(text2));
+  const oneLine = (text2) => block(text2).replace(/\s*\n+\s*/g, " ").trim();
+  const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
+  const childrenOf = (el) => {
+    if (el.shadowRoot) return el.shadowRoot.childNodes;
+    if (el.localName === "slot" && typeof el.assignedNodes === "function") {
+      const assigned = el.assignedNodes();
+      if (assigned.length > 0) return assigned;
+    }
+    return el.childNodes;
+  };
+  const over2 = () => {
+    if (stop) return true;
+    if (chars > limits.chars) stop = `the text passed ${limits.chars} characters`;
+    else if (stats.nodes > limits.nodes) stop = `the page has more than ${limits.nodes} nodes`;
+    else if (stats.nodes % 512 === 0 && performance.now() - started > limits.ms) stop = `reading took longer than ${limits.ms} ms`;
+    return stop !== "";
+  };
+  const roleOf = (el) => el.getAttribute("role") || ROLES[el.localName] || (el.localName === "input" ? INPUT_ROLES[el.type] || "textbox" : el.isContentEditable ? "textbox" : el.localName);
+  const sized2 = (el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  };
+  const itemFor = (el, style) => {
+    if (items.length >= limits.items || style.visibility !== "visible" || !el.matches(ITEM) || !sized2(el)) return null;
+    const item = { role: roleOf(el) };
+    const secret = isSecret(el);
+    if (el.href) item.href = String(el.href);
+    if ((el.localName === "input" || el.localName === "textarea") && !secret && !NO_VALUE_TYPES.has(el.type) && el.value) item.value = String(el.value).slice(0, 120);
+    if (el.localName === "select" && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map((option) => option.label || option.text).join(", ")).slice(0, 120);
+    if (el.checked) item.checked = true;
+    if (el.disabled) item.disabled = true;
+    items.push(item);
+    return { item, number: items.length, secret };
+  };
+  const nameOf2 = (el, text2, secret) => collapse(
+    el.getAttribute("aria-label") || text2 || (el.localName === "input" && !secret && NO_VALUE_TYPES.has(el.type) ? el.value : "") || el.getAttribute("placeholder") || el.title || el.getAttribute("alt") || el.querySelector?.("img[alt]")?.alt || el.getAttribute("name") || ""
+  ).slice(0, 80);
+  const fenced = (code, lang) => {
+    const longest = Math.max(2, ...(code.match(/`{3,}/g) || []).map((run2) => run2.length));
+    const fence = "`".repeat(longest + 1);
+    return `${fence}${lang}
+${code.replace(/\n+$/, "")}
+${fence}`;
+  };
+  const langOf = (el) => {
+    const names = `${el.className || ""} ${el.querySelector?.("code")?.className || ""}`;
+    return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || "";
+  };
+  const list = (el, ctx) => {
+    const ordered = el.localName === "ol";
+    let number = ordered ? Number(el.getAttribute("start") || 1) || 1 : 1;
+    const lines = [];
+    for (const child of childrenOf(el)) {
+      if (over2()) break;
+      if (child.nodeType !== 1 || child.localName !== "li") {
+        const loose = block(render(child, ctx));
+        if (loose) lines.push(loose);
+        continue;
+      }
+      const style = styleOf(child);
+      if (style.display === "none") continue;
+      let body2 = block(children(child, { ...ctx, depth: ctx.depth + 1, shown: style.visibility === "visible" }));
+      if (!body2.includes("```")) body2 = body2.replace(/\n{2,}/g, "\n");
+      const marker = ordered ? `${number++}. ` : "- ";
+      if (body2 === "") continue;
+      const pad2 = " ".repeat(marker.length);
+      lines.push(body2.split("\n").map((line, index) => (index === 0 ? marker : line ? pad2 : "") + line).join("\n"));
+    }
+    return keep(lines.join("\n"));
+  };
+  const cellText3 = (cell, ctx) => block(children(cell, ctx)).replace(/\n+/g, " <br> ").replace(/\|/g, "\\|");
+  const layoutTable = (table, rows2) => {
+    const role = table.getAttribute("role");
+    if (role === "presentation" || role === "none") return true;
+    if (table.querySelector("table")) return true;
+    return !rows2.some((row) => row.cells.length > 1);
+  };
+  const tableMarkdown2 = (table, ctx) => {
+    const rows2 = [...table.rows].filter((row) => styleOf(row).display !== "none");
+    const caption = table.caption ? oneLine(children(table.caption, ctx)) : "";
+    if (layoutTable(table, rows2)) {
+      return rows2.map((row) => [...row.cells].map((cell) => `
+
+${children(cell, ctx)}
+
+`).join("")).join("");
+    }
+    const grid = [];
+    const carry = [];
+    let width = 0;
+    for (const row of rows2.slice(0, limits.tableRows + 1)) {
+      if (over2()) break;
+      const line = [];
+      let column = 0;
+      const place = () => {
+        while (carry[column]?.left > 0) {
+          line[column] = carry[column].text;
+          carry[column].left -= 1;
+          column += 1;
+        }
+      };
+      for (const cell of row.cells) {
+        place();
+        if (styleOf(cell).display === "none") continue;
+        const text2 = cellText3(cell, ctx);
+        const span = Math.max(1, Math.min(limits.tableCols, Number(cell.colSpan) || 1));
+        const down = Math.max(1, Math.min(limits.tableRows, Number(cell.rowSpan) || 1));
+        for (let offset = 0; offset < span; offset += 1) {
+          line[column] = offset === 0 ? text2 : "";
+          if (down > 1) carry[column] = { text: offset === 0 ? text2 : "", left: down - 1 };
+          column += 1;
+        }
+      }
+      place();
+      width = Math.max(width, line.length);
+      grid.push(line);
+    }
+    width = Math.min(width, limits.tableCols);
+    if (grid.length === 0 || width === 0) return caption ? `
+
+${caption}
+
+` : "";
+    const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
+    const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
+    if (rows2.length > limits.tableRows + 1) out.push(`… (table cut: ${rows2.length - limits.tableRows - 1} more rows)`);
+    return `${caption ? `
+
+Table: ${caption}` : ""}${keep(out.join("\n"))}`;
+  };
+  const frame3 = (el, ctx) => {
+    let doc = null;
+    try {
+      doc = el.contentDocument;
+    } catch {
+      doc = null;
+    }
+    const address = (() => {
+      try {
+        return doc?.location?.href || el.src || el.getAttribute("src") || "about:blank";
+      } catch {
+        return el.src || "about:blank";
+      }
+    })();
+    if (!doc) return `
+
+[iframe (cross-origin, not readable): ${address}]
+
+`;
+    if (ctx.frames >= limits.frameDepth) return `
+
+[iframe (nested too deep, not read): ${address}]
+
+`;
+    stats.frames += 1;
+    const title = collapse(el.title || doc.title);
+    const body2 = doc.body ? block(children(doc.body, { ...ctx, frames: ctx.frames + 1, depth: ctx.depth + 1, shown: true, pre: false })) : "";
+    return keep(`[iframe: ${title ? `${title} (${address})` : address}]
+${body2 || "(no text)"}
+[iframe end]`);
+  };
+  function children(el, ctx) {
+    let out = "";
+    for (const child of childrenOf(el)) {
+      if (over2()) break;
+      out += render(child, ctx);
+    }
+    return out;
+  }
+  function render(node, ctx) {
+    stats.nodes += 1;
+    if (node.nodeType === 3) {
+      if (!ctx.shown) return "";
+      const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+      const text2 = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, " ");
+      chars += text2.length;
+      return text2;
+    }
+    if (node.nodeType !== 1) return "";
+    const el = node;
+    const tag = el.localName;
+    if (SKIP2.has(tag) || ctx.depth > limits.depth || over2()) return "";
+    const style = styleOf(el);
+    const display = style.display;
+    if (display === "none" || style.contentVisibility === "hidden") return "";
+    const shown = style.visibility === "visible";
+    const keepsSpace = String(style.whiteSpace || "").startsWith("pre") || style.whiteSpace === "break-spaces";
+    const next = { ...ctx, depth: ctx.depth + 1, shown };
+    if (display === "contents" && !SEMANTIC.test(tag) && !el.matches(ITEM)) return children(el, next);
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+      const box = el.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return "";
+    }
+    if (tag === "br") return "\n";
+    if (tag === "hr") return "\n\n---\n\n";
+    if (tag === "img") {
+      const alt = collapse(el.getAttribute("alt"));
+      return shown && alt ? `[image: ${alt}]` : "";
+    }
+    if (tag === "canvas") {
+      const box = el.getBoundingClientRect();
+      return box.width >= 200 && box.height >= 100 ? "\n\n[canvas: drawn content, not readable]\n\n" : "";
+    }
+    if (tag === "iframe" || tag === "frame") {
+      const box = el.getBoundingClientRect();
+      return tag === "iframe" && (box.width < 2 || box.height < 2) ? "" : frame3(el, next);
+    }
+    const found = itemFor(el, style);
+    const mark2 = found ? `[#${found.number}]` : "";
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      if (found) found.item.name = nameOf2(el, tag === "select" ? "" : el.labels?.[0] ? collapse(el.labels[0].textContent) : "", found.secret);
+      return mark2 ? ` ${mark2} ` : "";
+    }
+    let body2;
+    if (tag === "pre") {
+      const code = shown ? String(el.innerText || el.textContent || "") : "";
+      chars += code.length;
+      body2 = code.trim() ? keep(fenced(code, langOf(el))) : "";
+    } else if (tag === "table") {
+      body2 = tableMarkdown2(el, next);
+    } else if (tag === "ul" || tag === "ol") {
+      body2 = list(el, next);
+    } else if (tag === "details" && !el.open) {
+      const summary = [...el.children].find((child) => child.localName === "summary");
+      body2 = summary ? render(summary, next) : "";
+    } else {
+      body2 = children(el, { ...next, pre: keepsSpace });
+    }
+    if (found) found.item.name = nameOf2(el, oneLine(body2), found.secret);
+    const level = /^h([1-6])$/.exec(tag)?.[1] || (el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") || "2" : "");
+    if (level) {
+      const title = oneLine(body2);
+      return title ? `
+
+${"#".repeat(Math.min(6, Number(level) || 2))} ${title}${mark2}
+
+` : mark2;
+    }
+    if (tag === "code" && !ctx.pre) {
+      const code = oneLine(body2);
+      if (!code) return mark2;
+      const ticks = code.includes("`") ? "``" : "`";
+      return `${ticks}${code}${ticks}${mark2}`;
+    }
+    if (tag === "blockquote") {
+      const quoted2 = block(body2);
+      return quoted2 ? keep(quoted2.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")) : "";
+    }
+    const end = body2.trimEnd().length;
+    const marked2 = mark2 ? `${body2.slice(0, end)}${mark2}${body2.slice(end)}` : body2;
+    if (ctx.pre && !BLOCK_DISPLAY.test(display)) return marked2;
+    if (keepsSpace && BLOCK_DISPLAY.test(display) && tag !== "pre") {
+      return keep(expand(marked2).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\s+$/g, ""), "");
+    }
+    if (BLOCK_DISPLAY.test(display)) return `
+
+${marked2}
+
+`;
+    if (INLINE_BLOCK.test(display)) return ` ${marked2} `;
+    if (tag === "li") return ` · ${marked2}`;
+    return marked2;
+  }
+  const body = document.body;
+  let text = "";
+  if (body) {
+    text = block(render(body, { depth: 0, frames: 0, shown: true, pre: false })).replace(/\u00a0/g, " ");
+  }
+  if (text.length > limits.chars) {
+    text = text.slice(0, limits.chars);
+    stop ||= `the text passed ${limits.chars} characters`;
+  }
+  const page = {
+    url: location.href,
+    title: document.title,
+    lang: document.documentElement.lang || "",
+    description: document.querySelector('meta[name="description"]')?.content || "",
+    selection: String(getSelection() || "").slice(0, 4e3),
+    format: "markdown",
+    text,
+    items,
+    stats: { ...stats, ms: Math.round(performance.now() - started) }
+  };
+  if (stop) page.truncated = stop;
+  return page;
+}
+var READ_LIMITS, readPageScript, READ_PAGE_SCRIPT;
+var init_read_page = __esm({
+  "src/client/read-page.js"() {
+    READ_LIMITS = {
+      chars: 4e5,
+      nodes: 15e4,
+      depth: 400,
+      ms: 1500,
+      items: 3e3,
+      tableRows: 5e3,
+      tableCols: 30,
+      frameDepth: 3
+    };
+    readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
+    READ_PAGE_SCRIPT = readPageScript();
   }
 });
 
@@ -38008,341 +38366,15 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
-// src/client/read-page.js
-var READ_LIMITS = {
-  chars: 4e5,
-  nodes: 15e4,
-  depth: 400,
-  ms: 1500,
-  items: 3e3,
-  tableRows: 5e3,
-  tableCols: 30,
-  frameDepth: 3
-};
-function readPage(limits) {
-  const started = performance.now();
-  const SKIP2 = /* @__PURE__ */ new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link", "svg", "object", "embed", "audio", "video", "source", "track", "map", "datalist", "option", "optgroup"]);
-  const ITEM = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=switch], [role=radio], [contenteditable=""], [contenteditable=true]';
-  const ROLES = { a: "link", button: "button", select: "select", textarea: "textbox", summary: "button" };
-  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", submit: "button", button: "button", reset: "button", image: "button", search: "searchbox", range: "slider", file: "button", color: "button" };
-  const NO_VALUE_TYPES = /* @__PURE__ */ new Set(["checkbox", "radio", "submit", "button", "reset", "image", "file", "color"]);
-  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin)([-_\s]|$)/i;
-  const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
-  const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
-  const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
-  const items = [];
-  const stash = [];
-  const stats = { nodes: 0, frames: 0 };
-  let chars = 0;
-  let stop = "";
-  const collapse = (value) => String(value || "").replace(/\s+/g, " ").trim();
-  const isSecret = (el) => {
-    if (el.localName !== "input" && el.localName !== "textarea") return false;
-    const auto = String(el.getAttribute("autocomplete") || "").toLowerCase();
-    return el.type === "password" || /(^|\s)(cc-|one-time-code)/.test(auto) || SECRET_HINT.test(`${el.getAttribute("name") || ""} ${el.id || ""}`);
-  };
-  const keep = (text2, end = "") => {
-    if (text2 === "") return "";
-    stash.push(text2);
-    return `
-
-${stash.length - 1}${end}
-
-`;
-  };
-  const expand = (text2) => text2.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]));
-  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, "\n").trim();
-  const block = (text2) => expand(flow(text2));
-  const oneLine = (text2) => block(text2).replace(/\s*\n+\s*/g, " ").trim();
-  const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
-  const childrenOf = (el) => {
-    if (el.shadowRoot) return el.shadowRoot.childNodes;
-    if (el.localName === "slot" && typeof el.assignedNodes === "function") {
-      const assigned = el.assignedNodes();
-      if (assigned.length > 0) return assigned;
-    }
-    return el.childNodes;
-  };
-  const over2 = () => {
-    if (stop) return true;
-    if (chars > limits.chars) stop = `the text passed ${limits.chars} characters`;
-    else if (stats.nodes > limits.nodes) stop = `the page has more than ${limits.nodes} nodes`;
-    else if (stats.nodes % 512 === 0 && performance.now() - started > limits.ms) stop = `reading took longer than ${limits.ms} ms`;
-    return stop !== "";
-  };
-  const roleOf = (el) => el.getAttribute("role") || ROLES[el.localName] || (el.localName === "input" ? INPUT_ROLES[el.type] || "textbox" : el.isContentEditable ? "textbox" : el.localName);
-  const sized2 = (el) => {
-    const box = el.getBoundingClientRect();
-    return box.width > 0 && box.height > 0;
-  };
-  const itemFor = (el, style) => {
-    if (items.length >= limits.items || style.visibility !== "visible" || !el.matches(ITEM) || !sized2(el)) return null;
-    const item = { role: roleOf(el) };
-    const secret = isSecret(el);
-    if (el.href) item.href = String(el.href);
-    if ((el.localName === "input" || el.localName === "textarea") && !secret && !NO_VALUE_TYPES.has(el.type) && el.value) item.value = String(el.value).slice(0, 120);
-    if (el.localName === "select" && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map((option) => option.label || option.text).join(", ")).slice(0, 120);
-    if (el.checked) item.checked = true;
-    if (el.disabled) item.disabled = true;
-    items.push(item);
-    return { item, number: items.length, secret };
-  };
-  const nameOf2 = (el, text2, secret) => collapse(
-    el.getAttribute("aria-label") || text2 || (el.localName === "input" && !secret && NO_VALUE_TYPES.has(el.type) ? el.value : "") || el.getAttribute("placeholder") || el.title || el.getAttribute("alt") || el.querySelector?.("img[alt]")?.alt || el.getAttribute("name") || ""
-  ).slice(0, 80);
-  const fenced = (code, lang) => {
-    const longest = Math.max(2, ...(code.match(/`{3,}/g) || []).map((run2) => run2.length));
-    const fence = "`".repeat(longest + 1);
-    return `${fence}${lang}
-${code.replace(/\n+$/, "")}
-${fence}`;
-  };
-  const langOf = (el) => {
-    const names = `${el.className || ""} ${el.querySelector?.("code")?.className || ""}`;
-    return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || "";
-  };
-  const list = (el, ctx) => {
-    const ordered = el.localName === "ol";
-    let number = ordered ? Number(el.getAttribute("start") || 1) || 1 : 1;
-    const lines = [];
-    for (const child of childrenOf(el)) {
-      if (over2()) break;
-      if (child.nodeType !== 1 || child.localName !== "li") {
-        const loose = block(render(child, ctx));
-        if (loose) lines.push(loose);
-        continue;
-      }
-      const style = styleOf(child);
-      if (style.display === "none") continue;
-      let body2 = block(children(child, { ...ctx, depth: ctx.depth + 1, shown: style.visibility === "visible" }));
-      if (!body2.includes("```")) body2 = body2.replace(/\n{2,}/g, "\n");
-      const marker = ordered ? `${number++}. ` : "- ";
-      if (body2 === "") continue;
-      const pad2 = " ".repeat(marker.length);
-      lines.push(body2.split("\n").map((line, index) => (index === 0 ? marker : line ? pad2 : "") + line).join("\n"));
-    }
-    return keep(lines.join("\n"));
-  };
-  const cellText3 = (cell, ctx) => block(children(cell, ctx)).replace(/\n+/g, " <br> ").replace(/\|/g, "\\|");
-  const layoutTable = (table, rows2) => {
-    const role = table.getAttribute("role");
-    if (role === "presentation" || role === "none") return true;
-    if (table.querySelector("table")) return true;
-    return !rows2.some((row) => row.cells.length > 1);
-  };
-  const tableMarkdown2 = (table, ctx) => {
-    const rows2 = [...table.rows].filter((row) => styleOf(row).display !== "none");
-    const caption = table.caption ? oneLine(children(table.caption, ctx)) : "";
-    if (layoutTable(table, rows2)) {
-      return rows2.map((row) => [...row.cells].map((cell) => `
-
-${children(cell, ctx)}
-
-`).join("")).join("");
-    }
-    const grid = [];
-    const carry = [];
-    let width = 0;
-    for (const row of rows2.slice(0, limits.tableRows + 1)) {
-      if (over2()) break;
-      const line = [];
-      let column = 0;
-      const place = () => {
-        while (carry[column]?.left > 0) {
-          line[column] = carry[column].text;
-          carry[column].left -= 1;
-          column += 1;
-        }
-      };
-      for (const cell of row.cells) {
-        place();
-        if (styleOf(cell).display === "none") continue;
-        const text2 = cellText3(cell, ctx);
-        const span = Math.max(1, Math.min(limits.tableCols, Number(cell.colSpan) || 1));
-        const down = Math.max(1, Math.min(limits.tableRows, Number(cell.rowSpan) || 1));
-        for (let offset = 0; offset < span; offset += 1) {
-          line[column] = offset === 0 ? text2 : "";
-          if (down > 1) carry[column] = { text: offset === 0 ? text2 : "", left: down - 1 };
-          column += 1;
-        }
-      }
-      place();
-      width = Math.max(width, line.length);
-      grid.push(line);
-    }
-    width = Math.min(width, limits.tableCols);
-    if (grid.length === 0 || width === 0) return caption ? `
-
-${caption}
-
-` : "";
-    const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
-    const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
-    if (rows2.length > limits.tableRows + 1) out.push(`… (table cut: ${rows2.length - limits.tableRows - 1} more rows)`);
-    return `${caption ? `
-
-Table: ${caption}` : ""}${keep(out.join("\n"))}`;
-  };
-  const frame3 = (el, ctx) => {
-    let doc = null;
-    try {
-      doc = el.contentDocument;
-    } catch {
-      doc = null;
-    }
-    const address = (() => {
-      try {
-        return doc?.location?.href || el.src || el.getAttribute("src") || "about:blank";
-      } catch {
-        return el.src || "about:blank";
-      }
-    })();
-    if (!doc) return `
-
-[iframe (cross-origin, not readable): ${address}]
-
-`;
-    if (ctx.frames >= limits.frameDepth) return `
-
-[iframe (nested too deep, not read): ${address}]
-
-`;
-    stats.frames += 1;
-    const title = collapse(el.title || doc.title);
-    const body2 = doc.body ? block(children(doc.body, { ...ctx, frames: ctx.frames + 1, depth: ctx.depth + 1, shown: true, pre: false })) : "";
-    return keep(`[iframe: ${title ? `${title} (${address})` : address}]
-${body2 || "(no text)"}
-[iframe end]`);
-  };
-  function children(el, ctx) {
-    let out = "";
-    for (const child of childrenOf(el)) {
-      if (over2()) break;
-      out += render(child, ctx);
-    }
-    return out;
-  }
-  function render(node, ctx) {
-    stats.nodes += 1;
-    if (node.nodeType === 3) {
-      if (!ctx.shown) return "";
-      const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
-      const text2 = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, " ");
-      chars += text2.length;
-      return text2;
-    }
-    if (node.nodeType !== 1) return "";
-    const el = node;
-    const tag = el.localName;
-    if (SKIP2.has(tag) || ctx.depth > limits.depth || over2()) return "";
-    const style = styleOf(el);
-    const display = style.display;
-    if (display === "none" || style.contentVisibility === "hidden") return "";
-    const shown = style.visibility === "visible";
-    const keepsSpace = String(style.whiteSpace || "").startsWith("pre") || style.whiteSpace === "break-spaces";
-    const next = { ...ctx, depth: ctx.depth + 1, shown };
-    if (display === "contents" && !SEMANTIC.test(tag) && !el.matches(ITEM)) return children(el, next);
-    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
-      const box = el.getBoundingClientRect();
-      if (box.width === 0 || box.height === 0) return "";
-    }
-    if (tag === "br") return "\n";
-    if (tag === "hr") return "\n\n---\n\n";
-    if (tag === "img") {
-      const alt = collapse(el.getAttribute("alt"));
-      return shown && alt ? `[image: ${alt}]` : "";
-    }
-    if (tag === "canvas") {
-      const box = el.getBoundingClientRect();
-      return box.width >= 200 && box.height >= 100 ? "\n\n[canvas: drawn content, not readable]\n\n" : "";
-    }
-    if (tag === "iframe" || tag === "frame") {
-      const box = el.getBoundingClientRect();
-      return tag === "iframe" && (box.width < 2 || box.height < 2) ? "" : frame3(el, next);
-    }
-    const found = itemFor(el, style);
-    const mark2 = found ? `[#${found.number}]` : "";
-    if (tag === "input" || tag === "textarea" || tag === "select") {
-      if (found) found.item.name = nameOf2(el, tag === "select" ? "" : el.labels?.[0] ? collapse(el.labels[0].textContent) : "", found.secret);
-      return mark2 ? ` ${mark2} ` : "";
-    }
-    let body2;
-    if (tag === "pre") {
-      const code = shown ? String(el.innerText || el.textContent || "") : "";
-      chars += code.length;
-      body2 = code.trim() ? keep(fenced(code, langOf(el))) : "";
-    } else if (tag === "table") {
-      body2 = tableMarkdown2(el, next);
-    } else if (tag === "ul" || tag === "ol") {
-      body2 = list(el, next);
-    } else if (tag === "details" && !el.open) {
-      const summary = [...el.children].find((child) => child.localName === "summary");
-      body2 = summary ? render(summary, next) : "";
-    } else {
-      body2 = children(el, { ...next, pre: keepsSpace });
-    }
-    if (found) found.item.name = nameOf2(el, oneLine(body2), found.secret);
-    const level = /^h([1-6])$/.exec(tag)?.[1] || (el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") || "2" : "");
-    if (level) {
-      const title = oneLine(body2);
-      return title ? `
-
-${"#".repeat(Math.min(6, Number(level) || 2))} ${title}${mark2}
-
-` : mark2;
-    }
-    if (tag === "code" && !ctx.pre) {
-      const code = oneLine(body2);
-      if (!code) return mark2;
-      const ticks = code.includes("`") ? "``" : "`";
-      return `${ticks}${code}${ticks}${mark2}`;
-    }
-    if (tag === "blockquote") {
-      const quoted2 = block(body2);
-      return quoted2 ? keep(quoted2.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")) : "";
-    }
-    const end = body2.trimEnd().length;
-    const marked2 = mark2 ? `${body2.slice(0, end)}${mark2}${body2.slice(end)}` : body2;
-    if (ctx.pre && !BLOCK_DISPLAY.test(display)) return marked2;
-    if (keepsSpace && BLOCK_DISPLAY.test(display) && tag !== "pre") {
-      return keep(expand(marked2).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\s+$/g, ""), "");
-    }
-    if (BLOCK_DISPLAY.test(display)) return `
-
-${marked2}
-
-`;
-    if (INLINE_BLOCK.test(display)) return ` ${marked2} `;
-    if (tag === "li") return ` · ${marked2}`;
-    return marked2;
-  }
-  const body = document.body;
-  let text = "";
-  if (body) {
-    text = block(render(body, { depth: 0, frames: 0, shown: true, pre: false })).replace(/\u00a0/g, " ");
-  }
-  if (text.length > limits.chars) {
-    text = text.slice(0, limits.chars);
-    stop ||= `the text passed ${limits.chars} characters`;
-  }
-  const page = {
-    url: location.href,
-    title: document.title,
-    lang: document.documentElement.lang || "",
-    description: document.querySelector('meta[name="description"]')?.content || "",
-    selection: String(getSelection() || "").slice(0, 4e3),
-    format: "markdown",
-    text,
-    items,
-    stats: { ...stats, ms: Math.round(performance.now() - started) }
-  };
-  if (stop) page.truncated = stop;
-  return page;
-}
-var readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
-var READ_PAGE_SCRIPT = readPageScript();
-
 // src/client/bot-browsers.js
+var readPageScriptPromise;
+var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
+  (mod) => mod.READ_PAGE_SCRIPT,
+  (err) => {
+    readPageScriptPromise = void 0;
+    throw err;
+  }
+);
 var STORE_KEY = STORAGE.browsers;
 var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;
@@ -39020,7 +39052,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         timer3 = setTimeout(() => reject(new Error("The page took too long to read.")), READ_TIMEOUT_MS);
       });
       try {
-        return await Promise.race([entry.element.executeJavaScript(READ_PAGE_SCRIPT), timeout]);
+        const script = await Promise.race([loadReadPageScript(), timeout]);
+        return await Promise.race([entry.element.executeJavaScript(script), timeout]);
       } finally {
         clearTimeout(timer3);
       }
@@ -39058,11 +39091,16 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
   let stopBackoff;
   let reported = "";
   const answered = /* @__PURE__ */ new Map();
-  const answer = async ({ id, botId }) => {
+  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
     let job = answered.get(id);
     if (job === void 0) {
       job = (async () => {
         try {
+          if (wantOpen) {
+            const opened = await browsers.openUrl?.(botId, url);
+            if (opened !== true) throw new Error("This Bot has no browser panel here.");
+            return { id, ok: true, opened: true };
+          }
           const result = { id, ok: true, page: await browsers.read(botId) };
           browsers.noteRead(botId);
           return result;
@@ -40305,6 +40343,27 @@ function createBrowserController({
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
+      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
+      // tab for that Bot, in its own strip, and the right panel switches to the browser.
+      browserOpenUrl: (botId, url) => {
+        const inst = ensureBrowsers();
+        if (!inst || typeof botId !== "string" || botId === "") return false;
+        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
+        if (!target) return false;
+        inst.ensureTabs(target.ownerId);
+        const tabId = inst.openTab(target.ownerId, url);
+        if (!tabId) return false;
+        ui.set((state) => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: "browser",
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state)
+        }));
+        return true;
+      },
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -40359,7 +40418,7 @@ function createBrowserController({
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
       const on2 = snapshot.browser === true;
-      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call2 });
+      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call2 });
       if (!on2 && stopReads) {
         stopReads();
         stopReads = null;
@@ -44813,14 +44872,14 @@ body[data-bt-effects=reduced] :is(.bt-badge-alert,.bt-voice-ring,.bt-us-note::be
 body[data-bt-effects=off] [data-bt-center]{transition:none!important}
 body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]):not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *:not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"])::before,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"])::after,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *::before,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *::after{animation:none!important;transition:none!important}
 .bt-ui-dialog-mask[data-leaving]>.bt-rn-dialog{animation:bt-dialog-sink .16s ease forwards}
-.bt-rn-dialog{position:relative;z-index:1;width:min(460px,100%);max-height:min(580px,calc(100vh - 48px));background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);display:flex;flex-direction:column;overflow:hidden;font-family:var(--bt-font);outline:none;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-rn-dialog{position:relative;z-index:1;width:min(460px,100%);max-height:min(660px,calc(100vh - 48px));background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);display:flex;flex-direction:column;overflow:hidden;font-family:var(--bt-font);outline:none;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-rn-head{flex:none;display:flex;align-items:center;gap:12px;padding:18px 16px 14px 20px}
 .bt-rn-mark{flex:none;display:inline-flex;align-items:center;justify-content:center}
 .bt-rn-head-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-rn-title{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-rn-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-rn-close{flex:none}
-.bt-rn-body{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:2px 20px 18px;display:flex;flex-direction:column;gap:16px;scrollbar-width:thin;scrollbar-color:var(--bt-line-2) transparent}
+.bt-rn-body{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:2px 20px 14px;display:flex;flex-direction:column;gap:16px;scrollbar-width:thin;scrollbar-color:var(--bt-line-2) transparent}
 .bt-rn-section{display:flex;flex-direction:column;gap:10px}
 .bt-rn-intro{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 .bt-rn-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
@@ -44828,7 +44887,7 @@ body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]):not(.bt-spin):not(
 .bt-rn-dot{flex:none;width:6px;height:6px;margin-top:8px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
 .bt-rn-text{flex:1;min-width:0;overflow-wrap:anywhere}
 .bt-rn-outro{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
-.bt-rn-sponsor{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:12px;background:var(--bt-sidebar);border:.5px solid var(--bt-line-2)}
+.bt-rn-sponsor{flex:none;display:flex;flex-direction:column;gap:6px;margin:0 20px 12px;padding:12px 14px;border-radius:12px;background:var(--bt-sidebar);border:.5px solid var(--bt-line-2)}
 .bt-rn-sponsor-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0}
 .bt-rn-sponsor-logo{flex:none;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center}
 .bt-rn-sponsor-logo .bt-pv-logo-img{display:block;object-fit:contain;flex:none}
@@ -78033,6 +78092,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const labels2 = mdLabels();
   const linked = (0, import_react63.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
   const openFile = (0, import_react63.useMemo)(() => typeof actions?.openFile === "function" ? (target) => actions.openFile(typeof target === "string" ? { path: target, sessionId, ...selfId ? { botId: selfId } : {} } : { ...target, sessionId: target?.sessionId ?? sessionId, ...selfId && !target?.botId ? { botId: selfId } : {} }) : void 0, [actions, sessionId, selfId]);
+  const openPreviewUrl = (0, import_react63.useMemo)(() => typeof actions?.browserOpenUrl === "function" && selfId ? (url) => actions.browserOpenUrl(selfId, url) : void 0, [actions, selfId]);
   const revealFolder = (0, import_react63.useMemo)(() => typeof actions?.revealFolder === "function" ? (target) => actions.revealFolder(typeof target === "string" ? { path: target, sessionId } : { ...target, sessionId: target?.sessionId ?? sessionId }) : void 0, [actions, sessionId]);
   const mediaSessionId = imageSessionId ?? sessionId;
   const body = (0, import_react63.useMemo)(
@@ -78045,9 +78105,10 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       ...mediaSessionId ? { sessionId: mediaSessionId } : {},
       ...selfId ? { botId: selfId } : {},
       ...openFile ? { onOpenFile: openFile } : {},
-      ...revealFolder ? { onRevealFolder: revealFolder } : {}
+      ...revealFolder ? { onRevealFolder: revealFolder } : {},
+      ...openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}
     }),
-    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder]
+    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
   const row = (0, import_react63.useRef)(null);
   const [toolsOpen, setToolsOpen] = (0, import_react63.useState)(false);
@@ -80407,11 +80468,7 @@ function pickActivity({ tools, localNote, localAt = 0, streaming = false, stream
 function backgroundActivity() {
   return null;
 }
-var freshInputAt = (submissions, steeredAt) => Math.max(
-  0,
-  steeredAt ?? 0,
-  ...(submissions ?? []).filter((sub2) => sub2.placement !== "queued").map((sub2) => sub2.time)
-);
+var freshInputAt = (_submissions, steeredAt) => typeof steeredAt === "number" && Number.isFinite(steeredAt) && steeredAt > 0 ? steeredAt : 0;
 var mountMissed = false;
 var runningSlot = null;
 function findHost() {
@@ -80580,7 +80637,15 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   }
   return void 0;
 }
-function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useSession, useWork, actions }) {
+function serverSteeredAt({ sessionId, bot, room: room2, work }) {
+  const validTime = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+  const direct = validTime(work?.steered?.[sessionId]);
+  if (direct !== void 0) return direct;
+  if (room2 !== void 0) return validTime(work?.steered?.[currentPart(room2)]) ?? validTime(work?.steered?.[room2.id]);
+  if (bot !== void 0) return validTime(work?.steered?.[currentPart(bot)]) ?? validTime(work?.steered?.[bot.id]);
+  return void 0;
+}
+function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useWork, actions }) {
   const roster = useRoster((value) => value);
   const bot = roster.byId[sessionId];
   const room2 = roster.roomsById[sessionId];
@@ -80590,8 +80655,8 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const runAt = (0, import_react64.useRef)(0);
   if (!running) runAt.current = 0;
   else if (runAt.current === 0) runAt.current = Date.now();
-  const steeredAt = useWork?.((work) => work.steered?.[sessionId]);
-  const pendingInput = useSession((snapshot) => freshInputAt(snapshot?.pendingSubmissions, steeredAt));
+  const steeredAt = useWork?.((work) => serverSteeredAt({ sessionId, bot, room: room2, work }));
+  const inputAt = running ? freshInputAt(void 0, steeredAt) : 0;
   const moveAt = useWork?.((work) => {
     const entry = bot !== void 0 ? work.bots?.[bot.id] : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
     return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? entry.since : 0;
@@ -80641,9 +80706,6 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
-  const inputRef = (0, import_react64.useRef)(0);
-  const inputAt = Math.max(inputRef.current, pendingInput);
-  inputRef.current = inputAt;
   const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
   const [shown, setShown] = (0, import_react64.useState)(null);
   const wantKey = want?.key ?? null;
@@ -101154,6 +101216,7 @@ var SEARCH_ENTRIES = [
   { id: "network", label: "Proxy", group: "General", page: "general", icon: "general", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义" },
   { id: "memory", label: "Memory", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回" },
   { id: "memory-review", label: "Automatic memory review", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider 自动审查 记忆 模型" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
   { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
   { id: "notifications", label: "Notifications", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "notify alert desktop badge mute system notifications 通知 提醒 桌面通知 角标 静音" },
   { id: "permission", label: "Default permissions", group: "General", page: "general", icon: "general", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批" },
@@ -101257,7 +101320,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
   const settings = [
-    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)).map((entry) => ({
+    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true)).map((entry) => ({
       ...entry,
       kind: "setting",
       title: t(entry.label),
@@ -103273,6 +103336,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
             onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
         ) : null,
+        roster.learningAvailable === true ? (0, import_react104.createElement)(
+          SettingRow,
+          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions") },
+          (0, import_react104.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
+        ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react104.createElement)(
           SettingRow,
           { key: scope, label: t(label) },
@@ -104418,6 +104486,48 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
+  {
+    "version": "0.4.11",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "items": [
+          "新增 ModelGo、Step 等多家模型提供商，支持使用 SpaceXSI 订阅模型",
+          "优化了插话，本地 Agent 也能立即生效",
+          "聊天里的本地预览链接，点一下就能在右侧内置浏览器直接打开",
+          "Alpha 测试版支持直接在线升级到正式版",
+          "设置里新增自动技能与规则建议开关，不想用时可以随时关闭",
+          "自动记忆和学习更精准克制，减少无用打扰",
+          "修复长对话滚动闪烁、发图缩略图加载、插话耗时显示及偶现 [PASS] 气泡的问题"
+        ],
+        "intro": "优化插话响应、本地预览与聊天体验，支持更多模型提供商。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Added ModelGo, Step, and other model providers, plus SpaceXSI subscription models",
+          "Improved mid-turn follow-ups so local Agents respond right away too",
+          "Click local preview links in chat to open them directly in the right-side browser",
+          "Alpha builds can now update directly to the matching stable release",
+          "Added a Settings toggle to turn automatic skill and rule suggestions on or off",
+          "Automatic memory and learning are now more accurate and less noisy",
+          "Fixed long-chat scroll flicker, missing sent image thumbnails, elapsed-time resets, and stray [PASS] bubbles"
+        ],
+        "intro": "More model providers, faster mid-turn follow-ups, built-in local previews, and chat fixes.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
   {
     "version": "0.4.10",
     "date": "2026-12-11",
@@ -105621,35 +105731,35 @@ function ReleaseNotesDialog({
           ))
         ),
         block.outro ? (0, import_react105.createElement)("p", { className: "bt-rn-outro" }, block.outro) : null
-      ) : (0, import_react105.createElement)("p", { className: "bt-rn-empty" }, t("No release notes for this version yet.")),
-      entry && sponsor ? (0, import_react105.createElement)(
-        "aside",
-        { className: "bt-rn-sponsor", "aria-label": t("Sponsored") },
-        (0, import_react105.createElement)(
-          "div",
-          { className: "bt-rn-sponsor-head" },
-          sponsorLogo ? (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-logo", "aria-hidden": true }, sponsorLogo) : null,
-          (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-title" }, sponsor.title),
-          (0, import_react105.createElement)("span", { className: "bt-tag bt-rn-sponsor-tag" }, t("Sponsored"))
-        ),
-        (0, import_react105.createElement)("p", { className: "bt-rn-sponsor-body" }, sponsor.body),
-        canSetupSponsor || sponsorHref ? (0, import_react105.createElement)(
-          "div",
-          { className: "bt-rn-sponsor-actions" },
-          canSetupSponsor ? (0, import_react105.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm bt-rn-sponsor-setup",
-            onClick: handleSetupSponsor
-          }, sponsor.setupLabel || t("Configure")) : null,
-          sponsorHref ? (0, import_react105.createElement)("a", {
-            className: "bt-rn-sponsor-link",
-            href: sponsorHref,
-            target: "_blank",
-            rel: "noopener noreferrer"
-          }, sponsorLinkLabel, (0, import_react105.createElement)(ArrowUpRightIcon)) : null
-        ) : null
-      ) : null
+      ) : (0, import_react105.createElement)("p", { className: "bt-rn-empty" }, t("No release notes for this version yet."))
     ),
+    entry && sponsor ? (0, import_react105.createElement)(
+      "aside",
+      { className: "bt-rn-sponsor", "aria-label": t("Sponsored") },
+      (0, import_react105.createElement)(
+        "div",
+        { className: "bt-rn-sponsor-head" },
+        sponsorLogo ? (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-logo", "aria-hidden": true }, sponsorLogo) : null,
+        (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-title" }, sponsor.title),
+        (0, import_react105.createElement)("span", { className: "bt-tag bt-rn-sponsor-tag" }, t("Sponsored"))
+      ),
+      (0, import_react105.createElement)("p", { className: "bt-rn-sponsor-body" }, sponsor.body),
+      canSetupSponsor || sponsorHref ? (0, import_react105.createElement)(
+        "div",
+        { className: "bt-rn-sponsor-actions" },
+        canSetupSponsor ? (0, import_react105.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-rn-sponsor-setup",
+          onClick: handleSetupSponsor
+        }, sponsor.setupLabel || t("Configure")) : null,
+        sponsorHref ? (0, import_react105.createElement)("a", {
+          className: "bt-rn-sponsor-link",
+          href: sponsorHref,
+          target: "_blank",
+          rel: "noopener noreferrer"
+        }, sponsorLinkLabel, (0, import_react105.createElement)(ArrowUpRightIcon)) : null
+      ) : null
+    ) : null,
     (0, import_react105.createElement)(
       "div",
       { className: "bt-rn-foot" },
@@ -117174,13 +117284,8 @@ function isLocalPreviewUrl(rawUrl) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) {
-    return true;
-  }
-  if (isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443") {
-    return true;
-  }
-  return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {
@@ -119160,7 +119265,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   beginSwitchRef.current = beginSwitch;
   const panelActions = (0, import_react138.useMemo)(() => {
     const next = { ...actions };
-    for (const name of ["openBrowser", "browserNewTab", "browserPick"]) {
+    for (const name of ["openBrowser", "browserNewTab", "browserPick", "browserOpenUrl"]) {
       if (actions[name]) next[name] = (...args) => {
         if (viewRef.current !== "browser") beginSwitchRef.current("browser");
         return actions[name](...args);
