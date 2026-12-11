@@ -14,7 +14,7 @@ import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
 import { currentAppVersion } from './src/team/app-version.ts'
 import { checkMobileReleaseNotes, openMobileReleaseNotes, seedFreshInstallReleaseNotes } from './src/team/release-notes.ts'
 import { ReleaseNotesModal } from './src/ui/ReleaseNotesModal.tsx'
-import { stopHeadlessKeepalive } from './src/team/background-task.ts'
+import { stopBackgroundSync, stopHeadlessKeepalive } from './src/team/background-task.ts'
 import { errorText } from './src/team/link.ts'
 import { applyBackgroundDeliveryPrefs } from './src/team/notification-bridge.ts'
 import { parseOpenChatUrl, type OpenChatLink } from './src/team/notifications.ts'
@@ -127,7 +127,15 @@ function Boot({ lang }: { lang?: string }) {
     let appSub: { remove(): void } | undefined
     if (Platform.OS === 'android') {
       stopHeadlessKeepalive()
-      const syncUiState = (state: string | null | undefined) => setNativeUiState(true, state !== 'background' && state !== 'inactive').catch(() => {})
+      stopBackgroundSync()
+      const syncUiState = (state: string | null | undefined) => {
+        const foreground = state !== 'background' && state !== 'inactive'
+        if (foreground) {
+          stopHeadlessKeepalive()
+          stopBackgroundSync()
+        }
+        return setNativeUiState(true, foreground).catch(() => {})
+      }
       uiReadyRef.current = syncUiState(AppState.currentState)
       appSub = AppState.addEventListener('change', next => { void syncUiState(next) })
     }
@@ -140,8 +148,8 @@ function Boot({ lang }: { lang?: string }) {
       }
       const authCb = parseMobileAuthCallbackUrl(url)
       if (authCb !== null) {
-        const finished = await completeCloudSignIn(authCb, { isWeb: false })
-        if (active && finished.pendingOffer) {
+        const finished = await completeCloudSignIn(authCb, { isWeb: false }).catch(() => null)
+        if (active && finished?.ok && finished.pendingOffer) {
           setOffer(finished.pendingOffer)
           setAdding(true)
         }
@@ -172,11 +180,11 @@ function Boot({ lang }: { lang?: string }) {
       const webAuthCb = takeWebAuthCallbackParams(window.location, window.history)
       if (webAuthCb !== null) {
         void completeCloudSignIn(webAuthCb, { isWeb: true }).then((finished) => {
-          if (active && finished.pendingOffer) {
+          if (active && finished.ok && finished.pendingOffer) {
             setOffer(finished.pendingOffer)
             setAdding(true)
           }
-        })
+        }).catch(() => {})
       }
       const uri = takePairingFragment(window.location, window.history)
       if (uri !== undefined) { setOffer(uri); setAdding(true) }

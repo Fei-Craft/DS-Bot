@@ -38,7 +38,7 @@ import { assembleLlmStream } from './models.js'
 import { stableCacheKey } from './cache-key.js'
 import { inside, pendingPath, read as readPending, readAsync as readPendingAsync, record as pendingRecord, relativePath, serialize as serializePending } from './memory-pending.js'
 import { linesFor } from './steward.js'
-import { estimateTokens, splitRef, textOf, unquote } from './text.js'
+import { estimateTokens, splitRef, stripReasoning, textOf, unquote } from './text.js'
 import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
 import { entryWords, pickRecalled, rankEntries } from './memory-search.js'
 import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
@@ -1406,9 +1406,11 @@ export function install(rt) {
     let moved = []
     let placed = new Map()
     const linked = () => [...placed.keys()].filter(name => !main.links.includes(name)).reduce((list, name) => addLink(list, name), kept)
-    // A file already past its size (edited by hand) may still shrink.
-    const grew = bodyOf(lines) > bodySize(main)
-    while (grew && bodyOf(linked()) > limit) {
+    // Every change heals a file that is already past its size — edited by hand, or
+    // written before the limit was lowered. The loop itself only runs while the counted
+    // body is over the limit, so a write that shrinks but still leaves it over moves its
+    // oldest entries to a topic, where bot_recall finds them: nothing is lost.
+    while (bodyOf(linked()) > limit) {
       const entries = parseMemory(joinLines(kept)).entries.filter(entry => kept[entry.line] !== keep && !isPinned(entry))
       if (entries.length === 0) break
       const age = entry => (isExpired(entry, today()) ? '' : String(entry.meta.added ?? ''))
@@ -1592,8 +1594,20 @@ export function install(rt) {
       }
       const hasUntil = Object.hasOwn(meta, 'until')
       const keptUntil = !hasUntil && old.meta.until !== undefined ? { until: old.meta.until } : {}
-      const nextMeta = { id: entryId(old), ...keptUntil, ...meta, ...(old.meta.pinned === undefined ? {} : { pinned: old.meta.pinned }) }
+      // A replace changes the fact, not where the entry came from: the day it was saved,
+      // the session it came from and the actor that wrote it stay on the line, and the
+      // change itself is recorded as `updated`. Written over, the old values survived only
+      // in journal.jsonl, so a batch of updates lost the provenance of every entry it
+      // touched (#3389). A change a person makes in the panel still records the panel as
+      // its source: that is where this text came from.
+      const keptFrom = {}
+      if (old.meta.added !== undefined) keptFrom.added = old.meta.added
+      if (actor?.id !== 'user') {
+        for (const key of ['source', 'by']) if (old.meta[key] !== undefined) keptFrom[key] = old.meta[key]
+      }
+      const nextMeta = { id: entryId(old), ...keptUntil, ...meta, ...keptFrom, ...(old.meta.pinned === undefined ? {} : { pinned: old.meta.pinned }) }
       if (hasUntil && (meta.until === undefined || meta.until === null || meta.until === '')) delete nextMeta.until
+      if (squash(text) !== squash(old.text)) nextMeta.updated = today()
       const line = formatEntry(text, nextMeta)
       const lines = [...old.file.lines]
       const before = lines[old.line]
@@ -3127,7 +3141,20 @@ export function install(rt) {
         if (attempt !== 0 || !mayBeEmpty) throw providerFailure(failure)
         continue
       }
-      const reply = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      const rawReply = assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+      let reply = rawReply
+      if (rawReply !== '') {
+        let validJson = false
+        let probe = rawReply
+        if (probe.startsWith('```') && probe.endsWith('```')) {
+          const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(probe)
+          if (fenced) probe = fenced[1].trim()
+        }
+        if (probe.startsWith('{') && probe.endsWith('}')) {
+          try { JSON.parse(probe); validJson = true } catch {}
+        }
+        if (!validJson) reply = stripReasoning(rawReply).trim()
+      }
       if (finish.kind !== 'max-tokens' && reply !== '') return reply
       // Drop the incomplete reply and try once with more output room.
       lastKind = finish.kind

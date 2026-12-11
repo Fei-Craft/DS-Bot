@@ -30,7 +30,7 @@ export interface Bot {
   // The DSH permission preset the Bot runs with; unset runs on the default one.
   permission?: string
   // A credential or balance failure that stops the Bot until the user fixes it (turns.js).
-  blocked?: { code: string; status?: number; provider?: string; at?: number }
+  blocked?: { code: string; status?: number; provider?: string; at?: number; roomId?: string; sessionId?: string }
   // The newest turn failure per part, cleared once a later turn succeeds (turns.js).
   failures?: Record<string, { turn?: number; code?: string; message?: string; provider?: string; at?: number }>
   color?: string
@@ -49,6 +49,8 @@ export interface Bot {
   tasks?: BotTask[]
   waiting?: boolean
   pinned?: boolean
+  pinOrder?: number
+  sectionId?: string
   hidden?: boolean
   createdAt?: number
   lastAt?: number
@@ -71,6 +73,8 @@ export interface Room {
   named?: boolean
   sessionId?: string
   pinned?: boolean
+  pinOrder?: number
+  sectionId?: string
   hidden?: boolean
   createdAt?: number
 }
@@ -201,6 +205,7 @@ export interface TeamState {
   // Per-Bot own-chat tail updates carried on live() for unchanged-revision polls.
   botTails?: Record<string, { lastAt?: number; lastBotAt?: number; latestTurn?: number; preview?: string }>
   exchangeTurns?: Record<string, number[]>
+  sections?: { id: string; name?: string; collapsed?: boolean; color?: string }[]
   prefs?: { theme?: string; accent?: string; layout?: string; width?: number; flatWidth?: number; enterToSend?: boolean; motion?: string; effects?: string; usageModelColors?: Record<string, string> }
 }
 
@@ -228,7 +233,17 @@ function openAndroidRelaySocket(url: string): WebSocket {
 }
 
 /** Opens the encrypted link to the computer. The pairing code goes only with the first connection. */
-export async function openLink(computer: SavedComputer, identity: PhoneIdentity, pairingCode?: string): Promise<RpcClient> {
+export async function openLink(
+  computer: SavedComputer,
+  identity: PhoneIdentity,
+  pairingCode?: string,
+  options?: { signal?: AbortSignal },
+): Promise<RpcClient> {
+  const signal = options?.signal
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
+  }
+  throwIfAborted()
   let validServer = false
   try {
     const parsed = new URL(computer.server)
@@ -241,10 +256,13 @@ export async function openLink(computer: SavedComputer, identity: PhoneIdentity,
   }
   const allowCloudToken = canSendCloudTokenToRelay(computer.server)
   const connectWith = async (forceRefresh: boolean): Promise<RpcClient> => {
+    throwIfAborted()
     const session = allowCloudToken ? await loadCloudSession() : null
+    throwIfAborted()
     const expectedIssuer = session
       ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer })
       : null
+    throwIfAborted()
     const relay = new RelayTransport(computer.server, {
       deviceId: identity.deviceId,
       identityKey: identity.publicKey,
@@ -257,12 +275,29 @@ export async function openLink(computer: SavedComputer, identity: PhoneIdentity,
       hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
     })
     const client = new RpcClient(secure)
-    await client.connect()
-    return client
+    const onAbort = () => { void client.close().catch(() => {}) }
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        onAbort()
+        throwIfAborted()
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    try {
+      await client.connect()
+      if (signal?.aborted) {
+        await client.close().catch(() => {})
+        throwIfAborted()
+      }
+      return client
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+    }
   }
   try {
     return await connectWith(false)
   } catch (failure) {
+    if (signal?.aborted) throw failure
     if (isAccountAuthError(failure)) {
       invalidateRelayAuthInfo(computer.server)
     }

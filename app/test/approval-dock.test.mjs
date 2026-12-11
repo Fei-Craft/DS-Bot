@@ -8,7 +8,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export * from './ui/src/approval-dock.js'
-      export { ShortcutsDialog } from './ui/src/shortcuts.js'
+      export { ShortcutsDialog } from './ui/src/shortcuts-dialog.js'
       export { ShortcutsPage } from '../ds-bot/src/client/shortcuts-page.js'
       export { createShortcutStore } from '../ds-bot/src/client/shortcuts-model.js'
       export { ApprovalCard as MemberApprovalCard, ApprovalIslandPod } from '../ds-bot/src/client/member-status.js'
@@ -333,8 +333,8 @@ test('ApprovalDock keeps Allow once primary, scopes shortcuts to card focus with
   const store = createShortcutStore()
   const dialog = mount(ShortcutsDialog, { open: true, store, onClose() {} })
   const dialogText = textOf(dialog.render())
-  assert.match(dialogText, /Allow approval \(card focused\)/)
-  assert.match(dialogText, /Reject approval \(card focused\)/)
+  assert.match(dialogText, /Approve focused card/)
+  assert.match(dialogText, /Reject focused card/)
   assert.doesNotMatch(dialogText, /Always allow approval/)
   dialog.unmount()
 
@@ -342,8 +342,8 @@ test('ApprovalDock keeps Allow once primary, scopes shortcuts to card focus with
   const Row = ({ label, children }) => ({ type: 'row', props: { children: [label, children] } })
   const page = mount(ShortcutsPage, { roster: { prefs: {} }, actions: {}, Section, Row, store })
   const pageText = textOf(page.render())
-  assert.match(pageText, /Allow approval \(card focused\)/)
-  assert.match(pageText, /Reject approval \(card focused\)/)
+  assert.match(pageText, /Approve focused card/)
+  assert.match(pageText, /Reject focused card/)
   assert.doesNotMatch(pageText, /Always allow approval/)
   page.unmount()
 })

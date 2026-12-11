@@ -28,6 +28,7 @@ import { metaToolTextName } from '../shared/meta-tools.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
+import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
@@ -946,50 +947,134 @@ export function earlierItems(pages, { cursor, loading } = {}) {
   return { items, hasContent: items.some(item => item.kind !== 'divider') }
 }
 
+export { peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages }
+
+function viewFromPrimed(sessionId, entries, partIndexFor) {
+  let pages = []
+  let startedAt = null
+  let cursor
+  for (const item of entries) {
+    const page = item?.page ?? item
+    if (!page) continue
+    pages = mergeEarlierPage(pages, page, partIndexFor(item?.cursorUsed))
+    if (startedAt === null && page.startedAt !== undefined && page.startedAt !== null) startedAt = page.startedAt
+    cursor = page.cursor
+  }
+  return { sessionId, pages, cursor, loading: false, failed: false, startedAt }
+}
+
+export const MAX_EARLIER_EMPTY_AUTO_PAGES = 8
+
+function earlierCursorKey(cursor) {
+  if (!cursor) return null
+  if (typeof cursor !== 'object') return String(cursor)
+  if (Number.isInteger(cursor.part)) {
+    return `${cursor.part}:${Number.isInteger(cursor.beforeSeq) ? cursor.beforeSeq : 'start'}`
+  }
+  try { return JSON.stringify(cursor) } catch { return null }
+}
+
 // The earlier parts of a Bot's own chat, above its current part as one conversation.
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
 export function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
-  const [view, setView] = useState({ pages: [], cursor: undefined, loading: true, failed: false, startedAt: null })
+  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
+  const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
+  const partIndexFor = (cursor) => {
+    const room = roster.roomsById[sessionId]
+    const owner = roster.byId[sessionId] ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
+    return partIndexOf(owner, sessionId, cursor)
+  }
+  const initialPrimed = useRef(undefined)
+  if (initialPrimed.current === undefined) initialPrimed.current = peekEarlierPages(sessionId)
+  const [view, setView] = useState(() => {
+    const entries = initialPrimed.current
+    if (!entries) return { sessionId, pages: [], cursor: undefined, loading: true, failed: false, startedAt: null }
+    return viewFromPrimed(sessionId, entries, partIndexFor)
+  })
   const top = useRef(null)
   const busy = useRef(false)
   const generation = useRef(0)
   const restore = useRef(null)
-  const load = (cursor) => {
+  const autoScan = useRef({ empty: 0, tried: new Set() })
+  const prevOwnerRef = useRef(ownerId)
+  const prevSessionRef = useRef(sessionId)
+  const prevClosedRef = useRef(closedEarlier)
+  const consumedPrimeKeyRef = useRef(initialPrimed.current ? `${sessionId}:${closedEarlier}` : '')
+  // Synchronously adopt preloaded earlier pages when the same-Bot session rolls over
+  // while EarlierParts stays mounted, preventing even a single frame of stale/missing history.
+  if (view.sessionId !== sessionId) {
+    const primed = peekEarlierPages(sessionId)
+    if (primed) {
+      consumedPrimeKeyRef.current = `${sessionId}:${closedEarlier}`
+      setView(viewFromPrimed(sessionId, primed, partIndexFor))
+    }
+  }
+  const load = (cursor, { replace = false, silent = false, auto = false } = {}) => {
     if (busy.current) return
     const mine = generation.current
     // The host numbers a page by the same part index: cursor.part, or the part
     // before this one. A group's own Session chains `room.ownParts` + `sessionId`.
-    const room = roster.roomsById[sessionId]
-    const owner = roster.byId[sessionId] ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
-    const partIndex = partIndexOf(owner, sessionId, cursor)
+    const partIndex = partIndexFor(cursor)
+    if (!auto) autoScan.current = { empty: 0, tried: new Set() }
     busy.current = true
-    setView(current => ({ ...current, loading: true, failed: false }))
+    if (!silent) setView(current => ({ ...current, loading: true, failed: false }))
     actions.earlier(sessionId, cursor, typeof renderDeliverables === 'function').then((page) => {
       if (mine !== generation.current) return
       busy.current = false
+      const hasVisible = (Array.isArray(page?.items) && page.items.some(item => item?.kind !== 'divider'))
+        || (Array.isArray(page?.btw) && page.btw.length > 0)
+      if (auto) {
+        if (hasVisible) autoScan.current.empty = 0
+        else autoScan.current.empty += 1
+      }
       // The chat's scroller does not anchor content prepended above the viewport,
       // so the page keeps its distance from the end by hand.
       const scroller = top.current && scrollParent(top.current)
-      if (scroller) restore.current = { scroller, fromEnd: scroller.scrollHeight - scroller.scrollTop }
+      if (scroller && !replace) restore.current = { scroller, fromEnd: scroller.scrollHeight - scroller.scrollTop }
       setView(current => ({
-        pages: mergeEarlierPage(current.pages, page, partIndex),
+        sessionId,
+        pages: mergeEarlierPage(replace ? [] : current.pages, page, partIndex),
         cursor: page.cursor,
         loading: false,
         failed: false,
-        startedAt: page.startedAt ?? current.startedAt,
+        startedAt: page.startedAt ?? (replace ? null : current.startedAt),
       }))
     }, () => {
       if (mine !== generation.current) return
       busy.current = false
-      setView(current => ({ ...current, loading: false, failed: true }))
+      setView(current => ({ ...current, sessionId, loading: false, failed: true }))
     })
   }
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
   useEffect(() => {
+    const key = `${sessionId}:${closedEarlier}`
+    const sameOwner = ownerId !== null && prevOwnerRef.current === ownerId
+    const sameSession = prevSessionRef.current === sessionId
+    const closedChangedSameSession = sameSession && prevClosedRef.current !== closedEarlier
+    prevOwnerRef.current = ownerId
+    prevSessionRef.current = sessionId
+    prevClosedRef.current = closedEarlier
     generation.current += 1
     busy.current = false
-    setView({ pages: [], cursor: undefined, loading: true, failed: false, startedAt: null })
+    autoScan.current = { empty: 0, tried: new Set() }
+    if (consumedPrimeKeyRef.current === key) {
+      consumedPrimeKeyRef.current = ''
+      consumeEarlierPages(sessionId)
+      return () => { generation.current += 1 }
+    }
+    const primed = !closedChangedSameSession ? peekEarlierPages(sessionId) : null
+    if (primed) {
+      consumeEarlierPages(sessionId)
+      setView(viewFromPrimed(sessionId, primed, partIndexFor))
+      return () => { generation.current += 1 }
+    }
+    if (sameOwner) {
+      // Keep the previous segment's rendered history on screen until the new segment's
+      // earlier page arrives, so same-Bot part rollovers never flash blank or show a loader.
+      load(undefined, { replace: true, silent: true })
+      return () => { generation.current += 1 }
+    }
+    setView({ sessionId, pages: [], cursor: undefined, loading: true, failed: false, startedAt: null })
     load(undefined)
     return () => { generation.current += 1 }
   }, [sessionId, closedEarlier])
@@ -1000,9 +1085,15 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, rend
   }, [view.pages])
   useEffect(() => {
     const node = top.current
-    if (!node || view.loading || view.failed || !view.cursor || typeof IntersectionObserver !== 'function') return undefined
+    const key = earlierCursorKey(view.cursor)
+    if (!node || view.loading || view.failed || !view.cursor || key === null || typeof IntersectionObserver !== 'function') return undefined
+    if (autoScan.current.empty >= MAX_EARLIER_EMPTY_AUTO_PAGES || autoScan.current.tried.has(key)) return undefined
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some(entry => entry.isIntersecting)) load(view.cursor)
+      if (autoScan.current.empty >= MAX_EARLIER_EMPTY_AUTO_PAGES || autoScan.current.tried.has(key)) return
+      if (entries.some(entry => entry.isIntersecting)) {
+        autoScan.current.tried.add(key)
+        load(view.cursor, { auto: true })
+      }
     }, { root: scrollParent(node), rootMargin: '600px 0px 0px 0px' })
     observer.observe(node)
     return () => observer.disconnect()
