@@ -83,7 +83,7 @@ export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
-  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
+  'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'open_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'open_canvas', 'open_reader',
@@ -101,7 +101,7 @@ export const isWorkTool = name => typeof name === 'string' && name !== '' && !NO
 
 // Team-meta mutations that count as substantive work (clearing idle streaks and
 // waking batch callers) but finish instantaneously so they skip the 15s grace timer.
-// Slow team work tools such as read_browser and read_document stay out
+// Slow team work tools such as read_browser/open_browser and read_document stay out
 // of this set so they still yield to the 15s grace timer like any other work tool.
 export const INSTANT_WORK_TOOLS = new Set([
   'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group',
@@ -109,7 +109,7 @@ export const INSTANT_WORK_TOOLS = new Set([
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_browser',
 ])
 
 // Pure silent/pass/stage-direction text produced on a Bot-triggered own-chat turn when
@@ -138,7 +138,7 @@ export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(t
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
   'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_browser',
 ])
 
 // Short wrap-up / acknowledgement / standby texts used to detect ACK-of-ACK ping-pong

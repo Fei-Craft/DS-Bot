@@ -731,9 +731,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
 const POLL_TIMEOUT_MS = 8_000
 
 /**
- * Answers `read_browser` for this window: a long poll (`browser-wait`) reports which Bots
- * have a page open here and brings back read requests, each answered with
- * `browser-result`. A change in the open pages ends the poll so the host learns at once.
+ * Answers `read_browser` and `open_browser` for this window: a long poll (`browser-wait`)
+ * reports which Bots have a page open here and brings back read and open requests, each
+ * answered with `browser-result`. A change in the open pages ends the poll so the host
+ * learns at once.
  * @param {{ browsers: ReturnType<typeof createBotBrowsers>, post: (endpoint:string, payload:any, signal?:AbortSignal) => Promise<any>, clientId?: string, retryMs?: number }} options
  * @returns {() => void} stop
  */
@@ -746,11 +747,16 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
   // the moment it starts, so a resend during a slow read shares it, and a resend
   // after a failed submit posts the cached answer again.
   const answered = new Map()
-  const answer = async ({ id, botId }) => {
+  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
     let job = answered.get(id)
     if (job === undefined) {
       job = (async () => {
         try {
+          if (wantOpen) {
+            const opened = await browsers.openUrl?.(botId, url)
+            if (opened !== true) throw new Error('This Bot has no browser panel here.')
+            return { id, ok: true, opened: true }
+          }
           const result = { id, ok: true, page: await browsers.read(botId) }
           browsers.noteRead(botId)
           return result

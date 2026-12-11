@@ -252,6 +252,8 @@ var init_zh = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
       "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
       "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
+      "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
+      "Automatic learning must be on or off": "请开启或关闭自动学习建议",
       "Review for me": "替我审批",
       "Permissions: {permission}": "权限：{permission}",
       "Read files only; changes require approval.": "只读文件；任何修改都需审批。",
@@ -4417,6 +4419,8 @@ var init_ja = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
       "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
       "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
+      "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
+      "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
       "Review for me": "代わりに審査",
       "Permissions: {permission}": "権限：{permission}",
       "Read files only; changes require approval.": "ファイルの閲覧のみ。変更には承認が必要です。",
@@ -8986,6 +8990,8 @@ var init_ko = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
       "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
       "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
+      "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
+      "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
       "Review for me": "대신 검토",
       "Permissions: {permission}": "권한: {permission}",
       "Read files only; changes require approval.": "파일 읽기만 가능하며 변경 시 승인이 필요합니다.",
@@ -13600,6 +13606,8 @@ var init_es = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
       "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
       "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
+      "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
+      "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
       "Review for me": "Revisar por mí",
       "Permissions: {permission}": "Permisos: {permission}",
       "Read files only; changes require approval.": "Solo lectura; los cambios requieren aprobación.",
@@ -18214,6 +18222,8 @@ var init_fr = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La révision automatique de la mémoire envoie des extraits de conversation et les entrées de mémoire enregistrées pertinentes au fournisseur du modèle sélectionné.",
       "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
       "Automatic memory review must be on or off": "Activez ou désactivez la révision automatique de la mémoire",
+      "Automatic skill & AGENTS.md suggestions": "Suggestions automatiques de compétences et d’AGENTS.md",
+      "Automatic learning must be on or off": "Activez ou désactivez les suggestions d’apprentissage automatiques",
       "Review for me": "Examiner pour moi",
       "Permissions: {permission}": "Autorisations : {permission}",
       "Read files only; changes require approval.": "Lecture seule ; toute modification demande votre accord.",
@@ -22783,6 +22793,8 @@ var init_de = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
       "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
       "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
+      "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
+      "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
       "Review for me": "Für mich prüfen",
       "Permissions: {permission}": "Berechtigungen: {permission}",
       "Read files only; changes require approval.": "Nur Lesen; Änderungen erfordern eine Genehmigung.",
@@ -39058,11 +39070,16 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
   let stopBackoff;
   let reported = "";
   const answered = /* @__PURE__ */ new Map();
-  const answer = async ({ id, botId }) => {
+  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
     let job = answered.get(id);
     if (job === void 0) {
       job = (async () => {
         try {
+          if (wantOpen) {
+            const opened = await browsers.openUrl?.(botId, url);
+            if (opened !== true) throw new Error("This Bot has no browser panel here.");
+            return { id, ok: true, opened: true };
+          }
           const result = { id, ok: true, page: await browsers.read(botId) };
           browsers.noteRead(botId);
           return result;
@@ -40305,6 +40322,27 @@ function createBrowserController({
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
+      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
+      // tab for that Bot, in its own strip, and the right panel switches to the browser.
+      browserOpenUrl: (botId, url) => {
+        const inst = ensureBrowsers();
+        if (!inst || typeof botId !== "string" || botId === "") return false;
+        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
+        if (!target) return false;
+        inst.ensureTabs(target.ownerId);
+        const tabId = inst.openTab(target.ownerId, url);
+        if (!tabId) return false;
+        ui.set((state) => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: "browser",
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state)
+        }));
+        return true;
+      },
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -40359,7 +40397,7 @@ function createBrowserController({
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
       const on2 = snapshot.browser === true;
-      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call2 });
+      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call2 });
       if (!on2 && stopReads) {
         stopReads();
         stopReads = null;
@@ -44813,14 +44851,14 @@ body[data-bt-effects=reduced] :is(.bt-badge-alert,.bt-voice-ring,.bt-us-note::be
 body[data-bt-effects=off] [data-bt-center]{transition:none!important}
 body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]):not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *:not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"])::before,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"])::after,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *::before,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *::after{animation:none!important;transition:none!important}
 .bt-ui-dialog-mask[data-leaving]>.bt-rn-dialog{animation:bt-dialog-sink .16s ease forwards}
-.bt-rn-dialog{position:relative;z-index:1;width:min(460px,100%);max-height:min(580px,calc(100vh - 48px));background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);display:flex;flex-direction:column;overflow:hidden;font-family:var(--bt-font);outline:none;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-rn-dialog{position:relative;z-index:1;width:min(460px,100%);max-height:min(660px,calc(100vh - 48px));background:var(--bt-main);color:var(--bt-ink);border:.5px solid var(--bt-line-2);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.24);display:flex;flex-direction:column;overflow:hidden;font-family:var(--bt-font);outline:none;animation:bt-dialog-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-rn-head{flex:none;display:flex;align-items:center;gap:12px;padding:18px 16px 14px 20px}
 .bt-rn-mark{flex:none;display:inline-flex;align-items:center;justify-content:center}
 .bt-rn-head-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-rn-title{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-rn-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-rn-close{flex:none}
-.bt-rn-body{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:2px 20px 18px;display:flex;flex-direction:column;gap:16px;scrollbar-width:thin;scrollbar-color:var(--bt-line-2) transparent}
+.bt-rn-body{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:2px 20px 14px;display:flex;flex-direction:column;gap:16px;scrollbar-width:thin;scrollbar-color:var(--bt-line-2) transparent}
 .bt-rn-section{display:flex;flex-direction:column;gap:10px}
 .bt-rn-intro{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 .bt-rn-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
@@ -44828,7 +44866,7 @@ body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]):not(.bt-spin):not(
 .bt-rn-dot{flex:none;width:6px;height:6px;margin-top:8px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
 .bt-rn-text{flex:1;min-width:0;overflow-wrap:anywhere}
 .bt-rn-outro{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
-.bt-rn-sponsor{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:12px;background:var(--bt-sidebar);border:.5px solid var(--bt-line-2)}
+.bt-rn-sponsor{flex:none;display:flex;flex-direction:column;gap:6px;margin:0 20px 12px;padding:12px 14px;border-radius:12px;background:var(--bt-sidebar);border:.5px solid var(--bt-line-2)}
 .bt-rn-sponsor-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0}
 .bt-rn-sponsor-logo{flex:none;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center}
 .bt-rn-sponsor-logo .bt-pv-logo-img{display:block;object-fit:contain;flex:none}
@@ -78033,6 +78071,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const labels2 = mdLabels();
   const linked = (0, import_react63.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
   const openFile = (0, import_react63.useMemo)(() => typeof actions?.openFile === "function" ? (target) => actions.openFile(typeof target === "string" ? { path: target, sessionId, ...selfId ? { botId: selfId } : {} } : { ...target, sessionId: target?.sessionId ?? sessionId, ...selfId && !target?.botId ? { botId: selfId } : {} }) : void 0, [actions, sessionId, selfId]);
+  const openPreviewUrl = (0, import_react63.useMemo)(() => typeof actions?.browserOpenUrl === "function" && selfId ? (url) => actions.browserOpenUrl(selfId, url) : void 0, [actions, selfId]);
   const revealFolder = (0, import_react63.useMemo)(() => typeof actions?.revealFolder === "function" ? (target) => actions.revealFolder(typeof target === "string" ? { path: target, sessionId } : { ...target, sessionId: target?.sessionId ?? sessionId }) : void 0, [actions, sessionId]);
   const mediaSessionId = imageSessionId ?? sessionId;
   const body = (0, import_react63.useMemo)(
@@ -78045,9 +78084,10 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       ...mediaSessionId ? { sessionId: mediaSessionId } : {},
       ...selfId ? { botId: selfId } : {},
       ...openFile ? { onOpenFile: openFile } : {},
-      ...revealFolder ? { onRevealFolder: revealFolder } : {}
+      ...revealFolder ? { onRevealFolder: revealFolder } : {},
+      ...openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}
     }),
-    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder]
+    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
   const row = (0, import_react63.useRef)(null);
   const [toolsOpen, setToolsOpen] = (0, import_react63.useState)(false);
@@ -101155,6 +101195,7 @@ var SEARCH_ENTRIES = [
   { id: "network", label: "Proxy", group: "General", page: "general", icon: "general", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义" },
   { id: "memory", label: "Memory", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回" },
   { id: "memory-review", label: "Automatic memory review", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider 自动审查 记忆 模型" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
   { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
   { id: "notifications", label: "Notifications", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "notify alert desktop badge mute system notifications 通知 提醒 桌面通知 角标 静音" },
   { id: "permission", label: "Default permissions", group: "General", page: "general", icon: "general", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批" },
@@ -101258,7 +101299,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
   const settings = [
-    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)).map((entry) => ({
+    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true)).map((entry) => ({
       ...entry,
       kind: "setting",
       title: t(entry.label),
@@ -103273,6 +103314,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
             unsetLabel: t("Use Bot model"),
             onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
+        ) : null,
+        roster.learningAvailable === true ? (0, import_react104.createElement)(
+          SettingRow,
+          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions") },
+          (0, import_react104.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
         ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react104.createElement)(
           SettingRow,
@@ -105622,35 +105668,35 @@ function ReleaseNotesDialog({
           ))
         ),
         block.outro ? (0, import_react105.createElement)("p", { className: "bt-rn-outro" }, block.outro) : null
-      ) : (0, import_react105.createElement)("p", { className: "bt-rn-empty" }, t("No release notes for this version yet.")),
-      entry && sponsor ? (0, import_react105.createElement)(
-        "aside",
-        { className: "bt-rn-sponsor", "aria-label": t("Sponsored") },
-        (0, import_react105.createElement)(
-          "div",
-          { className: "bt-rn-sponsor-head" },
-          sponsorLogo ? (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-logo", "aria-hidden": true }, sponsorLogo) : null,
-          (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-title" }, sponsor.title),
-          (0, import_react105.createElement)("span", { className: "bt-tag bt-rn-sponsor-tag" }, t("Sponsored"))
-        ),
-        (0, import_react105.createElement)("p", { className: "bt-rn-sponsor-body" }, sponsor.body),
-        canSetupSponsor || sponsorHref ? (0, import_react105.createElement)(
-          "div",
-          { className: "bt-rn-sponsor-actions" },
-          canSetupSponsor ? (0, import_react105.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm bt-rn-sponsor-setup",
-            onClick: handleSetupSponsor
-          }, sponsor.setupLabel || t("Configure")) : null,
-          sponsorHref ? (0, import_react105.createElement)("a", {
-            className: "bt-rn-sponsor-link",
-            href: sponsorHref,
-            target: "_blank",
-            rel: "noopener noreferrer"
-          }, sponsorLinkLabel, (0, import_react105.createElement)(ArrowUpRightIcon)) : null
-        ) : null
-      ) : null
+      ) : (0, import_react105.createElement)("p", { className: "bt-rn-empty" }, t("No release notes for this version yet."))
     ),
+    entry && sponsor ? (0, import_react105.createElement)(
+      "aside",
+      { className: "bt-rn-sponsor", "aria-label": t("Sponsored") },
+      (0, import_react105.createElement)(
+        "div",
+        { className: "bt-rn-sponsor-head" },
+        sponsorLogo ? (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-logo", "aria-hidden": true }, sponsorLogo) : null,
+        (0, import_react105.createElement)("span", { className: "bt-rn-sponsor-title" }, sponsor.title),
+        (0, import_react105.createElement)("span", { className: "bt-tag bt-rn-sponsor-tag" }, t("Sponsored"))
+      ),
+      (0, import_react105.createElement)("p", { className: "bt-rn-sponsor-body" }, sponsor.body),
+      canSetupSponsor || sponsorHref ? (0, import_react105.createElement)(
+        "div",
+        { className: "bt-rn-sponsor-actions" },
+        canSetupSponsor ? (0, import_react105.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-rn-sponsor-setup",
+          onClick: handleSetupSponsor
+        }, sponsor.setupLabel || t("Configure")) : null,
+        sponsorHref ? (0, import_react105.createElement)("a", {
+          className: "bt-rn-sponsor-link",
+          href: sponsorHref,
+          target: "_blank",
+          rel: "noopener noreferrer"
+        }, sponsorLinkLabel, (0, import_react105.createElement)(ArrowUpRightIcon)) : null
+      ) : null
+    ) : null,
     (0, import_react105.createElement)(
       "div",
       { className: "bt-rn-foot" },
@@ -117175,13 +117221,8 @@ function isLocalPreviewUrl(rawUrl) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) {
-    return true;
-  }
-  if (isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443") {
-    return true;
-  }
-  return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {
@@ -119161,7 +119202,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   beginSwitchRef.current = beginSwitch;
   const panelActions = (0, import_react138.useMemo)(() => {
     const next = { ...actions };
-    for (const name of ["openBrowser", "browserNewTab", "browserPick"]) {
+    for (const name of ["openBrowser", "browserNewTab", "browserPick", "browserOpenUrl"]) {
       if (actions[name]) next[name] = (...args) => {
         if (viewRef.current !== "browser") beginSwitchRef.current("browser");
         return actions[name](...args);

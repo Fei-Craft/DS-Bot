@@ -979,7 +979,10 @@ export function install(rt) {
   const hasImageBlock = (content) => Array.isArray(content) && content.some(block => block?.type === 'image' || block?.type === 'image_url')
 
   // What was said in one part, newest first: the user, other Bots, and the Bot itself.
-  async function* partLines(sessionId, signal, { group = false, pages, read, throughSeq } = {}) {
+  // `trackExternal` opts in to turn-cluster trust tagging (`im:`, `api:`, and cross-Bot
+  // `imOrigin` relays) for background learning without adding buffering to streaming callers
+  // such as handoffs, checkpoints, steward, or search.
+  async function* partLines(sessionId, signal, { group = false, pages, read, throughSeq, trackExternal = false, sinceSeq, lookbackEvents = 200 } = {}) {
     // Read backwards, a Bot's answers come before the message they answer.
     const scan = read ?? {}
     const bound = Number.isInteger(throughSeq) ? throughSeq : undefined
@@ -988,9 +991,90 @@ export function install(rt) {
       scan.capped = false
       return
     }
+    if (trackExternal !== true) {
+      let answers = []
+      for await (const event of rt.eventsBackwards(sessionId, signal, pages, scan, bound)) {
+        if (bound !== undefined && Number.isInteger(event?.seq) && event.seq > bound) continue
+        if ((event.type === 'user/message' && hasImageBlock(event.data?.message?.content ?? event.data?.content))
+          || ((event.type === 'assistant/message' || event.type === 'tool/result') && hasImageBlock(event.data?.message?.content))) {
+          scan.hasImages = true
+        }
+        const raw = historyEntry(event, group)
+        const entry = raw === undefined || !group ? raw : { ...raw, text: rt.redactGroupVault?.(sessionId, raw.text) ?? raw.text }
+        if (entry === undefined) continue
+        if (entry.answer) {
+          answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
+          continue
+        }
+        const kept = entry.keepAnswers ? answers : []
+        answers = []
+        yield* kept
+        const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
+        if (entry.text !== '') {
+          yield {
+            text: entry.who === 'user' ? `User: ${entry.text}` : entry.text,
+            time: event.time,
+            seq: event.seq,
+            who: entry.who,
+            ...(attachments > 0 ? { attachments } : {}),
+          }
+        } else if (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user') {
+          yield { text: 'User: [attachment]', time: event.time, seq: event.seq, who: 'user', attachments }
+        }
+      }
+      // If paging stopped at the page cap before reaching the initiating user message
+      // (for instance a long tool turn hit the cap), flush the real replies already read
+      // instead of dropping them, while never leaking a bare HANDOFF_ACK.
+      if (answers.length > 0 && scan.capped === true && scan.complete !== true) {
+        for (const item of answers) {
+          if (item.text !== `You: ${HANDOFF_ACK}`) yield item
+        }
+      }
+      return
+    }
+
+    const sinceBound = Number.isInteger(sinceSeq) ? sinceSeq : undefined
+    const maxLookback = Number.isInteger(lookbackEvents) && lookbackEvents > 0 ? lookbackEvents : 200
     let answers = []
+    let pendingTail = []
+    let pendingUsers = []
+    let pastSince = 0
+    let lookbackExceeded = false
+    const hasBuffered = () => pendingUsers.length > 0 || pendingTail.length > 0 || answers.length > 0
+    const markExternal = items => items.map(item => (item.external === true ? item : { ...item, external: true }))
+    // Flush a turn cluster: consecutive user prompts together with their direct
+    // assistant replies and any follow-up `who: 'bot'` relay/reminder turns before
+    // the next user turn. If any prompt in the cluster came from an external channel
+    // (`im:` or `api:`) or a bounded lookback/page cap truncated before proving no
+    // external prompt opened the cluster, tag replies and relays external while
+    // keeping verified owner lines.
+    function* flushCluster(forceExternal = false) {
+      if (pendingUsers.length === 0) return
+      const tainted = forceExternal || pendingUsers.some(item => item.external)
+      if (pendingTail.length > 0) {
+        yield* (tainted ? markExternal(pendingTail) : pendingTail)
+      }
+      if (answers.length > 0) {
+        yield* (tainted ? markExternal(answers) : answers)
+      }
+      for (const item of pendingUsers) {
+        if (item.line !== undefined) yield item.line
+      }
+      answers = []
+      pendingTail = []
+      pendingUsers = []
+    }
     for await (const event of rt.eventsBackwards(sessionId, signal, pages, scan, bound)) {
       if (bound !== undefined && Number.isInteger(event?.seq) && event.seq > bound) continue
+      const atOrBeforeSince = sinceBound !== undefined && Number.isInteger(event?.seq) && event.seq <= sinceBound
+      if (atOrBeforeSince) {
+        if (!hasBuffered()) break
+        pastSince += 1
+        if (pastSince > maxLookback) {
+          lookbackExceeded = true
+          break
+        }
+      }
       if ((event.type === 'user/message' && hasImageBlock(event.data?.message?.content ?? event.data?.content))
         || ((event.type === 'assistant/message' || event.type === 'tool/result') && hasImageBlock(event.data?.message?.content))) {
         scan.hasImages = true
@@ -999,31 +1083,71 @@ export function install(rt) {
       const entry = raw === undefined || !group ? raw : { ...raw, text: rt.redactGroupVault?.(sessionId, raw.text) ?? raw.text }
       if (entry === undefined) continue
       if (entry.answer) {
+        if (pendingUsers.length > 0) {
+          yield* flushCluster()
+          if (atOrBeforeSince) break
+        }
         answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
         continue
       }
-      const kept = entry.keepAnswers ? answers : []
+      const rpcId = typeof event.data?.source?.rpcId === 'string' ? event.data.source.rpcId : ''
+      const externalUser = entry.who === 'user' && (rpcId.startsWith('im:') || rpcId.startsWith('api:'))
+      const externalRelay = entry.who === 'bot' && event.data?.source?.imOrigin !== undefined
+      const external = externalUser || externalRelay
+      const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
+      const line = entry.text !== ''
+        ? {
+            text: entry.who === 'user' ? `User: ${entry.text}` : entry.text,
+            time: event.time,
+            seq: event.seq,
+            who: entry.who,
+            ...(external ? { external: true } : {}),
+            ...(attachments > 0 ? { attachments } : {}),
+          }
+        : (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user'
+            ? { text: 'User: [attachment]', time: event.time, seq: event.seq, who: 'user', ...(external ? { external: true } : {}), attachments }
+            : undefined)
+      if (entry.who === 'user' && entry.keepAnswers) {
+        pendingUsers.push({ external: externalUser, keepAnswers: true, line })
+        continue
+      }
+      if (pendingUsers.length > 0) {
+        yield* flushCluster()
+        if (atOrBeforeSince) break
+      }
+      if (entry.who === 'bot' && entry.keepAnswers) {
+        if (externalRelay) {
+          pendingTail = markExternal(pendingTail)
+          pendingTail.push(...markExternal(answers))
+        } else {
+          pendingTail.push(...answers)
+        }
+        answers = []
+        if (line !== undefined) pendingTail.push(line)
+        if (pendingTail.length >= maxLookback) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+          if (atOrBeforeSince) break
+        }
+        continue
+      }
+      if (pendingTail.length > 0) {
+        yield* pendingTail
+        pendingTail = []
+        if (atOrBeforeSince) break
+      }
+      const kept = entry.keepAnswers ? (external ? markExternal(answers) : answers) : []
       answers = []
       yield* kept
-      const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
-      if (entry.text !== '') {
-        yield {
-          text: entry.who === 'user' ? `User: ${entry.text}` : entry.text,
-          time: event.time,
-          seq: event.seq,
-          who: entry.who,
-          ...(attachments > 0 ? { attachments } : {}),
-        }
-      } else if (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user') {
-        yield { text: 'User: [attachment]', time: event.time, seq: event.seq, who: 'user', attachments }
-      }
+      if (line !== undefined) yield line
+      if (atOrBeforeSince) break
     }
-    // If paging stopped at the page cap before reaching the initiating user message
-    // (for instance a long tool turn hit the cap), flush the real replies already read
-    // instead of dropping them, while never leaking a bare HANDOFF_ACK.
-    if (answers.length > 0 && scan.capped === true && scan.complete !== true) {
+    const failClosed = lookbackExceeded || (scan.capped === true && scan.complete !== true)
+    if (pendingUsers.length > 0) yield* flushCluster(failClosed)
+    if (pendingTail.length > 0) yield* (failClosed ? markExternal(pendingTail) : pendingTail)
+    if (answers.length > 0 && failClosed) {
       for (const item of answers) {
-        if (item.text !== `You: ${HANDOFF_ACK}`) yield item
+        if (item.text !== `You: ${HANDOFF_ACK}`) yield { ...item, external: true }
       }
     }
   }
