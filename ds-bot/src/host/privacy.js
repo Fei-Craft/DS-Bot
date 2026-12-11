@@ -705,6 +705,12 @@ function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFile
   return dp[0] === 1
 }
 
+// Three states, not two: a name the environment does not define is SHELL_VAR_UNSET; a name set to
+// the empty string is the empty string; anything else is its value. POSIX tells them apart -
+// `${VAR-word}` falls back only when VAR is unset, while `${VAR+word}` expands when VAR is set at
+// all, empty included - so folding "" into "unset" would skip a `+` branch that really does expand.
+const shellPathVar = value => (value === undefined ? SHELL_VAR_UNSET : value)
+
 function lookupShellVar(name, vars, pwd) {
   switch (name.toUpperCase()) {
     case 'HOME': return vars.home
@@ -715,6 +721,14 @@ function lookupShellVar(name, vars, pwd) {
     case 'PWD': return pwd
     case 'USER':
     case 'USERNAME': return vars.username || undefined
+    case 'TEMP': return shellPathVar(vars.temp)
+    case 'TMP': return shellPathVar(vars.tmp)
+    case 'TMPDIR': return shellPathVar(vars.tmpDir)
+    case 'APPDATA': return shellPathVar(vars.appData)
+    case 'LOCALAPPDATA': return shellPathVar(vars.localAppData)
+    case 'PUBLIC': return shellPathVar(vars.publicDir)
+    case 'HOMEDRIVE': return shellPathVar(vars.homeDrive)
+    case 'HOMEPATH': return shellPathVar(vars.homePath)
     default: return undefined
   }
 }
@@ -1246,7 +1260,10 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       if (winVar !== null) {
         const end = i + winVar[0].length
         const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
-        if (vals !== undefined) {
+        // cmd.exe keeps `%VAR%` as literal text when VAR is undefined, so an unset name must stay
+        // in the text: replacing it with nothing would lose the segment a traversal can hide in.
+        const allUnset = vals !== undefined && vals.length > 0 && vals.every(v => v === SHELL_VAR_UNSET)
+        if (vals !== undefined && !allUnset) {
           flushLit(i)
           appendChoices(resolveChoices(vals, winVar[0], end), end)
           litStart = end
@@ -1608,7 +1625,8 @@ function resolveCodeHostExpr(expr, vars) {
     const key = envKeyMatch[2] ?? envKeyMatch[4] ?? envKeyMatch[6] ?? envKeyMatch[7]
       ?? envKeyMatch[9] ?? envKeyMatch[11] ?? envKeyMatch[13] ?? envKeyMatch[15]
       ?? envKeyMatch[17] ?? envKeyMatch[19] ?? envKeyMatch[20] ?? envKeyMatch[21]
-    return key ? lookupShellVar(key, vars, undefined) : undefined
+    const resolved = key ? lookupShellVar(key, vars, undefined) : undefined
+    return typeof resolved === 'string' ? resolved : undefined
   }
   if (/^(?:(?:os\.)?homedir\s*\(\s*\)|(?:pathlib\.)?Path\.home\s*\(\s*\)|Dir\.home(?:\s*\(\s*\))?|os\.path\.expanduser\s*\(\s*(['"])~\1\s*\)|File\.expand_path\s*\(\s*(['"])~\2\s*\)|(?:\[(?:System\.)?Environment\]::)?GetFolderPath\s*\(\s*(['"])UserProfile\3\s*\))$/i.test(trimmed)) {
     return vars.home
@@ -1992,7 +2010,7 @@ function matchCodeHostExprAt(tokens, t, vars) {
       if (isPunct(t + 3, '[') && isPunct(t + 5, ']')) {
         const key = strKey(t + 4)
         const value = key ? lookupShellVar(key, vars, undefined) : undefined
-        return value !== undefined ? { value, nextT: t + 6, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+        return typeof value === 'string' ? { value, nextT: t + 6, isPathHome: false, hasHome: isHomeVarKey(key) } : null
       }
       if (isPunct(t + 3, '.') && isId(t + 4, 'get') && isPunct(t + 5, '(')) {
         const key = strKey(t + 6)
@@ -2000,7 +2018,7 @@ function matchCodeHostExprAt(tokens, t, vars) {
         const closeNext = skipBoundedParen(tokens, t + 5)
         if (closeNext === -1) return null
         const value = lookupShellVar(key, vars, undefined)
-        return value !== undefined ? { value, nextT: closeNext, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+        return typeof value === 'string' ? { value, nextT: closeNext, isPathHome: false, hasHome: isHomeVarKey(key) } : null
       }
     }
     if (isId(t + 2, 'getenv') && isPunct(t + 3, '(')) {
@@ -2009,7 +2027,7 @@ function matchCodeHostExprAt(tokens, t, vars) {
       const closeNext = skipBoundedParen(tokens, t + 3)
       if (closeNext === -1) return null
       const value = lookupShellVar(key, vars, undefined)
-      return value !== undefined ? { value, nextT: closeNext, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: closeNext, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
     if (isId(t + 2, 'homedir') && isPunct(t + 3, '(') && isPunct(t + 4, ')')) {
       return vars.home !== undefined ? { value: vars.home, nextT: t + 5, isPathHome: false, hasHome: true } : null
@@ -2026,12 +2044,12 @@ function matchCodeHostExprAt(tokens, t, vars) {
     if (isPunct(t + 3, '.') && tokens[t + 4]?.kind === 'id') {
       const key = tokens[t + 4].value
       const value = lookupShellVar(key, vars, undefined)
-      return value !== undefined ? { value, nextT: t + 5, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 5, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
     if (isPunct(t + 3, '[') && isPunct(t + 5, ']')) {
       const key = strKey(t + 4)
       const value = key ? lookupShellVar(key, vars, undefined) : undefined
-      return value !== undefined ? { value, nextT: t + 6, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 6, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
   }
 
@@ -2073,7 +2091,7 @@ function matchCodeHostExprAt(tokens, t, vars) {
     if (isPunct(t + 1, '[') && isPunct(t + 3, ']')) {
       const key = strKey(t + 2)
       const value = key ? lookupShellVar(key, vars, undefined) : undefined
-      return value !== undefined ? { value, nextT: t + 4, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 4, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
     if (isPunct(t + 1, '.') && isId(t + 2, 'fetch') && isPunct(t + 3, '(')) {
       const key = strKey(t + 4)
@@ -2081,7 +2099,7 @@ function matchCodeHostExprAt(tokens, t, vars) {
       const closeNext = skipBoundedParen(tokens, t + 3)
       if (closeNext === -1) return null
       const value = lookupShellVar(key, vars, undefined)
-      return value !== undefined ? { value, nextT: closeNext, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: closeNext, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
   }
 
@@ -2089,7 +2107,7 @@ function matchCodeHostExprAt(tokens, t, vars) {
   if (isId(t, 'getenv') && isPunct(t + 1, '(') && isPunct(t + 3, ')')) {
     const key = strKey(t + 2)
     const value = key ? lookupShellVar(key, vars, undefined) : undefined
-    return value !== undefined ? { value, nextT: t + 4, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+    return typeof value === 'string' ? { value, nextT: t + 4, isPathHome: false, hasHome: isHomeVarKey(key) } : null
   }
 
   // `$ENV{KEY}`, `$_ENV['KEY']`, `$_SERVER['KEY']`, `$env:KEY`, `${env:KEY}`
@@ -2097,22 +2115,22 @@ function matchCodeHostExprAt(tokens, t, vars) {
     if (isId(t + 1, 'env') && isPunct(t + 2, '{') && isPunct(t + 4, '}')) {
       const key = tokens[t + 3]?.kind === 'id' ? tokens[t + 3].value : strKey(t + 3)
       const value = key ? lookupShellVar(key, vars, undefined) : undefined
-      return value !== undefined ? { value, nextT: t + 5, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 5, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
     if (isId(t + 1, 'env') && isPunct(t + 2, ':') && tokens[t + 3]?.kind === 'id') {
       const key = tokens[t + 3].value
       const value = lookupShellVar(key, vars, undefined)
-      return value !== undefined ? { value, nextT: t + 4, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 4, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
     if (isPunct(t + 1, '{') && isId(t + 2, 'env') && isPunct(t + 3, ':') && tokens[t + 4]?.kind === 'id' && isPunct(t + 5, '}')) {
       const key = tokens[t + 4].value
       const value = lookupShellVar(key, vars, undefined)
-      return value !== undefined ? { value, nextT: t + 6, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 6, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
     if ((isId(t + 1, '_env') || isId(t + 1, '_server')) && isPunct(t + 2, '[') && isPunct(t + 4, ']')) {
       const key = strKey(t + 3)
       const value = key ? lookupShellVar(key, vars, undefined) : undefined
-      return value !== undefined ? { value, nextT: t + 5, isPathHome: false, hasHome: isHomeVarKey(key) } : null
+      return typeof value === 'string' ? { value, nextT: t + 5, isPathHome: false, hasHome: isHomeVarKey(key) } : null
     }
   }
   return null
@@ -2124,10 +2142,15 @@ function interpolateCodeBindings(str, localBindings, vars) {
   let out = str
   if (vars) {
     // Perl `"$ENV{HOME}/..."` and PowerShell `"$env:HOME/..."` string interpolations
-    out = out.replace(/\$ENV\s*\{\s*(['"]?)(HOME|USERPROFILE)\1\s*\}|\$env:(HOME|USERPROFILE)\b/gi, (full, _q, k1, k2) => {
-      const resolved = lookupShellVar(k1 ?? k2, vars, undefined)
-      if (resolved !== undefined) {
-        hasHome = true
+    // The same names the shell guard resolves, so an inline script that builds a path from
+    // `$env:TEMP` (or `$ENV{TEMP}`) is read the same way the shell form is.
+    const INLINE_VAR_NAMES = /^(?:HOME|USERPROFILE|TEMP|TMP|TMPDIR|APPDATA|LOCALAPPDATA|PUBLIC|HOMEDRIVE|HOMEPATH)$/i
+    out = out.replace(/\$ENV\s*\{\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*\}|\$env:([A-Za-z_][A-Za-z0-9_]*)\b/gi, (full, _q, k1, k2) => {
+      const key = k1 ?? k2
+      if (!key || !INLINE_VAR_NAMES.test(key)) return full
+      const resolved = lookupShellVar(key, vars, undefined)
+      if (typeof resolved === 'string') {
+        if (/^(?:HOME|USERPROFILE)$/i.test(key)) hasHome = true
         return resolved
       }
       return full
@@ -4716,6 +4739,10 @@ export function install(rt) {
     const home = homedir()
     let username = ''
     try { username = userInfo().username } catch { /* ignore */ }
+    // A shell expands a name it cannot find to nothing, but the guard has to tell "set to empty"
+    // from "not set at all": only the latter makes `${TEMP-word}` and `os.environ.get('TEMP', word)`
+    // fall back to `word`. So each name is read on its own and stays undefined when absent.
+    const env = name => process.env[name]?.trim()
     return {
       home,
       userProfile: process.env.USERPROFILE?.trim() || home,
@@ -4723,6 +4750,14 @@ export function install(rt) {
       botHome: rt.home || process.env.DS_BOT_HOME?.trim() || undefined,
       userDshHome: process.env.DS_BOT_USER_DSH_HOME?.trim() || undefined,
       username,
+      temp: env('TEMP'),
+      tmp: env('TMP'),
+      tmpDir: env('TMPDIR'),
+      appData: env('APPDATA'),
+      localAppData: env('LOCALAPPDATA'),
+      publicDir: env('PUBLIC'),
+      homeDrive: env('HOMEDRIVE'),
+      homePath: env('HOMEPATH'),
     }
   }
 
