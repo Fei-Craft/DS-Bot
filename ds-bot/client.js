@@ -3,7 +3,6 @@ window.__ModuleLoader__.load({
   id: 'ds-bot',
   factory: (require) => {
 const module = { exports: {} }
-"use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -49,7 +48,6 @@ __export(zh_exports, {
 var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
-    "use strict";
     ZH = {
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
@@ -4137,7 +4135,6 @@ function convertHostErrors(pairs) {
 var PHRASES, HANS, HANT, CHAR_MAP, DICT_OVERRIDES;
 var init_zh_tw = __esm({
   "src/client/locales/zh-tw.js"() {
-    "use strict";
     PHRASES = [
       ["剪贴板", "剪貼簿"],
       ["文件夹", "資料夾"],
@@ -4257,7 +4254,6 @@ __export(ja_exports, {
 var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
-    "use strict";
     JA = {
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
@@ -8897,7 +8893,6 @@ __export(ko_exports, {
 var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
-    "use strict";
     KO = {
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
@@ -13582,7 +13577,6 @@ __export(es_exports, {
 var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
-    "use strict";
     ES = {
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
@@ -18267,7 +18261,6 @@ __export(fr_exports, {
 var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
-    "use strict";
     FR = {
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
@@ -22907,7 +22900,6 @@ __export(de_exports, {
 var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
-    "use strict";
     DE = {
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
@@ -27864,7 +27856,6 @@ function mdLabels() {
 var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
-    "use strict";
     NAMESPACE = "ds-bot";
     LANGUAGES = [
       { id: "zh-TW", label: "繁體中文", fallback: "zh" },
@@ -28068,7 +28059,6 @@ function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) 
 var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, LITERAL, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
 var init_mentions = __esm({
   "src/shared/mentions.js"() {
-    "use strict";
     ALL_WORDS = ["all", "everyone", "所有人", "全体"];
     USER_NAMES = ["user", "you"];
     speakerOf = (line) => line.botId !== void 0 && USER_NAMES.includes(String(line.who ?? "").trim().toLowerCase()) ? `Bot "${line.who}"` : line.who;
@@ -28102,7 +28092,6 @@ var init_mentions = __esm({
 var DSML_NAME, DSML_CLOSING_TAG, DSML_EDGE_TOP, DSML_EDGE_END, DSML_TAG_LINE, DSML_TAG_INLINE, stripLongNote, stripToolCallTags;
 var init_assistant_text = __esm({
   "src/shared/assistant-text.js"() {
-    "use strict";
     DSML_NAME = "(?:\\uFF5C\\uFF5C)?DSML(?:\\uFF5C\\uFF5C)?";
     DSML_CLOSING_TAG = new RegExp(`<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>`, "i");
     DSML_EDGE_TOP = new RegExp(`^(?:[ \\t]*<\\/\\s*${DSML_NAME}\\s+(?:invoke|calls)\\s*>[ \\t]*(?:\\r?\\n|$))+`, "i");
@@ -28533,7 +28522,6 @@ function runStatsOf(values) {
 var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
-    "use strict";
     init_i18n();
     init_mentions();
     init_assistant_text();
@@ -28595,7 +28583,6 @@ function parseNewPartLine(line) {
 var NEW_PART_ALIASES;
 var init_new_part_syntax = __esm({
   "src/client/new-part-syntax.js"() {
-    "use strict";
     NEW_PART_ALIASES = Object.freeze(["换段", "新的一段", "换到新的一段"]);
   }
 });
@@ -28937,7 +28924,6 @@ async function submitNewPart({ roster, sessionId, line, args, attachments = [], 
 var NEW_PART_SOURCE, LOADING_REFUSAL2, ATTACHMENT_REFUSAL2, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
 var init_new_part_model = __esm({
   "src/client/new-part-model.js"() {
-    "use strict";
     init_text();
     init_i18n();
     init_mentions();
