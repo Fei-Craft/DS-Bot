@@ -304,3 +304,15 @@ test('only the asking work can explicitly revise or withdraw its still-pending d
   assert.deepEqual([head.id, replacement.id], [(await questions()).writer.id, (await questions()).writer.queued[0].id])
   assert.deepEqual(followups, [])
 })
+
+
+test('an orphaned decision cannot redirect an answer to the foreground or ask for endless retries', async t => {
+  const { call, followups, stop } = await start()
+  t.after(stop)
+  rt.state.questions.writer = { id: 'orphan', question: 'Continue?', options: [{ label: 'Yes' }], workId: 'expired-delegation' }
+  // Open the coordination store so this is a conclusive lookup.
+  rt.ensureForegroundWorkForBot('writer')
+  const result = await call('answer-question', { sessionId: 'writer', questionId: 'orphan', answer: { selected: ['Yes'] } })
+  assert.equal(result.error?.code, 'bot/stale')
+  assert.deepEqual(followups, [])
+})

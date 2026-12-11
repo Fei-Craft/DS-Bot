@@ -3036,6 +3036,14 @@ export function install(rt) {
   function replySourceForCard(sessionId, kind, card) {
     const source = userQuestionReplySource({ sessionId, kind, cardId: card.id, callId: card.callId })
     if (card.workId !== undefined && source.coordWorkId !== card.workId) {
+      const db = existingCoord()
+      if (db && !db.readonly && !db.isClosed?.()) {
+        const work = db.getWork(card.workId)
+        const waits = db.findUserQuestionWaitsByCard({ cardKind: kind, cardId: card.id, includeClosed: true, exactCardOnly: true })
+        if (!work || !waits.some(wait => wait.workId === card.workId)) {
+          throw Object.assign(new Error('The work for this card is no longer waiting'), { code: 'bot/stale' })
+        }
+      }
       throw Object.assign(new Error('Cannot confirm which work owns this card. Please retry.'), { code: 'bot/unavailable' })
     }
     return source
