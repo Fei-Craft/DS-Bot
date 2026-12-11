@@ -166,6 +166,8 @@ export interface HostRuntime {
   botPresetOf: any
   /** @owner src/host/memory.js */
   botShot: any
+  /** @owner src/host/branding.js */
+  brandView: any
   /** @owner src/host/chat-index.js */
   browseOwnChat: any
   /** @owner src/host/browser.js */
