@@ -159,6 +159,91 @@ test('a single chat is direct, a template-card event reports the action', async 
   assert.equal(actions[0].data, 'q:q1:0')
 })
 
+// The official contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调 —
+// the server only ever pushes the group messages that @-ed the bot, and the
+// callback carries NO mention field (the SDK's BaseMessage type defines none).
+// Regression for #3415: the adapter read a guessed `mention_robot` that never
+// exists on the wire, so `mentioned` was always false and the core dropped
+// every group message before pairing, registration or routing.
+test('a pushed group message counts as a mention without any mention field', async (t) => {
+  const fake = await fakeWecom()
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe'))
+  // The documented payload shape: "@RobotA hello robot" — verbatim mention in
+  // the text, no structured mention flag anywhere.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g1' }, body: { msgid: 'mg1', aibotid: 'bot-1', msgtype: 'text', chattype: 'group', chatid: 'c1', from: { userid: 'u1' }, text: { content: '@RobotA 在吗' } } })
+  assert.ok(await until(() => messages.length === 1), 'the group message reached the core')
+  assert.equal(messages[0].chat.kind, 'group')
+  assert.equal(messages[0].chat.key, 'c1')
+  assert.equal(messages[0].mentioned, true, 'every pushed group message is a mention: the server only pushes @-ed ones')
+  assert.equal(messages[0].text, '在吗', 'the leading "@BotName " is stripped so the model reads what the user wrote')
+})
+
+// Non-@ group messages never arrive — the server does not push them — but a
+// defensive callback without any mention in the text must still not be
+// misread as a private chat, and a mentioned one keeps the group admission.
+// The negative direction of the contract: `single` chats are never mentions,
+// whatever fields the wire invents.
+test('a direct chat is never a mention and its text is never stripped', async (t) => {
+  const fake = await fakeWecom()
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-s1' }, body: { msgid: 'ms1', msgtype: 'text', chattype: 'single', mention_robot: true, from: { userid: 'u1' }, text: { content: '@someone hello' } } })
+  assert.ok(await until(() => messages.length === 1), 'the direct message reached the core')
+  assert.equal(messages[0].chat.kind, 'direct')
+  assert.equal(messages[0].mentioned, false, 'a direct chat is admitted by pairing, not by mention')
+  assert.equal(messages[0].text, '@someone hello', 'direct text keeps every mention verbatim')
+})
+
+// The strip only fires on a clear whitespace separator: "@RobotA 在吗" strips,
+// but "@小助手在吗" (mention flush against the text) or a spaced bot name must
+// never lose what the user wrote — leftover noise costs a word, a wrong cut
+// loses the message.
+test('stripGroupMention cuts only a clearly separated leading mention', async () => {
+  const { stripGroupMention } = await import('../src/host/im/platforms/wecom.js')
+  assert.equal(stripGroupMention('@RobotA hello robot'), 'hello robot')
+  assert.equal(stripGroupMention('@RobotA  在吗'), '在吗')
+  assert.equal(stripGroupMention('@小助手在吗'), '@小助手在吗', 'no separator: keep the text intact rather than eating it')
+  assert.equal(stripGroupMention('@My Bot hello'), 'Bot hello', 'a spaced bot name leaves noise instead of guessing')
+  assert.equal(stripGroupMention('@RobotA'), '@RobotA', 'a bare mention stays untouched')
+  assert.equal(stripGroupMention('hello @RobotA'), 'hello @RobotA', 'a mid-text mention is not the leading one')
+  assert.equal(stripGroupMention('hello robot'), 'hello robot')
+  assert.equal(stripGroupMention(''), '')
+})
+
+// The mixed-message caption carries the instruction, so its leading mention
+// is stripped the same way as a plain group text.
+test('a group mixed message strips the mention from its caption', async (t) => {
+  const fake = await fakeWecom()
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g2' }, body: { msgid: 'mg2', msgtype: 'mixed', chattype: 'group', chatid: 'c1', from: { userid: 'u1' }, mixed: { msg_item: [{ msgtype: 'text', text: { content: '@RobotA 看下这个' } }] } } })
+  assert.ok(await until(() => messages.length === 1), 'the mixed message reached the core')
+  assert.equal(messages[0].mentioned, true)
+  assert.equal(messages[0].text, '看下这个')
+})
+
 test('a send replies through the callback req_id, and after that window aibot_send_msg', async (t) => {
   const fake = await fakeWecom()
   const messages = []

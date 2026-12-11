@@ -64,6 +64,22 @@ const socketError = (error) => {
   return code !== undefined && !message.includes(code) ? `${message} (${code})` : message
 }
 
+// The wire carries no structured mention flag and WeCom does not strip the
+// leading "@BotName" off a group text — the documented payload is literally
+// "@RobotA hello robot". Since only messages that @-ed the bot are ever
+// pushed, a leading mention is the bot's own and is dropped here, the same
+// way Telegram strips its own username, so command parsing and the model see
+// what the user wrote. The strip only fires on a clear whitespace separator:
+// a bot display name can itself contain spaces and a mention can sit flush
+// against the message ("@小助手在吗"), and the wire never says which it is —
+// leftover noise costs a stray word, a wrong cut would lose what the user
+// wrote. Anything that does not start with '@' is left alone.
+export function stripGroupMention(text) {
+  const mention = /^@\S+\s+/.exec(text)
+  if (mention === null) return text
+  return text.slice(mention[0].length).trimStart()
+}
+
 export default {
   id: 'wecom',
 
@@ -358,11 +374,12 @@ export default {
         rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id), session.receivedAt)
       }
       const direct = body.chattype === 'single'
-      // Groups only count when the bot was @-ed: the text keeps the mention.
       // A voice message carries its own transcription, which is all of the text
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
-      const text = String(body.text?.content ?? body.voice?.content ?? '').trim()
+      const text = direct
+        ? String(body.text?.content ?? body.voice?.content ?? '').trim()
+        : stripGroupMention(String(body.text?.content ?? body.voice?.content ?? '').trim())
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
@@ -385,7 +402,8 @@ export default {
         for (const item of body.mixed.msg_item) {
           if (item?.msgtype === 'text') {
             const itemText = String(item.text?.content ?? '').trim()
-            if (itemText !== '') mixedText.push(itemText)
+            const itemWords = direct ? itemText : stripGroupMention(itemText)
+            if (itemWords !== '') mixedText.push(itemWords)
             continue
           }
           if (item?.msgtype !== 'image' || item.image?.url === undefined) continue
@@ -405,7 +423,12 @@ export default {
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
-        mentioned: body.chattype !== 'single' && body.mention_robot === true,
+        // WeCom pushes ONLY the group messages that @-ed the bot (the official
+        // contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调), and the
+        // wire carries no mention flag at all — mention_robot was a guessed field
+        // that never exists, so requiring it dropped every group mention in the
+        // core before pairing, registration or routing ever ran.
+        mentioned: !direct,
         messageId: String(body.msgid ?? ''),
       })
     }
