@@ -70762,13 +70762,17 @@ function TeamSidebar(props) {
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    if (dropAt !== null) setDropAt(null);
+    setDropAt((prev) => prev === null ? prev : null);
     const pos = dropHalf(event);
     const secId = ownerSectionOf(target, ctx.sectionSet);
     const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, /* @__PURE__ */ new Set([active.id, targetId]));
     const next = reorderIdList(ids, active.id, targetId, pos);
-    setDropRow(next ? { id: targetId, pos } : null);
-  }, [dropAt]);
+    setDropRow((prev) => {
+      const row = next ? { id: targetId, pos } : null;
+      if (row === null) return prev === null ? prev : null;
+      return prev !== null && prev.id === row.id && prev.pos === row.pos ? prev : row;
+    });
+  }, []);
   const onDropRow = (0, import_react60.useCallback)((event, targetId) => {
     const ctx = live.current;
     const active = dragLiveRef.current;
@@ -70792,6 +70796,13 @@ function TeamSidebar(props) {
     event.preventDefault();
     if (dropRow !== null) setDropRow(null);
     const at2 = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey);
+    const ctx = live.current;
+    const dragged = ctx ? entryOfId(ctx.order, parseSlotKey(active.key)?.id ?? "") : void 0;
+    const home = ctx && dragged ? ownerSectionOf(dragged, ctx.sectionSet) : null;
+    if (at2 !== null && at2.side === "inside" && home === at2.key) {
+      if (dropAt) setDropAt(null);
+      return;
+    }
     const next = !at2 || at2.side === "inside" || at2.key === LIST_END ? at2 : dropIndicatorBoundary(topKeys, active.key, at2.key, at2.side, mainKey);
     if (!next) {
       if (dropAt) setDropAt(null);
@@ -71347,7 +71358,7 @@ function TeamSidebar(props) {
     onDropRow,
     onKeyDownRow
   } : null, [wideContent, roster.readOnly, entryDragId, dropRow, onDragStartRow, onDragOverRow, onDropRow, onKeyDownRow]);
-  const canDragSection = wideContent && !roster.readOnly && sections.length > 1;
+  const canDragSection = wideContent && !roster.readOnly && topKeys.length > 1;
   const content = (0, import_react60.createElement)(
     "div",
     { className: wideContent ? "bt-side" : "bt-side bt-rail", onKeyDown: typeToSearch },

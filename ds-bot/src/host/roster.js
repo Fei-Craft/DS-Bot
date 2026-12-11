@@ -1459,7 +1459,13 @@ export function install(rt) {
     if (sectionId !== undefined) {
       const entry = id === undefined ? undefined : rt.botOf(id) ?? liveRoom(id) ?? rt.own(state.agents, id)
       if (entry === undefined) throw new Error('Unknown conversation')
+      const prevSec = entry.sectionId ?? null
       applySectionId(entry, id, sectionId)
+      // 换了桶的置顶行要落到新桶的桶内序列里，否则旧桶的 pinOrder 会跟着它，
+      // 在窄栏、移动端列表或 Restore automatic order 之后压过没排过序的既有置顶行。
+      if (entry.pinned === true && (entry.sectionId ?? null) !== prevSec) {
+        placePinnedInSection(entry, entry.sectionId ?? null)
+      }
     }
     state.sidebarSlots = next
     // The column and the section list are one order: whichever entry wrote it, the
@@ -1486,24 +1492,31 @@ export function install(rt) {
   const deleteSection = id => withSidebarLock(async () => {
     const list = (state.sections ??= [])
     if (!list.some(sec => sec.id === id)) throw new Error('Unknown section')
+    state.sections = list.filter(sec => sec.id !== id)
+    // 采集顺序沿用上游：先收既有未分组置顶行（这时解散成员的 sectionId 还在，
+    // 不会被算进去），再清 sectionId 收 movedPinned，最后把两段一起归一。
+    // 反过来的话，解散出来的置顶行会排到既有未分组行前面，pinOrder 就反超了。
+    const existingUngrouped = allSidebarEntries()
+      .filter(entry => entry.id !== state.mainBotIds[0] && entry.pinned === true && !entry.sectionId)
+      .sort((a, b) => comparePinOrder(a.pinOrder, b.pinOrder) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
     const members = []
+    const movedPinned = []
     for (const [kind, entries] of [['bot', state.bots], ['room', state.rooms], ['agent', state.agents]]) {
       for (const entry of Object.values(entries ?? {})) {
         if (entry.sectionId !== id) continue
         delete entry.sectionId
         members.push({ kind, item: entry })
+        if (entry.pinned === true) movedPinned.push(entry)
       }
     }
+    movedPinned.sort((a, b) => comparePinOrder(a.pinOrder, b.pinOrder) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
     const memberKeys = orderConversations(members, member => lastUseOf(member.kind, member.item))
       .map(member => slotKey(member.kind, member.item.id))
-    state.sections = list.filter(sec => sec.id !== id)
     const slots = state.sidebarSlots ?? []
     if (slots.length > 0) state.sidebarSlots = expandSectionSlot(slots, slotKey('section', id), memberKeys)
-    const existingUngrouped = allSidebarEntries()
-      .filter(entry => entry.id !== state.mainBotIds[0] && entry.pinned === true && !entry.sectionId)
-      .sort((a, b) => comparePinOrder(a.pinOrder, b.pinOrder) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
-    if (existingUngrouped.some(entry => typeof entry.pinOrder === 'number' && Number.isFinite(entry.pinOrder))) {
-      existingUngrouped.forEach((entry, index) => { entry.pinOrder = index })
+    const merged = [...existingUngrouped, ...movedPinned]
+    if (merged.some(entry => typeof entry.pinOrder === 'number' && Number.isFinite(entry.pinOrder))) {
+      merged.forEach((entry, index) => { entry.pinOrder = index })
     }
     await rt.save()
   })

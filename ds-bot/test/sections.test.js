@@ -674,6 +674,27 @@ test('TeamSidebar drags section headers to reorder sections and pinned rows to r
   assert.equal(noSecRow('b1').props.draggable, true)
   assert.equal(noSecRow('b2').props.draggable, true)
   assert.equal(noSecRow('b3').props.draggable, true)
+
+  // 6) 一个分组 + 若干未分组行是首次建组的常态：分组头照样能拖。
+  // #2910 原来按 sections.length > 1 判断，那种状态下分组头一个都拖不动。
+  const oneSecNodes = render(makeRoster({ sections: [{ id: 'sec-1', name: 'One' }] }))
+  const headOfSection = (secId) => {
+    const node = oneSecNodes.find(n => n.props?.['data-sec-id'] === secId)
+    const found = []
+    const walk = (n) => {
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (!n || typeof n !== 'object') return
+      if (n.props?.className === 'bt-sec-head') found.push(n)
+      walk(n.props?.children)
+    }
+    walk(node)
+    return found[0]
+  }
+  assert.equal(headOfSection('sec-1').props.draggable, true)
+  // 键盘那条自己带 sections.length < 2 守卫，单个分组时不该处理 Alt+Arrow。
+  const keyboardCalls = calls.sections.length
+  headOfSection('sec-1').props.onKeyDown(keyEvent('ArrowDown'))
+  assert.equal(calls.sections.length, keyboardCalls)
 })
 
 test('concurrent pin-order/set-flags and section-order/section-delete never revert sibling moves or resurrect deleted sections, and first-time pin-order honors client activity baseOrder', async (t) => {
@@ -782,6 +803,38 @@ test('concurrent pin-order/set-flags and section-order/section-delete never reve
   assert.equal(disk.rooms.r1.sectionId, prevRoomSection)
   assert.equal(disk.rooms.r1.pinOrder, prevRoomPinOrder)
   assert.equal(disk.bots.writer.sectionId, sec3.id)
+})
+
+test('deleting a section keeps ungrouped pinned rows ahead of the rows it releases', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+
+  const sec = (await call('section-save', { name: 'Left' })).value
+  // 未分组置顶行：writer 在未分组桶里排 1 号位。
+  await call('set-flags', { id: 'writer', pinned: true })
+  await call('set-flags', { id: 'editor', pinned: true })
+  await call('pin-order', { ids: ['editor', 'writer'], sectionId: null })
+  // 再把它挪进分组，并让分组内部给它一个更小的序号（0），这样采集顺序一旦反了就会反超。
+  await call('set-flags', { id: 'r1', pinned: true, sectionId: sec.id })
+  await call('set-flags', { id: 'editor', sectionId: sec.id })
+  await call('pin-order', { ids: ['editor', 'r1'], sectionId: sec.id })
+
+  let state = (await call('state', {})).value
+  assert.equal(state.bots.find(b => b.id === 'writer').pinOrder, 1)
+  assert.equal(state.bots.find(b => b.id === 'editor').pinOrder, 0)
+
+  const del = await call('section-delete', { id: sec.id })
+  assert.equal(del.ok, true)
+  state = (await call('state', {})).value
+  const writer = state.bots.find(b => b.id === 'writer')
+  const editor = state.bots.find(b => b.id === 'editor')
+  const r1 = state.rooms.find(r => r.id === 'r1')
+  // 采集顺序反了的话，editor（桶内 0 号）会排到 writer 前面，这里拿到的就是 editor 0。
+  assert.equal(writer.pinOrder, 0, '既有未分组置顶行必须仍排第一')
+  assert.equal(editor.pinOrder, 1)
+  assert.equal(r1.pinOrder, 2)
+  assert.equal(editor.sectionId, undefined)
+  assert.equal(r1.sectionId, undefined)
 })
 
 test('ContextMenu collapses section moves into a secondary Move to section submenu for Bots, Rooms, and DSH Agents', async () => {

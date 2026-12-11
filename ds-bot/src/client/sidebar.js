@@ -999,13 +999,19 @@ export function TeamSidebar(props) {
     event.preventDefault()
     event.stopPropagation()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-    if (dropAt !== null) setDropAt(null)
+    // 拖拽期间每次 dragover 都会进来：这里不能随 dropAt 换引用，否则整栏的 memo 失效。
+    setDropAt(prev => (prev === null ? prev : null))
     const pos = dropHalf(event)
     const secId = ownerSectionOf(target, ctx.sectionSet)
     const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([active.id, targetId]))
     const next = reorderIdList(ids, active.id, targetId, pos)
-    setDropRow(next ? { id: targetId, pos } : null)
-  }, [dropAt])
+    // 同一个落点重复上报时不换对象，行组件的 memo 才挡得住后续 dragover。
+    setDropRow(prev => {
+      const row = next ? { id: targetId, pos } : null
+      if (row === null) return prev === null ? prev : null
+      return prev !== null && prev.id === row.id && prev.pos === row.pos ? prev : row
+    })
+  }, [])
   const onDropRow = useCallback((event, targetId) => {
     const ctx = live.current
     const active = dragLiveRef.current
@@ -1031,6 +1037,14 @@ export function TeamSidebar(props) {
     event.preventDefault()
     if (dropRow !== null) setDropRow(null)
     const at = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey)
+    // 自己所在的分组盒不算落点：同组 joinSection 是空操作，放行只会点亮自己那个框。
+    const ctx = live.current
+    const dragged = ctx ? entryOfId(ctx.order, parseSlotKey(active.key)?.id ?? '') : undefined
+    const home = ctx && dragged ? ownerSectionOf(dragged, ctx.sectionSet) : null
+    if (at !== null && at.side === 'inside' && home === at.key) {
+      if (dropAt) setDropAt(null)
+      return
+    }
     const next = !at || at.side === 'inside' || at.key === LIST_END
       ? at
       : dropIndicatorBoundary(topKeys, active.key, at.key, at.side, mainKey)
@@ -1628,7 +1642,9 @@ export function TeamSidebar(props) {
     onDropRow,
     onKeyDownRow,
   } : null), [wideContent, roster.readOnly, entryDragId, dropRow, onDragStartRow, onDragOverRow, onDropRow, onKeyDownRow])
-  const canDragSection = wideContent && !roster.readOnly && sections.length > 1
+  // 一个分组加若干未分组行是首次建组的常态，所以这里看整列有没有第二格可换，
+  // 不看分组数；键盘那条（onKeyDownSec）自己管 sections.length < 2。
+  const canDragSection = wideContent && !roster.readOnly && topKeys.length > 1
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
