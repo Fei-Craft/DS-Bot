@@ -2708,7 +2708,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           const preset = this.deps.presetFor(live.sessionId)
           const answer = this.deps.reviewFor?.(live.sessionId) && preset !== 'read-only' ? undefined : presetAnswer(preset, event)
           if (answer !== undefined) {
-            if (preset === 'read-only' && event.changes === true) {
+            const refusedByPreset = preset === 'read-only' && event.changes === true
+            if (refusedByPreset) {
               const action = String(event.action || event.detail || 'action').trim()
               const note = `▸ Blocked in read-only mode: ${action}`
               report({ type: 'activity', text: note, failed: true })
@@ -2729,7 +2730,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               if (!live.autoRefused.includes(action)) live.autoRefused.push(action)
               live.textAfterAutoRefusal = false
             }
-            event.reply(answer)
+            event.reply(answer, refusedByPreset ? { message: PRESET_REFUSAL } : undefined)
             break
           }
           // Without a single-use grant, Allow once would be reported to the user but
@@ -2751,7 +2752,14 @@ export class LocalAgentAdapter extends LlmAdapter {
             resolve: (result) => {
               const refusal = presetAnswer(this.deps.presetFor(live.sessionId) === 'read-only' ? 'read-only' : undefined, event)
               const decision = this.consumeApprovalDecision(live.sessionId, event.id)
-              event.reply(refusal !== undefined ? refusal : pickAllowOption(event.options, result, decision))
+              const option = refusal !== undefined ? refusal : pickAllowOption(event.options, result, decision)
+              // An error means the approval tool never got an answer, which is not
+              // the user saying no: the agent would otherwise retry or give up on a
+              // decision nobody made (#3700).
+              const message = refusal !== undefined
+                ? PRESET_REFUSAL
+                : option === null && result.isError === true ? NO_CHANNEL_REFUSAL : undefined
+              event.reply(option, message === undefined ? undefined : { message })
             },
           })
           for (const chunk of emitCalls([call])) yield chunk
@@ -3211,6 +3219,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         requiredPreset: () => this.deps.requiredPresetFor?.(sessionId),
         review: effectiveReview,
       })
+      // The team tools this Session is actually granted, read through the live
+      // getter so a capability attached or detached between turns is respected
+      // without reopening the CLI. An engine approves its own server by these
+      // exact names, never by a prefix a look-alike server could also match (#3700).
+      openArgs.teamTools = () => live.tools?.() ?? []
       if (isSharedAcp && openArgs.mcp !== undefined) {
         const syncClaimedGeneration = (meta) => {
           if (live.claimedMcpMeta !== undefined
@@ -3603,6 +3616,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.engineSpecs.clear()
   }
 }
+
+// A refusal reaches the agent as words it can act on. Only the adapter knows
+// which of the three it is — the preset decided, the approval channel never
+// answered, or the user refused — and the engine's one deny path would otherwise
+// call all three a user denial, so the agent retried what nobody had decided (#3700).
+const PRESET_REFUSAL = 'The Bot runs with the read-only permission preset, which refuses this action; the user did not decide it. Do not retry it. The user can switch the Bot\'s permission preset to workspace-write if this is needed.'
+const NO_CHANNEL_REFUSAL = 'No approval channel answered this request, so it was not granted; the user did not deny it. The request expired or no approver is connected.'
 
 // The result DSH gives approve_agent_action decides the agent's option: only
 // the structured {"decision":"allow"} the tool returns on approval counts;
