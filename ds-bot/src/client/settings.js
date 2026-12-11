@@ -12,6 +12,7 @@ import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as 
 import { useScrollFade } from './ui/scroll-fade.js'
 import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
+import { PagedScrollStage } from './settings-paged-scroll.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
 import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen } from './settings-tour.js'
@@ -62,13 +63,13 @@ import {
 const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? '')
 
 
-// Settings dialog: a nav rail beside the page, with search on top. A domain with several
-// parts shows them as discrete tabs; every existing openSettings(page, id) route resolves
-// to its group and opens its tab directly.
+// Settings dialog: a nav rail beside the page, with search on top. Every domain with
+// several sub-pages shows them as independent tab pages with boundary-detent scrolling;
+// every existing openSettings(page, id) route resolves to its group and opens its tab directly.
 const NAV_GROUPS = [
   { id: 'overview', label: 'Overview', icon: 'overview', pages: [['overview', 'Overview']], section: 'top' },
   { id: 'account', label: 'Account', icon: 'account', pages: [['account', 'Account']], section: 'main' },
-  { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['shortcuts', 'Shortcuts']], tabbed: true, section: 'main' },
+  { id: 'general', label: 'General', icon: 'general', pages: [['general', 'General'], ['shortcuts', 'Shortcuts']], section: 'main' },
   { id: 'appearance', label: 'Appearance', icon: 'appearance', pages: [['appearance', 'Appearance']], section: 'main' },
   {
     id: 'models',
@@ -541,23 +542,8 @@ class PaletteBoundary extends Component {
   render() { return this.state.failed ? null : this.props.children }
 }
 
-// Where a part of a scrolling page sits, for the anchor row: the last part whose top
-// has passed the top of the box, or the last one once the box is scrolled to its end.
-function partAt(box) {
-  const parts = [...(box?.querySelectorAll?.('[data-part]') ?? [])]
-  if (parts.length === 0) return null
-  if (box.scrollTop > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) return parts.at(-1).dataset.part
-  const top = box.getBoundingClientRect().top + 36
-  let found = parts[0]
-  for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part
-  return found.dataset.part
-}
-
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-// Parts whose own top section heading already titles the part (promoted directly to
-// Level-2 typography so no duplicate outer heading ever stacks above it).
-const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
@@ -770,42 +756,44 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     else go(hit.page, hit.target)
   }
 
-  // Multi-part domains show a top bar: stacked domains share one scrolling page with
-  // scroll-spy anchors, while `tabbed` domains (e.g. General / Shortcuts) switch discrete tabs.
+  // Multi-part domains show a fixed top sub-tab bar and render only the active sub-page,
+  // with boundary-detent scroll switching between sibling sub-pages.
   const domainPages = !section && depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages : null
-  const tabbed = Boolean(domainPages && activeGroup.tabbed)
-  const parts = domainPages && !tabbed ? domainPages : null
   const partKeys = domainPages ? domainPages.map(([key]) => key) : []
-  const [spied, setSpied] = useState(null)
-  const activePart = parts ? (partKeys.includes(spied) ? spied : shown) : tabbed ? shown : null
-  const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-selected="true"], [aria-current="location"]', syncKey: layoutSyncKey })
-  useScrollFade(anchors.box, { axis: 'x', active: Boolean(domainPages), syncKey: `${tabbed ? 't' : 'n'}:${partKeys.join(',')}` })
-  // Phone width: the anchor/tab row scrolls sideways, so the current one stays in view.
+  const activePart = domainPages ? shown : null
+  const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-selected="true"]', syncKey: layoutSyncKey })
+  useScrollFade(anchors.box, { axis: 'x', active: Boolean(domainPages), syncKey: partKeys.join(',') })
+  // Phone width: the sub-tab row scrolls sideways, so the current one stays in view.
   useEffect(() => {
-    anchors.box.current?.querySelector?.('[aria-selected="true"], [aria-current=location]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    anchors.box.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [activePart])
 
   // A page enters from the right when it is one level in, from the left when it comes
-  // back out, and fades gently beside it. Parts of one domain share one scrolling page so
-  // moving between them scrolls smoothly without replaying the domain entrance. Usage keeps
-  // its own entrance and its data across its own levels, so they share one page.
-  const pageKey = parts
-    ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
-  // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
-  const anchored = useRef(null)
+  // back out, slides sideways across clicked sub-tabs, and glides vertically on
+  // scroll-detent flips. Usage keeps its own entrance and data across its own levels.
+  const pageKey = `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+  const domainScope = section
+    ? `dsh:${section.id}`
+    : depth > 0
+      ? `detail:${pageKey}`
+      : `group:${activeGroup.id}`
+  // The sub-tab moved to via tab click, keyboard, or scroll detent; its route preserves any
+  // saved part request within the same domain.
+  const preservingTab = useRef(null)
+  const pendingScrollMove = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
-  // with the part while the user moves between the domain's parts; a new request replaces it,
+  // with the part while the user moves between the domain's sub-pages; a new request replaces it,
   // and another domain or an explicit direct route (like "Show all") clears it.
-  const requests = useRef({ pageKey, route: null, parts: {} })
-  if (requests.current.pageKey !== pageKey) requests.current = { pageKey, route: null, parts: {} }
+  const requests = useRef({ scope: domainScope, route: null, parts: {} })
+  if (requests.current.scope !== domainScope) requests.current = { scope: domainScope, route: null, parts: {} }
   const route = `${shown}|${id ?? ''}|${jump}`
   if (requests.current.route !== route) {
     requests.current.route = route
     if (shown === 'bot-models' || shown === 'schedules') {
       if (id) requests.current.parts[shown] = { key: `${shown}:${id}:${jump}`, id }
-      else if (anchored.current !== shown) delete requests.current.parts[shown]
+      else if (preservingTab.current !== shown) delete requests.current.parts[shown]
     }
+    preservingTab.current = null
   }
   const request = part => requests.current.parts[part]
   useEffect(() => { setError('') }, [pageKey])
@@ -815,21 +803,14 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       if (advancedToken !== 0) setAdvancedToken(0)
     }
   }, [shown])
-  // A section guide runs while its domain stays open.
+  // A section guide runs while its own page stays open.
   useEffect(() => {
     if (!tour || tour.mode === 'full') return
-    const owner = groups.find(group => group.pages.some(([key]) => key === tour.mode))
-    if (section || owner?.id !== activeGroup?.id || depth > 0) setTour(null)
+    if (section || depth > 0 || tour.mode !== shown) setTour(null)
   }, [tour, shown, section, depth])
 
-  // Opening a part scrolls to it, the first part to the top; a page's own data can still
-  // arrive and move it, so the jump repeats once the page has settled unless the user
-  // scrolled meanwhile. An anchor scrolls smoothly on its own and holds until arrival.
   const userScrolled = useRef(false)
   const pendingAdvancedScroll = useRef(false)
-  const heading = useRef(null)
-  const headingTimer = useRef(0)
-  useEffect(() => () => clearTimeout(headingTimer.current), [])
   const scrollToAdvanced = () => {
     const box = scrollRef.current ?? dialogRef.current?.querySelector?.('.bt-settings-scroll')
     const target = box?.querySelector?.('[data-tour="advanced"]')
@@ -837,13 +818,6 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16
     box.scrollTo?.({ top: Math.max(0, top), behavior: 'auto' })
     return true
-  }
-  const scrollToPart = (key, smooth) => {
-    const box = scrollRef.current
-    const target = box?.querySelector?.(`[data-part="${key}"]`)
-    if (!box || !target) return
-    const top = key === partKeys[0] ? 0 : target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
-    box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' })
   }
   const diagOpenToken = isDiagRoute ? jump + 1 : 0
   useEffect(() => {
@@ -923,77 +897,38 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   }, [shown, advancedToken])
   useEffect(() => {
     userScrolled.current = false
-    if (!parts) return undefined
-    if (anchored.current === shown) { anchored.current = null; return undefined }
-    anchored.current = null
-    heading.current = null
-    setSpied(shown)
-    const settle = () => {
-      if (userScrolled.current) return
-      if (shown === 'general' && pendingAdvancedScroll.current) {
-        if (scrollToAdvanced()) return
-      }
-      scrollToPart(shown, false)
-    }
-    const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(settle) : 0
-    const later = setTimeout(settle, 420)
-    // Lazy sibling sections above the target part may resolve after 420 ms and grow;
-    // keep re-anchoring until the user takes over scrolling or the settle window ends.
-    let observer = null
-    let stopObserve = 0
-    const box = scrollRef.current
-    if (box && typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(() => {
-        if (userScrolled.current) { observer?.disconnect(); observer = null; return }
-        settle()
-      })
-      for (const el of box.querySelectorAll?.('[data-part]') ?? []) observer.observe(el)
-      stopObserve = setTimeout(() => {
-        observer?.disconnect()
-        observer = null
-        pendingAdvancedScroll.current = false
-      }, 3000)
-    }
-    return () => {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-      clearTimeout(later)
-      clearTimeout(stopObserve)
-      observer?.disconnect()
-    }
-  }, [shown, pageKey, jump])
-  const onPartsScroll = () => {
-    const next = partAt(scrollRef.current)
-    if (heading.current !== null) {
-      if (next !== heading.current) return
-      heading.current = null
-    }
-    if (next && next !== spied) setSpied(next)
-  }
+    if (jump === 0 || pendingAdvancedScroll.current || isDiagRoute) return
+    scrollRef.current?.scrollTo?.({ top: 0, behavior: 'auto' })
+  }, [jump, isDiagRoute])
   const takeOver = () => {
     userScrolled.current = true
     pendingAdvancedScroll.current = false
-    heading.current = null
   }
   const goPart = (key) => {
     if (tourRef.current) dismissTour()
-    if (tabbed) {
-      userScrolled.current = false
-      pendingAdvancedScroll.current = false
-      if (key !== shown) actions.openSettings(key)
+    userScrolled.current = false
+    pendingAdvancedScroll.current = false
+    if (key === shown) {
+      scrollRef.current?.scrollTo?.({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' })
       return
     }
-    userScrolled.current = true
-    pendingAdvancedScroll.current = false
-    heading.current = key
-    clearTimeout(headingTimer.current)
-    headingTimer.current = setTimeout(() => { heading.current = null }, 900)
-    setSpied(key)
-    scrollToPart(key, true)
-    if (key !== shown) {
-      anchored.current = key
-      hostActions.openSettings(key)
-    }
+    preservingTab.current = key
+    actions.openSettings(key)
   }
+  const stepPart = useCallback((dir) => {
+    if (!domainPages) return false
+    const currentIndex = partKeys.indexOf(shown)
+    const nextIndex = currentIndex + dir
+    if (currentIndex < 0 || nextIndex < 0 || nextIndex >= partKeys.length) return false
+    const nextKey = partKeys[nextIndex]
+    if (tourRef.current) dismissTour()
+    userScrolled.current = false
+    pendingAdvancedScroll.current = false
+    preservingTab.current = nextKey
+    pendingScrollMove.current = { key: nextKey, way: dir > 0 ? 'down' : 'up' }
+    actions.openSettings(nextKey)
+    return true
+  }, [domainPages, partKeys, shown, dismissTour, actions])
   const onAnchorKeyDown = (event) => {
     if (!domainPages) return
     const currentIndex = partKeys.indexOf(activePart ?? shown)
@@ -1018,10 +953,12 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     ...extra.map(row => `dsh:${row.id}`),
     ...groups.filter(group => group.section === 'last').map(group => group.id),
   ]
-  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: tabbed ? partKeys.indexOf(shown) : -1 }
+  const place = { key: pageKey, nav: navKey, navIndex: railOrder.indexOf(navKey), depth, tab: domainPages ? partKeys.indexOf(shown) : -1 }
   const moveRef = useRef({ place, move: null, held: false })
   if (moveRef.current.place.key !== pageKey) {
-    moveRef.current = { place, move: pageMove(moveRef.current.place, place), held: transition.pending() }
+    const scrollWay = pendingScrollMove.current?.key === shown ? pendingScrollMove.current.way : null
+    pendingScrollMove.current = null
+    moveRef.current = { place, move: scrollWay ?? pageMove(moveRef.current.place, place), held: transition.pending() }
   }
   const dataMove = moveRef.current.held ? undefined : moveRef.current.move ?? undefined
   const landed = useRef(pageKey)
@@ -1029,7 +966,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     const moved = landed.current !== pageKey
     landed.current = pageKey
     // Only the page in view can hold the change: Usage stays mounted, hidden, when another is open.
-    transition.land(moved ? moveRef.current.move ?? 'swap' : null, dialogRef.current?.querySelector('.bt-settings-main>.bt-settings-page, .bt-settings-usage:not([data-off])'))
+    transition.land(moved ? moveRef.current.move ?? 'swap' : null, dialogRef.current?.querySelector('.bt-settings-main>.bt-settings-page, .bt-settings-stage>.bt-settings-page, .bt-settings-usage:not([data-off])'))
   }, [page, id, pageKey, transition])
   useEffect(() => () => transition.cancel(), [transition])
   // Usage stays mounted from its first visit until Settings closes: coming back to it
@@ -1113,7 +1050,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       })
       case 'bots': return h(BotsPage, { roster, actions, run })
       case 'groups': return h(GroupsPage, { roster, actions, run })
-      case 'schedules': return h(SchedulesPage, { key: request('schedules')?.key ?? 'schedules', roster, actions, start: request('schedules')?.id })
+      case 'schedules': return h(SchedulesPage, { key: request('schedules')?.key ?? 'schedules', roster, actions, start: request('schedules')?.id, onClearStart: () => { delete requests.current.parts.schedules } })
       case 'connectors': return h(ConnectorsPage, { roster, actions })
       case 'im': return h(ImPage, { roster, actions })
       case 'phone': return h(PhonePage, { roster, actions, Section: SetSection, Row: SetRow })
@@ -1133,41 +1070,36 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
 
   const body = () => {
     if (shown === 'usage') return null
-    if (parts) {
-      return h('div', {
+    if (domainPages) {
+      return h(PagedScrollStage, {
+        scrollRef,
+        pages: domainPages,
+        currentKey: shown,
+        scrollKey: pageKey,
+        enabled: !leaving && !palette && !tour,
+        onStep: stepPart,
+      },
+      h('div', {
         key: pageKey,
         ref: scrollRef,
+        role: 'tabpanel',
+        id: `bt-tabpanel-${shown}`,
+        'aria-labelledby': `bt-anchor-${shown}`,
         className: 'bt-settings-scroll bt-settings-page bt-settings-parts',
         'data-move': dataMove,
         'data-page': shown,
-        onScroll: onPartsScroll,
         onWheel: takeOver,
         onTouchMove: takeOver,
         onKeyDown: (event) => { if (SCROLL_KEYS.has(event.key) || event.key === 'Enter') takeOver() },
         onPointerDownCapture: takeOver,
       },
       errorLine,
-      parts.map(([key, partLabel], index) => {
-        const ownHead = index === 0 || OWN_HEAD_PARTS.has(key)
-        return h('section', {
-          key,
-          className: 'bt-set-part',
-          'data-part': key,
-          'data-own-head': ownHead ? '' : undefined,
-          'aria-label': ownHead ? t(partLabel) : undefined,
-          'aria-labelledby': ownHead ? undefined : `bt-part-${key}`,
-        },
-        ownHead ? null : h('h3', { id: `bt-part-${key}`, className: 'bt-part-head' }, t(partLabel), beta(key)),
-        h(PageBoundary, { reset: `${pageKey}:${key}` }, partPage(key)))
-      }))
+      h(PageBoundary, { reset: pageKey }, partPage(shown))))
     }
     return h('div', {
       key: pageKey,
       ref: scrollRef,
-      role: tabbed ? 'tabpanel' : undefined,
-      id: tabbed ? `bt-tabpanel-${shown}` : undefined,
-      'aria-labelledby': tabbed ? `bt-anchor-${shown}` : undefined,
-      className: tabbed ? 'bt-settings-scroll bt-settings-page bt-settings-parts' : 'bt-settings-scroll bt-settings-page',
+      className: 'bt-settings-scroll bt-settings-page',
       'data-move': dataMove,
       'data-page': shown,
       onWheel: takeOver,
@@ -1176,7 +1108,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       onPointerDownCapture: takeOver,
     },
       errorLine,
-      h(PageBoundary, null,
+      h(PageBoundary, { reset: pageKey },
         atHome ? h(OverviewPage, {
           roster, actions, run, icons: PAGE_ICONS, hasProviders, needsModel, homeGroups,
           homeStatus: key => groupStatus(key),
@@ -1210,7 +1142,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,
         room ? h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run })) : null,
-        !parts && !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
+        !atHome && !bot && !creatingBot && !room && !enginePlugins && !providerRoute && !section && !['account', 'general', 'appearance', 'plugins', 'usage'].includes(shown) ? partPage(shown) : null))
   }
 
   return h(Dialog, {
@@ -1253,11 +1185,11 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
               onClick: () => startTour(guideKey),
             }, h(CompassIcon), t('Guide')) : null)),
         domainPages ? h('div', { className: 'bt-settings-anchors-wrap' },
-          h(tabbed ? 'div' : 'nav', {
+          h('div', {
             ref: anchors.box,
-            role: tabbed ? 'tablist' : undefined,
+            role: 'tablist',
             className: 'bt-settings-anchors',
-            'aria-label': tabbed ? t(activeGroup.label) : t('On this page'),
+            'aria-label': t(activeGroup.label),
             onKeyDown: onAnchorKeyDown,
           },
             h('span', { ref: anchors.thumb, className: 'bt-thumb', 'aria-hidden': true }),
@@ -1265,12 +1197,11 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
               key,
               id: `bt-anchor-${key}`,
               type: 'button',
-              role: tabbed ? 'tab' : undefined,
-              tabIndex: tabbed ? (activePart === key ? 0 : -1) : undefined,
+              role: 'tab',
+              tabIndex: activePart === key ? 0 : -1,
               className: 'bt-anchor',
-              'aria-selected': tabbed ? activePart === key : undefined,
-              'aria-controls': tabbed && activePart === key ? `bt-tabpanel-${key}` : undefined,
-              'aria-current': !tabbed && activePart === key ? 'location' : undefined,
+              'aria-selected': activePart === key,
+              'aria-controls': activePart === key ? `bt-tabpanel-${key}` : undefined,
               onClick: () => goPart(key),
             }, t(partLabel), beta(key))))) : null,
         body(),
