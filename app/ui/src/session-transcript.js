@@ -19,11 +19,14 @@ const EMPTY_ARRAY = Object.freeze([])
 // from ds-bot/src/host/constants.js; app UI must not import host modules).
 const PASS_RE = /^[[【]\s*pass\s*[\]】]$/i
 const PASS_STREAM_RE = /^[[【]\s*(?:p(?:a(?:s(?:s\s*[\]】]?)?)?)?)?$/i
-const SILENT_RE = /^(?:[[【(（]\s*(?:pass|silent|silence|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完|完毕|无回复|无需回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)$/i
-const BOT_ROLES = new Set(['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'])
-const isHiddenSilent = (text, botTriggered) => {
-  const s = text.trim()
-  return PASS_RE.test(s) || (botTriggered && SILENT_RE.test(s))
+const SILENT_RE = /^(?:[[【(（]\s*(?:pass|silen(?:t|ce)|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完毕?|无需?回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)$/i
+const BOT_ROLE_RE = /^(?:(?:task-)?report|reply|ask_back|answer|request)$/
+const hideText = (s, b) => PASS_RE.test(s) || (b && SILENT_RE.test(s))
+const chunkOpen = (c) => { const t = (c?.chunk ?? c)?.type; return t === 'text-delta' || t === 'block-start' ? 1 : t === 'block-end' || t === 'finish' ? 0 : -1 }
+const isTextChunkOpen = (w) => {
+  for (let a = w?.tail; a; a = a.before) { const r = chunkOpen(a.chunk); if (r >= 0) return r > 0 }
+  for (let i = w?.base?.length ?? 0; i--;) { const r = chunkOpen(w.base[i]); if (r >= 0) return r > 0 }
+  return false
 }
 
 // Strips a leading `<signature>...</signature>` reasoning prefix meant for the model,
@@ -408,7 +411,7 @@ export function extractTurnFacts(events, { roster, sessionId, classic = false } 
       const text = content
         .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
         .map(block => stripToolCallTags(block.text))
-        .filter(part => part.trim() !== '' && (classic || !isHiddenSilent(part, botTriggered)))
+        .filter(part => { const s = part.trim(); return s !== '' && (classic || !hideText(s, botTriggered)) })
         .join('\n\n')
       if (text !== '') lastAssistantText.set(turn, text)
     } else if (event.type === 'turn/end') {
@@ -436,72 +439,45 @@ const isBareHandoffSource = source => source?.kind === 'bot' && source.handoff =
 const isRealTurnOverrideSource = (source) => {
   if (!source || typeof source !== 'object') return false
   if (source.kind === 'user' || source.kind === 'user-question-reply' || source.kind === 'schedule') return true
-  if (source.kind === 'bot') {
-    return !isBareHandoffSource(source)
-      && source.silent !== true
-      && source.role !== 'task-handoff'
-      && source.role !== 'note'
-      && source.role !== 'cancelled'
-      && source.role !== 'stopped'
-  }
-  return false
+  return source.kind === 'bot' && !isBareHandoffSource(source) && source.silent !== true
+    && !/^(?:task-handoff|note|cancelled|stopped)$/.test(source.role || '')
 }
 
-// Identifies idle bare-handoff turns directly from the session's own events so the UI
-// never flashes `HANDOFF_ACK` text or a Stop button while waiting for `roster.exchangeTurns`.
+// Identifies idle bare-handoff and Bot-triggered turns directly from the session's own events
+// so the UI never flashes `HANDOFF_ACK` or silent words while waiting for `roster.exchangeTurns`.
 function bareHandoffStateOf(events) {
   const bare = new Set()
   const overridden = new Set()
   const botTurns = new Set()
   const nonBotTurns = new Set()
+  const setFlag = (a, b, t, v) => { if (v) { if (!b.has(t)) a.add(t) } else { b.add(t); a.delete(t) } }
   let currentTurn
-  let pendingBare = false
-  let pendingOverride = false
-  let pendingBot = false
-  let pendingNonBot = false
+  let pBare = 0
+  let pBot = 0
   for (const event of Array.isArray(events) ? events : []) {
     if (event?.type === 'turn/start') {
       currentTurn = Number.isInteger(event.data?.turn) ? event.data.turn : undefined
       if (Number.isInteger(currentTurn)) {
-        if (pendingOverride) {
-          overridden.add(currentTurn)
-          bare.delete(currentTurn)
-        } else if (pendingBare && !overridden.has(currentTurn)) {
-          bare.add(currentTurn)
-        }
-        if (pendingNonBot) {
-          nonBotTurns.add(currentTurn)
-          botTurns.delete(currentTurn)
-        } else if (pendingBot && !nonBotTurns.has(currentTurn)) {
-          botTurns.add(currentTurn)
-        }
+        if (pBare) setFlag(bare, overridden, currentTurn, pBare === 1)
+        if (pBot) setFlag(botTurns, nonBotTurns, currentTurn, pBot === 1)
       }
-      pendingBare = pendingOverride = pendingBot = pendingNonBot = false
+      pBare = pBot = 0
     } else if (event?.type === 'turn/end') {
       currentTurn = undefined
-      pendingBare = pendingOverride = pendingBot = pendingNonBot = false
+      pBare = pBot = 0
     } else if (event?.type === 'user/message') {
       const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
       const source = event.data?.source
-      const isBot = source?.kind === 'bot' && source.audience !== 'user' && BOT_ROLES.has(source.role)
+      const isBot = source?.kind === 'bot' && source.audience !== 'user' && BOT_ROLE_RE.test(source.role || '')
       if (!Number.isInteger(turn)) {
-        if (isBareHandoffSource(source)) {
-          if (!pendingOverride) pendingBare = true
-        } else if (isRealTurnOverrideSource(source)) {
-          pendingOverride = true
-          pendingBare = false
-          if (isBot) { if (!pendingNonBot) pendingBot = true }
-          else { pendingNonBot = true; pendingBot = false }
-        }
+        if (isBareHandoffSource(source)) { if (!pBare) pBare = 1 }
+        else if (isRealTurnOverrideSource(source)) { pBare = 2; pBot = isBot ? (pBot || 1) : 2 }
         continue
       }
-      if (isBareHandoffSource(source)) {
-        if (!overridden.has(turn)) bare.add(turn)
-      } else if (isRealTurnOverrideSource(source)) {
-        overridden.add(turn)
-        bare.delete(turn)
-        if (isBot) { if (!nonBotTurns.has(turn)) botTurns.add(turn) }
-        else { nonBotTurns.add(turn); botTurns.delete(turn) }
+      if (isBareHandoffSource(source)) setFlag(bare, overridden, turn, true)
+      else if (isRealTurnOverrideSource(source)) {
+        setFlag(bare, overridden, turn, false)
+        setFlag(botTurns, nonBotTurns, turn, isBot)
       }
     }
   }
@@ -1015,7 +991,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         texts = []
         mentionRefsByText = Array.isArray(rawMentions) ? [] : rawMentions
         for (let i = 0; i < rawTexts.length; i += 1) {
-          if (isHiddenSilent(rawTexts[i], botTrig)) continue
+          if (hideText(rawTexts[i].trim(), botTrig)) continue
           texts.push(rawTexts[i])
           if (Array.isArray(rawMentions)) mentionRefsByText.push(rawMentions[i])
         }
@@ -1305,13 +1281,10 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     .map(block => stripToolCallTags(block.text))
     .filter(text => text.trim() !== '')
   const lastBlock = writing.at(-1)
-  const lastChunk = log.writing?.tail?.chunk ?? log.writing?.base?.at?.(-1)
-  const tailTextOpen = lastBlock?.type === 'text' && stripToolCallTags(lastBlock.text || '').trim() !== ''
-    && lastChunk?.type !== 'block-end' && lastChunk?.type !== 'finish'
+  const tailTextOpen = lastBlock?.type === 'text' && stripToolCallTags(lastBlock.text || '').trim() !== '' && isTextChunkOpen(log.writing)
   const texts = classic ? rawTexts : rawTexts.filter((text, i) => {
     const s = text.trim()
-    if (PASS_RE.test(s) || (tailTextOpen && i === rawTexts.length - 1 && PASS_STREAM_RE.test(s))) return false
-    return !(committed.botTurns?.has(effectiveWritingTurn) && SILENT_RE.test(s))
+    return !hideText(s, committed.botTurns?.has(effectiveWritingTurn)) && !(tailTextOpen && i === rawTexts.length - 1 && PASS_STREAM_RE.test(s))
   })
   let reasoning = liveReasoning
   let activity = liveActivity

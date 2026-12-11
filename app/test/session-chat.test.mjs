@@ -3805,8 +3805,38 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
   assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], [], 'open trailing [PA held back')
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 4, index: 2, time: 2302, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } } }).log
   assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block renders immediately on block-end')
-  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 5, index: 3, time: 2303, chunk: { type: 'block-start', index: 1, blockType: 'reasoning' } } }).log
-  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 6, index: 4, time: 2304, chunk: { type: 'reasoning-delta', index: 1, text: '思考中' } } }).log
+  // Trailing metadata (`usage`) after `block-end` must not re-hide the closed `[PA` block.
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 5, index: 3, time: 2303, chunk: { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'usage chunk after block-end keeps closed [PA visible')
+  // Snapshot reconnect wrapping `block-end` inside `record.chunk` also keeps closed `[PA` visible.
+  const reconLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      ev('turn/start', 1, 1000, { turn: 1 }),
+      ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+    ],
+    assistantStream: {
+      revision: 5,
+      activeAttempt: {
+        attemptId: 'att-recon',
+        turn: 1,
+        step: 1,
+        startedAfterSeq: 2,
+        nextIndex: 3,
+        stream: [
+          { type: 'chunk', index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+          { type: 'chunk', index: 1, chunk: { type: 'text-delta', index: 0, text: '[PA' } },
+          { type: 'chunk', index: 2, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } },
+        ],
+      },
+    },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(reconLog, { roster, sessionId: 's1' }))], ['[PA'], 'snapshot reconnect unwraps record.chunk block-end for closed [PA')
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 6, index: 4, time: 2304, chunk: { type: 'block-start', index: 1, blockType: 'reasoning' } } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 7, index: 5, time: 2305, chunk: { type: 'reasoning-delta', index: 1, text: '思考中' } } }).log
   assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block stays visible once next block starts')
 
   // Bare handoff and `silent: true` notices never skew Bot vs user turn classification,
