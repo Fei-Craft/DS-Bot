@@ -172,7 +172,7 @@ export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
 
 // Team tools unconditionally refused inside legacy background task sessions.
 export const TASK_HIDDEN_TEAM_TOOLS = [
-  'browser_handoff', 'open_browser',
+  'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
   'open_canvas', 'open_reader',
 ]
