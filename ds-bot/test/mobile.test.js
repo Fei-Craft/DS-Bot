@@ -763,6 +763,67 @@ test('image endpoint passes throughSeq from resolveAgent to sessionController.pa
   await stop()
 })
 
+test('image endpoint finds a spliced-only image in the claim-to-commit window and bounds the scan by the agents seq', async () => {
+  const { ctx, rt, call, history, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const photo = await ctx.get('attachments').saveImage({ data: Buffer.from('spliced png'), mediaType: 'image/png', width: 2, height: 2 })
+  // Realistic claim-to-commit window: the enqueue splice carries the image,
+  // a subsequent claim splice removes it from the inbox (`removedCount: 1, inserted: []`),
+  // and no `user/message` event is committed yet.
+  history[sessionId] = [
+    {
+      seq: 297,
+      time: 297,
+      type: 'agent/inbox/spliced',
+      data: {
+        target: 'next-step',
+        inserted: [{
+          id: 'msg-297',
+          role: 'user',
+          source: { kind: 'user' },
+          content: [{ type: 'image', attachment: photo }],
+        }],
+      },
+    },
+    {
+      seq: 298,
+      time: 298,
+      type: 'agent/inbox/spliced',
+      data: {
+        target: 'next-step',
+        removedCount: 1,
+        inserted: [],
+      },
+    },
+  ]
+  const pageRequests = []
+  const origPage = ctx.sessionController.page
+  ctx.sessionController.page = async (req, signal) => {
+    pageRequests.push(req)
+    return origPage(req, signal)
+  }
+  // Distinct stale disk seq (10) vs live agents map seq (299 -> throughSeq 298)
+  // proves throughSeqOf reads agents.get(id).session.seq rather than falling back to readSessionSeq.
+  const prevReadSessionSeq = rt.readSessionSeq
+  rt.readSessionSeq = async () => 10
+  const prevGet = ctx.get
+  ctx.get = name => (name === 'agents'
+    ? { get: id => (id === sessionId ? { session: { id, seq: 299 }, inbox: { nextTurn: [], nextStep: [] } } : undefined) }
+    : prevGet(name))
+  try {
+    const got = await call('image', { sessionId, attachmentId: photo.attachmentId, preview: true })
+    assert.equal(got.ok, true, `spliced-only image must resolve in the claim window: ${JSON.stringify(got)}`)
+    assert.equal(got.value.mime, 'image/png')
+    assert.equal(Buffer.from(got.value.data, 'base64').toString(), 'spliced png')
+    assert.equal(pageRequests[0]?.throughSeq, 298, 'throughSeqOf must read agents.get(id).session.seq before readSessionSeq')
+  } finally {
+    rt.readSessionSeq = prevReadSessionSeq
+    ctx.get = prevGet
+    await stop()
+  }
+})
+
 test('chat with steps folds the turn tool calls into a steps row after its last text', async () => {
   const { call, history, stop } = start()
   const { chief } = await team(call)
