@@ -104492,15 +104492,15 @@ var RELEASE_NOTES = [
     "notes": {
       "zh": {
         "items": [
-          "更新说明弹窗中的赞助商卡片固定显示在底部栏上方，首屏即可直接看到",
-          "Alpha 测试版支持直接在线升级到同版本号正式版",
-          "本地工具（Claude、Codex、Antigravity 等）工作时中途插话可立即打断响应",
-          "设置中新增自动技能与规则建议开关，可按需开启或关闭",
-          "优化自动记忆与学习精准度，减少无效提炼",
-          "修复长对话滚动时的画面闪烁问题",
-          "修复中途插话时回复耗时计时提前清零的问题"
+          "新增 ModelGo、Step 等多家模型提供商，支持使用 SpaceXSI 订阅模型",
+          "优化了插话，本地 Agent 也能立即生效",
+          "聊天里的本地预览链接，点一下就能在右侧内置浏览器直接打开",
+          "Alpha 测试版支持直接在线升级到正式版",
+          "设置里新增自动技能与规则建议开关，不想用时可以随时关闭",
+          "自动记忆和学习更精准克制，减少无用打扰",
+          "修复长对话滚动闪烁、发图缩略图加载、插话耗时显示及偶现 [PASS] 气泡的问题"
         ],
-        "intro": "优化更新弹窗与升级体验，修复长对话闪烁和本地工具插话响应。",
+        "intro": "优化插话响应、本地预览与聊天体验，支持更多模型提供商。",
         "sponsor": {
           "title": "ModelGo 已内置",
           "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
@@ -104510,15 +104510,15 @@ var RELEASE_NOTES = [
       },
       "en": {
         "items": [
-          "Pinned the sponsor card above the footer in the release notes dialog so it stays visible on open",
+          "Added ModelGo, Step, and other model providers, plus SpaceXSI subscription models",
+          "Improved mid-turn follow-ups so local Agents respond right away too",
+          "Click local preview links in chat to open them directly in the right-side browser",
           "Alpha builds can now update directly to the matching stable release",
-          "Sending a follow-up mid-turn now interrupts local CLI agents (Claude, Codex, ACP) right away",
-          "Added a Settings toggle to turn automatic skill and AGENTS.md suggestions on or off",
-          "Improved automatic memory and learning restraint to avoid noisy suggestions",
-          "Fixed scroll flicker in long conversations",
-          "Fixed turn elapsed time resetting before a mid-turn follow-up is actually read"
+          "Added a Settings toggle to turn automatic skill and rule suggestions on or off",
+          "Automatic memory and learning are now more accurate and less noisy",
+          "Fixed long-chat scroll flicker, missing sent image thumbnails, elapsed-time resets, and stray [PASS] bubbles"
         ],
-        "intro": "Keeps the sponsor card visible in release notes, fixes Alpha-to-stable updates, and polishes responsiveness.",
+        "intro": "More model providers, faster mid-turn follow-ups, built-in local previews, and chat fixes.",
         "sponsor": {
           "title": "ModelGo built in",
           "body": "One API key for leading models. Up to $25 bonus on first top-up.",
