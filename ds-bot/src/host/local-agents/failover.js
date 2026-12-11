@@ -84,6 +84,7 @@ function quotaResetAfterExhaustionMs(quotaView, nowMs) {
 // healthy sibling models before an actual quota error occurs.
 function passiveQuotaCooldown(quotaView, nowMs) {
   if (quotaView?.stale === true) return null
+  if (quotaView?.creditsAvailable === true) return null
   const windows = activeNumericWindows(quotaView)
   if (windows.length === 0) return null
   let earliestReset = null
