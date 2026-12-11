@@ -1474,7 +1474,6 @@ export class AcpEngine {
               turn.controller.abort(new Error('cancel acknowledgement timed out'))
               resolve()
             }, this.cancelAckTimeoutMs)
-            timer.unref?.()
           }
         }),
       ])

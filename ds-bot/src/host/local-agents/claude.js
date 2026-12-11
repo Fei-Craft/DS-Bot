@@ -921,7 +921,6 @@ class ClaudeSession {
             timedOut = true
             resolve()
           }, this.engine.cancelAckTimeoutMs)
-          timer.unref?.()
         }),
       ])
     } finally {
