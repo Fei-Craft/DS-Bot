@@ -2160,7 +2160,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       })
       .catch((failure) => {
         if (fileReqsRef.current.get(entry.id) !== reqId) return
-        if (failure?.code === 'bot/refused' && entry.fallback !== null) {
+        if ((failure?.code === 'bot/refused' || failure?.code === 'bot/not-found') && entry.fallback !== null) {
           void Promise.resolve().then(() => entry.fallback()).catch(() => {
             actions.notice?.(t('Could not save this file'))
           })

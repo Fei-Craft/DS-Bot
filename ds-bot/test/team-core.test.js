@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   assembleTeamActions,
+  changedFileTarget,
   clearFailedSends,
   createBrowserController,
   createDraftFiles,
@@ -563,6 +564,114 @@ test('team-core assembleTeamActions orchestrates openChanges, steerQueued, openS
   assert.equal(closedPanelCount, 1)
   assert.equal(typeof actions.holdSettingsLook(), 'function')
   assert.equal(SETTINGS_PANEL_IDS.has('models'), true)
+})
+
+// #3640: the diff goes with the Session that produced it, so an unavailable row opens the file
+// through the same action a file click uses. Deleted files cannot be opened, and a host without a
+// per-file open has to say so instead of claiming something happened.
+test('an unavailable change row opens a live file, or says why it cannot (#3640)', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  store.roster.set(indexRoster({ revision: 1, bots: [{ id: 'bot-a', sessionId: 'bot-a', parts: ['bot-a'] }], rooms: [], agents: [] }))
+  const opened = []
+  const toasts = []
+  const filesTab = []
+  const makeActions = ({ host = {}, extra = {} } = {}) => {
+    const made = assembleTeamActions({
+      call: async () => false,
+      after: p => p,
+      store,
+      foldWrites: sectionFoldWrites(),
+      panelFolded: () => false,
+      nav: createNavigationActions({ call: async () => ({}), after: p => p, pull: async () => false, store, onRetry: () => {}, onRecovered: () => {}, onLand: () => {} }),
+      updateCtrl: createUpdateController({ call: async () => ({}), update: store.update, getAppUpdates: () => null, getOwnAppUpdates: () => null }),
+      browserCtrl: createBrowserController({ call: async () => ({}), store, bridge: null }),
+      host: {
+        openChanges: () => { throw new Error('the review must not open when the diff is gone') },
+        canOpenFiles: () => true,
+        openFiles: () => filesTab.push('files'),
+        ...host,
+      },
+      extra,
+    })
+    made.notice = text => toasts.push(text)
+    return made
+  }
+
+  // The app shell puts `openFile` in `extra`, so it lands on the action surface, never on the
+  // host. This test uses that shape so it exercises the path production actually runs.
+  const actions = makeActions({ extra: { openFile: async file => { opened.push(file) } } })
+
+  // A clicked row keeps its own path.
+  await actions.openChanges({ sessionId: 'bot-a', seq: 3, turn: 1, initialPath: 'src/own.js', files: [{ path: 'src/first.js', added: 2, deleted: 1 }] })
+  assert.equal(opened.at(-1).path, 'src/own.js')
+  assert.equal(opened.at(-1).sessionId, 'bot-a')
+  assert.equal(typeof opened.at(-1).onUnavailable, 'function', 'the preview gets a fallback for a file that vanished')
+  const saidBefore = toasts.length
+  opened.at(-1).onUnavailable()
+  assert.equal(toasts.length, saidBefore + 1, 'a file that vanished while previewing still says so')
+  assert.match(toasts.at(-1), /no longer available/)
+
+  // The header skips a deleted file and takes the first live one.
+  await actions.openChanges({ sessionId: 'bot-a', seq: 4, turn: 1, files: [{ path: 'gone.js', added: 0, deleted: 9 }, { path: 'shown.js', added: 1, deleted: 0 }] })
+  assert.equal(opened.at(-1).path, 'shown.js')
+
+  // A host that keeps `openFile` on the host still works.
+  const hostOpened = []
+  await makeActions({ host: { openFile: async file => { hostOpened.push(file) } } }).openChanges({ sessionId: 'bot-a', seq: 5, turn: 1, files: [{ path: 'host.js', added: 1, deleted: 0 }] })
+  assert.equal(hostOpened.at(-1).path, 'host.js')
+
+  // A failing open falls back to the notice instead of pretending it worked.
+  const before = opened.length
+  await makeActions({ host: { canOpenFiles: () => false }, extra: { openFile: async () => { throw Object.assign(new Error('nope'), { code: 'bot/not-found' }) } } })
+    .openChanges({ sessionId: 'bot-a', seq: 6, turn: 1, files: [{ path: 'x.js', added: 1, deleted: 0 }] })
+  assert.equal(opened.length, before)
+  assert.match(toasts.at(-1), /no longer available/)
+
+  // A card whose files were all deleted opens nothing and says so.
+  await actions.openChanges({ sessionId: 'bot-a', seq: 7, turn: 1, files: [{ path: 'gone.js', added: 0, deleted: 3 }] })
+  assert.equal(opened.length, before)
+  assert.equal(filesTab.length, 0)
+  assert.match(toasts.at(-1), /no longer available/)
+
+  // A clicked deleted row is not opened either, even when the card also lists a live file.
+  await actions.openChanges({ sessionId: 'bot-a', seq: 8, turn: 1, initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 3 }, { path: 'alive.js', added: 1, deleted: 0 }] })
+  assert.equal(opened.length, before)
+  assert.match(toasts.at(-1), /no longer available/)
+
+  // Without a per-file open the Files tab is opened, but only when the host can actually show it.
+  const filesTabActions = makeActions()
+  await filesTabActions.openChanges({ sessionId: 'bot-a', seq: 9, turn: 1, files: [{ path: 'x.js', added: 1, deleted: 0 }] })
+  assert.equal(filesTab.length, 1, 'the Files tab is opened when no per-file open exists')
+
+  const noFilesTab = makeActions({ host: { canOpenFiles: () => false } })
+  const said = toasts.length
+  await noFilesTab.openChanges({ sessionId: 'bot-a', seq: 10, turn: 1, files: [{ path: 'x.js', added: 1, deleted: 0 }] })
+  assert.equal(filesTab.length, 1, 'a host without the Files tab is not asked to open it')
+  assert.equal(toasts.length, said + 1, 'a host without the Files tab still says why nothing opened')
+  assert.match(toasts.at(-1), /no longer available/)
+
+  // A host that never defines the capability is not the same as one that says yes: the shared
+  // action folds a missing host member to false, and the row still says why nothing opened.
+  const noCapability = makeActions({ host: { canOpenFiles: undefined } })
+  const saidUndefined = toasts.length
+  await noCapability.openChanges({ sessionId: 'bot-a', seq: 11, turn: 1, files: [{ path: 'x.js', added: 1, deleted: 0 }] })
+  assert.equal(filesTab.length, 1, 'an undefined capability is not treated as available')
+  assert.equal(toasts.length, saidUndefined + 1, 'an undefined capability still says why nothing opened')
+  assert.match(toasts.at(-1), /no longer available/)
+
+  // The plugin host needs a turn number to open the review, but that gate must not block the
+  // file fallback: the diff is already known to be gone.
+  await makeActions({ host: { requireChangesTurn: true }, extra: { openFile: async file => { opened.push(file) } } })
+    .openChanges({ sessionId: 'bot-a', seq: 12, files: [{ path: 'still.js', added: 1, deleted: 0 }] })
+  assert.equal(opened.at(-1).path, 'still.js')
+
+  // The pure helper: deleted entries are skipped, empty paths are ignored.
+  assert.equal(changedFileTarget({ files: [{ path: '' }, { path: 'b.js', added: 1 }] }), 'b.js')
+  assert.equal(changedFileTarget({ files: [] }), undefined)
+  assert.equal(changedFileTarget({ files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), undefined)
+  assert.equal(changedFileTarget({ initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), undefined)
+  assert.equal(changedFileTarget({ initialPath: 'own.js', files: [] }), 'own.js')
 })
 
 test('team-core pull preserves question drafts for rescue when session recovery replaces a surviving Bot part', async () => {
