@@ -5,15 +5,22 @@ const own = (map, id) => map && Object.hasOwn(map, id) ? map[id] : undefined
 
 export function pendingCards(state, kind, sessionId) {
   const head = own(slots(state, kind), sessionId)
-  if (head === undefined) return []
-  return [head, ...(own(state[backlogKey(kind)], sessionId) ?? [])]
+  if (!head) return []
+  const queue = own(state[backlogKey(kind)], sessionId)
+  return Array.isArray(queue) ? [head, ...queue.filter(card => typeof card?.id === 'string')] : [head]
+}
+
+export function* pendingCardEntries(state, kind) {
+  for (const sessionId of Object.keys(slots(state, kind) ?? {})) {
+    for (const card of pendingCards(state, kind, sessionId)) yield [sessionId, card]
+  }
 }
 
 function writeCards(state, kind, sessionId, cards) {
-  const map = slots(state, kind)
+  const map = state[kind === 'question' ? 'questions' : 'views'] ??= {}
   const key = backlogKey(kind)
   if (cards.length) map[sessionId] = cards[0]
-  else if (map) delete map[sessionId]
+  else delete map[sessionId]
   if (cards.length > 1) (state[key] ??= {})[sessionId] = cards.slice(1)
   else if (state[key]) delete state[key][sessionId]
 }
@@ -43,8 +50,8 @@ export function putCard(rt, kind, sessionId, card, work) {
         && previous.multiSelect === card.multiSelect && previous.allowCustom === card.allowCustom
         && previous.issueDraft === card.issueDraft && JSON.stringify(previous.options ?? previous.view) === JSON.stringify(card.options ?? card.view)))
   if (duplicate) return duplicate
-  if (cards.length && card.imOrigin === undefined) {
-    const origin = work?.kind === 'foreground' ? rt.captureImOrigin?.(sessionId) : rt.coordWorkImOrigin?.(work)
+  if (card.imOrigin === undefined) {
+    const origin = !work || work.kind === 'foreground' ? rt.captureImOrigin?.(sessionId) : rt.coordWorkImOrigin?.(work)
     card.imOrigin = origin ?? null
   }
   if (work) {
@@ -81,7 +88,9 @@ export function restoreCard(rt, kind, sessionId, card, previousIds) {
 
 export function moveCards(state, kind, from, to) {
   const cards = pendingCards(state, kind, from)
-  if (!cards.length) return
-  writeCards(state, kind, to, cards.map(card => card.callId && !card.callSessionId ? { ...card, callSessionId: from } : card))
+  if (!cards.length || from === to) return
+  const ids = new Set(cards.map(card => card.id))
+  const moved = cards.map(card => card.callId && !card.callSessionId ? { ...card, callSessionId: from } : card)
+  writeCards(state, kind, to, [...moved, ...pendingCards(state, kind, to).filter(card => !ids.has(card.id))])
   writeCards(state, kind, from, [])
 }

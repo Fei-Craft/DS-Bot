@@ -3,6 +3,7 @@
 // `api_idempotency_key`), without maintaining a duplicate `api-runs.json` state machine,
 // duplicate session/room/task index maps, or polling timers.
 //   queued -> running -> waiting_human -> running -> completed | stopped | failed
+import { pendingCardEntries, pendingCards, removeCard, restoreCard } from '../pending-cards.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
@@ -576,7 +577,7 @@ export function createRunCoordinator(rt, auth) {
       const room = rt.roomOf(tracker.run.target.id)
       if (room === undefined) throw Object.assign(new Error('Group not found'), { code: 'api/not-found' })
       if (rt.sessionOfRoom(room) !== sessionId || isRoomBusyForLaunch(room.id, sessionId, tracker)) return false
-      tracker.dispatched = true
+      markDispatched(tracker)
       tracker.dispatchSessionId = sessionId
       return true
     }
@@ -989,6 +990,21 @@ export function createRunCoordinator(rt, auth) {
 
   // Inspects whether a Bot/session/room currently has any open human-interaction card
   // by reading `rt.coordDb` `waits` alongside live host card state.
+  function actionCard(action) {
+    if (action.kind !== 'question' && action.kind !== 'view') return undefined
+    return pendingCards(state, action.kind, action.sessionId).find(card => card.id === action.actionId)
+  }
+
+  // An API prompt may be queued behind unrelated work. Snapshot at dispatch,
+  // before the prompt can create cards, so older decisions stay with their owner.
+  function markDispatched(tracker) {
+    tracker.priorCardIds ??= new Set()
+    for (const kind of ['question', 'view']) {
+      for (const [, card] of pendingCardEntries(state, kind)) tracker.priorCardIds.add(card.id)
+    }
+    tracker.dispatched = true
+  }
+
   function detectPendingAction(tracker) {
     const { run } = tracker
     if (run.target.kind === 'group' && !tracksGroupWork(tracker)) return null
@@ -1009,7 +1025,7 @@ export function createRunCoordinator(rt, auth) {
 
     // 2. Open ask_user question cards
     for (const sid of sessionIds) {
-      const q = rt.own(state.questions, sid)
+      const q = pendingCards(state, 'question', sid).find(card => !tracker.priorCardIds?.has(card.id))
       if (q !== undefined) {
         const safe = rt.redactGroupVault?.(sid, q) ?? q
         return {
@@ -1026,7 +1042,7 @@ export function createRunCoordinator(rt, auth) {
 
     // 3. Open show_view interactive cards
     for (const sid of sessionIds) {
-      const v = rt.own(state.views, sid)
+      const v = pendingCards(state, 'view', sid).find(card => !tracker.priorCardIds?.has(card.id))
       if (v !== undefined) {
         return {
           kind: 'view',
@@ -1702,8 +1718,7 @@ export function createRunCoordinator(rt, auth) {
         // Check if this turn paused to wait for a human card (question/view/secret/browser_hold).
         const pending = detectPendingAction(tracker)
         if (pending !== null) {
-          const card = pending.kind === 'question' ? rt.own(state.questions, pending.sessionId)
-            : pending.kind === 'view' ? rt.own(state.views, pending.sessionId) : undefined
+          const card = actionCard(pending)
           tracker.waitingReply = {
             sessionId: pending.sessionId,
             callId: card !== undefined || pending.kind === 'browser_hold' ? card?.callId ?? pending.actionId : undefined,
@@ -1933,7 +1948,7 @@ export function createRunCoordinator(rt, auth) {
         checkFileDispatch,
         dispatchSignal,
         fileReceipts: files.length > 0 ? (tracker.fileReceipts ??= new Map()) : undefined,
-        beforePrompt: record.target.kind === 'bot' ? () => { tracker.dispatched = true } : undefined,
+        beforePrompt: record.target.kind === 'bot' ? () => markDispatched(tracker) : undefined,
       })
       if (result?.deferred !== true) {
         for (const attachment of attachments) {
@@ -2556,7 +2571,7 @@ export function createRunCoordinator(rt, auth) {
         return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'Privacy approvals must be completed by the user on the computer or phone' }
       }
     }
-    if (action.kind === 'question' && rt.own(state.questions, action.sessionId)?.id !== action.actionId) {
+    if (action.kind === 'question' && actionCard(action) === undefined) {
       return { ok: false, status: 409, code: 'run/stale-action', message: 'This question is no longer open' }
     }
     if (action.kind === 'secret' || action.kind === 'browser_hold' || action.canRespondViaApi !== true) {
@@ -2581,7 +2596,7 @@ export function createRunCoordinator(rt, auth) {
         return { ok: false, status: 403, code: 'api/scope-required', message: 'The "message" scope is required to answer questions' }
       }
       let normalized = body.answer
-      const question = rt.own(state.questions, action.sessionId)
+      const question = actionCard(action)
       const labels = new Set((question.options ?? []).map(opt => typeof opt === 'string' ? opt : opt?.label).filter(label => typeof label === 'string'))
       const customAllowed = question.allowCustom === true || labels.size === 0
       if (typeof normalized === 'string') {
@@ -2607,8 +2622,8 @@ export function createRunCoordinator(rt, auth) {
       if (!principal.hasScope('message')) {
         return { ok: false, status: 403, code: 'api/scope-required', message: 'The "message" scope is required to answer views' }
       }
-      const pending = rt.own(state.views, action.sessionId)
-      if (pending === undefined || pending.id !== action.actionId) {
+      const pending = actionCard(action)
+      if (pending === undefined) {
         return { ok: false, status: 409, code: 'run/stale-action', message: 'This view is no longer open' }
       }
       const checked = validateViewAnswer(pending.view, body.action, body.values)
@@ -2619,14 +2634,14 @@ export function createRunCoordinator(rt, auth) {
       if (reply === undefined) {
         return { ok: false, status: 400, code: 'api/invalid', message: 'Invalid view response' }
       }
-      delete state.views[action.sessionId]
+      const preceding = removeCard(state, 'view', action.sessionId, pending)
       try {
         await rt.ensureCapabilities(action.sessionId)
         const agent = await rt.resolveAgent(action.sessionId)
         agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }))
         await ctx.sessions.flush(agent.session)
       } catch (error) {
-        state.views[action.sessionId] ??= pending
+        restoreCard(rt, 'view', action.sessionId, pending, preceding)
         throw error
       }
       const db = writableDb()

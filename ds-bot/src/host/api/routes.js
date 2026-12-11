@@ -1,5 +1,6 @@
 // External API /v1/* service handlers and HTTP + SSE route dispatcher.
 // Exported `service` methods are shared verbatim by REST routes, MCP (/mcp), and OpenAI compat.
+import { pendingCards } from '../pending-cards.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -967,12 +968,10 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       for (const a of approvals) {
         pendingActions.push({ kind: 'approval', actionId: a.id, sessionId: a.sessionId, summary: `${a.tool}: ${a.reason}` })
       }
-      if (sid && rt.own(state.questions, sid)) {
-        const q = state.questions[sid]
+      for (const q of sid ? pendingCards(state, 'question', sid) : []) {
         pendingActions.push({ kind: 'question', actionId: q.id, sessionId: sid, summary: String(q.question ?? q.title ?? '') })
       }
-      if (sid && rt.own(state.views, sid)) {
-        const v = state.views[sid]
+      for (const v of sid ? pendingCards(state, 'view', sid) : []) {
         pendingActions.push({ kind: 'view', actionId: v.id, sessionId: sid, summary: String(v.title ?? '') })
       }
       if (sid && rt.own(state.secretRequests, sid)) {
@@ -1381,45 +1380,91 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         throw httpError(400, 'api/invalid', 'Event requires title, summary, body, or payload')
       }
 
-      // Authorize explicit target if provided; private Bots always 404 when unauthorized.
-      let privateBotId
-      let target = null
-      const rawTarget = body.target
-      if (rawTarget && typeof rawTarget === 'object') {
-        if (rawTarget.kind === 'bot' && rawTarget.id) {
-          const bot = findAuthorizedBot(principal, String(rawTarget.id))
-          if (bot.private === true) privateBotId = bot.id
-          target = { kind: 'bot', id: bot.id }
-        } else if ((rawTarget.kind === 'group' || rawTarget.kind === 'room') && rawTarget.id) {
-          const room = findAuthorizedGroup(principal, String(rawTarget.id))
-          target = { kind: 'group', id: room.id }
+      // Parse explicit target strictly: reject malformed or multiple/conflicting target fields
+      // so raw target smuggling (e.g., authorized roomId + unauthorized/private botId) can
+      // never bypass authorization.
+      const specifiedTargets = []
+      if (body.target !== undefined && body.target !== null) {
+        const rawTarget = body.target
+        if (typeof rawTarget !== 'object' || Array.isArray(rawTarget)) {
+          throw httpError(400, 'api/invalid', 'Event target must be an object with kind and id')
         }
-      } else if (typeof body.botId === 'string' && body.botId !== '') {
-        const bot = findAuthorizedBot(principal, body.botId)
-        if (bot.private === true) privateBotId = bot.id
-        target = { kind: 'bot', id: bot.id }
-      } else if (typeof body.roomId === 'string' && body.roomId !== '') {
-        const room = findAuthorizedGroup(principal, body.roomId)
-        target = { kind: 'group', id: room.id }
+        const rawKind = typeof rawTarget.kind === 'string' ? rawTarget.kind.trim() : ''
+        const rawId = typeof rawTarget.id === 'string' ? rawTarget.id.trim() : ''
+        if ((rawKind !== 'bot' && rawKind !== 'group' && rawKind !== 'room') || rawId === '') {
+          throw httpError(400, 'api/invalid', 'Event target requires kind ("bot" or "group") and a non-empty id')
+        }
+        specifiedTargets.push({ kind: rawKind === 'bot' ? 'bot' : 'group', id: rawId })
+      }
+      if (body.botId !== undefined && body.botId !== null) {
+        if (typeof body.botId !== 'string') throw httpError(400, 'api/invalid', 'botId must be a string')
+        const id = body.botId.trim()
+        if (id !== '') specifiedTargets.push({ kind: 'bot', id })
+      }
+      if (body.roomId !== undefined && body.roomId !== null) {
+        if (typeof body.roomId !== 'string') throw httpError(400, 'api/invalid', 'roomId must be a string')
+        const id = body.roomId.trim()
+        if (id !== '') specifiedTargets.push({ kind: 'group', id })
+      }
+      if (body.groupId !== undefined && body.groupId !== null) {
+        if (typeof body.groupId !== 'string') throw httpError(400, 'api/invalid', 'groupId must be a string')
+        const id = body.groupId.trim()
+        if (id !== '') specifiedTargets.push({ kind: 'group', id })
+      }
+      if (specifiedTargets.length > 1) {
+        throw httpError(400, 'api/invalid', 'Event cannot specify multiple target fields; provide only one of target, botId, roomId, or groupId')
       }
 
-      // If the v0.4.0 event-driven router is installed on this host, delegate directly to it.
+      // Authorize the single explicit target if provided; private Bots always 404 when unauthorized.
+      let privateBotId
+      let target = null
+      if (specifiedTargets.length === 1) {
+        const requested = specifiedTargets[0]
+        if (requested.kind === 'bot') {
+          const bot = findAuthorizedBot(principal, requested.id)
+          if (bot.private === true) privateBotId = bot.id
+          target = { kind: 'bot', id: bot.id }
+        } else {
+          const room = findAuthorizedGroup(principal, requested.id)
+          target = { kind: 'group', id: room.id }
+        }
+      }
+
+      // If the v0.4.0 event-driven router is installed on this host, delegate with an
+      // allowlisted canonical payload containing ONLY the single authorized target (never raw ...body).
       if (typeof rt.eventsIngest === 'function') {
         const delegated = await rt.eventsIngest({
-          ...body,
           sourceId: source,
           sourceName: principal.name,
           eventType: type,
           eventId: eventId || undefined,
           threadKey,
+          ...(typeof body.entityKey === 'string' && body.entityKey !== '' ? { entityKey: body.entityKey } : {}),
+          title,
           summary,
+          ...(typeof body.body === 'string' ? { body: body.body } : {}),
+          ...(body.payload !== undefined ? { payload: body.payload } : {}),
+          ...(typeof body.actor === 'string' && body.actor !== '' ? { actor: body.actor } : {}),
           dryRun,
           ...(target?.kind === 'bot' ? { botId: target.id } : {}),
           ...(target?.kind === 'group' ? { roomId: target.id } : {}),
         }, { keyId: principal.keyId, tokenName: principal.name, principal })
+        const ledgerEventId = delegated?.event?.id ?? delegated?.ledgerEventId ?? null
+        const status = delegated?.status ?? (dryRun ? 'dry_run' : 'accepted')
+        if (status !== 'duplicate') {
+          emitGlobal('external.event', {
+            ledgerEventId,
+            source,
+            type,
+            title,
+            summary,
+            target,
+            dryRun,
+          })
+        }
         return {
-          ledgerEventId: delegated?.event?.id ?? delegated?.ledgerEventId ?? null,
-          status: delegated?.status ?? (dryRun ? 'dry_run' : 'accepted'),
+          ledgerEventId,
+          status,
           matchedSubscriptions: delegated?.matchedSubscriptions ?? [],
         }
       }
