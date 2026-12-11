@@ -10,6 +10,31 @@ import {
   verifyAccessToken,
   verifyPkceS256,
 } from './crypto.js'
+import {
+  DSBOT_FAVICON_SVG,
+  htmlResponse,
+  renderErrorPage,
+  renderMobileHandoffPage,
+} from './oauth-pages.js'
+import {
+  DEVICE_GRANT_TYPE,
+  handleDeviceOAuthCallback,
+  handleDeviceStart,
+  handleDeviceTokenExchange,
+  handleDeviceVerifyGet,
+  handleDeviceVerifyPost,
+  revokeUserDeviceSessions,
+} from './device-auth.js'
+import {
+  handleOAuth2AuthorizeGet,
+  handleOAuth2AuthorizePost,
+  handleOAuth2IdpCallback,
+  handleOAuth2LoginStart,
+  handleOAuth2Token,
+  handleOAuth2UserInfo,
+  handleOpenIdConfiguration,
+  revokeUserBrowserSessions,
+} from './oauth-provider.js'
 import { getProvider, listConfiguredProviders } from './providers.js'
 
 const MAX_BODY_BYTES = 16 * 1024
@@ -440,6 +465,41 @@ async function handleOAuthStart(request, env, providerId, nowMs) {
   return redirectResponse(authorizeUrl)
 }
 
+function wantsHtml(request) {
+  return (request.headers.get('accept') ?? '').toLowerCase().includes('text/html')
+}
+
+function preferredLang(request) {
+  const header = request.headers.get('accept-language') ?? ''
+  let bestLang = 'en'
+  let bestQ = -1
+  let bestIndex = Number.POSITIVE_INFINITY
+  const parts = header.split(',')
+  for (let i = 0; i < parts.length; i += 1) {
+    const raw = parts[i].trim()
+    if (!raw) continue
+    const [tagPart, ...params] = raw.split(';')
+    const tag = tagPart.trim().toLowerCase()
+    if (!tag) continue
+    let q = 1
+    for (const param of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/i.exec(param.trim())
+      if (m) {
+        const parsed = Number(m[1])
+        q = Number.isFinite(parsed) ? parsed : 0
+      }
+    }
+    if (q <= 0) continue
+    const candidate = tag === 'zh' || tag.startsWith('zh-') ? 'zh' : tag === 'en' || tag.startsWith('en-') ? 'en' : null
+    if (candidate && (q > bestQ || (q === bestQ && i < bestIndex))) {
+      bestLang = candidate
+      bestQ = q
+      bestIndex = i
+    }
+  }
+  return bestLang
+}
+
 async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
   const provider = getProvider(providerId)
   if (!provider || !provider.isConfigured(env)) {
@@ -452,41 +512,103 @@ async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
   const upstreamError = url.searchParams.get('error')
   const upstreamCode = url.searchParams.get('code') ?? ''
 
-  if (state === '') return jsonResponse({ error: 'invalid_state' }, { status: 400, request, env })
+  const invalidStateResponse = () => {
+    if (wantsHtml(request)) {
+      const lang = preferredLang(request)
+      return htmlResponse(renderErrorPage({
+        title: lang === 'zh' ? '登录链接已失效' : 'Sign-in link expired',
+        message: lang === 'zh'
+          ? '该登录回调已使用或已过期，请返回 DS Bot 重新发起登录。'
+          : 'This sign-in callback has already been used or expired. Return to DS Bot and try again.',
+        code: 'invalid_state',
+        lang,
+      }), { status: 400, extraHeaders: { 'referrer-policy': 'no-referrer' } })
+    }
+    return jsonResponse({ error: 'invalid_state' }, { status: 400, request, env })
+  }
+
+  if (state === '') return invalidStateResponse()
 
   const authReq = await env.DB.prepare(
     'SELECT state, provider, client_type, redirect_uri, client_state, code_challenge, expires_at FROM auth_requests WHERE state = ?',
   ).bind(state).first()
 
   if (!authReq || authReq.provider !== provider.id) {
-    return jsonResponse({ error: 'invalid_state' }, { status: 400, request, env })
+    return invalidStateResponse()
   }
 
   const consumed = await env.DB.prepare('DELETE FROM auth_requests WHERE state = ?').bind(state).run()
   if ((consumed?.meta?.changes ?? 0) !== 1) {
-    return jsonResponse({ error: 'invalid_state' }, { status: 400, request, env })
+    return invalidStateResponse()
+  }
+
+  if (authReq.client_type === 'oauth_idp') {
+    return handleOAuth2IdpCallback(request, env, {
+      authReq,
+      provider,
+      upstreamError,
+      upstreamCode,
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      fetchFn,
+      upsertIdentity,
+    })
+  }
+
+  if (authReq.client_type === 'device') {
+    return handleDeviceOAuthCallback(request, env, {
+      authReq,
+      provider,
+      upstreamError,
+      upstreamCode,
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      fetchFn,
+      upsertIdentity,
+    })
+  }
+
+  const finishClientCallback = (params, { ok, errorCode = '' }) => {
+    const targetUrl = appendRedirectParams(authReq.redirect_uri, params)
+    if (authReq.client_type === 'mobile' && wantsHtml(request)) {
+      const scriptNonce = randomToken(16)
+      return htmlResponse(renderMobileHandoffPage({
+        ok,
+        targetUrl,
+        allowedRedirectUri: authReq.redirect_uri,
+        providerLabel: provider.label,
+        errorCode,
+        lang: preferredLang(request),
+        scriptNonce,
+      }), {
+        status: 200,
+        scriptNonce,
+        extraHeaders: { 'referrer-policy': 'no-referrer' },
+      })
+    }
+    return redirectResponse(targetUrl)
   }
 
   if (authReq.expires_at < nowMs) {
-    return redirectResponse(appendRedirectParams(authReq.redirect_uri, {
+    return finishClientCallback({
       error: 'expired_state',
       state: authReq.client_state,
-    }))
+    }, { ok: false, errorCode: 'expired_state' })
   }
 
   if (upstreamError) {
     const safeError = upstreamError === 'access_denied' ? 'access_denied' : 'provider_error'
-    return redirectResponse(appendRedirectParams(authReq.redirect_uri, {
+    return finishClientCallback({
       error: safeError,
       state: authReq.client_state,
-    }))
+    }, { ok: false, errorCode: safeError })
   }
 
   if (upstreamCode === '') {
-    return redirectResponse(appendRedirectParams(authReq.redirect_uri, {
+    return finishClientCallback({
       error: 'provider_error',
       state: authReq.client_state,
-    }))
+    }, { ok: false, errorCode: 'provider_error' })
   }
 
   const issuer = resolveIssuer(request, env)
@@ -495,10 +617,10 @@ async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
   try {
     profile = await provider.exchangeAndFetchProfile(env, { code: upstreamCode, callbackUrl, fetchFn })
   } catch {
-    return redirectResponse(appendRedirectParams(authReq.redirect_uri, {
+    return finishClientCallback({
       error: 'provider_error',
       state: authReq.client_state,
-    }))
+    }, { ok: false, errorCode: 'provider_error' })
   }
 
   const nowIso = new Date(nowMs).toISOString()
@@ -523,16 +645,16 @@ async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
       nowIso,
     ).run()
   } catch {
-    return redirectResponse(appendRedirectParams(authReq.redirect_uri, {
+    return finishClientCallback({
       error: 'server_error',
       state: authReq.client_state,
-    }))
+    }, { ok: false, errorCode: 'server_error' })
   }
 
-  return redirectResponse(appendRedirectParams(authReq.redirect_uri, {
+  return finishClientCallback({
     code: oneTimeCode,
     state: authReq.client_state,
-  }))
+  }, { ok: true })
 }
 
 async function handleToken(request, env, nowMs) {
@@ -655,6 +777,19 @@ async function handleToken(request, env, nowMs) {
     return jsonResponse(tokens, { status: 200, request, env })
   }
 
+  if (grantType === DEVICE_GRANT_TYPE) {
+    return handleDeviceTokenExchange(body, env, {
+      request,
+      issuer,
+      audience,
+      signing,
+      nowMs,
+      jsonResponse,
+      loadUserSummary,
+      issueSessionTokens,
+    })
+  }
+
   return jsonResponse({ error: 'unsupported_grant_type' }, { status: 400, request, env })
 }
 
@@ -663,11 +798,18 @@ async function authenticateBearer(request, env, nowMs) {
   const match = header.match(/^Bearer\s+(.+)$/i)
   if (!match) return { ok: false, code: 'ACCOUNT_AUTH_REQUIRED' }
   const signing = await parseSigningConfig(env)
-  return verifyAccessToken(match[1].trim(), signing.publicKeys, {
+  const verified = await verifyAccessToken(match[1].trim(), signing.publicKeys, {
     issuer: resolveIssuer(request, env),
     audience: resolveAudience(env),
+    expectedTyp: 'JWT',
     nowSec: Math.floor(nowMs / 1000),
   })
+  if (!verified.ok) return verified
+  // Reject third-party OAuth / OIDC tokens even if an audience collision were ever misconfigured.
+  if (verified.claims.token_use === 'id_token' || verified.claims.token_use === 'oauth_access') {
+    return { ok: false, code: 'ACCOUNT_AUTH_INVALID' }
+  }
+  return verified
 }
 
 async function handleMe(request, env, nowMs) {
@@ -706,6 +848,8 @@ async function handleLogout(request, env, nowMs) {
     await env.DB.prepare(
       'UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
     ).bind(nowIso, verified.claims.sub).run()
+    await revokeUserBrowserSessions(env.DB, verified.claims.sub, nowIso)
+    await revokeUserDeviceSessions(env.DB, verified.claims.sub, nowIso)
     return jsonResponse({ ok: true }, { status: 200, request, env })
   }
 
@@ -735,12 +879,30 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
     })
   }
 
+  if (request.method === 'GET' && url.pathname === '/dsbot-icon.svg') {
+    return new Response(DSBOT_FAVICON_SVG, {
+      status: 200,
+      headers: {
+        ...BASE_SECURITY_HEADERS,
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'public, max-age=86400',
+      },
+    })
+  }
+
   if (request.method === 'GET' && url.pathname === '/.well-known/jwks.json') {
     let signing
     try { signing = await parseSigningConfig(env) } catch {
       return jsonResponse({ error: 'signing_unavailable' }, { status: 503, request, env })
     }
     return jsonResponse({ keys: signing.publicKeys }, { status: 200, cache: 'public, max-age=300', request, env })
+  }
+
+  if (
+    request.method === 'GET'
+    && (url.pathname === '/.well-known/openid-configuration' || url.pathname === '/.well-known/oauth-authorization-server')
+  ) {
+    return handleOpenIdConfiguration(resolveIssuer(request, env))
   }
 
   if (request.method === 'GET' && (url.pathname === '/v1/providers' || url.pathname === '/v1/config')) {
@@ -773,6 +935,32 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
     return enforceWriteQuota('oauth-start') ?? handleOAuthStart(request, env, startMatch[1], nowMs)
   }
 
+  if (url.pathname === '/v1/device/start') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } })
+    return enforceWriteQuota('device-start') ?? handleDeviceStart(request, env, {
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      readBoundedJson,
+      jsonResponse,
+    })
+  }
+
+  if (url.pathname === '/v1/device/verify') {
+    if (request.method === 'GET') {
+      return handleDeviceVerifyGet(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+      })
+    }
+    if (request.method === 'POST') {
+      return enforceWriteQuota('device-verify') ?? handleDeviceVerifyPost(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+      })
+    }
+    return new Response(null, { status: 405, headers: { allow: 'GET, POST' } })
+  }
+
   const cbMatch = url.pathname.match(/^\/oauth\/([a-z0-9_-]+)\/callback$/)
   if (request.method === 'GET' && cbMatch) {
     return enforceWriteQuota('oauth-cb') ?? handleOAuthCallback(request, env, cbMatch[1], nowMs, fetchFn)
@@ -786,6 +974,53 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
   if (url.pathname === '/v1/me') {
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } })
     return handleMe(request, env, nowMs)
+  }
+
+  if (url.pathname === '/oauth2/authorize') {
+    if (request.method === 'GET') {
+      return enforceWriteQuota('oauth2-authorize') ?? handleOAuth2AuthorizeGet(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+        loadUserSummary,
+      })
+    }
+    if (request.method === 'POST') {
+      return enforceWriteQuota('oauth2-authorize') ?? handleOAuth2AuthorizePost(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+        loadUserSummary,
+      })
+    }
+    return new Response(null, { status: 405, headers: { allow: 'GET, POST' } })
+  }
+
+  const idpLoginMatch = url.pathname.match(/^\/oauth2\/login\/([a-z0-9_-]+)$/)
+  if (idpLoginMatch) {
+    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } })
+    return enforceWriteQuota('oauth-start') ?? handleOAuth2LoginStart(request, env, idpLoginMatch[1], {
+      issuer: resolveIssuer(request, env),
+      nowMs,
+    })
+  }
+
+  if (url.pathname === '/oauth2/token') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } })
+    return enforceWriteQuota('oauth2-token') ?? handleOAuth2Token(request, env, {
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      loadUserSummary,
+    })
+  }
+
+  if (url.pathname === '/oauth2/userinfo') {
+    if (request.method !== 'GET' && request.method !== 'POST') {
+      return new Response(null, { status: 405, headers: { allow: 'GET, POST' } })
+    }
+    return handleOAuth2UserInfo(request, env, {
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      loadUserSummary,
+    })
   }
 
   if (url.pathname === '/v1/logout') {

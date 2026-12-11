@@ -1,7 +1,6 @@
-import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { maskOf } from '../../../ds-bot/src/client/characters.js'
-import { ComputerIndicator } from '../../../ds-bot/src/client/computer.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/header.js'
@@ -15,6 +14,7 @@ import { lookOf } from '../../../ds-bot/src/client/mark.js'
 import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
 import { coversConversation, Overlays } from '../../../ds-bot/src/client/overlays.js'
 import { ReloadConfirmHost } from '../../../ds-bot/src/client/reload-recovery.js'
+import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
 import { closeTopCloseLayer, ESCAPE_PRIORITY, useCloseLayer, useEscape, useInert } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { BotReturn, TeamSidebar, YouAvatar } from '../../../ds-bot/src/client/sidebar.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
@@ -33,11 +33,12 @@ import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
-import { ShortcutsDialog, isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
+import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
-import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
-import { RIGHT_PANE_TAB_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
+import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
+import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
+import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
 import { conversationTitleOf, useWindowTitle } from './window-title.js'
@@ -47,6 +48,10 @@ const LazyWorkspacePaneBody = createRetryableLazy(
   mod => mod.WorkspacePaneBody,
 )
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
+const LazyShortcutsDialog = createRetryableLazy(
+  createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
+  mod => mod.ShortcutsDialog,
+)
 
 const NARROW_MEDIA_QUERY = '(max-width: 768px)'
 
@@ -96,16 +101,6 @@ export function useNarrowViewport(win = typeof window === 'undefined' ? null : w
     return () => win.removeEventListener?.('resize', onResize)
   }, [win])
   return isNarrow
-}
-
-function buildOwnFrameSnapshot({ isNarrow, sidebarWidth, drawerOpen }) {
-  const vw = typeof window === 'undefined' ? 1280 : window.innerWidth
-  const effectiveSideW = isNarrow
-    ? Math.min(sidebarWidth, Math.max(264, Math.round(vw * 0.84)))
-    : Math.min(sidebarWidth, Math.max(264, vw - 420))
-  return isNarrow
-    ? { viewport: Math.min(vw, 680), sidebarWidth: effectiveSideW, collapsedWidth: drawerOpen ? 88 : 0 }
-    : { viewport: vw, sidebarWidth: effectiveSideW, collapsedWidth: 0 }
 }
 
 const CLASSIC_BROWSER_OWNER = 'classic'
@@ -429,6 +424,71 @@ export function App({ initialTeam } = {}) {
   useEffect(() => {
     if (sidebarPanelId !== null && !sidebarPanel) closeSidebarPanel()
   }, [sidebarPanelId, sidebarPanel, closeSidebarPanel])
+  const activePanelStoreRef = useRef(null)
+  if (activePanelStoreRef.current === null) {
+    const listeners = new Set()
+    let current = null
+    activePanelStoreRef.current = {
+      getSnapshot: () => current,
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      set(next) {
+        if (current === next) return
+        current = next
+        for (const listener of listeners) {
+          try { listener() } catch { /* ignore */ }
+        }
+      },
+    }
+  }
+  useEffect(() => {
+    activePanelStoreRef.current?.set(sidebarPanel?.key ?? null)
+  }, [sidebarPanel?.key])
+  useEffect(() => {
+    const builtInSettingsPages = new Set([
+      'overview', 'general', 'appearance', 'shortcuts', 'models', 'local-agents',
+      'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors',
+      'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities',
+      'secrets', 'plugins', 'usage', 'privacy', 'feedback', 'about', 'account',
+      'engine-diagnostics',
+    ])
+    const openSettingsSection = (sectionId) => {
+      if (typeof sectionId !== 'string' || sectionId.trim() === '') {
+        actions.openSettings()
+        return
+      }
+      const target = sectionId.trim()
+      if (builtInSettingsPages.has(target)) actions.openSettings(target)
+      else actions.openSettings('dsh', target)
+    }
+    const disposeLayout = pluginRuntime.provide('layout', {
+      activePanel: activePanelStoreRef.current,
+      selectPanel: (id) => {
+        if (typeof id === 'string' && id.trim() !== '') setSidebarPanelId(id.trim())
+        else setSidebarPanelId(null)
+      },
+      closePanel: () => setSidebarPanelId(null),
+      toggleSidebar: () => actions.toggleSidebar?.(),
+    })
+    const disposeSettingsSlot = slots.register({
+      name: SIDEBAR_SETTINGS_SLOT,
+      id: 'ds-bot.sidebar-settings',
+      store: {
+        actions: {
+          open: openSettingsSection,
+          select: openSettingsSection,
+          openSection: openSettingsSection,
+          close: () => actions.closeSettings?.(),
+        },
+      },
+    }, () => null)
+    return () => {
+      disposeSettingsSlot()
+      disposeLayout()
+    }
+  }, [actions])
   const drawerOpenRef = useRef(drawerOpen)
   drawerOpenRef.current = drawerOpen
   const mobileMenuRef = useRef(null)
@@ -437,7 +497,8 @@ export function App({ initialTeam } = {}) {
     drawerOpenRef.current = true
     restoreMobileMenuFocusRef.current = false
     setDrawerOpen(true)
-  }, [])
+    actions.setLeftDrawer(true)
+  }, [actions])
   const closeDrawer = useCallback(({ restoreFocus = false } = {}) => {
     if (!drawerOpenRef.current) {
       if (!restoreFocus) restoreMobileMenuFocusRef.current = false
@@ -446,7 +507,8 @@ export function App({ initialTeam } = {}) {
     drawerOpenRef.current = false
     restoreMobileMenuFocusRef.current = restoreFocus
     setDrawerOpen(false)
-  }, [])
+    actions.setLeftDrawer(false)
+  }, [actions])
   const renderPluginRows = wide => h(SidebarSlotRows, {
     wide, activePanel: sidebarPanel?.key,
     onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
@@ -516,82 +578,7 @@ export function App({ initialTeam } = {}) {
     () => makeTeamUiHook(hooks.useUi, isNarrow, drawerOpen),
     [hooks.useUi, isNarrow, drawerOpen],
   )
-  // Bot mode renders `.dsb-frame[data-surface=bot]` as a single column and lets TeamSidebar's
-  // portalled `.bt-leftcol` own left offset via `chatRoom.setLeft(pushed)`. Keeping collapsedWidth
-  // at 0 on desktop makes `chatRoom.setLeft` the single source of truth for both layout and drag.
-  // Backed by an external store so resize updates reach `useFrame` subscribers without re-rendering `<App>`.
-  const frameParamsRef = useRef({ isNarrow, sidebarWidth, drawerOpen })
-  frameParamsRef.current = { isNarrow, sidebarWidth, drawerOpen }
-  const ownFrameStoreRef = useRef(null)
-  if (ownFrameStoreRef.current === null) {
-    const listeners = new Set()
-    let snap = buildOwnFrameSnapshot(frameParamsRef.current)
-    let raf = 0
-    const syncSnap = () => {
-      const next = buildOwnFrameSnapshot(frameParamsRef.current)
-      if (next.viewport === snap.viewport && next.sidebarWidth === snap.sidebarWidth && next.collapsedWidth === snap.collapsedWidth) return false
-      snap = next
-      return true
-    }
-    const refresh = () => {
-      if (!syncSnap()) return
-      for (const listener of listeners) listener()
-    }
-    const onResize = () => {
-      if (typeof requestAnimationFrame === 'function') {
-        if (raf) return
-        raf = requestAnimationFrame(() => { raf = 0; refresh() })
-      } else {
-        refresh()
-      }
-    }
-    ownFrameStoreRef.current = {
-      refresh,
-      getSnapshot: () => snap,
-      subscribe: (listener) => {
-        if (listeners.size === 0) {
-          syncSnap()
-          if (typeof window !== 'undefined') window.addEventListener('resize', onResize)
-        }
-        listeners.add(listener)
-        return () => {
-          listeners.delete(listener)
-          if (listeners.size === 0) {
-            if (typeof window !== 'undefined') window.removeEventListener('resize', onResize)
-            if (raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(raf); raf = 0 }
-          }
-        }
-      },
-    }
-  }
-  useLayoutEffect(() => {
-    ownFrameStoreRef.current?.refresh()
-  }, [isNarrow, sidebarWidth, drawerOpen])
-  const useOwnFrame = useCallback((selector) => {
-    const store = ownFrameStoreRef.current
-    const selectorRef = useRef(selector)
-    selectorRef.current = selector
-    const lastRef = useRef({ snap: null, value: undefined })
-    const getSelected = useCallback(() => {
-      const snap = store.getSnapshot()
-      if (lastRef.current.snap === snap) return lastRef.current.value
-      const next = selectorRef.current(snap)
-      if (Object.is(lastRef.current.value, next)) {
-        lastRef.current.snap = snap
-        return lastRef.current.value
-      }
-      lastRef.current = { snap, value: next }
-      return next
-    }, [store])
-    return useSyncExternalStore(store.subscribe, getSelected, getSelected)
-  }, [])
-  const effectivePref = isNarrow
-    ? (drawerOpen ? 'open' : 'hidden')
-    : (inClassicMode && sidebarPref === 'rail' ? 'open' : sidebarPref)
-  const useOwnSidebarPref = useMemo(
-    () => selector => selector(effectivePref),
-    [effectivePref],
-  )
+  const effectivePref = hooks.useSidebarPref(pref => pref)
   const browserEnabled = hooks.useRoster(value => value.browser !== false)
   const isNarrowRef = useRef(isNarrow)
   isNarrowRef.current = isNarrow
@@ -629,7 +616,7 @@ export function App({ initialTeam } = {}) {
       const focus = () => {
         if (typeof document === 'undefined') return
         if (document.querySelector('[aria-modal="true"]')) return
-        document.querySelector('[data-bt-composer-input]')?.focus?.()
+        document.querySelector('[data-bt-composer-input]')?.focus?.({ preventScroll: true })
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
       else focus()
@@ -757,6 +744,13 @@ export function App({ initialTeam } = {}) {
       } else if (agentId && typeof actions.stopAgent === 'function') {
         if (statusMap && statusMap.get(shownId)?.running !== true) return
         void Promise.resolve(actions.stopAgent(agentId, shownId)).catch(error => actions.reportError?.(error, 'stop'))
+      }
+      return
+    }
+    if (hit === 'history-back' || hit === 'history-forward') {
+      if (actions.navigateHistory?.(hit === 'history-back' ? 'back' : 'forward')) {
+        closeSidebarPanel()
+        closeDrawer()
       }
       return
     }
@@ -920,13 +914,31 @@ export function App({ initialTeam } = {}) {
     })
     const offCloseActive = bridge.onCloseActive?.(() => closeActiveRef.current())
     const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView } = {}) => reloadActiveRef.current({ fromBrowserView }))
+    const offReloadTeam = bridge.onReloadTeam?.(({ go, cancel }) => requestWindowReload({ reload: go, onCancel: cancel }))
     return () => {
+      if (typeof offReloadTeam === 'function') offReloadTeam()
       offStore()
       if (typeof offShortcut === 'function') offShortcut()
       if (typeof offCloseActive === 'function') offCloseActive()
       if (typeof offReloadActive === 'function') offReloadActive()
     }
   }, [team, activeModalOf, capabilitiesOf, browserEnabled, hasSurfaceCap, hasInboxCap, inClassicMode])
+
+  useEffect(() => attachMouseNavigation({
+    target: typeof window === 'undefined' ? null : window,
+    bridge: globalThis.dsBotApp,
+    resolveEvent: (event) => {
+      const uiSnap = team.snapshots?.ui?.() ?? {}
+      const rosterSnap = team.snapshots?.roster?.() ?? {}
+      const mode = team.snapshots?.surface?.()?.mode ?? 'bot'
+      return resolveMouseShortcutEvent(event, {
+        settingsOpen: Boolean(uiSnap.settings),
+        modal: activeModalOf(uiSnap),
+        capabilities: capabilitiesOf(rosterSnap, mode),
+      })
+    },
+    onCommand: (id) => { runShortcutRef.current(id) },
+  }), [team, activeModalOf, capabilitiesOf])
   const prefs = hooks.useRoster(value => value.prefs)
   const bots = hooks.useRoster(value => value.bots)
   // The open chat's own background, over the team's.
@@ -1075,12 +1087,26 @@ export function App({ initialTeam } = {}) {
     setSessionControlsState({ sessionId: activeControlSessionId, value: null })
     if (!activeControlSessionId) return undefined
     fetchSessionControlsRef.current()
-    const offFeed = team.chat?.on?.((event, data) => {
-      if (event === 'live' || event === 'revision' || (event === 'hello' && data?.resumed !== true)) {
+    let debounceTimer = 0
+    const scheduleRefresh = () => {
+      if (debounceTimer) return
+      debounceTimer = setTimeout(() => {
+        debounceTimer = 0
         fetchSessionControlsRef.current()
+      }, 250)
+    }
+    const offFeed = team.chat?.on?.((event, data) => {
+      if (event === 'hello' && data?.resumed !== true) {
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0 }
+        fetchSessionControlsRef.current()
+      } else if (event === 'live' || event === 'revision') {
+        scheduleRefresh()
       }
     })
-    return () => { offFeed?.() }
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      offFeed?.()
+    }
   }, [activeControlSessionId, team.chat])
   return h('div', {
     className: 'dsb-frame',
@@ -1113,8 +1139,6 @@ export function App({ initialTeam } = {}) {
       ...views,
       useUi: useTeamUi,
       actions: teamSidebarActions,
-      useFrame: useOwnFrame,
-      useSidebarPref: useOwnSidebarPref,
       wide: effectivePref === 'open',
       hideTitleToggle: isNarrow,
       renderPluginRows,
@@ -1160,7 +1184,7 @@ export function App({ initialTeam } = {}) {
               onOpenSubagent: handleOpenClassicSubagent,
               feed: team.chat,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent, showCleanHistory: true }))),
+            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent }))),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, {
           key: chatKey,
@@ -1177,17 +1201,16 @@ export function App({ initialTeam } = {}) {
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, useFrame: useOwnFrame, useSidebarPref: useOwnSidebarPref, workspace, dsh: dshBridge }),
-    !globalThis.dsBotApp?.computer ? h(ComputerIndicator, views) : null,
+    h(Overlays, { ...views, workspace, dsh: dshBridge }),
     h(DeepSeekSignIn, views),
-    shortcutsOpen ? h(ShortcutsDialog, {
+    shortcutsOpen ? h(Suspense, { fallback: null }, h(LazyShortcutsDialog, {
       open: shortcutsOpen,
       enterToSend: sendsOnEnter(prefs),
       classic: inClassicMode,
       ...dialogCaps,
       onCustomize: () => actions.openSettings('shortcuts'),
       onClose: actions.closeShortcuts,
-    }) : null,
+    })) : null,
     h(ShellOverlayHost, { registry: slots, views })),
   h(ReloadConfirmHost),
   h(ErrorToast, views))

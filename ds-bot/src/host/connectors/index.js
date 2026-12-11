@@ -11,8 +11,9 @@ import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import * as oauth from './oauth.js'
-import { createGateway } from './gateway.js'
+import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
+import { install as installX, X_TOOL_NAMES } from './x/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
@@ -62,6 +63,7 @@ export function install(rt) {
   const connectorMutations = new Map()
   const gateways = { gw: null }
   const pluginP = { p: null }
+  let xApi = null
 
   // An added remote server that signs in with OAuth takes the same shape as a
   // catalog OAuth entry, so credentials, mounts, refresh, and rows need no
@@ -115,6 +117,7 @@ export function install(rt) {
   const hasCredential = (id) => {
     const entry = entryFor(id)
     if (entry === undefined) return false
+    if (entry.id === 'x') return xApi?.isEnabled?.() ?? state.connectors?.x?.enabled === true
     if (entry.auth.kind === 'none') return state.connectors?.[id] !== undefined
     return credentialOf(id) !== undefined
   }
@@ -254,6 +257,7 @@ export function install(rt) {
   }
 
   const connectorState = (id) => {
+    if (id === 'x') return xApi?.currentState?.() ?? { state: 'off' }
     const mount = mounts.get(id)
     const status = statuses.get(id)
     const connected = hasCredential(id)
@@ -335,7 +339,7 @@ export function install(rt) {
       for (const match of raw.matchAll(/\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g)) names.add(match[1])
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || id !== undefined && entry.id !== id) continue
+      if (entry.id === 'mail' || entry.id === 'x' || id !== undefined && entry.id !== id) continue
       if (state.connectors?.[entry.id] === undefined) continue
       if (entry.auth.kind === 'oauth') names.add(tokenSecretOf(entry.id))
       if (entry.auth.kind === 'key') names.add(keySecretOf(entry.id))
@@ -363,7 +367,7 @@ export function install(rt) {
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || !hasCredential(entry.id)) continue
+      if (entry.id === 'mail' || entry.id === 'x' || !hasCredential(entry.id)) continue
       await mountOne(entry.id)
     }
   }
@@ -371,7 +375,13 @@ export function install(rt) {
     queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
     return queue
   }
-  const sync = (force = false) => enqueue(() => reconcile(force))
+  const sync = (force = false) => {
+    const mcp = enqueue(() => reconcile(force))
+    const x = Promise.resolve()
+      .then(() => xApi?.sync?.(force))
+      .catch(error => rt.warn('ds-bot: connectors (x): %s', reason(error)))
+    return Promise.all([mcp, x]).then(() => {})
+  }
 
   async function restartMount(id) {
     await unmount(id)
@@ -975,6 +985,11 @@ export function install(rt) {
     if (!Object.hasOwn(requests, botId) && rt.botOf(botId) === undefined) return []
     return (requests[botId] ??= [])
   }
+  const toolHint = id => (id === 'mail'
+    ? 'mail_*'
+    : id === 'x'
+      ? (xApi?.activeToolNames?.().join(', ') || X_TOOL_NAMES.join(', '))
+      : `mcp__${id}__*`)
   const settleRequests = async (id) => {
     const notes = []
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
@@ -983,7 +998,7 @@ export function install(rt) {
         request.status = 'connected'
         request.settledAt = Date.now()
         const entry = entryFor(id)
-        notes.push([botId, `The user connected ${entry?.name ?? id}. Its tools are available as mcp__${id}__* now. Carry on with what you needed it for.`])
+        notes.push([botId, `The user connected ${entry?.name ?? id}. Its tools are available as ${toolHint(id)} now. Carry on with what you needed it for.`])
       }
     }
     if (notes.length === 0) return
@@ -1109,9 +1124,14 @@ export function install(rt) {
       const agentId = exec.agent?.id
       const bot = rt.botOf(rt.selfOf(agentId))
       if (bot === undefined) return 'Only Bots on the team can use request_connector.'
-      const connected = id === 'mail' ? mailHasAccounts() : hasCredential(id)
-      const signIn = statuses.get(id)?.state === 'needs-sign-in'
-      if (connected && !signIn && !offFor(id).includes(bot.id)) return `${entry.name} is already connected; use its tools (mcp__${id}__*).`
+      if (id === 'x' && xApi.currentState().state === 'connecting' && state.connectors?.x?.mode !== 'api' && state.connectors?.x?.mode !== 'oauth') {
+        await xApi.refreshProbe({ force: false }).catch(() => {})
+      }
+      const connected = id === 'mail' ? mailHasAccounts() : id === 'x' ? xApi.isReady() : hasCredential(id)
+      const signIn = id === 'x' ? xApi.currentState().state === 'needs-sign-in' : statuses.get(id)?.state === 'needs-sign-in'
+      if (connected && !signIn && !offFor(id).includes(bot.id)) {
+        return `${entry.name} is already connected; use its tools (${toolHint(id)}).`
+      }
       if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
       if (rt.taskOwners?.has(agentId)) return 'Background tasks cannot show connector cards. Finish or report back to your own chat so it can ask the user.'
       if (rt.groupOwners.has(agentId)) return 'Connector cards only work in your own chat. Tell the group you will ask the user in your own chat, and call request_connector there.'
@@ -1175,6 +1195,10 @@ export function install(rt) {
     ]
     return files
   }
+  // Scan and import read a server address the same way: only a string counts.
+  // A non-string `url` (a number, object or array in a hand-edited config) must
+  // not shadow a valid string `serverUrl`, and it must never be stored as-is.
+  const importUrl = (spec) => (typeof spec?.url === 'string' ? spec.url : typeof spec?.serverUrl === 'string' ? spec.serverUrl : undefined)
   const importScan = async () => {
     const found = []
     for (const file of importFiles()) {
@@ -1184,7 +1208,7 @@ export function install(rt) {
       if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) continue
       for (const [name, spec] of Object.entries(servers)) {
         if (spec === null || typeof spec !== 'object') continue
-        const url = typeof spec.url === 'string' ? spec.url : typeof spec.serverUrl === 'string' ? spec.serverUrl : undefined
+        const url = importUrl(spec)
         const command = typeof spec.command === 'string' ? spec.command : undefined
         if (url === undefined && command === undefined) continue
         found.push({
@@ -1217,6 +1241,7 @@ export function install(rt) {
   // --- view & endpoints ---------------------------------------------------
 
   const rowFor = (entry) => {
+    if (entry.id === 'x') return xApi.rowFor(entry)
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)
@@ -1257,6 +1282,14 @@ export function install(rt) {
     async 'connector-connect'(body) {
       const entry = known(body.id)
       if (entry.id === 'github' && options === null) throw new Error('No such connector')
+      if (entry.id === 'x') {
+        const refInput = typeof body.secretRef === 'string' ? body.secretRef.trim() : typeof body.tokenRef === 'string' ? body.tokenRef.trim() : typeof body.clientSecretRef === 'string' ? body.clientSecretRef.trim() : ''
+        const rawBearer = typeof body.bearerToken === 'string' ? body.bearerToken : typeof body.token === 'string' ? body.token : ''
+        const rawClientSecret = typeof body.clientSecret === 'string' ? body.clientSecret : ''
+        if (refInput !== '' || matchSecretRefs(rawBearer).length > 0 || matchSecretRefs(rawClientSecret).length > 0) throw new Error(HTTP_SECRET_REF_ERROR)
+        await xApi.connect(body)
+        return connectorsView()
+      }
       if (entry.auth.kind === 'none') {
         await saveState(entry.id, { connectedAt: Date.now() })
         await sync()
@@ -1305,6 +1338,10 @@ export function install(rt) {
     },
     async 'connector-disconnect'(body) {
       const entry = known(body.id)
+      if (entry.id === 'x') {
+        await xApi.disconnect()
+        return connectorsView()
+      }
       await updateCredentials(entry.id, async () => {
         await endPending(entry.id)
         await dropSecrets(entry.id)
@@ -1320,6 +1357,10 @@ export function install(rt) {
     },
     async 'connector-retry'(body) {
       const entry = known(body.id)
+      if (entry.id === 'x') {
+        await xApi.retry()
+        return connectorsView()
+      }
       statuses.delete(entry.id)
       await rt.loadSecrets()
       await sync(true)
@@ -1327,6 +1368,10 @@ export function install(rt) {
     },
     async 'connector-cancel'(body) {
       const entry = known(body.id)
+      if (entry.id === 'x') {
+        await xApi.cancel()
+        return connectorsView()
+      }
       const previous = pendings.get(entry.id)?.previousStatus
       const mount = mounts.get(entry.id)
       const next = !hasCredential(entry.id)
@@ -1343,6 +1388,10 @@ export function install(rt) {
     },
     async 'connector-sign-in-code'(body) {
       const entry = known(body.id)
+      if (entry.id === 'x') {
+        await xApi.completeOAuthCode(body.input ?? body.code)
+        return connectorsView()
+      }
       const pending = pendings.get(entry.id)
       if (pending === undefined || pending.kind !== 'browser') throw new Error('No sign-in is waiting')
       const input = String(body.input ?? body.code ?? '').trim()
@@ -1382,6 +1431,10 @@ export function install(rt) {
     },
     async 'connector-set'(body) {
       const entry = known(body.id)
+      if (entry.id === 'x') {
+        await xApi.set(body)
+        return connectorsView()
+      }
       const patch = {}
       if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
       if (Array.isArray(body.offFor)) patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
@@ -1396,7 +1449,7 @@ export function install(rt) {
       if (name === '') throw new Error('Name the connector')
       const url = typeof body.url === 'string' ? body.url.trim() : undefined
       const command = typeof body.command === 'string' ? body.command.trim() : undefined
-      if (url !== undefined && insecure(url) && !/^http:\/\/(localhost|127\.)/i.test(url)) throw new Error('Connector addresses must start with https://')
+      if (url !== undefined && !isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
       if (url === undefined && command === undefined) throw new Error('Enter an address or a command')
       // An address can sign in with OAuth instead of a fixed header; commands cannot.
       const oauth = body.oauth === true && url !== undefined
@@ -1440,12 +1493,20 @@ export function install(rt) {
     async 'connector-import'(body) {
       const picked = await importPick(body.items)
       const created = []
+      // Other apps keep arbitrary addresses in their settings; one that is neither
+      // https nor loopback is skipped and reported instead of being connected to.
+      const skipped = []
       for (const { name, spec } of picked) {
         const taken = new Set(Object.keys(state.connectors ?? {}))
         const id = customId(name, taken)
         const custom = { name }
-        if (typeof spec.url === 'string' || typeof spec.serverUrl === 'string') {
-          custom.url = spec.url ?? spec.serverUrl
+        const address = importUrl(spec)
+        if (address !== undefined) {
+          if (!isAllowedConnectorUrl(address)) {
+            skipped.push({ name, reason: 'Connector addresses must start with https://' })
+            continue
+          }
+          custom.url = address
           custom.headers = {}
           for (const [header, raw] of Object.entries(spec.headers ?? {})) {
             const secretName = envSecretOf(id, `HEAD_${header}`)
@@ -1466,7 +1527,7 @@ export function install(rt) {
         created.push(id)
       }
       await sync(true)
-      return { view: connectorsView(), created }
+      return { view: connectorsView(), created, skipped }
     },
     async 'connector-request-cancel'(body) {
       const found = (() => {
@@ -1489,6 +1550,21 @@ export function install(rt) {
   const mailApi = installMail(rt, { entries: () => entries().find(e => e.id === 'mail'), offFor, secrets: { writeSecret, value: name => rt.secretValue(name) }, reason })
   const mailHasAccounts = () => mailApi.hasAccounts()
   rt.mailView = mailApi.mailView
+  const deleteSecret = async (name) => {
+    await rt.loadSecrets()
+    if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
+  }
+  xApi = installX(rt, {
+    offFor,
+    reason,
+    settleRequests,
+    secrets: {
+      writeSecret,
+      deleteSecret,
+      value: name => rt.secretValue(name),
+      load: () => rt.loadSecrets(),
+    },
+  })
 
   const connectorEndpoint = async (endpoint, body) => {
     await rt.loadSecrets()
@@ -1510,7 +1586,7 @@ export function install(rt) {
       mounts.clear()
       const gw = gateways.gw
       gateways.gw = null
-      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose()])
+      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose()])
     }
   }, 'ds-bot: connectors')
 
@@ -1523,6 +1599,7 @@ export function install(rt) {
       for (const entry of entries()) {
         if (!offFor(entry.id).includes(botId)) continue
         if (entry.id === 'mail') prefixes.push('mail_')
+        else if (entry.id === 'x') prefixes.push(...X_TOOL_NAMES)
         else prefixes.push(`mcp__${entry.id}__`)
       }
       return prefixes

@@ -4,7 +4,7 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { cleanEnv, findEngineExecutableForLaunch, spawnAgent, terminateChild } from './discover.js'
+import { cleanEnv, findEngineExecutableForLaunch, spawnAgent, terminateChild, withLoopbackNoProxy } from './discover.js'
 import { isMetaToolCall } from './engines.js'
 import { lineSplitter } from './lines.js'
 
@@ -20,6 +20,11 @@ const TERMINAL_STOP_REASONS = new Set(['end_turn', 'stop_sequence', 'refusal', '
 const DEFAULT_RESULT_GRACE_MS = 30_000
 // Fallback quiet window when neither `stream_event` nor `stop_reason` is available.
 const DEFAULT_RESULT_FALLBACK_MS = 60_000
+// Upper bound on waiting for the CLI's `control_response` to an `mcp_reconnect`
+// request (#3347): an older CLI that cannot answer control requests never
+// responds, and without a deadline team tools would look "reconnecting" for the
+// rest of the session.
+const DEFAULT_MCP_RECONNECT_TIMEOUT_MS = 10_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
@@ -27,20 +32,25 @@ const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_
 export class ClaudeEngine {
   constructor(route, engine, {
     findExecutable,
+    onQuotaUpdate,
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
+    mcpReconnectTimeoutMs = DEFAULT_MCP_RECONNECT_TIMEOUT_MS,
   } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
+    this.onQuotaUpdate = onQuotaUpdate
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
+    this.mcpReconnectTimeoutMs = mcpReconnectTimeoutMs
     this.noPromptFile = false
     this.noPartialMessages = false
     this.noHookEvents = false
     this.noAddDir = false
+    this.noDisallowedTools = false
     this.forkSupported = undefined
     this.sessions = new Map()
   }
@@ -71,6 +81,21 @@ export class ClaudeEngine {
       && !session.dead
       && !session.retired
       && (session.pendingToolUses.size > 0 || session.awaitingToolResult || session.retryingApi === true)
+  }
+
+  // While a tool_use waits for its tool_result the CLI never reads stdin: the
+  // loopback MCP response it blocks on is the only way out, so anything written
+  // there in that window is silently lost (#1170: an ask_user answer rides the
+  // same step as the conclusion tool result and always reaches stdin before the
+  // HTTP response unblocks the CLI). Permission and hook waits are excepted:
+  // the control protocol answers them over stdin, so the CLI must keep reading.
+  steerDropsInput(session) {
+    return session?.running === true
+      && !session.dead
+      && !session.retired
+      && (session.pendingToolUses.size > 0 || session.awaitingToolResult)
+      && session.pendingPermissions.size === 0
+      && session.pendingHooks.size === 0
   }
 
   steer(session, input) {
@@ -207,6 +232,14 @@ class ClaudeSession {
     // permission is refused outright. `stdio` sends it here as a
     // control_request, which becomes the Bot's approval card.
     args.push('--permission-prompt-tool', 'stdio')
+    // Print mode has no interactive TTY: hide Claude Code's built-in
+    // AskUserQuestion tool so the model uses DS Bot's MCP ask_user card (or
+    // plain text) instead of hitting a silent "user did not answer" failure (#3315).
+    if (!this.engine.noDisallowedTools) {
+      args.push('--disallowedTools', 'AskUserQuestion')
+      this.usedDisallowedTools = true
+    }
+    this.hasMcp = mcp !== undefined
     if (mcp !== undefined) {
       args.push('--mcp-config', JSON.stringify({
         mcpServers: { dsbot: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } } },
@@ -233,8 +266,13 @@ class ClaudeSession {
     this.cwd = resumeId === undefined ? cwd : undefined
     let child
     try {
+      const specEnv = cleanEnv(this.engine.engine.env ?? this.engine.env ?? {})
       child = this.child = spawnAgent(bin, args, {
-        env: cleanEnv(this.engine.engine.env ?? this.engine.env ?? {}),
+        // Team tools ride a loopback HTTP MCP server. Bun-backed claude.exe
+        // routes even 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY unless loopback
+        // is excluded, so the dsbot server looks unreachable (ECONNREFUSED) and
+        // the tools stay dead for the process's life (#3347).
+        env: mcp !== undefined ? withLoopbackNoProxy(specEnv) : specEnv,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -266,6 +304,10 @@ class ClaudeSession {
         this.engine.noAddDir = true
         this.cliFlagUnsupported = true
       }
+      if (this.usedDisallowedTools === true && /unknown option.*disallowed-?tools|unrecognized option.*disallowed-?tools/i.test(stderr)) {
+        this.engine.noDisallowedTools = true
+        this.cliFlagUnsupported = true
+      }
       if (this.usedForkSession === true && /unknown option.*fork-session|unrecognized option.*fork-session/i.test(stderr)) {
         this.engine.forkSupported = false
         this.forkUnsupported = true
@@ -292,6 +334,7 @@ class ClaudeSession {
       if (this.retired) return
       detectStderrFlags()
       this.cancelResultTimer()
+      this.clearMcpReconnect()
       this.dead = true
       const failure = fail(`${this.engine.engine.name} stopped reading input: ${error.message}`)
       this.rejectStart?.(failure)
@@ -301,6 +344,7 @@ class ClaudeSession {
     child.on('error', (error) => {
       if (this.retired) return
       this.cancelResultTimer()
+      this.clearMcpReconnect()
       this.dead = true
       this.cleanupSystemFile()
       const failure = fail(`${this.engine.engine.name} could not start: ${error.message}`)
@@ -311,6 +355,7 @@ class ClaudeSession {
     child.on('exit', () => {
       detectStderrFlags()
       this.cancelResultTimer()
+      this.clearMcpReconnect()
       this.dead = true
     })
     // Wait for `close` (after stdout/stderr drain) before deciding whether to
@@ -318,6 +363,7 @@ class ClaudeSession {
     child.on('close', (code, signal) => {
       detectStderrFlags()
       this.cancelResultTimer()
+      this.clearMcpReconnect()
       this.dead = true
       this.cleanupSystemFile()
       if (this.retired || (this.pendingPrompts === 0 && this.settledTurn)) {
@@ -358,6 +404,7 @@ class ClaudeSession {
           this.cliSessionId = event.session_id
           if (typeof event.cwd === 'string' && isAbsolute(event.cwd)) this.cwd = event.cwd
           this.model = event.model
+          this.checkTeamMcp(event)
           for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
         } else if (event.subtype === 'compact_boundary') {
           this.compacting = false
@@ -493,8 +540,27 @@ class ClaudeSession {
         if (request.subtype === 'can_use_tool') {
           this.cancelResultTimer()
           const requestId = event.request_id
-          if (requestId !== undefined) this.pendingPermissions.add(requestId)
           const tool = request.tool_name ?? 'tool'
+          // Defense-in-depth (#3315): if an older or fallback CLI still routes
+          // built-in AskUserQuestion through can_use_tool, deny it directly
+          // instead of showing an approval card or returning empty answers.
+          if (tool === 'AskUserQuestion') {
+            this.write({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: requestId,
+                response: {
+                  behavior: 'deny',
+                  message: this.hasMcp
+                    ? 'AskUserQuestion is unavailable in headless mode. Use the ask_user tool (mcp__dsbot__ask_user) if available, or ask the user directly in plain text.'
+                    : 'AskUserQuestion is unavailable in headless mode. Ask the user directly in plain text.',
+                },
+              },
+            })
+            break
+          }
+          if (requestId !== undefined) this.pendingPermissions.add(requestId)
           this.emit({
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId) => {
@@ -511,6 +577,13 @@ class ClaudeSession {
             options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
           })
         }
+        break
+      }
+      case 'control_response':
+        this.checkMcpReconnectResponse(event)
+        break
+      case 'rate_limit_event': {
+        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event)
         break
       }
       case 'result':
@@ -553,6 +626,105 @@ class ClaudeSession {
           : { type: 'done', reason: 'stop', usage: usageOf(event.usage, calls) })
         break
       default: break
+    }
+  }
+
+  // The init event says what became of the dsbot MCP server the CLI was
+  // launched with: `mcp_servers` is a list of `{ name, status }` with no error
+  // text. `connected` and `pending` (a cached tool list connects lazily on
+  // first use) are healthy; `failed` means the session would run its whole
+  // life without team tools, because the CLI never retries a startup failure
+  // on its own (#3347). So a `failed` dsbot server gets one `mcp_reconnect`
+  // control request — a server the CLI could not reach during the startup
+  // window is often reachable the moment init arrives — and the verdict waits
+  // for the matching `control_response` instead of warning before the outcome
+  // is known. Old CLIs that report no mcp_servers list give nothing to act on.
+  checkTeamMcp(event) {
+    if (this.hasMcp !== true) return
+    const servers = Array.isArray(event.mcp_servers) ? event.mcp_servers : undefined
+    if (servers === undefined) return
+    const dsbot = servers.find(server => server?.name === 'dsbot')
+    if (dsbot !== undefined && (dsbot.status === 'connected' || dsbot.status === 'pending')) return
+    if (dsbot?.status === 'failed') {
+      // One reconnect attempt per process: repeated init frames with `failed`
+      // (a CLI can re-report init) neither resend nor repeat their statuses.
+      if (this.mcpReconnectSent !== true) {
+        this.mcpReconnectSent = true
+        this.pendingMcpReconnectId = `dsb-mcp-reconnect-${this.dshSessionId}`
+        this.write({
+          type: 'control_request',
+          request_id: this.pendingMcpReconnectId,
+          request: { subtype: 'mcp_reconnect', serverName: 'dsbot' },
+        })
+        // Old CLIs never answer control requests at all: bound the wait so
+        // "reconnecting" cannot hang forever, and unref the timer so a pending
+        // verdict alone never keeps the host process alive.
+        const timeout = this.engine.mcpReconnectTimeoutMs
+        if (Number.isFinite(timeout) && timeout > 0) {
+          this.mcpReconnectTimer = setTimeout(() => {
+            this.mcpReconnectTimer = undefined
+            if (this.pendingMcpReconnectId === undefined) return
+            this.pendingMcpReconnectId = undefined
+            this.warnMcpUnavailable('the CLI never answered the reconnect request')
+          }, timeout)
+          this.mcpReconnectTimer.unref?.()
+        }
+        this.emit({ type: 'status', text: '… Team tools reconnecting: Claude Code is being asked to reconnect its dsbot MCP server' })
+      }
+      return
+    }
+    // While a reconnect control_request is still in flight, do not let an
+    // intermediate init frame without `dsbot` preemptively declare failure.
+    if (this.pendingMcpReconnectId !== undefined) return
+    // A dsbot entry absent from the list never loaded at all (a skipped or
+    // invalid config): a reconnect has nothing to reconnect, so this is the
+    // only kind of failure that warns before any reconnect attempt finishes.
+    if (this.mcpUnavailableWarned !== true) {
+      this.mcpUnavailableWarned = true
+      this.emit({ type: 'status', text: '⚠ Team tools unavailable: Claude Code did not connect its dsbot MCP server' })
+    }
+  }
+
+  // The CLI answers our `mcp_reconnect` control request with a
+  // `control_response` carrying the same request_id and a `success`/`error`
+  // subtype. Only then is the verdict in: success closes the loop quietly (the
+  // reconnecting status already showed), error produces the single visible
+  // diagnostic with the CLI's real error text (#3347). A response for any
+  // other request (a permission answer, another control flow) must not consume
+  // the pending reconnect.
+  checkMcpReconnectResponse(event) {
+    const response = event.response
+    if (response === null || typeof response !== 'object') return
+    if (response.request_id === undefined || response.request_id !== this.pendingMcpReconnectId) return
+    this.clearMcpReconnect()
+    if (response.subtype === 'success') {
+      this.emit({ type: 'status', text: '✓ Team tools reconnected: Claude Code connected its dsbot MCP server' })
+      return
+    }
+    // Any non-success answer (documented: `error`) means the team tools stay dead.
+    const error = typeof response.error === 'string' && response.error.trim() !== ''
+      ? response.error.trim().split('\n')[0].slice(0, 120)
+      : undefined
+    this.warnMcpUnavailable(error)
+  }
+
+  // One visible diagnostic per process, whichever way the failure was learned:
+  // the CLI's own error text goes in parentheses when there is one.
+  warnMcpUnavailable(reason) {
+    if (this.mcpUnavailableWarned === true) return
+    this.mcpUnavailableWarned = true
+    const detail = typeof reason === 'string' && reason !== '' ? ` (${reason})` : ''
+    this.emit({ type: 'status', text: `⚠ Team tools unavailable: Claude Code did not connect its dsbot MCP server${detail}` })
+  }
+
+  // The reconnect wait ends on its verdict, its timeout, or the end of the
+  // process (exit/close/error/kill/retire): whichever comes first clears both
+  // the correlation id and the deadline timer.
+  clearMcpReconnect() {
+    this.pendingMcpReconnectId = undefined
+    if (this.mcpReconnectTimer !== undefined) {
+      clearTimeout(this.mcpReconnectTimer)
+      this.mcpReconnectTimer = undefined
     }
   }
 
@@ -643,6 +815,7 @@ class ClaudeSession {
   // streamed and retire the wedged child so the next turn resumes cleanly.
   finishWithoutResult({ retireChild }) {
     if (this.pendingPrompts === 0) return
+    if (retireChild) this.clearMcpReconnect()
     this.pendingPrompts = 0
     this.settledTurn = true
     const observedCalls = this.turnCalls.size
@@ -718,6 +891,7 @@ class ClaudeSession {
 
   kill() {
     this.cancelResultTimer()
+    this.clearMcpReconnect()
     this.dead = true
     this.cleanupSystemFile()
     const child = this.child

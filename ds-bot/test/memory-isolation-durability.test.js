@@ -108,8 +108,8 @@ const textOf = message => (message?.content ?? []).map(block => block.text).join
 const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function reviewed(call) {
-  for (let tries = 0; tries < 200; tries += 1) {
-    await settle(15)
+  for (let tries = 0; tries < 600; tries += 1) {
+    await settle(20)
     if ((await call('state', {})).value.memoryReviews === 0) return
   }
   throw new Error('memory review did not settle')
@@ -680,7 +680,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   //    with 0 page() calls (respecting DSH session.seq === lastSeq + 1).
   const rCatchup = start({
     replies: () => JSON.stringify({ changes: [{ op: 'add', text: 'Caught up on startup' }] }),
-    config: { memoryReviewCatchupDelayMs: 20 },
+    config: { memoryReviewCatchupDelayMs: 20, memoryReviewCatchupSpacingMs: 0, memoryReviewCatchupProbePauseMs: 0 },
   })
   let stoppedCatchup = false
   t.after(() => (stoppedCatchup ? undefined : rCatchup.stop()))
@@ -697,7 +697,7 @@ test('P1-5 + G-10: group review fails closed on ledger errors, retries malformed
   const rCaughtUp = start({
     home: rCatchup.home,
     replies: () => JSON.stringify({ changes: [] }),
-    config: { memoryReviewCatchupDelayMs: 20 },
+    config: { memoryReviewCatchupDelayMs: 20, memoryReviewCatchupSpacingMs: 0, memoryReviewCatchupProbePauseMs: 0 },
   })
   t.after(() => rCaughtUp.stop())
   const origPage = rCaughtUp.ctx.sessionController.page

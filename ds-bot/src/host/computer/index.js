@@ -12,7 +12,7 @@ import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LI
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
-import { output } from '../tools.js'
+import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
@@ -666,8 +666,13 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
-    .map(schema => schema.name).filter(name => isComputerTool(name))
+  const denyNames = (agent) => {
+    const names = toolNamesOf(ctx, agent)
+    if (names === undefined) return []
+    const out = []
+    for (const name of names) if (isComputerTool(name)) out.push(name)
+    return out
+  }
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id
     if (enabled() !== true || providerStatus.state !== 'ready') return false
@@ -887,8 +892,31 @@ export function install(rt) {
     // The loop admits each step's tools before prompt assembly.
     for (const agent of runningAgents) applyLiveComputer(agent)
   })
+  let lastSavedComputerSig
+  const computerPolicySig = () => {
+    const bots = Object.values(state.bots ?? {})
+    const rooms = Object.values(state.rooms ?? {})
+    let sig = `${enabled() ? 1 : 0}:${providerStatus.state}:${mountedByUs ? 1 : 0}:${rt.chatOwners?.size ?? 0}:${rt.groupOwners?.size ?? 0}`
+    for (const bot of bots) {
+      const taskSids = Object.values(bot.tasks ?? {}).map(task => task?.sessionId ?? '').join(',')
+      sig += `|b:${bot.id}:${levelOf(bot)}:${bot.sessionId ?? ''}:${bot.segments?.length ?? 0}:${taskSids}`
+    }
+    for (const room of rooms) {
+      const memberSids = Object.entries(room.sessions ?? {}).map(([k, v]) => `${k}=${v}`).join(',')
+      sig += `|r:${room.id}:${room.sessionId ?? ''}:${memberSids}`
+    }
+    return sig
+  }
   const offSaved = typeof rt.onSaved === 'function'
-    ? rt.onSaved(() => { if (!stopped) refreshComputer() })
+    ? rt.onSaved(() => {
+      if (stopped) return
+      // Only re-scan live agents when computer policy, Bot levels, or session ownership changed;
+      // tools/change and agent/created already handle new tools and newly created agents.
+      const sig = computerPolicySig()
+      if (sig === lastSavedComputerSig) return
+      lastSavedComputerSig = sig
+      refreshComputer()
+    })
     : undefined
   rt.closeComputerWaiters = () => {
     for (const waiter of [...cursorWaiters]) {
@@ -1526,6 +1554,7 @@ export function install(rt) {
     const onAbort = () => { entry.resolve('deny', { cancelled: true }) }
     const entry = {
       id, botId, sessionId, appName: app.name, app: revokeApp, revokeEpochs: openRevokeEpochs, globalOffEpoch: openGlobalOffEpoch, offEpoch: openOffEpoch, takeoverEpoch: openTakeoverEpoch, at: Date.now(),
+      activityTurn: rt.live?.get(sessionId)?.turn,
       ...(roomId !== undefined ? { roomId } : {}),
       ...(app.icon !== undefined ? { icon: app.icon } : {}),
       ...(callId !== undefined ? { callId } : {}),
@@ -3041,11 +3070,16 @@ export function install(rt) {
   rt.waitsForApproval = (sessionId) => baseWaits?.(sessionId) === true
     || [...pendingAsks.values()].some(ask => ask.sessionId === sessionId)
   const baseCancel = rt.cancelApprovals
-  rt.cancelApprovals = (sessionId) => {
-    baseCancel?.(sessionId)
+  rt.cancelApprovals = (sessionId, turn) => {
+    const cancelled = baseCancel?.(sessionId, turn) === true
+    let denied = false
     for (const ask of [...pendingAsks.values()]) {
-      if (ask.sessionId === sessionId) ask.resolve('deny', { cancelled: true })
+      if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
+        ask.resolve('deny', { cancelled: true })
+        denied = true
+      }
     }
+    return cancelled || denied
   }
 
   rt.isComputerBusy = (botId, sessionId) => {

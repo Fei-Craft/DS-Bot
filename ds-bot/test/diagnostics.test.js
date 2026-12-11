@@ -82,7 +82,7 @@ test('warnings are kept, cleaned, written to the log, and read back after a rest
 
   const report = await rt.diagnostics.report({ client: { surface: 'Web', language: 'zh-CN', userAgent: 'Test/1' }, clientErrors: [{ time: 1, text: 'state: HTTP 502' }] })
   assert.equal(report.issuesUrl, 'https://github.com/Fei-Craft/DS-Bot/issues/new')
-  assert.match(report.markdown, /\| DS Bot \| \d+\.\d+\.\d+ \|/)
+  assert.match(report.markdown, /\| DS Bot \| \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \|/)
   assert.match(report.markdown, /\| Surface \| Web \|/)
   assert.match(report.markdown, /\| Models \| deepseek\/deepseek-chat \|/)
   assert.match(report.markdown, /WARN host \[EACCES\] state write failed/)
@@ -298,11 +298,39 @@ test('cleanText handles file URIs, quoted paths, encoded query keys, atomic rout
   assert.match(route, /GET \/api\/bots\/\[private Bot\]\/messages/)
   assert.match(route, /POST \/\[private Bot\]\/\[private Bot\]\/keys/)
 
-  const repeated = 'POST /data/export and /opt/private/x; '.repeat(5000)
-  assert.ok(repeated.length >= 150_000)
-  const started = performance.now()
-  cleanText(repeated, { home: '' })
-  assert.ok(performance.now() - started < 100, '150 KB repeated-command input must scrub in under 100ms')
+  const unit = 'POST /data/export and /opt/private/x; '
+  const small = unit.repeat(2500)
+  const large = unit.repeat(20_000)
+  assert.ok(large.length >= 700_000)
+  const measureCpuMs = (input) => {
+    const started = process.cpuUsage()
+    const scrubbed = cleanText(input, { home: '' })
+    const diff = process.cpuUsage(started)
+    assert.ok(scrubbed.startsWith('POST /data/export and [path]; '))
+    assert.equal(scrubbed.includes('/opt/private'), false)
+    return (diff.user + diff.system) / 1000
+  }
+  const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
+  // Warm up V8 JIT before measuring scaling so cold-start compilation does not skew samples.
+  measureCpuMs(small)
+  measureCpuMs(small)
+  const smallSamples = []
+  const largeSamples = []
+  for (let i = 0; i < 3; i += 1) {
+    smallSamples.push(measureCpuMs(small))
+    largeSamples.push(measureCpuMs(large))
+  }
+  const smallCpuMs = median(smallSamples)
+  const largeCpuMs = median(largeSamples)
+  // An 8x input jump (95,000 -> 760,000 chars) scales ~8x for O(n) (~10.1x for O(n log n))
+  // versus ~64x for O(n^2). Measure process CPU time (immune to CI runner preemption)
+  // with a 20ms floor so Windows 15.6ms timer ticks cannot inflate the ratio.
+  const ratio = largeCpuMs / Math.max(smallCpuMs, 20)
+  const fmt = values => values.map(v => v.toFixed(1)).join(', ')
+  assert.ok(
+    largeCpuMs < 5000 && ratio < 24,
+    `${large.length}-char repeated-command input must scale sub-quadratically (<5000ms CPU and <24x of ${small.length}-char), took ${largeCpuMs.toFixed(1)}ms CPU vs ${smallCpuMs.toFixed(1)}ms CPU (ratio=${ratio.toFixed(1)}x; small=[${fmt(smallSamples)}], large=[${fmt(largeSamples)}])`,
+  )
 })
 
 test('private-source entries scrub archived, group, and short identifiers before export', async (t) => {
@@ -739,12 +767,12 @@ test('a failure only the user can fix blocks its Bot with the facts, never the m
   rt.bots.b.appliedModel = 'deepseek-official/deepseek-v4-flash'
   fail(1, { code: 'AUTH', message: 'bad key sk-12***34', status: 401, requestId: 'r1' })
   const { at, ...facts } = rt.bots.b.blocked
-  assert.deepEqual(facts, { code: 'AUTH', status: 401, requestId: 'r1', provider: 'deepseek-official' })
+  assert.deepEqual(facts, { code: 'AUTH', status: 401, requestId: 'r1', provider: 'deepseek-official', sessionId: 'b' })
   assert.equal(typeof at, 'number')
   // The route of the request that failed names the provider.
   const account = { id: 'b', requestHeader: () => ({ config: { provider: 'deepseek-account', model: 'deepseek-v4-flash' } }) }
   fail(2, { code: 'ACCOUNT_TOKEN_INVALID', message: '' }, account)
-  assert.deepEqual(Object.keys(rt.bots.b.blocked), ['code', 'provider', 'at'])
+  assert.deepEqual(Object.keys(rt.bots.b.blocked), ['code', 'provider', 'sessionId', 'at'])
   assert.equal(rt.bots.b.blocked.provider, 'deepseek-account')
   // A failure a retry can fix, or a stopped turn, leaves the block as it is.
   fail(3, { code: 'SERVER', message: 'busy', status: 503 })

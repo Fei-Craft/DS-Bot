@@ -10,28 +10,12 @@ import {
   mediaSignal, readCappedBytes, readJson,
 } from './media.js'
 import { retryDelay } from './retry.js'
+import { closeOrTerminate, socketClass, terminateSocket } from './socket.js'
 
-// Loaded on first socket so plugin startup skips `ws` when Slack is unused.
-// The production socket has to be `ws`, not Node's built-in WebSocket: the
-// built-in only has close(), which waits for the peer's close handshake, and a
-// gateway that accepts the upgrade, never speaks and blackholes close frames
-// leaves its TCP socket open on every reconnect forever. `ws` speaks the same
-// standard interface (constructor, addEventListener, readyState, send, close)
-// and adds terminate(), which destroys the transport at once.
-let wsModule
-const loadWs = () => (wsModule ??= import('ws').then(mod => mod.default))
-// A test's own WebSocket class wins. Anything else — undefined, or Node's
-// built-in passed straight through by the host — is replaced by `ws`.
-const socketClass = (env) => env.WebSocket !== undefined && env.WebSocket !== null && env.WebSocket !== globalThis.WebSocket
-  ? Promise.resolve(env.WebSocket)
-  : loadWs()
-// Dropping a socket for good: terminate() when the implementation has it, so
-// the TCP transport dies even when the peer ignores close frames; close()
-// otherwise, which is all a standard socket (or a fake one in a test) can do.
-const teardown = (socket, code, reason) => {
-  if (typeof socket?.terminate === 'function') socket.terminate()
-  else socket?.close(code, reason)
-}
+// The production socket comes from socket.js: `ws` with terminate(), so a
+// gateway that blackholes close frames cannot leak its TCP transport on every
+// reconnect; a test's own WebSocket class still wins there.
+const teardown = terminateSocket
 
 const API = 'https://slack.com/api/'
 const TEXT_LIMIT = 4000
@@ -53,11 +37,21 @@ const delivered = new WeakMap()
 
 const apiBase = env => `${String(env.config?.api ?? API).replace(/\/+$/, '')}/`
 
+// The Retry-After header is numeric seconds or an RFC 9110 HTTP-date; the date
+// form is a delta from now, so it has to be re-read when the error is built —
+// a hint the response already spent sitting in a stalled body still counts
+// from now, not from when Slack wrote it. Zero, negative, past, or unreadable
+// values are no hint at all (matching discord.js and the > 0 contract
+// im/index.js reads).
 const parseRetryAfter = (headers) => {
   const raw = headers?.get?.('retry-after')?.trim()
   if (!raw) return undefined
   const seconds = Number(raw)
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+  if (Number.isFinite(seconds)) return seconds > 0 ? seconds : undefined
+  const at = Date.parse(raw)
+  if (Number.isNaN(at)) return undefined
+  const delta = Math.ceil((at - Date.now()) / 1000)
+  return delta > 0 ? delta : undefined
 }
 
 // Slack reports most logical errors as HTTP 200 with `ok: false` and an error
@@ -101,6 +95,37 @@ const fail = (reason, status, headers) => {
     if (retryAfter !== undefined) error.retryAfter = retryAfter
   }
   return error
+}
+
+// The one place a non-2xx refusal may lose its verdict: the body read itself.
+// readJson() throws transport errors (deadline TimeoutError, stop() AbortError,
+// a reset stream) untouched, and rethrowing one of those bare dropped the HTTP
+// status, the permanent/transient verdict, and the Retry-After hint with it —
+// a 401 or 403 with a stalled error page retried forever instead of failing,
+// a 429 lost its Retry-After, and files.completeUploadExternal even misread the
+// throw as `unknown` and the queue dropped the image reply outright. A response
+// that carries any status at all is a definite answer (Slack refused the send,
+// so nothing was delivered), never an unknown outcome: the verdict is rebuilt
+// from the status and headers, with the transport error kept as the cause.
+// When the response IS ok, delivery may already have happened server-side, so
+// callers that must not duplicate (chat.postMessage, completeUploadExternal)
+// pass `unknownOnOkError` instead and everything else rethrows the bare error.
+const readSlackJson = async (response, signal, { unknownOnOkError } = {}) => {
+  let value
+  try {
+    ({ value } = await readJson(response, { allowInvalid: true, signal }))
+  } catch (error) {
+    if (!response.ok) {
+      const failure = fail(`HTTP ${response.status}`, response.status, response.headers)
+      failure.cause = error
+      throw failure
+    }
+    if (unknownOnOkError !== undefined) {
+      throw Object.assign(new Error(unknownOnOkError), { unknown: true, cause: error })
+    }
+    throw error
+  }
+  return value && typeof value === 'object' ? value : {}
 }
 
 const toMrkdwn = (markdown) => String(markdown ?? '')
@@ -183,9 +208,11 @@ export default {
       headers: { authorization: `Bearer ${appToken}` },
       signal: stopping.signal,
     }, async (response, signal) => {
-      const { value } = await readJson(response, { allowInvalid: true, signal })
-      const body = value && typeof value === 'object' ? value : {}
-      if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
+      const body = await readSlackJson(response, signal)
+      // The HTTP status is part of the verdict, not just the body's `ok`: an
+      // edge proxy answering non-2xx with a replayed `{ ok: true }` page must
+      // not open a socket against an URL the refusal never handed out.
+      if (!response.ok || !body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
       return body.url
     }, fetchTimeoutOf(env))
 
@@ -345,7 +372,12 @@ export default {
         if (packet.envelope_id !== undefined && next.readyState === 1) {
           try { next.send(JSON.stringify({ envelope_id: packet.envelope_id })) } catch { /* closing */ }
         }
-        if (packet.type === 'disconnect') { next.close(4000); return }
+        // Slack asks for a reconnect with a disconnect frame, not a close. A
+        // bare close() trusts the peer to finish the handshake: a server that
+        // never answers it left the socket in CLOSING until the ws close
+        // timeout (30s) while the status still said ready, so the close gets
+        // the bounded terminate() fallback like every other teardown here.
+        if (packet.type === 'disconnect') { closeOrTerminate(next, 4000, 'disconnect'); return }
         if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
           void enqueueInbound(() => onEvent(packet.payload.event ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
         } else if (packet.type === 'interactive') {
@@ -444,8 +476,7 @@ export default {
             body: new URLSearchParams({ filename: name, length: String(bytes.byteLength) }),
             signal: stopping.signal,
           }, async (response, signal) => {
-            const { value } = await readJson(response, { allowInvalid: true, signal })
-            return { response, body: value && typeof value === 'object' ? value : {} }
+            return { response, body: await readSlackJson(response, signal) }
           }, imageTimeoutMs)
           let uploadUrl
           try { uploadUrl = meta?.upload_url ? new URL(String(meta.upload_url)) : undefined } catch { uploadUrl = undefined }
@@ -454,7 +485,7 @@ export default {
             && ((customApiHost !== '' && uploadUrl.host === customApiHost && (uploadUrl.protocol === 'http:' || uploadUrl.protocol === 'https:'))
               || (uploadUrl.protocol === 'https:' && (uploadUrl.port === '' || uploadUrl.port === '443')
                 && /(^|\.)(slack\.com|slack-edge\.com|slack-files\.com)$/i.test(uploadUrl.hostname)))
-          if (!meta?.ok || !meta.file_id || !trustedSlackHost) {
+          if (!metaResp.ok || !meta?.ok || !meta.file_id || !trustedSlackHost) {
             throw fail(meta?.error ?? (!trustedSlackHost && meta?.ok ? 'untrusted_upload_url' : `HTTP ${metaResp.status}`), metaResp.status, metaResp.headers)
           }
           await fetchWithDeadline(env.fetch, uploadUrl, {
@@ -479,20 +510,22 @@ export default {
               body: JSON.stringify({ files: [{ id: meta.file_id, title: image.alt || name }], channel_id: chat.key }),
               signal: stopping.signal,
             }, async (response, signal) => {
-              let value
-              try {
-                ({ value } = await readJson(response, { allowInvalid: true, signal }))
-              } catch (error) {
-                if (response.ok) {
-                  throw Object.assign(new Error('Slack did not finish answering the image send'), { unknown: true, cause: error })
-                }
-                throw error
-              }
-              return { response, body: value && typeof value === 'object' ? value : {} }
+              return { response, body: await readSlackJson(response, signal, { unknownOnOkError: 'Slack did not finish answering the image send' }) }
             }, imageTimeoutMs))
           } catch (error) {
             if (error?.unknown === true) throw error
+            // A definite permanent refusal (any 4xx except 429/408) keeps its
+            // verdict even when stop() raced the stalled error body: there is
+            // no point handing the restarted connection an image Slack already
+            // refused. Transient verdicts still convert to the retryable
+            // interruption below, so the reply is preserved for the retry.
+            if (error?.permanent === true) throw error
             if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+            // A TimeoutError/AbortError reaching this point means the response
+            // never arrived at all (a response that did arrive — even a stalled
+            // non-2xx error page — already threw its own verdict above), so
+            // Slack may have completed the upload and a retry could duplicate
+            // the image: the outcome stays genuinely unknown.
             if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
               throw Object.assign(new Error('Slack did not answer the image send in time'), { unknown: true })
             }
@@ -564,20 +597,18 @@ async function call(env, fields, method, params, signal, encoding) {
     ...(get ? {} : { body: JSON.stringify(params) }),
     ...(signal !== undefined ? { signal } : {}),
   }, async (response, deadlineSignal) => {
-    let value
-    try {
-      ({ value } = await readJson(response, { allowInvalid: true, signal: deadlineSignal }))
-    } catch (error) {
-      // Once Slack returns HTTP 2xx on a delivery call (`chat.postMessage`),
-      // an abort/timeout while reading the body leaves delivery outcome unknown:
-      // retrying would risk posting a duplicate message.
-      if (response.ok && method === 'chat.postMessage') {
-        throw Object.assign(new Error('Slack accepted the HTTP request but did not finish the response body'), { unknown: true, cause: error })
-      }
-      throw error
-    }
-    const body = value && typeof value === 'object' ? value : {}
-    if (!body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
+    // Once Slack returns HTTP 2xx on a delivery call (`chat.postMessage`), an
+    // abort/timeout while reading the body leaves delivery outcome unknown:
+    // retrying would risk posting a duplicate message. `chat.update` is
+    // idempotent — a retry overwrites the same `ts` — so it deliberately stays
+    // retryable and does not take this branch.
+    const body = await readSlackJson(response, deadlineSignal, {
+      unknownOnOkError: method === 'chat.postMessage' ? 'Slack accepted the HTTP request but did not finish the response body' : undefined,
+    })
+    // The HTTP status is part of the verdict alongside the body's `ok`, so an
+    // edge proxy answering non-2xx with a replayed success page is still a
+    // refusal rather than a phantom delivery.
+    if (!response.ok || !body.ok) throw fail(body.error ?? `HTTP ${response.status}`, response.status, response.headers)
     return body
   }, fetchTimeoutOf(env))
 }
