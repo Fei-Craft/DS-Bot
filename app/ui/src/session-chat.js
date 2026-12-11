@@ -1412,6 +1412,7 @@ const AssistantRow = memo(function AssistantRow({
           onOpenFile,
           onRevealFolder,
           fileMentions,
+          ...(typeof actions?.browserOpenUrl === 'function' && selfId ? { onOpenPreview: url => actions.browserOpenUrl(selfId, url) } : {}),
         }))),
       imageNodes),
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,

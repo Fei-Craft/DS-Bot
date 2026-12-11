@@ -237,6 +237,8 @@ export const JA = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
   "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
   "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
+  "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
+  "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
   "Review for me": "代わりに審査",
   "Permissions: {permission}": "権限：{permission}",
   "Read files only; changes require approval.": "ファイルの閲覧のみ。変更には承認が必要です。",

@@ -225,6 +225,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ? { path: target, sessionId, ...(selfId ? { botId: selfId } : {}) }
       : { ...target, sessionId: target?.sessionId ?? sessionId, ...(selfId && !target?.botId ? { botId: selfId } : {}) })
     : undefined), [actions, sessionId, selfId])
+  const openPreviewUrl = useMemo(() => (typeof actions?.browserOpenUrl === 'function' && selfId
+    ? url => actions.browserOpenUrl(selfId, url)
+    : undefined), [actions, selfId])
   const revealFolder = useMemo(() => (typeof actions?.revealFolder === 'function'
     ? target => actions.revealFolder(typeof target === 'string'
       ? { path: target, sessionId }
@@ -242,8 +245,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ...(selfId ? { botId: selfId } : {}),
       ...(openFile ? { onOpenFile: openFile } : {}),
       ...(revealFolder ? { onRevealFolder: revealFolder } : {}),
+      ...(openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}),
     })),
-    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder],
+    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
   )
   const row = useRef(null)
   // Touch has no hover: a tap on the bubble opens its tools, a tap elsewhere
