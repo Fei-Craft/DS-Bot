@@ -786,7 +786,7 @@ test('live-preview UI uses explicit literal t() calls and provides full non-Engl
   }
 })
 
-test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe app headers, and strips host/origin/ambient headers', async (t) => {
+test('live preview proxy requires host-verifiable frame auth for CORS & upstream cookies, strips forbidden headers bidirectionally, and minimizes CORS exposure', async (t) => {
   let upstreamOptionsHits = 0
   const seenRequests = []
   const baseUrl = await startFixtureServer(t, (req, res) => {
@@ -815,9 +815,14 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
         })
         res.writeHead(200, {
           'content-type': 'application/json',
-          'x-trace-id': 'trace-42',
+          'x-request-id': 'req-42',
+          'x-internal-debug': 'internal-only-value',
           'access-control-allow-origin': 'https://evil.example',
           'access-control-allow-credentials': 'true',
+          'proxy-authenticate': 'Basic realm="upstream"',
+          'sec-custom-res': 'must-strip',
+          'www-authenticate': 'Bearer',
+          'x-forwarded-host': 'spoofed.internal',
           connection: 'x-hop-res',
           'x-hop-res': 'must-strip',
         })
@@ -838,18 +843,32 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
   const liveHandler = routes.get('/api/bot-live-preview')
   const opened = await rt.sideAppEndpoint('live-preview-open', { url: baseUrl, sessionId: 's1' })
 
-  // Seed upstream cookie jar first.
+  // Seed upstream cookie jar via a real HTML navigation (no Origin header).
+  // HTML responses must NEVER emit ACAO so no external page can fetch() and read data-frame-token.
   const seeded = await invokeRoute(liveHandler, { url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/seed` })
   assert.equal(seeded.status, 200)
+  assert.equal(seeded.headers['access-control-allow-origin'], undefined, 'HTML documents must never emit ACAO')
+  const tokenMatch = /data-frame-token="([^"]+)"/.exec(seeded.body.toString('utf8'))
+  assert.ok(tokenMatch && tokenMatch[1].length >= 16, 'HTML navigation must mint a per-frame authorization token')
+  const frameToken = tokenMatch[1]
 
-  // 1. CORS OPTIONS preflight on inner doc route returns 204 locally without hitting upstream.
+  // Cross-origin HTML fetch must neither receive ACAO nor mint/expose a frame token.
+  const crossHtml = await invokeRoute(liveHandler, {
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/seed`,
+    headers: { origin: 'null' },
+  })
+  assert.equal(crossHtml.status, 200)
+  assert.equal(crossHtml.headers['access-control-allow-origin'], undefined)
+  assert.equal(crossHtml.body.toString('utf8').includes('data-frame-token='), false)
+
+  // 1. Authorized CORS OPTIONS preflight (Origin: null + x-dsb-preview-frame) returns 204 locally without hitting upstream.
   const preflight = await invokeRoute(liveHandler, {
     method: 'OPTIONS',
     url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
     headers: {
       origin: 'null',
       'access-control-request-method': 'POST',
-      'access-control-request-headers': 'Authorization, Content-Type, Last-Event-ID, X-Csrf-Token',
+      'access-control-request-headers': 'x-dsb-preview-frame, Authorization, Content-Type, Last-Event-ID, X-Csrf-Token',
     },
   })
   assert.equal(preflight.status, 204)
@@ -858,39 +877,52 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
   assert.equal(preflight.headers['access-control-allow-credentials'], undefined, 'must never emit ACAC with wildcard origin')
   assert.match(preflight.headers['access-control-allow-methods'], /\bPOST\b/)
   assert.match(preflight.headers['access-control-allow-methods'], /\bPATCH\b/)
-  assert.equal(preflight.headers['access-control-allow-headers'], 'authorization, content-type, last-event-id, x-csrf-token')
+  assert.equal(preflight.headers['access-control-allow-headers'], 'x-dsb-preview-frame, authorization, content-type, last-event-id, x-csrf-token')
   assert.equal(preflight.headers['access-control-max-age'], '600')
 
-  // 2. Forbidden headers in preflight request are stripped fail-closed; all-forbidden omits ACAH.
+  // 2. Preflight from external origin or without x-dsb-preview-frame fails closed with 403 and zero ACAO.
+  const evilOriginPreflight = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: {
+      origin: 'https://evil.example',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'x-dsb-preview-frame, content-type',
+    },
+  })
+  assert.equal(evilOriginPreflight.status, 403)
+  assert.equal(evilOriginPreflight.headers['access-control-allow-origin'], undefined)
+
+  const noFrameAuthPreflight = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: {
+      origin: 'null',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'content-type, authorization',
+    },
+  })
+  assert.equal(noFrameAuthPreflight.status, 403)
+  assert.equal(noFrameAuthPreflight.headers['access-control-allow-origin'], undefined)
+
+  // Forbidden headers requested alongside x-dsb-preview-frame are stripped fail-closed.
   const mixedPreflight = await invokeRoute(liveHandler, {
     method: 'OPTIONS',
     url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
     headers: {
       origin: 'null',
       'access-control-request-method': 'POST',
-      'access-control-request-headers': 'cookie, sec-fetch-site, x-forwarded-for, proxy-authorization, authorization',
+      'access-control-request-headers': 'x-dsb-preview-frame, cookie, sec-fetch-site, x-forwarded-for, proxy-authorization, authorization',
     },
   })
   assert.equal(mixedPreflight.status, 204)
-  assert.equal(mixedPreflight.headers['access-control-allow-headers'], 'authorization')
-
-  const onlyForbiddenPreflight = await invokeRoute(liveHandler, {
-    method: 'OPTIONS',
-    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
-    headers: {
-      origin: 'null',
-      'access-control-request-method': 'POST',
-      'access-control-request-headers': 'cookie, origin, referer, sec-ch-ua, x-forwarded-proto',
-    },
-  })
-  assert.equal(onlyForbiddenPreflight.status, 204)
-  assert.equal(onlyForbiddenPreflight.headers['access-control-allow-headers'], undefined)
+  assert.equal(mixedPreflight.headers['access-control-allow-headers'], 'x-dsb-preview-frame, authorization')
 
   // 3. Disallowed preflight method, disallowed direct method, wrapper OPTIONS, and off-origin OPTIONS all fail closed.
   const badPreflightMethod = await invokeRoute(liveHandler, {
     method: 'OPTIONS',
     url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
-    headers: { origin: 'null', 'access-control-request-method': 'TRACE' },
+    headers: { origin: 'null', 'access-control-request-method': 'TRACE', 'access-control-request-headers': 'x-dsb-preview-frame' },
   })
   assert.equal(badPreflightMethod.status, 405)
   assert.equal(badPreflightMethod.headers['access-control-allow-origin'], undefined)
@@ -904,22 +936,52 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
   const wrapperOptions = await invokeRoute(liveHandler, {
     method: 'OPTIONS',
     url: `${LIVE_PREVIEW_ROUTE}/${opened.ticketId}/`,
-    headers: { origin: 'null', 'access-control-request-method': 'POST' },
+    headers: { origin: 'null', 'access-control-request-method': 'POST', 'access-control-request-headers': 'x-dsb-preview-frame' },
   })
   assert.equal(wrapperOptions.status, 405)
 
   const offOriginOptions = await invokeRoute(liveHandler, {
     method: 'OPTIONS',
     url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}//evil.example/x`,
-    headers: { origin: 'null', 'access-control-request-method': 'POST' },
+    headers: { origin: 'null', 'access-control-request-method': 'POST', 'access-control-request-headers': 'x-dsb-preview-frame' },
   })
   assert.equal(offOriginOptions.status, 403)
 
-  // 4. Actual POST forwards safe SPA headers while stripping host cookies, origin, referer, sec-*, x-forwarded-*, and hop-by-hop headers.
+  // 4. Unauthorized cross-origin POST/GET never attach upstream cookies or emit ACAO for API data.
+  const unauthedEvilGet = await invokeRoute(liveHandler, {
+    method: 'GET',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: { origin: 'https://evil.example' },
+  })
+  assert.equal(unauthedEvilGet.status, 403)
+  assert.equal(seenRequests.length, 0)
+
+  const unauthedOpaquePost = await invokeRoute(liveHandler, {
+    method: 'POST',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: { origin: 'null', 'content-type': 'application/json' },
+    body: JSON.stringify({ forged: true }),
+  })
+  assert.equal(unauthedOpaquePost.status, 403)
+  assert.equal(seenRequests.length, 0, 'unauthorized opaque-origin write must fail before reaching upstream')
+
+  const unauthedOpaqueGet = await invokeRoute(liveHandler, {
+    method: 'GET',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: { origin: 'null' },
+  })
+  assert.equal(unauthedOpaqueGet.status, 200)
+  assert.equal(unauthedOpaqueGet.headers['access-control-allow-origin'], undefined, 'unauthenticated cross-origin API read must not get ACAO')
+  assert.equal(seenRequests.length, 1)
+  assert.equal(seenRequests[0].headers.cookie, undefined, 'unauthenticated cross-origin request must never receive upstream ticket cookies')
+
+  // 5. Authorized POST forwards safe SPA headers while stripping frame token, host cookies, origin/referer/sec/proxy/hop headers,
+  //    and response filtering strips forbidden categories & exposes ONLY the minimal CORS response header allowlist.
   const postRes = await invokeRoute(liveHandler, {
     method: 'POST',
     url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
     headers: {
+      'x-dsb-preview-frame': frameToken,
       'content-type': 'application/json',
       authorization: 'Bearer app_token_123',
       'last-event-id': 'bootA:99',
@@ -940,12 +1002,16 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
   assert.equal(postRes.status, 200)
   assert.equal(postRes.headers['access-control-allow-origin'], '*')
   assert.equal(postRes.headers['access-control-allow-credentials'], undefined, 'upstream ACAC must be stripped')
+  assert.equal(postRes.headers['proxy-authenticate'], undefined, 'upstream proxy-* response header must be stripped')
+  assert.equal(postRes.headers['sec-custom-res'], undefined, 'upstream sec-* response header must be stripped')
+  assert.equal(postRes.headers['www-authenticate'], undefined, 'upstream www-authenticate must be stripped')
+  assert.equal(postRes.headers['x-forwarded-host'], undefined, 'upstream x-forwarded-* response header must be stripped')
   assert.equal(postRes.headers['x-hop-res'], undefined, 'upstream Connection hop-by-hop header must be stripped')
-  assert.match(postRes.headers['access-control-expose-headers'] ?? '', /\bx-trace-id\b/)
-  assert.equal((postRes.headers['access-control-expose-headers'] ?? '').includes('content-security-policy'), false)
+  assert.equal(postRes.headers['access-control-expose-headers'], 'x-request-id', 'only explicitly allowlisted headers may be CORS-exposed')
+  assert.equal((postRes.headers['access-control-expose-headers'] ?? '').includes('x-internal-debug'), false, 'upstream internal custom headers must not be auto-exposed')
 
-  assert.equal(seenRequests.length, 1)
-  const forwarded = seenRequests[0]
+  assert.equal(seenRequests.length, 2)
+  const forwarded = seenRequests[1]
   assert.equal(forwarded.method, 'POST')
   assert.equal(forwarded.body, JSON.stringify({ hello: 'world' }))
   assert.equal(forwarded.headers.authorization, 'Bearer app_token_123')
@@ -953,6 +1019,7 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
   assert.equal(forwarded.headers['x-csrf-token'], 'csrf_abc')
   assert.equal(forwarded.headers['if-none-match'], '"v1"')
   assert.equal(forwarded.headers.cookie, 'up_sid=jar_only_value', 'only upstream per-ticket cookie jar may be sent')
+  assert.equal(forwarded.headers['x-dsb-preview-frame'], undefined, 'host frame auth header must never leak upstream')
   assert.equal(forwarded.headers.origin, undefined)
   assert.equal(forwarded.headers.referer, undefined)
   assert.equal(forwarded.headers['sec-fetch-site'], undefined)
@@ -962,7 +1029,7 @@ test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe 
   assert.equal(forwarded.headers['x-hop-req'], undefined)
 })
 
-test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer auth, custom headers, XHR, and SSE reconnect without leaking host cookies', async (t) => {
+test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer auth, custom headers, XHR, and SSE reconnect while blocking independent pages that know the ticket URL', async (t) => {
   let pw
   try {
     pw = await import('playwright-core')
@@ -983,6 +1050,7 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
   let originNullLeaks = 0
   let feedCalls = 0
   let seenLastEventId = ''
+  let attackerAuthedHits = 0
   let upstreamBase = ''
 
   const upstreamServer = http.createServer((req, res) => {
@@ -1022,7 +1090,8 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
               body: JSON.stringify({ op: 'state' }),
             });
             out.rpcStatus = r1.status;
-            out.rpcTag = r1.headers.get('x-reply-tag');
+            out.rpcRequestId = r1.headers.get('x-request-id');
+            out.rpcInternalHidden = r1.headers.get('x-internal-debug');
             out.rpcBody = await r1.json();
 
             // 2. Request object targeting root-relative path with JSON body + credentials: include
@@ -1080,6 +1149,12 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
       </script></body></html>`)
       return
     }
+    if (url.pathname === '/api/attacker-probe') {
+      if (String(req.headers.cookie ?? '').includes('up_sess=valid')) attackerAuthedHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ secret: String(req.headers.cookie ?? '').includes('up_sess=valid') ? 'LEAKED' : 'NO_AUTH' }))
+      return
+    }
     if (url.pathname === '/api/rpc' || url.pathname === '/api/from-request' || url.pathname === '/api/from-origin' || url.pathname === '/api/xhr') {
       const chunks = []
       req.on('data', c => chunks.push(c))
@@ -1091,7 +1166,8 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
         }
         res.writeHead(200, {
           'content-type': 'application/json',
-          'x-reply-tag': 'ok-tag',
+          'x-request-id': 'ok-req-1',
+          'x-internal-debug': 'hidden-internal',
         })
         res.end(JSON.stringify({
           path: url.pathname,
@@ -1104,6 +1180,11 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
       return
     }
     if (url.pathname === '/api/feed') {
+      if (!String(req.headers.cookie ?? '').includes('up_sess=valid')) {
+        res.writeHead(401, { 'content-type': 'text/plain' })
+        res.end('unauthorized')
+        return
+      }
       feedCalls += 1
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
       if (feedCalls === 1) {
@@ -1117,6 +1198,11 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
       return
     }
     if (url.pathname === '/api/es') {
+      if (!String(req.headers.cookie ?? '').includes('up_sess=valid') || url.searchParams.has('__dsb_ft')) {
+        res.writeHead(401, { 'content-type': 'text/plain' })
+        res.end('unauthorized or leaked token param')
+        return
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
       res.write('event: ping\ndata: {"es":true}\n\n')
       res.end()
@@ -1136,14 +1222,23 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
   await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve))
   proxyPort = proxyServer.address().port
 
+  const attackerServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end('<!doctype html><body>attacker</body>')
+  })
+  await new Promise(resolve => attackerServer.listen(0, '127.0.0.1', resolve))
+  const attackerBase = `http://127.0.0.1:${attackerServer.address().port}`
+
   t.after(async () => {
     try { await browser.close() } catch { /* ignore */ }
+    await new Promise(resolve => attackerServer.close(resolve))
     await new Promise(resolve => proxyServer.close(resolve))
     await new Promise(resolve => upstreamServer.close(resolve))
   })
 
   const ticket = live.openTicket({ url: `${upstreamBase}/`, sessionId: 's1' })
   const frameUrl = live.frameUrlOf(ticket)
+  const docBaseUrl = `http://127.0.0.1:${proxyPort}${LIVE_PREVIEW_ROUTE}/doc/${ticket.id}/`
 
   const context = await browser.newContext()
   // Plant a DS Bot host session cookie on the proxy origin to prove it never leaks into upstream requests.
@@ -1163,13 +1258,59 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
   assert.ok(inner, 'inner sandboxed live-preview iframe must mount')
   await inner.waitForFunction(() => Boolean(window.__probeResult), { timeout: 10_000 })
   const result = await inner.evaluate(() => window.__probeResult)
+
+  // Regression: an independent webpage AND its own opaque-origin sandboxed iframe (`Origin: null`)
+  // knowing the exact live ticket URL must NEVER be able to read HTML, read authenticated API data,
+  // or perform POST writes through the ticket's upstream cookie jar.
+  const attackerPage = await context.newPage()
+  await attackerPage.goto(`${attackerBase}/`, { waitUntil: 'domcontentloaded' })
+  const attackerResults = await attackerPage.evaluate(async (docUrl) => {
+    const attempt = async (fn) => {
+      try { return { ok: true, value: await fn() } }
+      catch (err) { return { ok: false, error: String(err && err.message || err) } }
+    }
+    const directHtml = await attempt(async () => (await fetch(docUrl)).text())
+    const directGet = await attempt(async () => (await fetch(`${docUrl}api/attacker-probe`)).text())
+    const directPost = await attempt(async () => (await fetch(`${docUrl}api/attacker-probe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hijack: true }),
+    })).text())
+    const sandboxed = await new Promise((resolve) => {
+      const iframe = document.createElement('iframe')
+      iframe.setAttribute('sandbox', 'allow-scripts')
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'attacker-sandbox-done') resolve(ev.data.res)
+      }, { once: true })
+      iframe.srcdoc = `<script>
+        (async () => {
+          const run = async (fn) => { try { return { ok: true, value: await fn() }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; } };
+          const res = {
+            origin: window.origin,
+            html: await run(async () => (await fetch(${JSON.stringify(docUrl)})).text()),
+            get: await run(async () => (await fetch(${JSON.stringify(`${docUrl}api/attacker-probe`)})).text()),
+            post: await run(async () => (await fetch(${JSON.stringify(`${docUrl}api/attacker-probe`)}, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{"hijack":true}',
+            })).text()),
+          };
+          parent.postMessage({ type: 'attacker-sandbox-done', res }, '*');
+        })();
+      </script>`
+      document.body.appendChild(iframe)
+    })
+    return { directHtml, directGet, directPost, sandboxed }
+  }, docBaseUrl)
+
   await context.close()
 
   assert.equal(result.error, undefined, `expected zero SPA errors, got: ${result.error}`)
   assert.equal(result.done, true)
   assert.equal(result.origin, 'null', 'inner iframe must stay in an opaque sandboxed origin (no allow-same-origin)')
   assert.equal(result.rpcStatus, 200)
-  assert.equal(result.rpcTag, 'ok-tag', 'Access-Control-Expose-Headers must expose upstream custom response headers')
+  assert.equal(result.rpcRequestId, 'ok-req-1', 'allowlisted x-request-id must be readable via Access-Control-Expose-Headers')
+  assert.equal(result.rpcInternalHidden, null, 'non-allowlisted upstream internal headers must not be exposed to JS')
   assert.equal(result.rpcBody.auth, 'Bearer spa-jwt')
   assert.equal(result.rpcBody.mode, 'live')
   assert.equal(result.reqObjBody.via, 'request-obj')
@@ -1183,4 +1324,14 @@ test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer au
   assert.equal(upstreamOptionsHits, 0, 'upstream must never receive browser CORS OPTIONS preflights')
   assert.equal(hostCookieLeaks, 0, 'DS Bot host cookie must never leak to upstream')
   assert.equal(originNullLeaks, 0, 'opaque Origin: null / sec-fetch-site: cross-site must never leak to upstream')
+
+  // Attacker page + attacker sandboxed iframe (`Origin: null`) must all be blocked with zero authenticated upstream hits.
+  assert.equal(attackerResults.directHtml.ok, false)
+  assert.equal(attackerResults.directGet.ok, false)
+  assert.equal(attackerResults.directPost.ok, false)
+  assert.equal(attackerResults.sandboxed.origin, 'null')
+  assert.equal(attackerResults.sandboxed.html.ok, false)
+  assert.equal(attackerResults.sandboxed.get.ok, false)
+  assert.equal(attackerResults.sandboxed.post.ok, false)
+  assert.equal(attackerAuthedHits, 0, 'independent page knowing ticket URL must never ride upstream ticket cookies')
 })

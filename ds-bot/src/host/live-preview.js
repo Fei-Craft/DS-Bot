@@ -16,7 +16,7 @@
 //    jar (never touching DS Bot's browser cookies), and off-target redirects are refused.
 import http from 'node:http'
 import https from 'node:https'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { output } from './tools.js'
 
@@ -69,6 +69,10 @@ export const VIEWPORTS = {
 }
 export const ZOOMS = new Set([100, 150, 200])
 
+const FRAME_AUTH_HEADER = 'x-dsb-preview-frame'
+const FRAME_AUTH_QUERY = '__dsb_ft'
+const MAX_FRAME_TOKENS = 16
+
 const STRIP_UPSTREAM_HEADERS = new Set([
   'x-frame-options',
   'content-security-policy',
@@ -76,23 +80,34 @@ const STRIP_UPSTREAM_HEADERS = new Set([
   'cross-origin-embedder-policy',
   'cross-origin-opener-policy',
   'cross-origin-resource-policy',
-  'access-control-allow-origin',
-  'access-control-allow-credentials',
-  'access-control-allow-methods',
-  'access-control-allow-headers',
-  'access-control-expose-headers',
-  'access-control-max-age',
   'set-cookie',
   'transfer-encoding',
   'content-length',
   'content-encoding',
   'connection',
   'keep-alive',
+  'te',
+  'trailer',
+  'upgrade',
+  'www-authenticate',
+  'clear-site-data',
+  'report-to',
+  'nel',
+])
+
+const EXPOSABLE_CORS_RES_HEADERS = new Set([
+  'content-disposition',
+  'content-range',
+  'etag',
+  'link',
+  'location',
+  'retry-after',
+  'x-request-id',
+  'x-total-count',
 ])
 
 const ALLOWED_PROXY_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
 const ALLOWED_PROXY_METHODS_HEADER = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
-const DEFAULT_PREFLIGHT_ALLOW_HEADERS = 'authorization, content-type, last-event-id'
 const HEADER_TOKEN_RE = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
 const MAX_PREFLIGHT_ALLOW_HEADERS = 64
 const STRIP_PROXY_REQ_HEADERS = new Set([
@@ -115,6 +130,7 @@ const STRIP_PROXY_REQ_HEADERS = new Set([
   'forwarded',
   'via',
   'x-real-ip',
+  FRAME_AUTH_HEADER,
   'access-control-request-method',
   'access-control-request-headers',
   'access-control-request-private-network',
@@ -125,6 +141,19 @@ function isForbiddenProxyReqHeader(lower, connectionTokens) {
   if (STRIP_PROXY_REQ_HEADERS.has(lower)) return true
   if (connectionTokens?.has(lower)) return true
   if (lower.startsWith('sec-') || lower.startsWith('x-forwarded-') || lower.startsWith('proxy-')) return true
+  return false
+}
+
+function isForbiddenProxyResHeader(lower, connectionTokens) {
+  if (!HEADER_TOKEN_RE.test(lower)) return true
+  if (STRIP_UPSTREAM_HEADERS.has(lower)) return true
+  if (connectionTokens?.has(lower)) return true
+  if (
+    lower.startsWith('access-control-')
+    || lower.startsWith('proxy-')
+    || lower.startsWith('sec-')
+    || lower.startsWith('x-forwarded-')
+  ) return true
   return false
 }
 
@@ -141,31 +170,72 @@ function parseConnectionTokens(connectionHeader) {
 
 function sanitizePreflightAllowHeaders(rawRequested) {
   const raw = Array.isArray(rawRequested) ? rawRequested.join(',') : String(rawRequested ?? '')
-  if (raw.trim() === '') return DEFAULT_PREFLIGHT_ALLOW_HEADERS
+  if (raw.trim() === '') return { headerValue: '', hasFrameAuth: false }
   const allowed = []
   const seen = new Set()
+  let hasFrameAuth = false
   for (const part of raw.split(',')) {
     const token = part.trim().toLowerCase()
-    if (token === '' || seen.has(token) || isForbiddenProxyReqHeader(token)) continue
+    if (token === '' || seen.has(token)) continue
+    if (token === FRAME_AUTH_HEADER) {
+      hasFrameAuth = true
+      seen.add(token)
+      allowed.push(token)
+      if (allowed.length >= MAX_PREFLIGHT_ALLOW_HEADERS) break
+      continue
+    }
+    if (isForbiddenProxyReqHeader(token)) continue
     seen.add(token)
     allowed.push(token)
     if (allowed.length >= MAX_PREFLIGHT_ALLOW_HEADERS) break
   }
-  return allowed.join(', ')
+  return { headerValue: allowed.join(', '), hasFrameAuth }
 }
 
 function exposedCorsHeaders(headers) {
   const names = []
   for (const key of Object.keys(headers)) {
-    if (
-      key === 'content-security-policy'
-      || key === 'referrer-policy'
-      || key === 'x-content-type-options'
-      || key.startsWith('access-control-')
-    ) continue
-    names.push(key)
+    if (EXPOSABLE_CORS_RES_HEADERS.has(key)) names.push(key)
   }
   return names.length > 0 ? names.join(', ') : undefined
+}
+
+function isStaticSubresourceType(contentType, { isJs, isCss }) {
+  if (isJs || isCss) return true
+  return contentType.startsWith('font/')
+    || contentType.startsWith('image/')
+    || contentType.startsWith('audio/')
+    || contentType.startsWith('video/')
+    || contentType === 'application/wasm'
+    || contentType === 'application/font-woff'
+    || contentType === 'application/font-woff2'
+    || contentType === 'application/vnd.ms-fontobject'
+}
+
+function constantTimeMatch(candidate, expected) {
+  const a = Buffer.from(candidate, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+function mintFrameToken(ticket) {
+  const token = randomBytes(24).toString('base64url')
+  ticket.frameTokens.add(token)
+  while (ticket.frameTokens.size > MAX_FRAME_TOKENS) {
+    const oldest = ticket.frameTokens.values().next().value
+    if (oldest === undefined) break
+    ticket.frameTokens.delete(oldest)
+  }
+  return token
+}
+
+function verifyFrameToken(ticket, candidate) {
+  if (typeof candidate !== 'string' || candidate === '' || ticket.frameTokens.size === 0) return false
+  let matched = false
+  for (const token of ticket.frameTokens) {
+    if (constantTimeMatch(candidate, token)) matched = true
+  }
+  return matched
 }
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -294,6 +364,10 @@ const BRIDGE_SCRIPT = `(function(){
   var prefix = (script && script.getAttribute('data-prefix')) || '';
   var appearance = (script && script.getAttribute('data-appearance')) || 'system';
   var targetOrigin = (script && script.getAttribute('data-target-origin')) || '';
+  var frameToken = (script && script.getAttribute('data-frame-token')) || '';
+  if (script && typeof script.removeAttribute === 'function') {
+    try { script.removeAttribute('data-frame-token'); } catch (_) {}
+  }
   var proxyOrigin = '';
   try {
     if (script && script.src) proxyOrigin = new URL(script.src).origin;
@@ -375,6 +449,12 @@ const BRIDGE_SCRIPT = `(function(){
       return false;
     }
   }
+  function attachFrameHeader(existing){
+    if (!frameToken) return existing;
+    var h = new Headers(existing || undefined);
+    h.set('${FRAME_AUTH_HEADER}', frameToken);
+    return h;
+  }
   if (typeof window.Request === 'function') {
     var OrigRequest = window.Request;
     var WrappedRequest = function(input, init){
@@ -382,15 +462,21 @@ const BRIDGE_SCRIPT = `(function(){
       if (inputText !== null) {
         var nextUrl = rewriteUrl(inputText);
         var nextInit = init;
-        if (isProxiedUrl(nextUrl) && init && init.credentials === 'include') {
-          nextInit = Object.assign({}, init, { credentials: 'omit' });
+        if (isProxiedUrl(nextUrl)) {
+          nextInit = Object.assign({}, init || {});
+          if (nextInit.credentials === 'include') nextInit.credentials = 'omit';
+          if (frameToken) nextInit.headers = attachFrameHeader(nextInit.headers);
         }
         return new OrigRequest(nextUrl, nextInit);
       }
       if (input && typeof input === 'object' && typeof input.url === 'string') {
         var nextReqInit = init;
-        if (isProxiedUrl(input.url) && init && init.credentials === 'include') {
-          nextReqInit = Object.assign({}, init, { credentials: 'omit' });
+        if (isProxiedUrl(input.url)) {
+          if ((init && init.credentials === 'include') || (frameToken && init && init.headers)) {
+            nextReqInit = Object.assign({}, init || {});
+            if (nextReqInit.credentials === 'include') nextReqInit.credentials = 'omit';
+            if (frameToken && init && init.headers) nextReqInit.headers = attachFrameHeader(init.headers);
+          }
         }
         return new OrigRequest(input, nextReqInit);
       }
@@ -406,8 +492,10 @@ const BRIDGE_SCRIPT = `(function(){
       if (inputText !== null) {
         var nextUrl = rewriteUrl(inputText);
         var nextInit = init;
-        if (isProxiedUrl(nextUrl) && init && init.credentials === 'include') {
-          nextInit = Object.assign({}, init, { credentials: 'omit' });
+        if (isProxiedUrl(nextUrl)) {
+          nextInit = Object.assign({}, init || {});
+          if (nextInit.credentials === 'include') nextInit.credentials = 'omit';
+          if (frameToken) nextInit.headers = attachFrameHeader(nextInit.headers);
         }
         return origFetch(nextUrl, nextInit);
       }
@@ -416,16 +504,19 @@ const BRIDGE_SCRIPT = `(function(){
         var proxied = isProxiedUrl(next);
         var wantsInclude = (init && init.credentials === 'include')
           || ((!init || init.credentials === undefined) && input.credentials === 'include');
+        var needsAuth = proxied && Boolean(frameToken) && !(input.headers && typeof input.headers.has === 'function' && input.headers.has('${FRAME_AUTH_HEADER}') && !(init && init.headers));
         var reqInit = proxied && wantsInclude ? Object.assign({}, init || {}, { credentials: 'omit' }) : init;
-        if (next === input.url && (!proxied || !wantsInclude)) {
+        if (next === input.url && (!proxied || (!wantsInclude && !needsAuth))) {
           return origFetch(input, reqInit);
         }
         var m = String((reqInit && reqInit.method) || input.method || 'GET').toUpperCase();
+        var baseHeaders = (reqInit && reqInit.headers) || input.headers;
+        var finalHeaders = needsAuth ? attachFrameHeader(baseHeaders) : baseHeaders;
         if (m === 'GET' || m === 'HEAD') {
-          return origFetch(next, Object.assign({ method: m, headers: input.headers, signal: input.signal }, reqInit || {}, proxied && wantsInclude ? { credentials: 'omit' } : {}));
+          return origFetch(next, Object.assign({ method: m, signal: input.signal }, reqInit || {}, { headers: finalHeaders }, proxied && wantsInclude ? { credentials: 'omit' } : {}));
         }
         return input.arrayBuffer().then(function(buf){
-          var merged = Object.assign({ method: m, headers: input.headers, signal: input.signal }, reqInit || {});
+          var merged = Object.assign({ method: m, signal: input.signal }, reqInit || {}, { headers: finalHeaders });
           if (merged.body === undefined && buf.byteLength > 0) merged.body = buf;
           if (proxied && wantsInclude) merged.credentials = 'omit';
           return origFetch(next, merged);
@@ -437,6 +528,7 @@ const BRIDGE_SCRIPT = `(function(){
   if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
     var origOpen = window.XMLHttpRequest.prototype.open;
     var origSend = window.XMLHttpRequest.prototype.send;
+    var origSetHeader = window.XMLHttpRequest.prototype.setRequestHeader;
     window.XMLHttpRequest.prototype.open = function(method, url){
       var args = Array.prototype.slice.call(arguments);
       var urlText = urlStringOf(url);
@@ -447,11 +539,20 @@ const BRIDGE_SCRIPT = `(function(){
       } else {
         this.__dsbProxied = false;
       }
+      this.__dsbAuthAttached = false;
       return origOpen.apply(this, args);
     };
     window.XMLHttpRequest.prototype.send = function(){
-      if (this.__dsbProxied && this.withCredentials) {
-        try { this.withCredentials = false; } catch (_) {}
+      if (this.__dsbProxied) {
+        if (this.withCredentials) {
+          try { this.withCredentials = false; } catch (_) {}
+        }
+        if (frameToken && !this.__dsbAuthAttached) {
+          try {
+            origSetHeader.call(this, '${FRAME_AUTH_HEADER}', frameToken);
+            this.__dsbAuthAttached = true;
+          } catch (_) {}
+        }
       }
       return origSend.apply(this, arguments);
     };
@@ -461,8 +562,17 @@ const BRIDGE_SCRIPT = `(function(){
     var WrappedES = function(url, cfg){
       var next = rewriteUrl(urlStringOf(url) || String(url));
       var nextCfg = cfg;
-      if (isProxiedUrl(next) && cfg && cfg.withCredentials) {
-        nextCfg = Object.assign({}, cfg, { withCredentials: false });
+      if (isProxiedUrl(next)) {
+        if (frameToken) {
+          try {
+            var esUrl = new URL(next, document.baseURI);
+            esUrl.searchParams.set('${FRAME_AUTH_QUERY}', frameToken);
+            next = esUrl.href;
+          } catch (_) {}
+        }
+        if (cfg && cfg.withCredentials) {
+          nextCfg = Object.assign({}, cfg, { withCredentials: false });
+        }
       }
       return new OrigES(next, nextCfg);
     };
@@ -534,11 +644,12 @@ const BRIDGE_SCRIPT = `(function(){
   });
 })();`
 
-export function rewriteProxiedHtml(html, { mountPrefix, appearance = 'system', targetOrigin = '' }) {
+export function rewriteProxiedHtml(html, { mountPrefix, appearance = 'system', targetOrigin = '', frameToken = '' }) {
   const prefix = mountPrefix.replace(/\/+$/, '')
   const safePrefix = esc(prefix)
   const safeAppearance = esc(normalizeAppearance(appearance))
   const safeTargetOrigin = typeof targetOrigin === 'string' && targetOrigin !== '' ? ` data-target-origin="${esc(targetOrigin)}"` : ''
+  const safeFrameToken = typeof frameToken === 'string' && frameToken !== '' ? ` data-frame-token="${esc(frameToken)}"` : ''
   const rewritten = String(html ?? '')
     .replace(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '')
     .replace(/\b(src|href|action)=(["'])\/(?!\/|api\/bot-live-preview\/)/gi, (_m, attr, quote) => `${attr}=${quote}${prefix}/`)
@@ -548,7 +659,7 @@ export function rewriteProxiedHtml(html, { mountPrefix, appearance = 'system', t
     })
   const injection = [
     `<base href="${safePrefix}/">`,
-    `<script src="${safePrefix}/${BRIDGE_FILE}" data-prefix="${safePrefix}" data-appearance="${safeAppearance}"${safeTargetOrigin}></script>`,
+    `<script src="${safePrefix}/${BRIDGE_FILE}" data-prefix="${safePrefix}" data-appearance="${safeAppearance}"${safeTargetOrigin}${safeFrameToken}></script>`,
   ].join('\n')
   if (/<head(\s[^>]*)?>/i.test(rewritten)) {
     return rewritten.replace(/<head(\s[^>]*)?>/i, match => `${match}\n${injection}`)
@@ -904,6 +1015,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
       expiresAt: now + TICKET_TTL_MS,
       revision: 1,
       cookies: new Map(),
+      frameTokens: new Set(),
     }
     tickets.set(id, ticket)
     sweepTickets(now)
@@ -917,7 +1029,10 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
     if (ticket === undefined) throw notFound('Live preview session expired or not found.')
     if (typeof body.url === 'string' && body.url.trim() !== '') {
       const validated = validateLoopbackUrl(body.url, { hostOrigin: hostOriginOf() })
-      if (validated.origin !== ticket.targetOrigin) ticket.cookies.clear()
+      if (validated.origin !== ticket.targetOrigin) {
+        ticket.cookies.clear()
+        ticket.frameTokens.clear()
+      }
       ticket.targetOrigin = validated.origin
       ticket.targetUrl = validated.href
       ticket.initialPath = validated.pathname
@@ -964,30 +1079,46 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
       res.end(req.method === 'HEAD' ? undefined : body)
       return
     }
-    const upstreamPath = `/${route.assetRest}${parsedUrl.search}`
+    const method = String(req.method ?? 'GET').toUpperCase()
+    const rawOriginHeader = req.headers.origin
+    const reqOrigin = Array.isArray(rawOriginHeader) ? rawOriginHeader[0] : rawOriginHeader
+    const hasOriginHeader = typeof reqOrigin === 'string' && reqOrigin !== ''
+    const isOpaqueOrigin = reqOrigin === 'null'
+
+    // Extract and strip the host-only frame authorization token (header for fetch/XHR,
+    // query param for EventSource GET) before forwarding anything upstream.
+    let queryFrameToken = null
+    let cleanSearch = parsedUrl.search
+    if (parsedUrl.search.includes(FRAME_AUTH_QUERY)) {
+      const cleanParams = new URLSearchParams(parsedUrl.search)
+      queryFrameToken = method === 'GET' ? cleanParams.get(FRAME_AUTH_QUERY) : null
+      if (cleanParams.has(FRAME_AUTH_QUERY)) {
+        cleanParams.delete(FRAME_AUTH_QUERY)
+        const serialized = cleanParams.toString()
+        cleanSearch = serialized !== '' ? `?${serialized}` : ''
+      }
+    }
+    const upstreamPath = `/${route.assetRest}${cleanSearch}`
     const upstreamUrl = new URL(upstreamPath, ticket.targetOrigin)
     if (upstreamUrl.origin !== ticket.targetOrigin) {
-      const page = errorPage(403, 'Blocked redirect outside loopback preview target.', { cors: true })
+      const page = errorPage(403, 'Blocked redirect outside loopback preview target.')
       res.writeHead(page.status, page.headers)
       res.end(page.body)
       return
     }
-    const method = String(req.method ?? 'GET').toUpperCase()
     if (!ALLOWED_PROXY_METHODS.has(method)) {
       res.writeHead(405, {
         allow: ALLOWED_PROXY_METHODS_HEADER,
         'content-type': 'text/plain; charset=utf-8',
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
-        'access-control-allow-origin': '*',
       })
       res.end('Method not allowed')
       return
     }
-    // Answer CORS preflight requests directly for the opaque-origin sandboxed iframe
-    // (`sandbox="allow-scripts allow-forms"`, no `allow-same-origin`). Upstream localhost
-    // apps expect same-origin fetches and do not answer browser CORS preflights for the
-    // proxy iframe. Wildcard ACAO without credentials keeps DS Bot host cookies isolated.
+    // Answer CORS preflight requests ONLY for our opaque-origin sandboxed iframe
+    // (`Origin: null` + requesting the host-verifiable `X-DSB-Preview-Frame` header).
+    // External origins and generic cross-origin probes without frame-auth fail closed.
     const rawRequestedMethod = req.headers['access-control-request-method']
     const requestedMethod = Array.isArray(rawRequestedMethod) ? rawRequestedMethod[0] : rawRequestedMethod
     if (method === 'OPTIONS' && typeof requestedMethod === 'string' && requestedMethod.trim() !== '') {
@@ -1002,21 +1133,50 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
         res.end('Method not allowed')
         return
       }
-      const allowHeaders = sanitizePreflightAllowHeaders(req.headers['access-control-request-headers'])
-      const preflightHeaders = {
+      const { headerValue: allowHeaders, hasFrameAuth } = sanitizePreflightAllowHeaders(req.headers['access-control-request-headers'])
+      if (!isOpaqueOrigin || !hasFrameAuth) {
+        const refused = errorPage(403, 'Blocked cross-origin preflight outside authorized live preview frame.')
+        res.writeHead(refused.status, refused.headers)
+        res.end(refused.body)
+        return
+      }
+      res.writeHead(204, {
         'access-control-allow-origin': '*',
         'access-control-allow-methods': ALLOWED_PROXY_METHODS_HEADER,
-        ...(allowHeaders !== '' ? { 'access-control-allow-headers': allowHeaders } : {}),
+        'access-control-allow-headers': allowHeaders,
         'access-control-max-age': '600',
         'cache-control': 'no-store',
-        vary: 'Access-Control-Request-Method, Access-Control-Request-Headers',
+        vary: 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers',
         'x-content-type-options': 'nosniff',
         'content-length': '0',
-      }
-      res.writeHead(204, preflightHeaders)
+      })
       res.end()
       return
     }
+    const rawFrameHeader = req.headers[FRAME_AUTH_HEADER]
+    const headerFrameToken = Array.isArray(rawFrameHeader) ? rawFrameHeader[0] : rawFrameHeader
+    const frameAuthValid = verifyFrameToken(ticket, typeof headerFrameToken === 'string' && headerFrameToken !== '' ? headerFrameToken : queryFrameToken)
+    // Fail-closed cross-origin isolation:
+    // 1. Any non-opaque Origin (e.g. https://evil.example) is refused outright.
+    // 2. Any opaque-origin write (POST/PUT/PATCH/DELETE/OPTIONS) without a valid per-document
+    //    frame token minted on a real HTML navigation is refused before touching upstream.
+    // 3. Unauthenticated opaque-origin GET/HEAD requests (e.g. `<script type="module" crossorigin>`)
+    //    NEVER receive upstream `ticket.cookies`, NEVER mutate `ticket.cookies`, and ONLY receive
+    //    CORS headers for static subresources (JS/CSS/fonts/media), never HTML/JSON/SSE/API data.
+    if (hasOriginHeader && !isOpaqueOrigin) {
+      const refused = errorPage(403, 'Blocked cross-origin request outside sandboxed live preview frame.')
+      res.writeHead(refused.status, refused.headers)
+      res.end(refused.body)
+      return
+    }
+    if (hasOriginHeader && !frameAuthValid && method !== 'GET' && method !== 'HEAD') {
+      const refused = errorPage(403, 'Blocked unauthorized cross-origin write to live preview proxy.')
+      res.writeHead(refused.status, refused.headers)
+      res.end(refused.body)
+      return
+    }
+    const allowUpstreamCookies = !hasOriginHeader || frameAuthValid
+    const allowCorsForFrame = hasOriginHeader && isOpaqueOrigin && frameAuthValid
     const body = method === 'GET' || method === 'HEAD' ? undefined : await readIncomingBody(req)
     const connectionTokens = parseConnectionTokens(req.headers.connection)
     const forwardHeaders = {}
@@ -1032,8 +1192,10 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
     forwardHeaders.accept = forwardHeaders.accept ?? '*/*'
     forwardHeaders['accept-encoding'] = 'identity'
     if (body !== undefined) forwardHeaders['content-length'] = String(body.length)
-    const cookieHeader = cookieHeaderOf(ticket.cookies)
-    if (cookieHeader !== undefined) forwardHeaders.cookie = cookieHeader
+    if (allowUpstreamCookies) {
+      const cookieHeader = cookieHeaderOf(ticket.cookies)
+      if (cookieHeader !== undefined) forwardHeaders.cookie = cookieHeader
+    }
 
     const client = upstreamUrl.protocol === 'https:' ? https : http
     const wantsEventStream = String(req.headers.accept ?? '').toLowerCase().includes('text/event-stream')
@@ -1054,13 +1216,15 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
         timeout: wantsEventStream ? 0 : PROXY_TIMEOUT_MS,
       }, (upRes) => {
         const status = upRes.statusCode ?? 502
-        captureUpstreamCookies(ticket.cookies, upRes.headers['set-cookie'])
+        if (allowUpstreamCookies) {
+          captureUpstreamCookies(ticket.cookies, upRes.headers['set-cookie'])
+        }
         const resConnectionTokens = parseConnectionTokens(upRes.headers.connection)
         const headers = {}
         for (const [key, value] of Object.entries(upRes.headers)) {
           if (value === undefined) continue
           const lower = key.toLowerCase()
-          if (STRIP_UPSTREAM_HEADERS.has(lower) || resConnectionTokens?.has(lower)) continue
+          if (isForbiddenProxyResHeader(lower, resConnectionTokens)) continue
           headers[lower] = value
         }
         // Rewrite same-target redirects strictly inside this ticket's inner prefix;
@@ -1071,7 +1235,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
             const locUrl = new URL(rawLoc, upstreamUrl)
             if (locUrl.origin !== ticket.targetOrigin) {
               upRes.resume()
-              const blocked = errorPage(403, `Blocked redirect to external origin (${locUrl.origin}).`, { cors: true })
+              const blocked = errorPage(403, `Blocked redirect to external origin (${locUrl.origin}).`, { cors: allowCorsForFrame })
               res.writeHead(blocked.status, blocked.headers)
               res.end(blocked.body)
               done()
@@ -1084,20 +1248,28 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
         }
         headers['cache-control'] = 'no-store'
         headers['x-content-type-options'] = 'nosniff'
-        headers['access-control-allow-origin'] = '*'
-        const expose = exposedCorsHeaders(headers)
-        if (expose !== undefined) headers['access-control-expose-headers'] = expose
         const contentType = String(headers['content-type'] ?? '').toLowerCase()
         const isHtml = contentType.startsWith('text/html')
         const isCss = contentType.startsWith('text/css')
         const isJs = contentType.includes('javascript') || contentType.includes('ecmascript')
+        const isStaticAsset = isStaticSubresourceType(contentType, { isJs, isCss })
+        // Never emit Access-Control-Allow-Origin on HTML documents so no cross-origin script
+        // can fetch() the HTML to steal the injected per-frame token. Only frame-authorized
+        // API/SSE requests and unauthenticated static subresources (JS/CSS/fonts/media) receive ACAO.
+        if (!isHtml && (allowCorsForFrame || (isOpaqueOrigin && isStaticAsset))) {
+          headers['access-control-allow-origin'] = '*'
+          if (allowCorsForFrame) {
+            const expose = exposedCorsHeaders(headers)
+            if (expose !== undefined) headers['access-control-expose-headers'] = expose
+          }
+        }
         if (isHtml || isCss || isJs) {
           const chunks = []
           let total = 0
           let overflowed = false
           const finishOverflow = () => {
             if (!res.headersSent) {
-              const tooBig = errorPage(413, 'Preview document exceeds the 8 MiB limit.', { cors: true })
+              const tooBig = errorPage(413, 'Preview document exceeds the 8 MiB limit.', { cors: allowCorsForFrame })
               res.writeHead(tooBig.status, tooBig.headers)
               res.end(tooBig.body)
             }
@@ -1118,7 +1290,15 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
             if (overflowed || settled) return
             const rawText = Buffer.concat(chunks).toString('utf8')
             if (isHtml) {
-              const rewritten = rewriteProxiedHtml(rawText, { mountPrefix, appearance: ticket.appearance, targetOrigin: ticket.targetOrigin })
+              const secDest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase()
+              const canMintFrameToken = !hasOriginHeader && (secDest === '' || secDest === 'iframe' || secDest === 'document')
+              const frameToken = canMintFrameToken ? mintFrameToken(ticket) : ''
+              const rewritten = rewriteProxiedHtml(rawText, {
+                mountPrefix,
+                appearance: ticket.appearance,
+                targetOrigin: ticket.targetOrigin,
+                frameToken,
+              })
               const out = Buffer.from(rewritten, 'utf8')
               const connectAllow = origin ? `${origin}${mountPrefix}/` : "'self'"
               const targetUrlObj = new URL(ticket.targetOrigin)
@@ -1157,7 +1337,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
           upRes.on('error', () => {
             if (overflowed) { finishOverflow(); return }
             if (!res.headersSent) {
-              const failed = errorPage(502, 'The loopback preview server closed the connection.', { cors: true })
+              const failed = errorPage(502, 'The loopback preview server closed the connection.', { cors: allowCorsForFrame })
               res.writeHead(failed.status, failed.headers)
               res.end(failed.body)
             }
@@ -1212,7 +1392,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
           const msg = error?.code === 'ECONNREFUSED'
             ? `Cannot connect to ${ticket.targetOrigin}. Start the local dev server and retry.`
             : `Loopback preview error: ${error?.message ?? 'connection failed'}`
-          const failed = errorPage(502, msg, { cors: true })
+          const failed = errorPage(502, msg, { cors: allowCorsForFrame })
           res.writeHead(failed.status, failed.headers)
           res.end(failed.body)
         }
