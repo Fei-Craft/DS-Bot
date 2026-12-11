@@ -6211,8 +6211,8 @@ export function install(rt) {
         const deliveryTurn = event.data?.turn ?? turn
         if (files.length > 0 && options.deliverables === true) {
           if (!hidden.has(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
-        } else if (files.length > 0) {
-          presented.push({ turn: deliveryTurn, seq: event.seq, files })
+        } else if (files.length > 0 && !hidden.has(deliveryTurn)) {
+          presented.push({ turn: deliveryTurn, seq: event.seq, time: event.time, files })
         }
         continue
       }
@@ -6348,7 +6348,7 @@ export function install(rt) {
       if (event.type !== 'user/message') continue
       const source = event.data?.source
       if (options.taskView !== true) {
-        if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+        if (source?.kind === 'user' || source?.kind === REPLY_KIND || (source?.kind === SOURCE_KIND && source.role === 'continue')) {
           sawTurnBoundary = true
           turnKind = 'user'
         } else if (turnKind === undefined && isBotRelayTrigger(source)) {
@@ -6426,12 +6426,25 @@ export function install(rt) {
       }
     }
     for (const entry of presented) {
+      const mapped = entry.files.map(file => ({ name: String(file.path).split(/[\\/]/).pop() || 'file', sessionId: partId, seq: entry.seq, index: file.index }))
       const owner = [...items].reverse().find(item => item.turn === entry.turn && (item.kind === 'bot' || item.kind === 'post'))
-      if (owner === undefined) continue
-      owner.files = [
-        ...(owner.files ?? []),
-        ...entry.files.map(file => ({ name: String(file.path).split(/[\\/]/).pop() || 'file', sessionId: partId, seq: entry.seq, index: file.index })),
-      ]
+      if (owner !== undefined) {
+        owner.files = [...(owner.files ?? []), ...mapped]
+        continue
+      }
+      // If the turn's only text was stripped (e.g. a files-only `[PASS]` reply),
+      // keep a files-only bot row so mobile history still offers download chips.
+      const row = {
+        kind: 'bot',
+        text: '',
+        ...(Number.isInteger(entry.seq) ? { seq: entry.seq } : {}),
+        ...(entry.turn !== undefined ? { turn: entry.turn } : {}),
+        time: entry.time,
+        files: mapped,
+      }
+      const at = Number.isInteger(entry.seq) ? items.findIndex(item => Number.isInteger(item.seq) && item.seq > entry.seq) : -1
+      if (at >= 0) items.splice(at, 0, row)
+      else items.push(row)
     }
     return items
   }

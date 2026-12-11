@@ -1564,10 +1564,23 @@ test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; b
   const contItems = rt.displayItems('a', [
     { type: 'turn/start', seq: 9400, time: 9400, data: { turn: 17 } },
     { type: 'user/message', seq: 9401, time: 9401, data: { turn: 17, content: textBlock('continue'), source: { kind: SOURCE_KIND, role: 'continue' } } },
-    { type: 'assistant/message', seq: 9402, time: 9402, data: { turn: 17, step: 1, message: { content: textBlock('pass') } } },
-    { type: 'assistant/message', seq: 9403, time: 9403, data: { turn: 17, step: 2, message: { content: textBlock('[PASS]') } } },
+    { type: 'user/message', seq: 9402, time: 9402, data: { turn: 17, content: textBlock('[Work done]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b' } } },
+    { type: 'assistant/message', seq: 9403, time: 9403, data: { turn: 17, step: 1, message: { content: textBlock('pass') } } },
+    { type: 'assistant/message', seq: 9404, time: 9404, data: { turn: 17, step: 2, message: { content: textBlock('[PASS]') } } },
   ])
   assert.deepEqual(contItems.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
+
+  // A files-only `[PASS]` turn still surfaces delivered files in mobile chat history (`displayItems`).
+  const filesOnly = rt.displayItems('a', [
+    { type: 'turn/start', seq: 9450, time: 9450, data: { turn: 18 } },
+    { type: 'user/message', seq: 9451, time: 9451, data: { turn: 18, content: textBlock('把报告给我'), source: { kind: 'user' } } },
+    { type: 'deliverables/presented', seq: 9452, time: 9452, data: { turn: 18, files: [{ path: '/work/report.pdf' }] } },
+    { type: 'assistant/message', seq: 9453, time: 9453, data: { turn: 18, step: 1, message: { content: textBlock('[PASS]') } } },
+  ])
+  const fileRows = filesOnly.filter(item => item.kind === 'bot')
+  assert.equal(fileRows.length, 1, 'files-only [PASS] turn retains a file carrier row')
+  assert.equal(fileRows[0].text, '', 'sentinel text stays stripped on file carrier row')
+  assert.deepEqual(fileRows[0].files?.map(f => ({ name: f.name, seq: f.seq, index: f.index })), [{ name: 'report.pdf', seq: 9452, index: 0 }])
 
   // Classic DSH Agent sessions (`state.agents` / `options.classic`) keep `[PASS]` verbatim.
   rt.state.agents = [{ id: 'classic-agent', sessions: ['classic-s1'] }]

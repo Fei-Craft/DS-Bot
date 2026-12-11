@@ -3798,15 +3798,16 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
     assert.deepEqual([...rRows[0].texts], [], `reasoning+streaming prefix ${JSON.stringify(piece)} must not flash`)
   }
 
-  // Completed prefix text block (`[PA`) followed by a later reasoning block renders immediately.
+  // Completed prefix text block (`[PA`) renders immediately on `block-end` (even before any next block starts).
   let closedPref = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-closed-pref', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 2, index: 0, time: 2300, chunk: { type: 'block-start', index: 0, blockType: 'text' } } }).log
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 3, index: 1, time: 2301, chunk: { type: 'text-delta', index: 0, text: '[PA' } } }).log
   assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], [], 'open trailing [PA held back')
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 4, index: 2, time: 2302, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block renders immediately on block-end')
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 5, index: 3, time: 2303, chunk: { type: 'block-start', index: 1, blockType: 'reasoning' } } }).log
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 6, index: 4, time: 2304, chunk: { type: 'reasoning-delta', index: 1, text: '思考中' } } }).log
-  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block renders once next block starts')
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block stays visible once next block starts')
 
   // Bare handoff and `silent: true` notices never skew Bot vs user turn classification,
   // regardless of arrival order before `turn/start`.

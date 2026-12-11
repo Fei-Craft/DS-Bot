@@ -483,18 +483,15 @@ function bareHandoffStateOf(events) {
     } else if (event?.type === 'user/message') {
       const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
       const source = event.data?.source
+      const isBot = source?.kind === 'bot' && source.audience !== 'user' && BOT_ROLES.has(source.role)
       if (!Number.isInteger(turn)) {
         if (isBareHandoffSource(source)) {
           if (!pendingOverride) pendingBare = true
         } else if (isRealTurnOverrideSource(source)) {
           pendingOverride = true
           pendingBare = false
-          if (source.kind === 'bot' && source.audience !== 'user' && BOT_ROLES.has(source.role)) {
-            if (!pendingNonBot) pendingBot = true
-          } else {
-            pendingNonBot = true
-            pendingBot = false
-          }
+          if (isBot) { if (!pendingNonBot) pendingBot = true }
+          else { pendingNonBot = true; pendingBot = false }
         }
         continue
       }
@@ -503,12 +500,8 @@ function bareHandoffStateOf(events) {
       } else if (isRealTurnOverrideSource(source)) {
         overridden.add(turn)
         bare.delete(turn)
-        if (source.kind === 'bot' && source.audience !== 'user' && BOT_ROLES.has(source.role)) {
-          if (!nonBotTurns.has(turn)) botTurns.add(turn)
-        } else {
-          nonBotTurns.add(turn)
-          botTurns.delete(turn)
-        }
+        if (isBot) { if (!nonBotTurns.has(turn)) botTurns.add(turn) }
+        else { nonBotTurns.add(turn); botTurns.delete(turn) }
       }
     }
   }
@@ -1311,8 +1304,10 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     .filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => stripToolCallTags(block.text))
     .filter(text => text.trim() !== '')
-  const lastBlock = writing[writing.length - 1]
-  const tailTextOpen = lastBlock?.type === 'text' && typeof lastBlock.text === 'string' && stripToolCallTags(lastBlock.text).trim() !== ''
+  const lastBlock = writing.at(-1)
+  const lastChunk = log.writing?.tail?.chunk ?? log.writing?.base?.at?.(-1)
+  const tailTextOpen = lastBlock?.type === 'text' && stripToolCallTags(lastBlock.text || '').trim() !== ''
+    && lastChunk?.type !== 'block-end' && lastChunk?.type !== 'finish'
   const texts = classic ? rawTexts : rawTexts.filter((text, i) => {
     const s = text.trim()
     if (PASS_RE.test(s) || (tailTextOpen && i === rawTexts.length - 1 && PASS_STREAM_RE.test(s))) return false
