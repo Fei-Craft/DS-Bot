@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
@@ -6296,6 +6296,7 @@ export function install(rt) {
     // Files a turn presented, attached to its closing Bot row so the phone can save
     // them: the card shows name and type, the save action names seq and index.
     const presented = []
+    const strippedTurns = new Set()
     // Call ids of the page's group_relay calls; their tool/result events carry the
     // round's replies. A result without its call on the page (the page cut between
     // them) draws nothing rather than guessing.
@@ -6309,8 +6310,11 @@ export function install(rt) {
     let turn = seedTurn ?? openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
       && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
-    const live = options.taskView === true ? undefined : rt.live?.get(partId)
-    const liveBotTriggered = live !== undefined && isBotRelayTrigger(live.info)
+    const isClassicSession = options.classic === true
+      || (Array.isArray(state.agents) && state.agents.some(a => Array.isArray(a?.sessions) && a.sessions.includes(partId)))
+    const filterSilent = options.taskView !== true && !isClassicSession
+    const live = !filterSilent ? undefined : rt.live?.get(partId)
+    const liveBotTriggered = live !== undefined && live.userInput !== true && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
     const stamp = (event, item) => {
@@ -6332,26 +6336,34 @@ export function install(rt) {
         const deliveryTurn = event.data?.turn ?? turn
         if (files.length > 0 && options.deliverables === true) {
           if (!hidden.has(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
-        } else if (files.length > 0) {
-          presented.push({ turn: deliveryTurn, seq: event.seq, files })
+        } else if (files.length > 0 && !hidden.has(deliveryTurn)) {
+          presented.push({ turn: deliveryTurn, seq: event.seq, time: event.time, files })
         }
         continue
       }
       if (event.type === 'assistant/message') {
         if (hidden.has(event.data?.turn ?? turn)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
-        // Suppress silent [PASS]/stub replies on Bot-triggered own-chat turns immediately
-        // (before turn/end records exchangeTurns) so live feed and sidebar preview never flash [PASS].
+        // Suppress silent replies on own-chat turns immediately (before turn/end
+        // records exchangeTurns) so live feed and sidebar preview never flash them:
+        // the bracket `[PASS]` sentinel is dropped on every turn, while the wider
+        // silent vocabulary (bare `pass`, `（静默。）`, …) only drops on Bot-triggered
+        // turns — a human问答的 "pass" answer must stay visible. A mixed message keeps
+        // its reasoning/activity/images; only the sentinel text block(s) are stripped.
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
         const eventTurn = event.data?.turn ?? turn
         const isLiveBotTurn = !sawTurnBoundary && liveBotTriggered
           && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
-        if (options.taskView !== true && (turnKind === 'bot' || isLiveBotTurn) && isSilentTurnText(textOf(content))) continue
+        const botTriggered = filterSilent && (turnKind === 'bot' || isLiveBotTurn)
         const step = typeof event.data?.step === 'number' && Number.isInteger(event.data.step) ? event.data.step : undefined
         const refs = rt.assistantMentionRefs?.(partId, event.seq)
         const texts = content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => stripToolCallTags(safeText(block.text))).filter(text => text.trim() !== '')
         for (const [index, text] of texts.entries()) {
+          if (filterSilent && shouldHideSilentText(text, botTriggered)) {
+            strippedTurns.add(eventTurn)
+            continue
+          }
           stamp(event, { kind: 'bot', text, time: event.time, ...(refs === undefined ? {} : { mentionRefs: refs[index] }), ...(step !== undefined ? { step } : {}) })
         }
         continue
@@ -6464,7 +6476,7 @@ export function install(rt) {
       if (event.type !== 'user/message') continue
       const source = event.data?.source
       if (options.taskView !== true) {
-        if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+        if (source?.kind === 'user' || source?.kind === REPLY_KIND || (source?.kind === SOURCE_KIND && source.role === 'continue')) {
           sawTurnBoundary = true
           turnKind = 'user'
         } else if (turnKind === undefined && isBotRelayTrigger(source)) {
@@ -6542,12 +6554,26 @@ export function install(rt) {
       }
     }
     for (const entry of presented) {
+      const mapped = entry.files.map(file => ({ name: String(file.path).split(/[\\/]/).pop() || 'file', sessionId: partId, seq: entry.seq, index: file.index }))
       const owner = [...items].reverse().find(item => item.turn === entry.turn && (item.kind === 'bot' || item.kind === 'post'))
-      if (owner === undefined) continue
-      owner.files = [
-        ...(owner.files ?? []),
-        ...entry.files.map(file => ({ name: String(file.path).split(/[\\/]/).pop() || 'file', sessionId: partId, seq: entry.seq, index: file.index })),
-      ]
+      if (owner !== undefined) {
+        owner.files = [...(owner.files ?? []), ...mapped]
+        continue
+      }
+      if (!strippedTurns.has(entry.turn)) continue
+      // If the turn's only text was stripped (e.g. a files-only `[PASS]` reply),
+      // keep a files-only bot row so mobile history still offers download chips.
+      const row = {
+        kind: 'bot',
+        text: '',
+        ...(Number.isInteger(entry.seq) ? { seq: entry.seq } : {}),
+        ...(entry.turn !== undefined ? { turn: entry.turn } : {}),
+        time: entry.time,
+        files: mapped,
+      }
+      const at = Number.isInteger(entry.seq) ? items.findIndex(item => Number.isInteger(item.seq) && item.seq > entry.seq) : -1
+      if (at >= 0) items.splice(at, 0, row)
+      else items.push(row)
     }
     return items
   }
@@ -6722,7 +6748,7 @@ export function install(rt) {
   // preview. Read once per part, then kept by session/event.
   const PREVIEWABLE = new Set(['bot', 'user', 'answer', 'post', 'view'])
   const tails = new Map()
-  const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '')).replace(/\s+/g, ' ').trim()
+  const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
   const isBotReplyItem = item => item.kind === 'bot' || (item.kind === 'view' && item.pending !== true)
   const positiveTurn = value => (typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined)
   const maxTurn = (a, b) => (a !== undefined && b !== undefined ? Math.max(a, b) : (a ?? b))
@@ -6937,7 +6963,7 @@ export function install(rt) {
     // Every Session archived: the Agent is still there, with an empty chat.
     const sessionId = agent.sessions.at(-1)
     if (sessionId === undefined) return { items: [], cursor: null }
-    return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps)) }
+    return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps, { classic: true })) }
   }
 
   // Opens a dedicated Session for a Bot's background task (`bot.tasks`).

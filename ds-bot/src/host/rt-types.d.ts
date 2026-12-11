@@ -176,6 +176,8 @@ export interface HostRuntime {
   browserFrame: any
   /** @owner src/host/browser.js */
   browserOpen: any
+  /** @owner src/host/browser.js */
+  browserOpenUrl: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
