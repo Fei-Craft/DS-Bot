@@ -5,6 +5,24 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.11] - 2026-12-11
+
+### Added
+
+- **Automatic skill & AGENTS.md suggestion toggle**: added a Settings toggle to turn automatic skill and `AGENTS.md` learning suggestions on or off ([#3725](https://github.com/Fei-Craft/DS-Bot/pull/3725)).
+
+### Changed
+
+- **Pinned release-notes sponsor card**: pinned the sponsor card directly above the footer in `ReleaseNotesDialog` and mobile `ReleaseNotesModal` so it remains visible on first paint without scrolling ([#3713](https://github.com/Fei-Craft/DS-Bot/pull/3713)).
+- **Precision-first memory & learning restraint**: tightened automatic memory review and learning extraction to reduce noisy suggestions and skip dead local-agent skills ([#3723](https://github.com/Fei-Craft/DS-Bot/pull/3723)).
+
+### Fixed
+
+- **Alpha-to-stable same-core updates**: allowed Alpha prerelease builds (`vX.Y.Z-alpha.N`) to update directly to the matching stable release (`vX.Y.Z`) across desktop, host, and mobile ([#3711](https://github.com/Fei-Craft/DS-Bot/pull/3711)).
+- **Immediate mid-turn steer for local CLI agents**: sending a follow-up message while a local CLI agent (ACP, Claude Code, Codex) is running now interrupts and applies the steer immediately ([#3712](https://github.com/Fei-Craft/DS-Bot/pull/3712)).
+- **Long-transcript scroll flicker & turn elapsed timer**: eliminated 30Hz scroll flicker in virtualized long conversations ([#3715](https://github.com/Fei-Craft/DS-Bot/pull/3715)) and preserved real turn elapsed time until a mid-turn follow-up is actually read ([#3714](https://github.com/Fei-Craft/DS-Bot/pull/3714)).
+
+
 ## [0.4.10] - 2026-12-11
 
 ### Added

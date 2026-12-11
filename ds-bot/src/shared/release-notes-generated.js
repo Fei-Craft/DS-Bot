@@ -1,6 +1,48 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.11",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "items": [
+          "更新说明弹窗中的赞助商卡片固定显示在底部栏上方，首屏即可直接看到",
+          "Alpha 测试版支持直接在线升级到同版本号正式版",
+          "本地工具（Claude、Codex、Antigravity 等）工作时中途插话可立即打断响应",
+          "设置中新增自动技能与规则建议开关，可按需开启或关闭",
+          "优化自动记忆与学习精准度，减少无效提炼",
+          "修复长对话滚动时的画面闪烁问题",
+          "修复中途插话时回复耗时计时提前清零的问题"
+        ],
+        "intro": "优化更新弹窗与升级体验，修复长对话闪烁和本地工具插话响应。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Pinned the sponsor card above the footer in the release notes dialog so it stays visible on open",
+          "Alpha builds can now update directly to the matching stable release",
+          "Sending a follow-up mid-turn now interrupts local CLI agents (Claude, Codex, ACP) right away",
+          "Added a Settings toggle to turn automatic skill and AGENTS.md suggestions on or off",
+          "Improved automatic memory and learning restraint to avoid noisy suggestions",
+          "Fixed scroll flicker in long conversations",
+          "Fixed turn elapsed time resetting before a mid-turn follow-up is actually read"
+        ],
+        "intro": "Keeps the sponsor card visible in release notes, fixes Alpha-to-stable updates, and polishes responsiveness.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
     "version": "0.4.10",
     "date": "2026-12-11",
     "notes": {
