@@ -803,6 +803,21 @@ export function createEventRouter(rt, eventLedger, { onCircuitBreak, onWatchChan
     return matched
   }
 
+  // Re-queue entries staged by `consumeContextForSession` whose step was
+  // rejected downstream (part switch / room hand-over) so a successor part
+  // still receives them on its next step. Keeps the original id/order.
+  function restoreContext(items) {
+    if (!Array.isArray(items) || items.length === 0) return
+    const existing = new Set(contextQueue.map(item => item.id))
+    for (const item of items) {
+      if (item && item.id && !existing.has(item.id)) {
+        contextQueue.push(item)
+        existing.add(item.id)
+      }
+    }
+    if (writes()) saveContextQueue()
+  }
+
   function listPendingContext(tKey) {
     reloadIfReadOnly()
     return tKey ? contextQueue.filter(item => item.targetKey === tKey) : [...contextQueue]
@@ -1229,6 +1244,7 @@ export function createEventRouter(rt, eventLedger, { onCircuitBreak, onWatchChan
     listDeadLetters,
     replayDeadLetter,
     consumeContextForSession,
+    restoreContext,
     listPendingContext,
     inboxItems,
     routeEvent,

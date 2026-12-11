@@ -413,7 +413,7 @@ test('P0-1: takeOverStep sets entry.switched=true on past/job takeovers so phant
     dropImOrigin: () => {},
   }
   installParts(rt)
-  const preStep = ctx.listeners.get('agent/pre-step').at(-1)
+  const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
 
   // 1) Past-owner takeover on step 1 sets entry.switched=true so turns.js ignores phantom turn/end.
   liveOf('s-old').switched = false
@@ -1233,7 +1233,7 @@ test('F7: bare HANDOFF_ACK never swallows REPLY_KIND, schedule, tool-jobs, subag
 
   // 2) Check forward() from pastOwners wakes current part via followup() for all waking kinds,
   // and keeps non-waking / null-source messages non-waking (inject) with a non-user v4 source.kind.
-  const preStep = ctx.listeners.get('agent/pre-step').at(-1)
+  const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
   await preStep({
     agent: { id: 's-old', session: { id: 's-old' } },
     step: 1,

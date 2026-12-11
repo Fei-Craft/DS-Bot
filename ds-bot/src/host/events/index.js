@@ -371,14 +371,41 @@ export function install(rt) {
   }
 
   // --- Silent next-turn context injection (`mode: 'context'`) ---
+  // Consume the pending context queue BEFORE calling next(): downstream
+  // `agent/pre-step` gates (parts.js part-switch forwarding, groups room
+  // hand-over, task guards) may answer `{kind:'reject'}` — e.g. an earlier
+  // part handing its input to a fresh part. Context consumed only after
+  // `await next()` would be lost on a reject (the step never runs with the
+  // injected messages, yet the queue entries are already dropped) and,
+  // worse, appending to a step that inner gates already claimed/replayed
+  // can duplicate prompts across the switch. Staging the items and only
+  // appending them when the inner decision actually proceeds keeps both
+  // the reject path (items re-queued for the successor part's next step)
+  // and the proceed path (items ride this step) correct.
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
-    const decision = await next()
+    let staged = []
+    try {
+      staged = router.consumeContextForSession(agent?.id)
+    } catch {
+      staged = []
+    }
+    const restoreStaged = () => {
+      try { router.restoreContext(staged) } catch { /* best effort */ }
+      staged = []
+    }
+    let decision
+    try {
+      decision = await next()
+    } catch (error) {
+      restoreStaged()
+      throw error
+    }
     if (decision?.kind === 'reject' || signal?.aborted || !Array.isArray(decision?.messages)) {
+      restoreStaged()
       return decision
     }
-    const items = router.consumeContextForSession(agent?.id)
-    if (items.length === 0) return decision
-    const injected = items.map(item => createUserMessage({
+    if (staged.length === 0) return decision
+    const injected = staged.map(item => createUserMessage({
       content: [
         { type: 'text', text: item.text },
         ...(Array.isArray(item.files) ? item.files.map(attachment => ({ type: 'file', attachment })) : []),
