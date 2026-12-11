@@ -1383,3 +1383,156 @@ test('built-in preset routes satisfy real dsh-llm-pi-ai resolution and emit expe
   assert.equal(afterReset.compat?.supportsReasoningEffort, true)
   assert.deepEqual(afterReset.models.find(m => m.id === 'glm-4.7')?.compat, { supportsReasoningEffort: false })
 })
+
+test('testProvider passes synthetic sessionId on OpenCode stream probes (#3732)', async () => {
+  const user = {
+    providers: {
+      'opencode-go': { apiKeyEnv: 'OPENCODE_API_KEY' },
+      opencode: { apiKeyEnv: 'OPENCODE_API_KEY' },
+    },
+  }
+  const { rt } = dsh({
+    user,
+    keys: { OPENCODE_API_KEY: 'sk-oc-saved-test' },
+    catalog: { 'opencode-go': ['claude-haiku-5-5'], opencode: ['claude-sonnet-4-5'] },
+  })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'OPENCODE_API_KEY' ? { value: 'sk-oc-saved-test', source: 'file' } : undefined)
+  const calls = []
+  rt.ctx.llm.stream = async function* openCodeStream(opts) {
+    calls.push(opts)
+    if (typeof opts.sessionId !== 'string' || opts.sessionId.trim() === '') {
+      yield {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: {
+            status: 400,
+            message: '400: {"type":"MissingSessionID","message":"Request is missing x-opencode-session"}',
+          },
+        },
+      }
+      return
+    }
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  for (const [provider, model] of [['opencode-go', 'claude-haiku-5-5'], ['opencode', 'claude-sonnet-4-5']]) {
+    const res = await rt.testProvider({ provider, model })
+    assert.equal(res.ok, true, `${provider}/${model} stream probe should succeed instead of failing with ${res.error}`)
+    const seen = calls.at(-1)
+    assert.equal(seen.purpose, 'provider-test')
+    assert.equal(typeof seen.sessionId, 'string')
+    assert.ok(seen.sessionId.length > 0, `${provider} stream probe must pass a non-empty synthetic sessionId`)
+    assert.ok(seen.sessionId.startsWith('h:provider-test:'), `${provider} synthetic sessionId must be a one-way digest from stableCacheKey`)
+    assert.equal(seen.sessionId.includes('sk-oc-saved-test'), false)
+  }
+})
+
+test('testProvider sends x-opencode-session on OpenCode HTTP probes while respecting custom headers and non-OpenCode routes (#3732)', async () => {
+  const user = {
+    providers: {
+      'opencode-go': {
+        api: 'anthropic-messages',
+        baseURL: 'https://opencode.ai/zen/go/v1',
+        apiKeyEnv: 'OPENCODE_API_KEY',
+      },
+      opencode: {
+        api: 'openai-completions',
+        baseURL: 'https://opencode.ai/zen/v1',
+        apiKeyEnv: 'OPENCODE_API_KEY',
+      },
+      'opencode-custom-header': {
+        api: 'anthropic-messages',
+        baseURL: 'https://opencode.ai/zen/go/v1',
+        apiKeyEnv: 'OPENCODE_API_KEY',
+        headers: { 'X-OpenCode-Session': 'mine' },
+        models: [{ id: 'claude-haiku-5-5' }],
+      },
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://gw.example/v1',
+        apiKeyEnv: 'RELAY_API_KEY',
+        models: [{ id: 'saved-m' }],
+      },
+    },
+  }
+  const { rt } = dsh({
+    user,
+    keys: { OPENCODE_API_KEY: 'sk-oc-saved-test', RELAY_API_KEY: 'sk-relay-test' },
+    catalog: { 'opencode-go': ['claude-haiku-5-5'], opencode: ['claude-sonnet-4-5'] },
+  })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'OPENCODE_API_KEY' ? { value: 'sk-oc-saved-test', source: 'file' } : (ref === 'RELAY_API_KEY' ? { value: 'sk-relay-test', source: 'file' } : undefined))
+
+  const seenHeaders = []
+  const openCodeGatewayFetch = async (url, init) => {
+    const headerValue = init.headers.get('x-opencode-session')
+    seenHeaders.push([url, headerValue])
+    if (!headerValue) {
+      return new Response(JSON.stringify({
+        type: 'MissingSessionID',
+        message: 'Request is missing x-opencode-session and cannot be routed efficiently.',
+      }), { status: 400, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ id: 'msg_1', content: [{ type: 'text', text: 'hi' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  // 1) Draft key on opencode-go and opencode official endpoints sends non-empty x-opencode-session.
+  const goRes = await rt.testProvider(
+    { provider: 'opencode-go', key: 'sk-oc-draft', model: 'claude-haiku-5-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(goRes.ok, true, `opencode-go HTTP probe should succeed instead of failing with ${goRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  const ocRes = await rt.testProvider(
+    { provider: 'opencode', key: 'sk-oc-draft', model: 'claude-sonnet-4-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(ocRes.ok, true, `opencode HTTP probe should succeed instead of failing with ${ocRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  // 2) Provider id 'opencode-go' pointing at a custom proxy URL still receives x-opencode-session.
+  const proxyRes = await rt.testProvider(
+    { provider: 'opencode-go', baseURL: 'https://proxy.example/v1', api: 'openai-completions', key: 'sk-oc-draft', model: 'claude-haiku-5-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(proxyRes.ok, true, `opencode-go proxy HTTP probe should succeed instead of failing with ${proxyRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  // 3) Custom/unnamed provider targeting opencode.ai host also receives x-opencode-session (aligned with pi-ai isOpenCode).
+  const hostRes = await rt.testProvider(
+    { baseURL: 'https://opencode.ai/zen/go/v1', api: 'anthropic-messages', key: 'sk-oc-draft', model: 'claude-haiku-5-5' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(hostRes.ok, true, `opencode.ai host HTTP probe should succeed instead of failing with ${hostRes.error}`)
+  assert.ok(typeof seenHeaders.at(-1)[1] === 'string' && seenHeaders.at(-1)[1].length > 0)
+
+  // 4) Explicit user header (any casing, e.g. X-OpenCode-Session: 'mine') is preserved and never overwritten.
+  const customRes = await rt.testProvider(
+    { provider: 'opencode-custom-header', model: 'unsaved-haiku' },
+    { fetchImpl: openCodeGatewayFetch },
+  )
+  assert.equal(customRes.ok, true, `custom header HTTP probe should succeed instead of failing with ${customRes.error}`)
+  assert.equal(seenHeaders.at(-1)[1], 'mine')
+
+  // 5) Non-OpenCode routes must NOT receive an unexpected x-opencode-session header.
+  let nonOpenCodeHeader = 'UNSET'
+  const normalRes = await rt.testProvider(
+    { provider: 'relay', key: 'sk-relay-draft', model: 'saved-m' },
+    {
+      fetchImpl: async (_url, init) => {
+        nonOpenCodeHeader = init.headers.get('x-opencode-session')
+        return new Response(JSON.stringify({ id: 'c1', choices: [{ message: { content: 'hi' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    },
+  )
+  assert.equal(normalRes.ok, true)
+  assert.equal(nonOpenCodeHeader, null)
+})

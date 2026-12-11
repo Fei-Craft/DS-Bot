@@ -3,6 +3,7 @@
 // request shapes isolated from provider settings persistence in `providers.js`.
 
 import { maskSecrets } from '../shared/secret-mask.js'
+import { stableCacheKey } from './cache-key.js'
 
 export const PROBE_TIMEOUT_MS = 20_000
 const MAX_PROBE_BODY_BYTES = 64 * 1024
@@ -10,6 +11,27 @@ const MAX_LISTING_BODY_BYTES = 4 * 1024 * 1024
 const ANTHROPIC_VERSION = '2023-06-01'
 const MAX_ERROR_CHARS = 240
 const TEST_MAX_TOKENS = 16
+const OPENCODE_SESSION_HEADER = 'x-opencode-session'
+const OPENCODE_PROVIDERS = new Set(['opencode', 'opencode-go'])
+const OPENCODE_HOST = 'opencode.ai'
+
+function isOpenCodeRoute(provider, baseURL) {
+  if (typeof provider === 'string' && OPENCODE_PROVIDERS.has(provider)) return true
+  if (typeof baseURL !== 'string' || baseURL === '') return false
+  try {
+    return new URL(baseURL).hostname === OPENCODE_HOST
+  } catch {
+    return false
+  }
+}
+
+function probeSessionId(provider, model) {
+  return stableCacheKey(
+    'provider-test',
+    typeof provider === 'string' && provider !== '' ? provider : 'unknown',
+    typeof model === 'string' ? model : '',
+  )
+}
 
 const capacity = (...candidates) => {
   for (const value of candidates) {
@@ -239,7 +261,7 @@ export async function fetchDeepSeekListing({ baseURL, apiKey, signal, fetchImpl 
   return parseDeepSeekListing(parsed)
 }
 
-function buildProbeRequest({ baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens = false }) {
+function buildProbeRequest({ provider, baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens = false }) {
   const base = baseURL.replace(/\/+$/, '')
   const headers = new Headers()
   if (extraHeaders && typeof extraHeaders === 'object' && !Array.isArray(extraHeaders)) {
@@ -249,6 +271,10 @@ function buildProbeRequest({ baseURL, api, apiKey, extraHeaders, model, useMaxCo
   }
   headers.set('content-type', 'application/json')
   headers.set('accept', 'application/json')
+  if (isOpenCodeRoute(provider, baseURL) && !headers.has(OPENCODE_SESSION_HEADER)) {
+    const sessionId = probeSessionId(provider || OPENCODE_HOST, model)
+    if (sessionId !== undefined) headers.set(OPENCODE_SESSION_HEADER, sessionId)
+  }
   if (api === 'anthropic-messages') {
     const root = base.endsWith('/v1') ? base.slice(0, -3) : base
     headers.set('anthropic-version', ANTHROPIC_VERSION)
@@ -295,9 +321,9 @@ function shouldRetryMaxCompletionTokens(errText) {
   return /unsupported|not\s+supported|use\s+['"`]?max_completion_tokens|instead/i.test(errText)
 }
 
-export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeaders, model, signal, fetchImpl = globalThis.fetch }) {
+export async function probeHttpModel({ provider, baseURL, api, apiKey, headers: extraHeaders, model, signal, fetchImpl = globalThis.fetch }) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const req = buildProbeRequest({ baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens: attempt === 1 })
+    const req = buildProbeRequest({ provider, baseURL, api, apiKey, extraHeaders, model, useMaxCompletionTokens: attempt === 1 })
     let response
     try {
       response = await fetchImpl(req.url, {
@@ -363,12 +389,14 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
 export async function probeStreamModel({ llm, provider, model, signal, secret }) {
   let sawOutput = false
   let finish
+  const sessionId = probeSessionId(provider, model)
   const iterable = llm.stream({
     provider,
     model,
     messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }],
     tools: [],
     maxTokens: TEST_MAX_TOKENS,
+    ...(sessionId !== undefined ? { sessionId } : {}),
     purpose: 'provider-test',
     signal,
   })
