@@ -195,7 +195,7 @@ const findAll = (node, match) => {
   return found
 }
 
-test('a group reply shows its time, and how long its turn ran', () => {
+test('a group reply hides its clock, carries the exact time as a title, and still shows how long its turn ran', () => {
   const today = at(0, 14, 5)
   const yesterday = at(1, 9, 3)
   const replies = [
@@ -203,25 +203,29 @@ test('a group reply shows its time, and how long its turn ran', () => {
     { botId: 'chief', text: 'Looks good.', time: yesterday, duration: 2_000 },
   ]
   const out = show(call('group_relay', 'direct', { content: { replies } }), { sessionId: 'room' })
-  const times = findAll(out, node => node.props?.className === 'bt-group-time')
+  assert.equal(findAll(out, node => node.props?.className === 'bt-group-time').length, 0)
+  const messages = findAll(out, node => node.props?.className === 'bt-group-msg')
+  assert.equal(messages.length, 2)
+  assert.deepEqual(messages.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
   const tooks = findAll(out, node => node.props?.className === 'bt-group-took')
-  assert.deepEqual(times.map(text), [clockOf(today), `Yesterday ${clockOf(yesterday)}`])
-  assert.deepEqual(times.map(node => node.props.title), [`Today ${clockOf(today)}`, `Yesterday ${clockOf(yesterday)}`])
   assert.deepEqual(tooks.map(text), ['1m 8s', '2s'])
   assert.deepEqual(tooks.map(node => node.props.title), ['Ran for 1m 8s', 'Ran for 2s'])
 })
 
-// A user text sent while a relay runs joins the round's replies with its time.
-test('a user message inside a group relay shows its time', () => {
+// A user text sent while a relay runs joins the round's replies; its exact time
+// rides the row as a title instead of a visible clock.
+test('a user message inside a group relay hides its clock and carries it as a title', () => {
   const today = at(0, 14, 5)
   const replies = [
     { kind: 'user', text: 'hold on', time: today },
     { botId: 'writer', text: 'Draft is up.', time: at(0, 14, 6), duration: 1000 },
   ]
   const out = show(call('group_relay', 'direct', { content: { replies } }), { sessionId: 'room' })
-  const times = findAll(out, node => node.props?.className === 'bt-utime')
-  assert.deepEqual(times.map(text), [clockOf(today)])
-  assert.deepEqual(times.map(node => node.props.title), [`Today ${clockOf(today)}`])
+  const rows = findAll(out, node => node.props?.className === 'bt-urow')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].props.title, `Today ${clockOf(today)}`)
+  const strip = findAll(rows[0], node => node.props?.className === 'bt-utime')
+  assert.equal(strip.length, 0)
 })
 
 // LEGACY: a round from when groups paused at a relay limit still shows the pause,
@@ -264,9 +268,10 @@ test('a group post drawn from its trigger shows the time it came in', () => {
     useRoster: select => select(team()), useSessions: select => select({ byId: {} }),
     useTurnClock: select => select({}), useUi: select => select({ visits: {}, reactions: {} }),
   }))
-  const stamps = findAll(out, entry => entry.props?.className === 'bt-group-time')
-  assert.equal(stamps.length, 1)
-  assert.equal(text(stamps[0]), clockOf(time))
+  assert.equal(findAll(out, entry => entry.props?.className === 'bt-group-time').length, 0)
+  const posts = findAll(out, entry => entry.props?.className === 'bt-group-msg')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].props.title, `Today ${clockOf(time)}`)
   effects = []
 })
 
