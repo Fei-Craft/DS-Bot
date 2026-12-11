@@ -1585,10 +1585,15 @@ export function install(rt) {
       // Match the complete live fact across the scope. A replay can find it
       // already at the destination, but a stale request cannot move it again.
       const old = findOne(files, undefined, { text }, label)
-      if (old.file.topic === topic) return `Already in ${label} (topic [[${topic}]]). Nothing changed.`
-      if (old.file.topic !== from) throw refused(`The entry is not in [[${from}]]. Check bot_recall before moving it.`)
-
       const line = old.file.lines[old.line]
+      // Original metadata and topic names may have become secrets since
+      // the entry was first stored. Never copy them into a new file or row.
+      if (secretEntry(line) || secretEntry(from) || secretEntry(topic) || secretEntry(old.file.file)) {
+        throw refused('The entry or topic contains a possible secret. Nothing was moved.')
+      }
+      if (old.file.topic === topic) return `Already in ${label} (topic [[${topic}]]). Nothing changed.`
+      if (old.file.topic !== from) throw refused(`The entry is in ${fileName(old.file)}, not [[${from}]]. Check bot_recall before moving it.`)
+
       const remaining = old.file.lines.filter((_line, at) => at !== old.line)
       const empty = isEmptyTopic(remaining)
       const target = files.find(file => file.topic === topic)
@@ -1612,7 +1617,8 @@ export function install(rt) {
       if (index !== main.lines) steps.push(writeStep(main.path, joinLines(index)))
       steps.push(empty ? removeStep(old.file.path) : writeStep(old.file.path, joinLines(remaining)))
       await publish({ op: 'move', scope: scopeKey(scope), steps, row: { op: 'move', scope: scopeKey(scope), file: old.file.file, to, ...actorOf(actor), after: line } })
-      return `Moved the entry in ${label} from [[${from}]] to [[${topic}]].`
+      noteNews(scope, actor, 'move', line)
+      return `Updated in ${label}: moved the entry from [[${from}]] to [[${topic}]].`
     })
   }
 

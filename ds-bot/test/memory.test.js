@@ -4065,14 +4065,19 @@ test('a replace keeps the source, the actor and the day the entry was saved', as
 })
 
 test('#3389: bot_remember moves a live topic entry once without forgetting or rewriting it', async t => {
-  const { tool, read, journal, stop, home } = start()
+  const { tool, read, call, journal, stop, home } = start()
   t.after(() => stop())
   const remember = args => tool('bot_remember', args, 'b2')
   const text = 'Use the west entrance for deliveries'
   await remember({ topic: 'office', text, until: '2099-12-31' })
   const original = read('bots', 'b2', 'office.md').split('\n').find(line => line.startsWith('- '))
   const move = () => remember({ moveFrom: 'office', topic: 'shipping', text })
-  await Promise.all([move(), move()])
+  const [changed, replay] = await Promise.all([move(), move()])
+  // The timeline and the mock model both classify these prefixes.
+  assert.equal(changed, 'Updated in your memory: moved the entry from [[office]] to [[shipping]].')
+  assert.match(replay, /^Already in /)
+  const news = (await call('state', {})).value.memoryNews.b2
+  assert.deepEqual([news.op, news.text], ['move', text])
   assert.equal(existsSync(join(home, 'memory', 'bots', 'b2', 'office.md')), false)
   assert.deepEqual(parseMemory(read('bots', 'b2', 'MEMORY.md')).links, ['shipping'])
   const target = read('bots', 'b2', 'shipping.md')
@@ -4142,4 +4147,23 @@ test('#3389: an interrupted team move recovers once without changing authority o
   assert.deepEqual(main.links, ['contacts'])
   assert.equal(main.entries.length, 0)
   assert.equal(journal().filter(row => row.op === 'move').length, 1)
+})
+
+test('#3389: a move checks the destination name and original metadata against current secrets', async t => {
+  const { tool, read, call, journal, stop, home } = start()
+  t.after(() => stop())
+  const text = 'Keep a paper copy'
+  const secret = 'harbor-dock-meeting-9f3k'
+  const remember = args => tool('bot_remember', { text, ...args }, 'b2')
+  await remember({ topic: 'office' })
+  assert.equal((await call('secret-set', { name: 'COVE_WORD', value: secret })).ok, true)
+  await assert.rejects(remember({ moveFrom: 'office', topic: secret }), /secret|key/)
+  const source = join(home, 'memory', 'bots', 'b2', 'office.md')
+  const changed = readFileSync(source, 'utf8').replace(/source: [^;]+;/, 'source: ' + secret + ';')
+  assert.ok(changed.includes(secret))
+  writeFileSync(source, changed)
+  await assert.rejects(remember({ moveFrom: 'office', topic: 'archive' }), /secret|key/)
+  assert.equal(readFileSync(source, 'utf8'), changed)
+  assert.deepEqual(parseMemory(read('bots', 'b2', 'MEMORY.md')).links, ['office'])
+  assert.equal(journal().length, 1)
 })

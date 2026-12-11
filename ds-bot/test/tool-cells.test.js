@@ -562,6 +562,16 @@ test('a group write opens the memory of the group, and outside a group it has no
   assert.equal(lineButtons(outside).length, 0)
 })
 
+test('#3389: a successful topic move opens the memory panel as an update', () => {
+  const opened = []
+  const content = 'Updated in your memory: moved the entry from [[office]] to [[shipping]].'
+  const line = show(call('remember', 'remember:1', { content }), { actions: { openMemory: id => opened.push(id) } })
+  assert.match(text(line), /Memory updated/)
+  assert.doesNotMatch(text(line), /Memory not changed/)
+  lineButtons(line)[0].props.onClick()
+  assert.deepEqual(opened, ['chief'])
+})
+
 test('a memory result that is no saved entry says the memory did not change', () => {
   const line = memoryLine(call('remember', 'remember:1', { content: 'Only Main Bots and group admins write the team memory.' }), {})
   assert.match(text(line), /Memory not changed/)
