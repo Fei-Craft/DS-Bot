@@ -9709,7 +9709,7 @@ test('a member who may not stop a goal cannot read the room through the gate', a
     stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 'the acquisition target' }] }],
   }, 'ga')
   const realView = rt.roomWorkView
-  rt.roomWorkView = () => ({ r1: [{ botId: 'b', task: 'the acquisition target' }] })
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', note: 'the acquisition target' }] })
   t.after(() => { rt.roomWorkView = realView })
   const answer = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'gc')
   assert.match(String(answer), /Only .*changes its goal|Only a Main Bot changes the goal/,
@@ -9748,11 +9748,12 @@ test('a caller in a group-task session is shown the room it may actually stop', 
   rt.taskOwners.set('task-sess', { roomId: 'r1', botId: 'a', taskId: 't1' })
   t.after(() => { rt.chatOwners.delete('task-sess'); rt.taskOwners.delete('task-sess') })
   const realView = rt.roomWorkView
-  rt.roomWorkView = () => ({ r1: [{ botId: 'b', task: 'LIVE-DEPLOY' }] })
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', note: 'LIVE-DEPLOY' }] })
   t.after(() => { rt.roomWorkView = realView })
 
   const shown = await goal.execute({ action: 'stop', reason: 'tidy' }, { agent: { id: 'task-sess' } })
-  assert.match(String(shown), /LIVE-DEPLOY/, 'the caller is shown the work its confirmation would stop')
+  assert.match(String(shown), /stops Writer's queued work \(LIVE-DEPLOY\)/,
+    'the queued-work line carries the note the room view actually reports')
   assert.doesNotMatch(String(shown), /nothing is running/, 'and is not told the room is empty')
 })
 
