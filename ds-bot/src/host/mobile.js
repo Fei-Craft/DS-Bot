@@ -9,7 +9,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isSilentTurnText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
@@ -581,7 +581,7 @@ export function install(rt) {
     if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
     const text = textOf(event.data?.message?.content)
     const info = rt.live?.get(id)?.info
-    if (info?.kind === SOURCE_KIND && info.audience !== 'user' && isSilentTurnText(text)) return
+    if (shouldHideSilentText(text, info?.kind === SOURCE_KIND && info.audience !== 'user')) return
     // The fixed reply that opens a fresh part is not the Bot speaking.
     if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
   })

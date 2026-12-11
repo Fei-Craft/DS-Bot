@@ -120,6 +120,19 @@ export const isSilentTurnText = text => {
   return trimmed === '' || SILENT_TURN_TEXT.test(trimmed)
 }
 
+// The bracket spelling of the internal silent protocol (`[PASS]` / `【PASS】`). In a
+// Bot's own (non-Classic) chat this token is never user-facing prose on any turn —
+// human, mixed, multi-step or retry — so renderers drop it unconditionally there.
+// The bare word `pass` stays context-sensitive via `isSilentTurnText`: a human asking
+// "测试过了吗？" may legitimately be answered "pass".
+const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ?? '').trim())
+
+// Hide the bracket sentinel on every own-chat Bot turn, and the wider silent vocabulary
+// only on Bot-triggered turns. `botTriggered` must already exclude human turns.
+export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(text)
+  || (botTriggered === true && isSilentTurnText(text))
+
 // Tools that render visible user-facing UI cards, interactive views, handoffs, or files.
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([

@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
@@ -6216,17 +6216,22 @@ export function install(rt) {
       if (event.type === 'assistant/message') {
         if (hidden.has(event.data?.turn ?? turn)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
-        // Suppress silent [PASS]/stub replies on Bot-triggered own-chat turns immediately
-        // (before turn/end records exchangeTurns) so live feed and sidebar preview never flash [PASS].
+        // Suppress silent replies on own-chat turns immediately (before turn/end
+        // records exchangeTurns) so live feed and sidebar preview never flash them:
+        // the bracket `[PASS]` sentinel is dropped on every turn, while the wider
+        // silent vocabulary (bare `pass`, `（静默。）`, …) only drops on Bot-triggered
+        // turns — a human问答的 "pass" answer must stay visible. A mixed message keeps
+        // its reasoning/activity/images; only the sentinel text block(s) are stripped.
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
         const eventTurn = event.data?.turn ?? turn
         const isLiveBotTurn = !sawTurnBoundary && liveBotTriggered
           && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
-        if (options.taskView !== true && (turnKind === 'bot' || isLiveBotTurn) && isSilentTurnText(textOf(content))) continue
+        const botTriggered = options.taskView !== true && (turnKind === 'bot' || isLiveBotTurn)
         const step = typeof event.data?.step === 'number' && Number.isInteger(event.data.step) ? event.data.step : undefined
         const refs = rt.assistantMentionRefs?.(partId, event.seq)
         const texts = content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => stripToolCallTags(safeText(block.text))).filter(text => text.trim() !== '')
+          .filter(text => !(options.taskView !== true && shouldHideSilentText(text, botTriggered)))
         for (const [index, text] of texts.entries()) {
           stamp(event, { kind: 'bot', text, time: event.time, ...(refs === undefined ? {} : { mentionRefs: refs[index] }), ...(step !== undefined ? { step } : {}) })
         }

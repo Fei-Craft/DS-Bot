@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
-import { isSilentTurnText, REPLY_KIND, SOURCE_KIND } from '../constants.js'
+import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
@@ -4599,7 +4599,7 @@ export function install(rt) {
       }
       for (const item of displayItems) {
         if (item.kind === 'bot') {
-          if (!(botTriggered && isSilentTurnText(item.text))) appendText(item.text)
+          if (!shouldHideSilentText(item.text, botTriggered)) appendText(item.text)
         } else {
           flushText()
           outboundItems.push(item)
@@ -4614,7 +4614,7 @@ export function install(rt) {
         continue
       }
       const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
-      if (item.kind === 'bot' && silentBotTurn && isSilentTurnText(body)) continue
+      if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })

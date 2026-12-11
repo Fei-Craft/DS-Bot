@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { afterRound } from './relay-rows.js'
 import { fakeContext } from './fake-ctx.js'
-import { isAckLikeText, isSilentTurnText, isWorkTool, SOURCE_KIND } from '../src/host/constants.js'
+import { isAckLikeText, isPassSentinelText, isSilentTurnText, isWorkTool, shouldHideSilentText, SOURCE_KIND } from '../src/host/constants.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND } from '../src/host/context-messages.js'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { isRelayContext, stripHeader } from '../src/client/text.js'
@@ -145,6 +145,18 @@ test('isWorkTool excludes meta/memory tools and isSilentTurnText matches silent 
   assert.equal(isSilentTurnText('(silent)'), true)
   assert.equal(isSilentTurnText('我已经改完边栏代码了。'), false)
   assert.equal(isSilentTurnText('收工前请确认这个文件。'), false)
+
+  // Bracket sentinel is context-free; bare `pass` is not.
+  assert.equal(isPassSentinelText('[PASS]'), true)
+  assert.equal(isPassSentinelText('【pass】'), true)
+  assert.equal(isPassSentinelText(' [ Pass ] '), true)
+  assert.equal(isPassSentinelText('pass'), false)
+  assert.equal(isPassSentinelText('[PASS] 已完成'), false)
+  assert.equal(shouldHideSilentText('[PASS]', false), true)
+  assert.equal(shouldHideSilentText('pass', false), false)
+  assert.equal(shouldHideSilentText('pass', true), true)
+  assert.equal(shouldHideSilentText('（静默。）', false), false)
+  assert.equal(shouldHideSilentText('（静默。）', true), true)
 })
 
 test('note_bot leaves silent zero-wake context via dispatchNote (SQLite note / D1 appendNote) without waking the target', async (t) => {
@@ -1457,4 +1469,56 @@ test('user message releases held foreground work safely without replaying unveri
     rt.notifyTurnLifecycle = origNotify
   }
   emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+})
+
+test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; bare pass on human turns stays visible', async (t) => {
+  const { rt, emit, stop } = await start()
+  t.after(stop)
+
+  // Mixed turn: a human message steers the same turn the Bot was woken on. The
+  // whole-turn silent close-out only strips `[PASS]` blocks; the real step text
+  // after it still reaches displayItems, and no `[PASS]` bubble is produced.
+  emit('a', 'turn/start', { turn: 11 })
+  emit('a', 'user/message', { content: textBlock('[Work #W9 completed by Writer · closed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'm11' } })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'user/message', { content: textBlock('顺便看下日志'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('日志看完了，没有异常。'))
+  emit('a', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  const mixed = rt.displayItems('a', [
+    { type: 'assistant/message', seq: 9101, time: 9101, data: { turn: 11, step: 1, message: { content: textBlock('[PASS]') } } },
+    { type: 'assistant/message', seq: 9102, time: 9102, data: { turn: 11, step: 2, message: { content: textBlock('日志看完了，没有异常。') } } },
+  ])
+  assert.deepEqual(mixed.filter(item => item.kind === 'bot').map(item => item.text), ['日志看完了，没有异常。'])
+
+  // Human turn answered with bare `pass` stays visible everywhere.
+  emit('a', 'turn/start', { turn: 12 })
+  emit('a', 'user/message', { content: textBlock('测试过了吗？'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('pass'))
+  emit('a', 'turn/end', { turn: 12, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(12), false)
+  const humanPass = rt.displayItems('a', [
+    { type: 'assistant/message', seq: 9201, time: 9201, data: { turn: 12, step: 1, message: { content: textBlock('pass') } } },
+  ])
+  assert.deepEqual(humanPass.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
+
+  // Human turn answered with the bracket sentinel is hidden at close-out and in
+  // displayItems (no exchangeTurns sync needed for the projection itself).
+  emit('a', 'turn/start', { turn: 13 })
+  emit('a', 'user/message', { content: textBlock('收到请回复'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 13, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(13), true)
+  const sentinel = rt.displayItems('a', [
+    { type: 'assistant/message', seq: 9301, time: 9301, data: { turn: 13, step: 1, message: { content: textBlock('[PASS]') } } },
+  ])
+  assert.deepEqual(sentinel.filter(item => item.kind === 'bot'), [])
+
+  // `answer` / `continue` Bot-triggered turns with bare silent words close out hidden.
+  for (const [turn, role] of [[14, 'answer'], [15, 'continue']]) {
+    emit('a', 'turn/start', { turn })
+    emit('a', 'user/message', { content: textBlock('[Work continued]'), source: { kind: SOURCE_KIND, role, senderSessionId: 'b', exchangeId: `x${turn}` } })
+    emit('a', 'assistant/message', assistantText('（收工。）'))
+    emit('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+    assert.equal((rt.state.exchangeTurns.a ?? []).includes(turn), true, `${role} silent turn ${turn} hidden`)
+  }
 })
