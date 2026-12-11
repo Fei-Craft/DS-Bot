@@ -361,14 +361,13 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
   const closingReplies = new Map()
   const userMessages = []
   const turnState = cachedBareHandoffState(events)
-  const bareHandoffTurns = turnState.bare
-  const userInputTurns = turnState.userTurns
-  const hidden = turn => !(Number.isInteger(turn) && userInputTurns.has(turn))
-    && ((roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
-      || (Number.isInteger(turn) && bareHandoffTurns.has(turn)))
+  // A turn with a visible human-input boundary counts as visible: its fact rows
+  // (turn/start, closing reply, turn/end) always sit at or after the human input.
+  const hidden = turn => !(Number.isInteger(turn) && turnState.userTurns.has(turn))
+    && !rowVisibleAt(turnState, roster, sessionId, turn, Number.MAX_SAFE_INTEGER)
   let openTurn
   let currentTurn
-  for (const event of Array.isArray(events) ? events : []) {
+  for (const [eventIndex, event] of (Array.isArray(events) ? events : []).entries()) {
     if (!event || typeof event !== 'object') continue
     const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
     if (event.type === 'user/message') {
@@ -394,7 +393,7 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
       })
       if (!existing?.end) openTurn = tNum
     } else if (event.type === 'assistant/message') {
-      if (!Number.isInteger(turn) || hidden(turn)) continue
+      if (!Number.isInteger(turn) || !rowVisibleAt(turnState, roster, sessionId, turn, eventIndex)) continue
       const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
       const text = content
         .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
@@ -440,30 +439,52 @@ const isRealTurnOverrideSource = (source) => {
 
 const isHumanInputSource = source => source?.kind === 'user' || source?.kind === 'user-question-reply'
 
+// A Bot-relay input the user never sees: hidden internal triggers (`request`/`room`/non-user
+// `reply`…) and silent context notices. A relay addressed to the user (`audience: 'user'`) is
+// visible content, never an internal trigger. Bare handoffs open a part-start row instead.
+const isHiddenBotInputSource = (source) => {
+  if (source?.kind !== 'bot') return false
+  if (source.audience === 'user') return false
+  if (source.handoff === true && source.resume !== true) return false
+  if (source.silent === true || source.role === 'task-handoff' || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped') return true
+  return ['request', 'reply', 'report', 'task-report', 'room', 'ask_back', 'answer', 'handoff'].includes(source.role)
+}
+
 // Identifies idle bare-handoff turns and mixed Bot+human collision turns directly from
 // the session's own events so the UI never flashes `HANDOFF_ACK` text while waiting for
 // `roster.exchangeTurns` and never hides the assistant reply when a human message landed
 // in the same turn as a Bot relay trigger (#3325).
+// Mixed-turn boundary: within a turn that holds both hidden Bot input and human input,
+// the FIRST human input's event index is the visibility boundary — internal Bot rows
+// before it stay hidden (even when the turn was unmarked from `exchangeTurns` live),
+// while the human input and everything after it render (#3325 review).
 function bareHandoffStateOf(events) {
   const bare = new Set()
   const overridden = new Set()
   const botTurns = new Set()
   const humanTurns = new Set()
+  const hiddenBotTurns = new Set()
   const userOverrideTurns = new Set()
+  const firstHumanIdx = new Map()
   let currentTurn
   let pendingBare = false
   let pendingOverride = false
   let pendingBot = false
-  let pendingHuman = false
+  let pendingHiddenBot = false
+  let pendingHumanIdx
   const recordPair = (turn) => {
     if (botTurns.has(turn) && humanTurns.has(turn)) userOverrideTurns.add(turn)
   }
-  for (const event of Array.isArray(events) ? events : []) {
+  for (const [eventIndex, event] of (Array.isArray(events) ? events : []).entries()) {
     if (event?.type === 'turn/start') {
       currentTurn = Number.isInteger(event.data?.turn) ? event.data.turn : undefined
       if (Number.isInteger(currentTurn)) {
         if (pendingBot) botTurns.add(currentTurn)
-        if (pendingHuman) humanTurns.add(currentTurn)
+        if (pendingHiddenBot) hiddenBotTurns.add(currentTurn)
+        if (pendingHumanIdx !== undefined) {
+          humanTurns.add(currentTurn)
+          if (!firstHumanIdx.has(currentTurn)) firstHumanIdx.set(currentTurn, pendingHumanIdx)
+        }
         recordPair(currentTurn)
         if (pendingOverride) {
           overridden.add(currentTurn)
@@ -475,19 +496,22 @@ function bareHandoffStateOf(events) {
       pendingBare = false
       pendingOverride = false
       pendingBot = false
-      pendingHuman = false
+      pendingHiddenBot = false
+      pendingHumanIdx = undefined
     } else if (event?.type === 'turn/end') {
       currentTurn = undefined
       pendingBare = false
       pendingOverride = false
       pendingBot = false
-      pendingHuman = false
+      pendingHiddenBot = false
+      pendingHumanIdx = undefined
     } else if (event?.type === 'user/message') {
       const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
       const source = event.data?.source
       if (!Number.isInteger(turn)) {
         if (source?.kind === 'bot') pendingBot = true
-        if (isHumanInputSource(source)) pendingHuman = true
+        if (isHiddenBotInputSource(source)) pendingHiddenBot = true
+        if (isHumanInputSource(source) && pendingHumanIdx === undefined) pendingHumanIdx = eventIndex
         if (isBareHandoffSource(source)) {
           if (!pendingOverride) pendingBare = true
         } else if (isRealTurnOverrideSource(source)) {
@@ -497,7 +521,11 @@ function bareHandoffStateOf(events) {
         continue
       }
       if (source?.kind === 'bot') botTurns.add(turn)
-      if (isHumanInputSource(source)) humanTurns.add(turn)
+      if (isHiddenBotInputSource(source)) hiddenBotTurns.add(turn)
+      if (isHumanInputSource(source)) {
+        humanTurns.add(turn)
+        if (!firstHumanIdx.has(turn)) firstHumanIdx.set(turn, eventIndex)
+      }
       recordPair(turn)
       if (isBareHandoffSource(source)) {
         if (!overridden.has(turn)) bare.add(turn)
@@ -507,11 +535,29 @@ function bareHandoffStateOf(events) {
       }
     }
   }
-  return { bare, userTurns: userOverrideTurns, openTurn: currentTurn }
+  return { bare, userTurns: userOverrideTurns, hiddenBotTurns, firstHumanIdx, openTurn: currentTurn }
+}
+
+// Row visibility of one committed event: a mixed Bot+human turn keeps rows strictly
+// before its first human input hidden — even when the turn is no longer listed in
+// `exchangeTurns` (the live unmark must never expose the internal Bot lines that ran
+// before the human typed) — and renders everything from that input on; every other
+// turn keeps the roster/bare-handoff verdict.
+function rowVisibleAt(turnState, roster, sessionId, turn, eventIndex) {
+  if (!Number.isInteger(turn)) return true
+  const boundary = turnState.firstHumanIdx?.get(turn)
+  const mixed = turnState.userTurns.has(turn) && boundary !== undefined && turnState.hiddenBotTurns?.has(turn)
+  if (mixed && Number.isInteger(eventIndex) && eventIndex >= boundary) return true
+  if (turnState.userTurns.has(turn)) {
+    if (mixed) return false
+    return true
+  }
+  return !(roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
+    && !(Number.isInteger(turn) && turnState.bare.has(turn))
 }
 
 const bareHandoffCache = new WeakMap()
-const EMPTY_BARE_STATE = { bare: new Set(), userTurns: new Set(), openTurn: undefined }
+const EMPTY_BARE_STATE = { bare: new Set(), userTurns: new Set(), hiddenBotTurns: new Set(), firstHumanIdx: new Map(), openTurn: undefined }
 
 function cachedBareHandoffState(events) {
   if (!Array.isArray(events) || events.length === 0) return EMPTY_BARE_STATE
@@ -631,8 +677,14 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   }
   const bareHandoffTurns = bareHandoffState.bare
   const userInputTurns = bareHandoffState.userTurns
-  const hidden = turn => !(Number.isInteger(turn) && userInputTurns.has(turn))
-    && (hiddenTurn(roster, sessionId, turn) || (Number.isInteger(turn) && bareHandoffTurns.has(turn)))
+  // Event objects in `items` are the same references as in `events`; index lookup
+  // positions each row against the mixed-turn human-input boundary (#3325 review).
+  const eventIndexOf = new WeakMap()
+  for (const [index, event] of events.entries()) {
+    if (event !== null && typeof event === 'object' && !eventIndexOf.has(event)) eventIndexOf.set(event, index)
+  }
+  const indexOfItem = item => (item?.kind === 'compaction' ? undefined : eventIndexOf.get(item))
+  const hidden = (turn, item) => !rowVisibleAt(bareHandoffState, roster, sessionId, turn, indexOfItem(item))
 
   const settleOpenRetries = ({ turn, step, nextState }) => {
     for (const row of retriesById.values()) {
@@ -782,7 +834,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       settleOpenRetries({ turn, step: undefined, nextState: 'cancelled' })
       const reason = item.data?.reason
       const failure = turnEndFailure(reason)
-      if (!hidden(turn) && failure !== undefined) {
+      if (!hidden(turn, item) && failure !== undefined) {
         rows.push({
           kind: 'turn-error',
           key: `turn-error:${item.seq}`,
@@ -791,7 +843,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           turn,
           error: failure,
         })
-      } else if (!hidden(turn) && reason?.kind === 'max-tokens') {
+      } else if (!hidden(turn, item) && reason?.kind === 'max-tokens') {
         rows.push({
           kind: 'turn-status',
           statusKind: 'max-tokens',
@@ -800,7 +852,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           time: item.time,
           turn,
         })
-      } else if (!hidden(turn) && reason?.kind === 'aborted') {
+      } else if (!hidden(turn, item) && reason?.kind === 'aborted') {
         rows.push({
           kind: 'turn-status',
           statusKind: 'aborted',
@@ -811,7 +863,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           reason: reason.reason,
         })
       }
-      if (!hidden(turn) && Number.isInteger(turn)) {
+      if (!hidden(turn, item) && Number.isInteger(turn)) {
         const endMark = Number.isFinite(item.time) ? { seq: item.seq, time: item.time } : { seq: item.seq }
         const reasonKind = item.data?.reason?.kind
         const aborted = reasonKind === 'aborted' || reasonKind === 'interrupted'
@@ -840,7 +892,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const data = item.data ?? {}
       const turn = data.turn ?? currentTurn
       const step = data.step ?? currentStep
-      if (hidden(turn)) continue
+      if (hidden(turn, item)) continue
       const retryId = typeof data.retryId === 'string' && data.retryId !== '' ? data.retryId : `retry-${item.seq}`
       const delayMs = Number.isFinite(data.delayMs) ? Math.max(0, data.delayMs) : 0
       const attempt = {
@@ -901,7 +953,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
 
     if (item.type === 'developer/message') {
       const turn = item.data?.turn ?? currentTurn
-      if (hidden(turn)) continue
+      if (hidden(turn, item)) continue
       const msg = item.data?.message ?? item.data ?? {}
       const source = msg.source !== null && typeof msg.source === 'object' ? msg.source : { kind: 'developer' }
       const content = Array.isArray(msg.content) ? msg.content : []
@@ -922,7 +974,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
 
     if (item.type === 'workspace/changes') {
       const turn = item.data?.turn ?? currentTurn
-      if (!hidden(turn) && Number.isInteger(item.seq)) {
+      if (!hidden(turn, item) && Number.isInteger(item.seq)) {
         rows.push({
           kind: 'changes',
           key: `changes:${item.seq}`,
@@ -941,7 +993,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           .map((file, index) => (file && typeof file.path === 'string' && file.path.trim() !== '' ? { ...file, index } : null))
           .filter(Boolean)
         : []
-      if (!hidden(turn) && files.length > 0) {
+      if (!hidden(turn, item) && files.length > 0) {
         rows.push({
           kind: 'deliverables',
           key: `deliverables:${item.seq}`,
@@ -1000,7 +1052,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const turn = item.data?.turn ?? currentTurn
       const step = item.data?.step ?? currentStep
       if (Number.isInteger(turn) && (minSeenTurn === undefined || turn < minSeenTurn)) minSeenTurn = turn
-      if (hidden(turn)) continue
+      if (hidden(turn, item)) continue
       settleOpenRetries({ turn, step, nextState: 'started' })
       const content = Array.isArray(item.data?.message?.content) ? item.data.message.content : []
       const { reasoning, activity } = splitReasoning(content)
@@ -1085,7 +1137,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const step = item.data?.step ?? currentStep
       const callId = item.data?.callId ?? `call-${item.seq}`
       const name = typeof item.data?.name === 'string' ? item.data.name : ''
-      if (hidden(turn) && !isClosedCard(name, callId)) continue
+      if (hidden(turn, item) && !isClosedCard(name, callId)) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
       const existing = callsById.get(callId)
       const block = {
@@ -1116,7 +1168,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const message = item.data?.message ?? item.data ?? {}
       const callId = message.source?.callId ?? message.toolCallId ?? item.data?.callId ?? `result-${item.seq}`
       const existing = callsById.get(callId)
-      if (hidden(turn) && existing === undefined) continue
+      if (hidden(turn, item) && existing === undefined) continue
       const content = Array.isArray(message.content) ? message.content : []
       const isError = message.isError === true
       const meta = item.data?.meta
@@ -1161,7 +1213,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
       const effectiveTurn = parentHandle?.turn ?? turn
       const effectiveStep = parentHandle?.step ?? step
-      if (hidden(effectiveTurn) && !isClosedCard(name, subCallId)) continue
+      if (hidden(effectiveTurn, item) && !isClosedCard(name, subCallId)) continue
       const block = {
         phase: 'start',
         seq: item.seq,
@@ -1193,7 +1245,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const effectiveTurn = existing?.turn ?? parentHandle?.turn ?? currentTurn
       const effectiveStep = existing?.step ?? parentHandle?.step ?? currentStep
       const name = typeof data.name === 'string' ? data.name : (existing?.block?.name ?? '')
-      if (hidden(effectiveTurn) && existing === undefined && !isClosedCard(name, subCallId)) continue
+      if (hidden(effectiveTurn, item) && existing === undefined && !isClosedCard(name, subCallId)) continue
       const argsRaw = data.arguments !== undefined ? stringifyArgs(data.arguments) : (existing?.block?.argsRaw ?? '')
       const content = Array.isArray(data.content) ? data.content : []
       const isError = data.isError === true

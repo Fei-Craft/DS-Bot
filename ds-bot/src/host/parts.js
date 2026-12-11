@@ -6154,6 +6154,57 @@ export function install(rt) {
     .replace(/\n\nDo this work here\. The user does not chat directly in this task session;[\s\S]*$/, '')
     .trim()
 
+  // A Bot-relay input the user never sees: hidden internal triggers (`request`/`room`/non-user
+  // `reply`…) and silent context notices. A relay addressed to the user (`audience: 'user'`) is
+  // visible content, never an internal trigger. Bare handoffs open a part-start row instead.
+  const isHiddenBotInputSource = (src) => {
+    if (src?.kind !== SOURCE_KIND) return false
+    if (src.audience === 'user') return false
+    if (src.handoff === true && src.resume !== true) return false
+    if (src.silent === true || src.role === 'task-handoff' || src.role === 'note' || src.role === 'cancelled' || src.role === 'stopped') return true
+    return ['request', 'reply', 'report', 'task-report', 'room', 'ask_back', 'answer', 'handoff'].includes(src.role)
+  }
+
+  // Scans a page of events once for mixed Bot+human turns: per turn, the event index of the
+  // first human input (`user` / `user-question-reply`) — the visibility boundary — plus which
+  // turns carry hidden internal Bot input. Rows strictly before the boundary in such a turn
+  // stay internal even when `exchangeTurns` no longer lists the turn (#3325 review).
+  function scanTurnBoundaries(events, seedTurn) {
+    const humanBoundary = new Map()
+    const hiddenBotInputTurns = new Set()
+    let scanTurn = seedTurn
+    let pendingHumanIdx
+    let pendingHiddenBot = false
+    for (const [eventIndex, event] of events.entries()) {
+      if (event.type === 'turn/start' && typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) {
+        scanTurn = event.data.turn
+        if (pendingHiddenBot) hiddenBotInputTurns.add(scanTurn)
+        if (pendingHumanIdx !== undefined) {
+          if (!humanBoundary.has(scanTurn)) humanBoundary.set(scanTurn, pendingHumanIdx)
+          pendingHumanIdx = undefined
+        }
+        pendingHiddenBot = false
+      } else if (event.type === 'turn/end') {
+        scanTurn = undefined
+        pendingHumanIdx = undefined
+        pendingHiddenBot = false
+      } else if (event.type === 'user/message') {
+        const src = event.data?.source
+        const eventTurn = typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn) ? event.data.turn : scanTurn
+        if (isHiddenBotInputSource(src)) {
+          if (eventTurn !== undefined) hiddenBotInputTurns.add(eventTurn)
+          else pendingHiddenBot = true
+        }
+        if (src?.kind === 'user' || src?.kind === REPLY_KIND) {
+          if (eventTurn !== undefined) {
+            if (!humanBoundary.has(eventTurn)) humanBoundary.set(eventTurn, eventIndex)
+          } else if (pendingHumanIdx === undefined) pendingHumanIdx = eventIndex
+        }
+      }
+    }
+    return { humanBoundary, hiddenBotInputTurns }
+  }
+
   function displayItems(partId, events, session, seedTurn, options = {}) {
     if (!Array.isArray(events) || events.length === 0) return []
     if (events.length === 1) {
@@ -6183,35 +6234,27 @@ export function install(rt) {
     // it — or when the caller walked the log back to it (no live session).
     let turn = seedTurn ?? openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
       ?? (events.length === 1 && typeof events[0]?.data?.turn === 'number' && Number.isInteger(events[0].data.turn) ? events[0].data.turn : undefined)
-    if (hidden.size > 0 && events.length > 1) {
-      let scanTurn = turn
-      let pendingHuman = false
-      for (const event of events) {
-        if (event.type === 'turn/start' && typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) {
-          scanTurn = event.data.turn
-          if (pendingHuman) {
-            hidden.delete(scanTurn)
-            pendingHuman = false
-          }
-        } else if (event.type === 'turn/end') {
-          scanTurn = undefined
-          pendingHuman = false
-        } else if (event.type === 'user/message') {
-          const src = event.data?.source
-          if (src?.kind === 'user' || src?.kind === REPLY_KIND) {
-            const humanTurn = typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn) ? event.data.turn : scanTurn
-            if (humanTurn !== undefined) hidden.delete(humanTurn)
-            else pendingHuman = true
-          }
-        }
-      }
-    }
+    // Mixed-turn visibility boundary (#3325 review): a turn holding both hidden internal
+    // Bot input (`request`/`room`/non-user `reply`…) and human input renders from the FIRST
+    // human input on, while internal Bot rows before it stay hidden — even when the turn was
+    // already unmarked from `exchangeTurns` live, so history rebuilds never expose the lines
+    // that ran before the human typed. A pure human turn has its boundary at the turn's first
+    // human message but no hidden-Bot input, so it renders whole as before.
+    const { humanBoundary, hiddenBotInputTurns } = options.taskView === true || events.length <= 1
+      ? { humanBoundary: new Map(), hiddenBotInputTurns: new Set() }
+      : scanTurnBoundaries(events, turn)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
       && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
     const live = options.taskView === true ? undefined : rt.live?.get(partId)
     const isLiveUserTurn = (eventTurn) => live !== undefined && live.userInput === true
       && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
-    const isHidden = (eventTurn) => hidden.has(eventTurn) && !isLiveUserTurn(eventTurn)
+    const isHidden = (eventTurn, eventIndex) => {
+      const boundary = eventTurn === undefined ? undefined : humanBoundary.get(eventTurn)
+      const mixed = boundary !== undefined && hiddenBotInputTurns.has(eventTurn)
+      if (boundary !== undefined && Number.isInteger(eventIndex) && eventIndex >= boundary) return false
+      if (mixed) return true
+      return hidden.has(eventTurn) && !isLiveUserTurn(eventTurn)
+    }
     const liveBotTriggered = live !== undefined && live.userInput !== true && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
@@ -6220,7 +6263,7 @@ export function install(rt) {
       if (turn !== undefined) item.turn = turn
       items.push(item)
     }
-    for (const event of events) {
+    for (const [eventIndex, event] of events.entries()) {
       if (event.type === 'turn/start') {
         if (typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) turn = event.data.turn
         sawTurnBoundary = true
@@ -6233,7 +6276,7 @@ export function install(rt) {
         )) : []
         const deliveryTurn = event.data?.turn ?? turn
         if (files.length > 0 && options.deliverables === true) {
-          if (!isHidden(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
+          if (!isHidden(deliveryTurn, eventIndex)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
         } else if (files.length > 0) {
           presented.push({ turn: deliveryTurn, seq: event.seq, files })
         }
@@ -6241,7 +6284,7 @@ export function install(rt) {
       }
       if (event.type === 'assistant/message') {
         const eventTurn = event.data?.turn ?? turn
-        if (isHidden(eventTurn)) continue
+        if (isHidden(eventTurn, eventIndex)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
         // Suppress silent [PASS]/stub replies on Bot-triggered own-chat turns immediately
         // (before turn/end records exchangeTurns) so live feed and sidebar preview never flash [PASS].
@@ -6300,11 +6343,11 @@ export function install(rt) {
             ? exactClosed
             : (hasSeqClosedForCall || legacyPendingSameCall ? undefined : closed)
           if (isPendingView) {
-            if (!isHidden(event.data?.turn ?? turn)) {
+            if (!isHidden(event.data?.turn ?? turn, eventIndex)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })
             }
           } else if (shown.error === undefined && !shown.interactive && args?.await_reply !== true) {
-            if (!isHidden(event.data?.turn ?? turn)) items.push({ kind: 'view', title: shown.title, view, callId, time: event.time })
+            if (!isHidden(event.data?.turn ?? turn, eventIndex)) items.push({ kind: 'view', title: shown.title, view, callId, time: event.time })
           } else if (shown.error === undefined && closedView !== undefined) {
             items.push({ kind: 'closed', closed: closedView, title: shown.title, view, callId, time: event.time })
           }
@@ -6571,14 +6614,26 @@ export function install(rt) {
   // `steps: true`. Interactive calls stay out: they show as cards, not steps.
   function stepsItems(events, partId, includeHidden = false) {
     const hidden = includeHidden ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
+    // Tool rows inside a mixed Bot+human turn fold only from the human-input boundary on;
+    // internal calls that ran before the human typed stay out of the transcript (#3325 review).
+    const { humanBoundary, hiddenBotInputTurns } = includeHidden || events.length <= 1
+      ? { humanBoundary: new Map(), hiddenBotInputTurns: new Set() }
+      : scanTurnBoundaries(events, undefined)
+    const visibleAt = (eventTurn, eventIndex) => {
+      const boundary = eventTurn === undefined ? undefined : humanBoundary.get(eventTurn)
+      const mixed = boundary !== undefined && hiddenBotInputTurns.has(eventTurn)
+      if (boundary !== undefined && Number.isInteger(eventIndex) && eventIndex >= boundary) return true
+      if (mixed) return false
+      return !hidden.has(eventTurn)
+    }
     const byTurn = new Map()
     let turn
-    for (const event of events) {
+    for (const [eventIndex, event] of events.entries()) {
       if (event.type === 'turn/start') {
         if (typeof event.data?.turn === 'number' && Number.isInteger(event.data.turn)) turn = event.data.turn
         continue
       }
-      if (turn === undefined || hidden.has(turn)) continue
+      if (turn === undefined || !visibleAt(turn, eventIndex)) continue
       if (event.type === 'tool/call') {
         const name = event.data?.name
         if (typeof name !== 'string' || name === 'ask_user' || name === 'show_view' || name === 'request_secret' || name === 'group_relay') continue

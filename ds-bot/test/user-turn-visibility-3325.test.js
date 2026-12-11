@@ -315,3 +315,113 @@ test('#3325: pre-turn/start DSH batch with both Bot request and human user/messa
   const pageBotTexts = rt.displayItems(dm, pageEvents).filter(item => item.kind === 'bot').map(item => item.text)
   assert.deepEqual(pageBotTexts, ['好的，直接发给你。'], 'pre-turn/start human input un-hides turn 10 without un-hiding closed Bot turn 9')
 })
+
+// #3325 review (Reviewer-Sec R1 P1): inside a hidden Bot-triggered turn that later receives
+// human input, internal Bot rows strictly BEFORE the first human input must stay hidden on
+// history rebuild — whether or not `exchangeTurns` still lists the turn — while the human
+// input, the assistant reply after it, and post-input tool rows render.
+for (const listed of [true, false]) {
+  test(`#3325 review: mixed-turn boundary hides pre-human internal Bot rows (exchangeTurns ${listed ? 'contains' : 'does not contain'} the turn)`, async (t) => {
+    const { home, ctx } = mockCtx()
+    const rt = createRuntime(ctx, { home })
+    t.after(async () => {
+      try { await ctx.dispose() } finally { rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
+    })
+    await rt.load?.()
+
+    const dm = 'dm-chief'
+    const pageEvents = [
+      { type: 'turn/start', seq: 20, time: 1000, data: { turn: 3 } },
+      { type: 'user/message', seq: 21, time: 1001, data: { turn: 3, content: [{ type: 'text', text: '[Work #W3 from Worker]\ninternal check' }], source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'worker', exchangeId: 'x-b3', senderName: 'Worker' } } },
+      { type: 'assistant/message', seq: 22, time: 1002, data: { turn: 3, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '内部先说点什么' }] } } },
+      { type: 'tool/call', seq: 23, time: 1003, data: { turn: 3, step: 1, name: 'read_own_chat', callId: 'call-internal', arguments: { query: 'x' } } },
+      { type: 'tool/result', seq: 24, time: 1004, data: { turn: 3, step: 1, message: { toolCallId: 'call-internal', content: [{ type: 'text', text: 'internal result' }], ok: true } } },
+      { type: 'user/message', seq: 25, time: 1005, data: { turn: 3, content: [{ type: 'text', text: '人呢' }], source: { kind: 'user' } } },
+      { type: 'tool/call', seq: 26, time: 1006, data: { turn: 3, step: 2, name: 'bash', callId: 'call-after', arguments: { command: 'ls' } } },
+      { type: 'tool/result', seq: 27, time: 1007, data: { turn: 3, step: 2, message: { toolCallId: 'call-after', content: [{ type: 'text', text: 'ok' }], ok: true } } },
+      { type: 'assistant/message', seq: 28, time: 1008, data: { turn: 3, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '在的，结果如下。' }] } } },
+      { type: 'turn/end', seq: 29, time: 1009, data: { turn: 3, reason: { kind: 'completed' } } },
+    ]
+    rt.state.exchangeTurns[dm] = listed ? [3] : []
+
+    const items = rt.displayItems(dm, pageEvents)
+    const botTexts = items.filter(item => item.kind === 'bot').map(item => item.text)
+    assert.deepEqual(botTexts, ['在的，结果如下。'],
+      `pre-human internal assistant text must stay hidden (exchangeTurns listed: ${listed}); post-human reply renders`)
+    const userTexts = items.filter(item => item.kind === 'user').map(item => item.text)
+    assert.deepEqual(userTexts, ['人呢'], 'the human message itself always renders')
+    assert.equal(items.some(item => item.kind === 'answer' || item.text === '内部先说点什么'), false,
+      'no internal pre-human content may leak into the transcript')
+
+    const stepsByTurn = await rt.applySteps([], pageEvents, dm, {})
+    const stepsRow = stepsByTurn.find(item => item.kind === 'steps' && item.turn === 3)
+    const toolNames = (stepsRow?.tools ?? []).map(tool => tool.name)
+    assert.deepEqual(toolNames, ['bash'],
+      `only the post-human tool call folds into steps (exchangeTurns listed: ${listed}); the pre-human internal call stays hidden`)
+  })
+}
+
+test('#3325 review: pre-turn/start mixed batch (hidden Bot trigger + human input before turn/start) keeps in-turn pre-human rows hidden even when unmarked', async (t) => {
+  const { home, ctx } = mockCtx()
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    try { await ctx.dispose() } finally { rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
+  })
+  await rt.load?.()
+
+  const dm = 'dm-chief'
+  // DSH emits claimed user/message events before turn/start with no data.turn: the hidden Bot
+  // trigger AND the human input both land before turn/start, then internal tool work runs
+  // inside the turn before the model answers the human.
+  const pageEvents = [
+    { type: 'user/message', seq: 30, time: 2000, data: { content: [{ type: 'text', text: '[Work #W11 from Worker]\nquiet internal' }], source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'worker', exchangeId: 'x11', senderName: 'Worker' } } },
+    { type: 'user/message', seq: 31, time: 2001, data: { content: [{ type: 'text', text: '直接告诉我结果' }], source: { kind: 'user' } } },
+    { type: 'turn/start', seq: 32, time: 2002, data: { turn: 11 } },
+    { type: 'assistant/message', seq: 33, time: 2003, data: { turn: 11, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '内部心跳回复' }] } } },
+    { type: 'tool/call', seq: 34, time: 2004, data: { turn: 11, step: 1, name: 'bash', callId: 'call-hb', arguments: { command: 'echo hi' } } },
+    { type: 'assistant/message', seq: 35, time: 2005, data: { turn: 11, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '结果在这里。' }] } } },
+    { type: 'turn/end', seq: 36, time: 2006, data: { turn: 11, reason: { kind: 'completed' } } },
+  ]
+  // exchangeTurns does NOT contain turn 11: the live unmark already ran (or never persisted).
+  rt.state.exchangeTurns[dm] = []
+
+  const items = rt.displayItems(dm, pageEvents)
+  const botTexts = items.filter(item => item.kind === 'bot').map(item => item.text)
+  // The human input precedes turn/start, so the whole turn is at/after the boundary:
+  // both in-turn assistant replies render. (The boundary only hides rows strictly before it.)
+  assert.deepEqual(botTexts, ['内部心跳回复', '结果在这里。'],
+    'pre-turn/start human input makes the whole turn visible; internal rows after it render normally')
+  assert.deepEqual(items.filter(item => item.kind === 'user').map(item => item.text), ['直接告诉我结果'])
+})
+
+test('#3325 review: in-turn human input AFTER internal Bot work hides only the pre-human internal rows (boundary inside the turn, unmarked)', async (t) => {
+  const { home, ctx } = mockCtx()
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    try { await ctx.dispose() } finally { rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
+  })
+  await rt.load?.()
+
+  const dm = 'dm-chief'
+  const pageEvents = [
+    { type: 'turn/start', seq: 40, time: 3000, data: { turn: 12 } },
+    { type: 'user/message', seq: 41, time: 3001, data: { turn: 12, content: [{ type: 'text', text: '[Work #W12 from Worker]\nsilent sweep' }], source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'worker', exchangeId: 'x12', senderName: 'Worker' } } },
+    { type: 'assistant/message', seq: 42, time: 3002, data: { turn: 12, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '先内部跑一轮' }] } } },
+    { type: 'tool/call', seq: 43, time: 3003, data: { turn: 12, step: 1, name: 'bash', callId: 'call-sweep', arguments: { command: 'scan' } } },
+    { type: 'tool/result', seq: 44, time: 3004, data: { turn: 12, step: 1, message: { toolCallId: 'call-sweep', content: [{ type: 'text', text: 'swept' }], ok: true } } },
+    { type: 'user/message', seq: 45, time: 3005, data: { turn: 12, content: [{ type: 'text', text: '怎么样了' }], source: { kind: 'user' } } },
+    { type: 'assistant/message', seq: 46, time: 3006, data: { turn: 12, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '扫完了，给你看。' }] } } },
+    { type: 'turn/end', seq: 47, time: 3007, data: { turn: 12, reason: { kind: 'completed' } } },
+  ]
+  // Turn unmarked (live unmark raced a reload): rows before the human input must STILL hide.
+  rt.state.exchangeTurns[dm] = []
+
+  const items = rt.displayItems(dm, pageEvents)
+  assert.deepEqual(items.filter(item => item.kind === 'bot').map(item => item.text), ['扫完了，给你看。'],
+    'unmarked mixed turn: pre-human internal assistant text stays hidden, post-human reply renders')
+  assert.deepEqual(items.filter(item => item.kind === 'user').map(item => item.text), ['怎么样了'])
+
+  const stepsItems = await rt.applySteps([], pageEvents, dm, {})
+  const stepsRow = stepsItems.find(item => item.kind === 'steps' && item.turn === 12)
+  assert.equal(stepsRow, undefined, 'the only tool call ran before the human input, so no steps row folds into the visible transcript')
+})
