@@ -317,6 +317,21 @@ test('install registers route + declaration; the remoteBridge=false switch gates
   assert.equal(on.registered.webServer[0].path, '/dsbot-bridge')
   assert.equal(on.registered.zenRemote.length, 1)
 
+  // Nit 回归（round 2）：正常注入路径——bridge(declaration) 恰好调用一次，
+  // dispose 不在挂载瞬间被误触发，只在执行 sub.effect 返回的清理回调后触发。
+  const disposals = []
+  const bridgeCalls = []
+  const sub = {
+    zenRemote: { bridge: (d) => { bridgeCalls.push(d); return () => disposals.push('bridge') } },
+    effect: (setup, label) => { const cleanup = setup(); subEffects.push({ cleanup, label }) },
+  }
+  const subEffects = []
+  on.registered.zenRemote[0](sub)
+  assert.equal(bridgeCalls.length, 1, 'the declaration is registered exactly once at injection')
+  assert.deepEqual(disposals, [], 'dispose must not fire while the bridge is mounted')
+  subEffects[0].cleanup()
+  assert.deepEqual(disposals, ['bridge'])
+
   const off = fakeRt(SAMPLE_STATE(), { config: { remoteBridge: false } })
   installRemoteBridge(off.rt)
   assert.equal(off.registered.webServer.length, 0)
