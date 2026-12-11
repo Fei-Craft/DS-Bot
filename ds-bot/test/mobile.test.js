@@ -406,15 +406,32 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
   const { boot, seq } = (await call('hello', {})).value
   const chat = rt.chatOf(writer.id)
   await emit(chat, { type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'text', text: `Report:\n\n${'x'.repeat(400)}` }] } } })
+  // Multi-block assistant message starting with `[PASS]` strips the sentinel block before building the mobile notice.
+  await emit(chat, { type: 'assistant/message', data: { turn: 5, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'Real update' }] } } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 6, message: { content: [{ type: 'text', text: '[PASS]' }] } } })
+  // A user-resumed `continue` turn keeps bare `pass` in mobile notices.
+  rt.live.set(chat, { turn: 7, texts: [], info: { kind: 'bot', role: 'continue' } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 7, message: { content: [{ type: 'text', text: 'pass' }] } } })
+  // An auto-greeting `kickoff` turn still suppresses bare `pass` notices.
+  rt.live.set(chat, { turn: 8, texts: [], info: { kind: 'bot', role: 'kickoff' } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'pass' }] } } })
+  rt.live.delete(chat)
   rt.state.exchangeTurns[chat] = [4]
   await emit(chat, { type: 'assistant/message', data: { turn: 4, message: { content: [{ type: 'text', text: 'to another Bot' }] } } })
   for (const def of rt.teamTools) ctx.tools.register(def)
   await ctx.registeredTools.get('ask_user').execute({ question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }, { agent: { id: chat }, callId: 'q1' })
   const { notices } = (await call('notices', { boot, since: seq })).value
-  assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.name, notice.sessionId]), [['message', writer.id, 'Writer', chat], ['question', writer.id, 'Writer', chat]])
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.name, notice.sessionId]), [
+    ['message', writer.id, 'Writer', chat],
+    ['message', writer.id, 'Writer', chat],
+    ['message', writer.id, 'Writer', chat],
+    ['question', writer.id, 'Writer', chat],
+  ])
   assert.equal(notices[0].text.startsWith('Report: xxx'), true)
   assert.equal(notices[0].text.length, 301)
-  assert.equal(notices[1].text, 'Ship it?')
+  assert.equal(notices[1].text, 'Real update')
+  assert.equal(notices[2].text, 'pass')
+  assert.equal(notices[3].text, 'Ship it?')
 })
 
 const photo = pixel => `data:image/png;base64,${PNG.sync.write({ width: 1, height: 1, data: Buffer.from(pixel) }).toString('base64')}`

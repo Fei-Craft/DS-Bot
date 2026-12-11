@@ -94,7 +94,7 @@ const entryCode = `
   export { applyFrame, addPage, emptyLog, transcriptOf, writingBlocks } from '../ds-bot/src/client/session-log.js'
   export { openSessionFollow } from './ui/src/api.js'
   export { createSlotRegistry, SlotErrorBoundary, TOOL_VIEW_SLOT, CHAT_NODE_SLOT } from './ui/src/slots.js'
-  export { buildSessionRowParts, buildSessionRows, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
+  export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
   export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
@@ -266,7 +266,7 @@ const {
   applyFrame, addPage, emptyLog,
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
-  buildSessionRowParts, buildSessionRows, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
+  buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
   SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow, Chat, createTeam,
 } = module.exports
 
@@ -3651,6 +3651,268 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   // 8. Disconnected anchor returns 0.
   visible.isConnected = false
   assert.equal(computeAnchorDrift(anchor, scroller), 0)
+})
+
+test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {
+  const roster = { bots: [], byId: {}, roomsById: {}, prefs: {}, exchangeTurns: {} }
+  const snapshot = (records, cursor) => ({ type: 'snapshot', header: { id: 's1', cwd: '/repo' }, cursor, hasMore: false, records })
+  const ev = (type, seq, time, data) => ({ type: 'event', event: { type, seq, time, data } })
+  const assistantTexts = rows => rows.filter(r => r.kind === 'assistant').flatMap(r => r.texts ?? [])
+  const base = [
+    ev('turn/start', 1, 1000, { turn: 1 }),
+    ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+  ]
+
+  // Committed [PASS] on a human turn (no exchangeTurns sync yet) never renders.
+  let log = applyFrame(emptyLog(), snapshot([...base,
+    ev('assistant/message', 3, 1002, { turn: 1, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } }),
+    ev('turn/end', 4, 1003, { turn: 1, reason: { kind: 'completed' } }),
+  ], 4)).log
+  assert.equal(assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).length, 0, 'committed [PASS] bubble suppressed in Bot DM')
+  assert.equal(extractTurnFacts(log.events, { roster, sessionId: 's1' }).closingReplies.get(1), '', '[PASS] never becomes a closing reply')
+
+  // Multi-step: [PASS] step stripped, later real reply renders.
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'turn/start', seq: 5, time: 1100, data: { turn: 2 } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'user/message', seq: 6, time: 1101, data: { turn: 2, source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 7, time: 1102, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 8, time: 1103, data: { turn: 2, step: 2, message: { content: [{ type: 'text', text: '真正的回复在这里。' }] } } },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' }))], ['真正的回复在这里。'])
+
+  // Reasoning sharing the step survives; only the sentinel block drops.
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'turn/start', seq: 9, time: 1200, data: { turn: 3 } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'user/message', seq: 10, time: 1201, data: { turn: 3, source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 11, time: 1202, data: { turn: 3, step: 1, message: { content: [{ type: 'reasoning', text: '想一下' }, { type: 'text', text: '[PASS]' }] } } },
+  }).log
+  const reasoningRows = buildSessionRows(log, { roster, sessionId: 's1' }).filter(r => r.kind === 'assistant' && r.turn === 3)
+  assert.equal(reasoningRows.length, 1, 'reasoning keeps the row alive')
+  assert.equal(reasoningRows[0].texts.length, 0)
+  assert.match(reasoningRows[0].reasoning, /想一下/)
+
+  // Human answer `pass` (bare) stays visible; bracket `【PASS】` does not.
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 12, time: 1203, data: { turn: 3, step: 2, message: { content: [{ type: 'text', text: 'pass' }] } } },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).filter(t => t === 'pass')], ['pass'], 'bare pass on a human turn is not mis-hidden')
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 13, time: 1204, data: { turn: 3, step: 3, message: { content: [{ type: 'text', text: '【PASS】' }] } } },
+  }).log
+  assert.equal(assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).includes('【PASS】'), false)
+
+  // Classic mode renders the sentinel verbatim in both rows and extractTurnFacts.
+  const classicRows = buildSessionRows(log, { roster, sessionId: 's1', classic: true })
+  assert.equal(assistantTexts(classicRows).includes('【PASS】'), true, 'Classic mode keeps [PASS] verbatim')
+  assert.equal(extractTurnFacts(log.events, { roster, sessionId: 's1', classic: true }).closingReplies.get(1), '[PASS]', 'Classic extractTurnFacts keeps [PASS] verbatim')
+
+  // Mixed Bot-triggered + human-steered turn: human override keeps bare `pass`
+  // visible while still stripping `[PASS]`, and preserves `mentionRefsByText` alignment.
+  const mixedLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 4 }),
+    ev('user/message', 2, 1001, { turn: 4, source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ev('user/message', 3, 1002, { turn: 4, source: { kind: 'user' }, content: [{ type: 'text', text: '测试过了吗？' }] }),
+    {
+      type: 'event',
+      event: {
+        type: 'assistant/message',
+        seq: 4,
+        time: 1003,
+        botMentions: { assistant: [[], [{ botId: 'b', name: 'Bob' }]] },
+        data: { turn: 4, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }] } },
+      },
+    },
+  ], 4)).log
+  const mixedRow = buildSessionRows(mixedLog, { roster, sessionId: 's1' }).find(r => r.kind === 'assistant')
+  assert.deepEqual([...(mixedRow?.texts ?? [])], ['pass'], 'human steer overrides bot silent vocabulary while stripping [PASS]')
+  assert.deepEqual(JSON.parse(JSON.stringify(mixedRow?.mentionRefsByText ?? null)), [[{ botId: 'b', name: 'Bob' }]], 'mentionRefsByText stays aligned after stripping [PASS]')
+
+  // Streaming anti-flash: `[` -> `[PA` -> `[PASS]` shows no bubble; `[1] 正常回复` shows at once.
+  const streamLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 1 }),
+    ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+  ], 2)).log
+  let live = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-pass', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  let revision = 1
+  let chunkIndex = 0
+  const chunk = (body) => {
+    revision += 1
+    const frame = { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-pass', revision, index: chunkIndex, time: 2000 + revision, chunk: body } }
+    chunkIndex += 1
+    live = applyFrame(live, frame).log
+    return live
+  }
+  chunk({ type: 'block-start', index: 0, blockType: 'text' })
+  for (const piece of ['[', 'PA', 'SS', ']']) {
+    chunk({ type: 'text-delta', index: 0, text: piece })
+    assert.equal(assistantTexts(buildSessionRows(live, { roster, sessionId: 's1' })).length, 0, `streaming prefix ${JSON.stringify(piece)} renders no bubble`)
+  }
+  chunk({ type: 'text-delta', index: 0, text: ' 后面补一句' })
+  const followed = buildSessionRows(live, { roster, sessionId: 's1' })
+  assert.deepEqual([...assistantTexts(followed)], ['[PASS] 后面补一句'], 'deviation past the sentinel renders immediately')
+
+  // Closed non-PASS brackets (`[]`, `[ ]`, `[P]`) render immediately during streaming.
+  for (const literal of ['[]', '[ ]', '[P]']) {
+    let lit = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: `att-${literal}`, revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+    lit = applyFrame(lit, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: `att-${literal}`, revision: 2, index: 0, time: 2100, chunk: { type: 'block-start', index: 0, blockType: 'text' } } }).log
+    lit = applyFrame(lit, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: `att-${literal}`, revision: 3, index: 1, time: 2101, chunk: { type: 'text-delta', index: 0, text: literal } } }).log
+    assert.deepEqual([...assistantTexts(buildSessionRows(lit, { roster, sessionId: 's1' }))], [literal], `${JSON.stringify(literal)} must not be held back as a [PASS] prefix`)
+  }
+
+  // Reasoning + streaming `[` -> `[PA` -> `[PASS]` keeps reasoning alive without flashing `[PA`.
+  let rLive = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-rpass', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  let rRev = 1
+  let rIdx = 0
+  const rChunk = (body) => {
+    rRev += 1
+    rLive = applyFrame(rLive, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-rpass', revision: rRev, index: rIdx++, time: 2200 + rRev, chunk: body } }).log
+  }
+  rChunk({ type: 'block-start', index: 0, blockType: 'reasoning' })
+  rChunk({ type: 'reasoning-delta', index: 0, text: '先核查一下' })
+  rChunk({ type: 'block-end', index: 0, block: { type: 'reasoning', text: '先核查一下' } })
+  rChunk({ type: 'block-start', index: 1, blockType: 'text' })
+  for (const piece of ['[', 'PA', 'SS', ']']) {
+    rChunk({ type: 'text-delta', index: 1, text: piece })
+    const rRows = buildSessionRows(rLive, { roster, sessionId: 's1' }).filter(r => r.kind === 'assistant')
+    assert.equal(rRows.length, 1, 'reasoning row remains visible while sentinel streams')
+    assert.match(rRows[0].reasoning, /先核查一下/)
+    assert.deepEqual([...rRows[0].texts], [], `reasoning+streaming prefix ${JSON.stringify(piece)} must not flash`)
+  }
+
+  // Completed prefix text block (`[PA`) renders immediately on `block-end` (even before any next block starts).
+  let closedPref = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-closed-pref', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 2, index: 0, time: 2300, chunk: { type: 'block-start', index: 0, blockType: 'text' } } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 3, index: 1, time: 2301, chunk: { type: 'text-delta', index: 0, text: '[PA' } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], [], 'open trailing [PA held back')
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 4, index: 2, time: 2302, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block renders immediately on block-end')
+  // Trailing metadata (`usage`) after `block-end` must not re-hide the closed `[PA` block.
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 5, index: 3, time: 2303, chunk: { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'usage chunk after block-end keeps closed [PA visible')
+  // Snapshot reconnect wrapping `block-end` inside `record.chunk` also keeps closed `[PA` visible.
+  const reconLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      ev('turn/start', 1, 1000, { turn: 1 }),
+      ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+    ],
+    assistantStream: {
+      revision: 5,
+      activeAttempt: {
+        attemptId: 'att-recon',
+        turn: 1,
+        step: 1,
+        startedAfterSeq: 2,
+        nextIndex: 3,
+        stream: [
+          { type: 'chunk', index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+          { type: 'chunk', index: 1, chunk: { type: 'text-delta', index: 0, text: '[PA' } },
+          { type: 'chunk', index: 2, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } },
+        ],
+      },
+    },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(reconLog, { roster, sessionId: 's1' }))], ['[PA'], 'snapshot reconnect unwraps record.chunk block-end for closed [PA')
+  // Snapshot reconnect with an open `text-chunks` stream still holds back `[PA`.
+  const reconOpenLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      ev('turn/start', 1, 1000, { turn: 1 }),
+      ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+    ],
+    assistantStream: {
+      revision: 3,
+      activeAttempt: {
+        attemptId: 'att-recon-open',
+        turn: 1,
+        step: 1,
+        startedAfterSeq: 2,
+        nextIndex: 1,
+        stream: [
+          { type: 'text-chunks', index: 0, time0: 2100, dt: [1], texts: ['[', 'PA'] },
+        ],
+      },
+    },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(reconOpenLog, { roster, sessionId: 's1' }))], [], 'snapshot reconnect with open text-chunks holds back [PA prefix')
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 6, index: 4, time: 2304, chunk: { type: 'block-start', index: 1, blockType: 'reasoning' } } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 7, index: 5, time: 2305, chunk: { type: 'reasoning-delta', index: 1, text: '思考中' } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block stays visible once next block starts')
+
+  // Bare handoff and `silent: true` notices never skew Bot vs user turn classification,
+  // regardless of arrival order before `turn/start`.
+  for (const [label, preEvents] of [
+    ['handoff-then-reply', [
+      ev('user/message', 1, 1000, { source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: 'handoff' }] }),
+      ev('user/message', 2, 1001, { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ]],
+    ['reply-then-handoff', [
+      ev('user/message', 1, 1000, { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+      ev('user/message', 2, 1001, { source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: 'handoff' }] }),
+    ]],
+    ['silent-note-then-reply', [
+      ev('user/message', 1, 1000, { source: { kind: 'bot', role: 'note', silent: true }, content: [{ type: 'text', text: '[Note]' }] }),
+      ev('user/message', 2, 1001, { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ]],
+  ]) {
+    const orderLog = applyFrame(emptyLog(), snapshot([
+      ...preEvents,
+      ev('turn/start', 3, 1002, { turn: 1 }),
+      ev('assistant/message', 4, 1003, { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    ], 4)).log
+    assert.deepEqual([...assistantTexts(buildSessionRows(orderLog, { roster, sessionId: 's1' }))], [], `${label}: bare pass stays hidden on bot reply turn`)
+  }
+  // A `silent: true` note before a `continue` (user resume) turn must not misclassify it as Bot-triggered.
+  const contLog = applyFrame(emptyLog(), snapshot([
+    ev('user/message', 1, 1000, { source: { kind: 'bot', role: 'note', silent: true }, content: [{ type: 'text', text: '[Note]' }] }),
+    ev('turn/start', 2, 1001, { turn: 1 }),
+    ev('user/message', 3, 1002, { turn: 1, source: { kind: 'bot', role: 'continue' }, content: [{ type: 'text', text: 'continue' }] }),
+    ev('assistant/message', 4, 1003, { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    ev('assistant/message', 5, 1004, { turn: 1, step: 2, message: { content: [{ type: 'text', text: '[PASS]' }] } }),
+  ], 5)).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(contLog, { roster, sessionId: 's1' }))], ['pass'], 'continue turn keeps bare pass visible while stripping [PASS]')
+
+  // Real SessionTranscript production call forwards `classic` to `extractTurnFacts` via `noteTurnFacts`.
+  let notedClassicFacts = null
+  const classicInst = mount(SessionTranscript, {
+    log,
+    sessionId: 's1',
+    bot: { id: 's1', name: 'Classic' },
+    roster,
+    actions: { noteTurnFacts: (_sid, facts) => { notedClassicFacts = facts } },
+    classic: true,
+  })
+  try {
+    classicInst.render()
+    assert.equal(notedClassicFacts?.closingReplies?.get(1), '[PASS]', 'SessionTranscript forwards classic=true to extractTurnFacts')
+  } finally {
+    classicInst.unmount()
+  }
 })
 
 test('UserImageThumb retries failed preview loads with backoff, then by click, and cleans timers on unmount', async () => {
