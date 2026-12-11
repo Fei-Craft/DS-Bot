@@ -88,7 +88,7 @@ const NAV_GROUPS = [
     id: 'connect',
     label: 'Connect',
     icon: 'connectors',
-    pages: [['connectors', 'Connectors'], ['im', 'IM'], ['phone', 'Phone'], ['api', 'API']],
+    pages: [['im', 'IM'], ['phone', 'Phone'], ['api', 'API']],
     section: 'main',
   },
   {
@@ -98,7 +98,14 @@ const NAV_GROUPS = [
     pages: [['computer', 'Computer use'], ['browser', 'Browser'], ['web-search', 'Web search'], ['capabilities', 'Capabilities'], ['secrets', 'Secrets']],
     section: 'main',
   },
-  { id: 'plugins', label: 'Plugins', icon: 'plugins', pages: [['plugins', 'Plugins']], section: 'main' },
+  {
+    id: 'plugins',
+    label: 'Extensions',
+    icon: 'plugins',
+    pages: [['connectors', 'Connectors'], ['plugins', 'Plugins']],
+    tabbed: true,
+    section: 'main',
+  },
   { id: 'usage', label: 'Usage', icon: 'usage', pages: [['usage', 'Usage']], section: 'main' },
   {
     id: 'about',
@@ -110,7 +117,7 @@ const NAV_GROUPS = [
 ]
 
 // `guide` was the landing page before Overview.
-const GROUP_ALIASES = { team: 'bots', connect: 'connectors', tools: 'computer', guide: 'overview' }
+const GROUP_ALIASES = { team: 'bots', connect: 'im', tools: 'computer', extensions: 'connectors', guide: 'overview' }
 
 // DSH sections DS Bot's own pages already hold.
 const MERGED_SECTIONS = new Set(['general', 'models', 'plugins', 'web-search', 'engine-diagnostics', 'account'])
@@ -815,12 +822,12 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       if (advancedToken !== 0) setAdvancedToken(0)
     }
   }, [shown])
-  // A section guide runs while its domain stays open.
+  // A section guide runs while its domain (and active tab, for tabbed domains) stays open.
   useEffect(() => {
     if (!tour || tour.mode === 'full') return
     const owner = groups.find(group => group.pages.some(([key]) => key === tour.mode))
-    if (section || owner?.id !== activeGroup?.id || depth > 0) setTour(null)
-  }, [tour, shown, section, depth])
+    if (section || owner?.id !== activeGroup?.id || depth > 0 || (tabbed && tour.mode !== shown)) setTour(null)
+  }, [tour, shown, section, depth, tabbed])
 
   // Opening a part scrolls to it, the first part to the top; a page's own data can still
   // arrive and move it, so the jump repeats once the page has settled unless the user

@@ -159,13 +159,12 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const providers = uniq(usable.map(entry => entry.providerName ?? entry.ref.split('/')[0])).filter(name => !keyless.includes(name))
   const local = (roster.bots ?? []).filter(bot => isLocalRoute(modelRefOf(bot))).length
 
-  const connectors = roster.connectors ?? {}
-  const mail = connectors.mail?.accounts ?? []
-  const apps = (connectors.connectors ?? []).filter(app => app.id !== 'mail' && app.state !== 'off')
   const im = roster.im?.connections ?? []
   const phone = roster.phone ?? {}
   const phoneOnline = Boolean(phone.on && phone.status === 'online' && (phone.phones ?? []).some(entry => entry.connected))
-  const connected = mail.length + apps.length + im.length + (phoneOnline ? 1 : 0)
+  const api = roster.api ?? {}
+  const apiRunning = Boolean(api.enabled && api.status === 'running')
+  const connected = im.length + (phoneOnline ? 1 : 0) + (apiRunning ? 1 : 0)
 
   const capabilities = roster.capabilities ?? []
   const secrets = roster.secrets ?? []
@@ -182,17 +181,13 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
       providers.slice(0, 3).map(name => h(Chip, { key: name }, name)),
       keyless.map(name => h(Chip, { key: `k:${name}`, tone: 'warn' }, name)),
       local > 0 ? h(Chip, null, t('Local {count}', { count: local })) : null),
-    h(Tile, { icon: icons.connectors, title: t('Connect'), onOpen: () => navigate('connectors'), value: connected, unit: t('connected') },
+    h(Tile, { icon: icons.connectors, title: t('Connect'), onOpen: () => navigate('im'), value: connected, unit: t('connected') },
       phone.on ? h(Chip, { tone: phoneOnline ? 'ok' : null }, t('Phone')) : null,
       uniq(im.map(conn => t(platformOf(conn.platform).name))).slice(0, 2).map(name => h(Chip, { key: `im:${name}` }, name)),
-      apps.slice(0, 2).map(app => h(Chip, { key: app.id }, app.name)),
-      mail.length > 0 ? h(Chip, null, t('Mailbox')) : null),
+      api.enabled ? h(Chip, { tone: apiRunning ? 'ok' : null }, t('API')) : null),
     h(Tile, { icon: icons.capabilities, title: t('Tools'), onOpen: () => navigate('computer'), value: capabilities.length, unit: t('capabilities') },
       roster.browser ? h(Chip, null, t('Browser')) : null,
       roster.computer?.enabled ? h(Chip, null, t('Computer use')) : null,
-      (roster.plugins?.installedCount ?? 0) > 0
-        ? h(Chip, { tone: roster.plugins?.pendingRestart ? 'warn' : null }, t('Plugins'))
-        : null,
       secrets.length > 0 ? h(Chip, null, t('Secrets {count}', { count: secrets.length })) : null),
     h(Tile, {
       icon: icons.usage, title: t('Last 7 days'), onOpen: () => navigate('usage'),

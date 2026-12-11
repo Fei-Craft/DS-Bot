@@ -480,7 +480,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
   return h('div', { className: 'bt-set-card bt-task-off' },
     h('span', { className: 'bt-task-off-mark' }, h(ClockIcon)),
     h('span', { className: 'bt-task-off-title' }, t('Turn on Automation tasks in DSH')),
-    h('span', { className: 'bt-set-hint' }, t('Switch on Automation tasks on the Plugins page in Settings.')),
+    h('span', { className: 'bt-set-hint' }, t('Switch on Automation tasks on the Extensions page in Settings.')),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'data-tour': 'open-plugins', onClick: () => actions.openSettings('dsh', 'plugins') }, t('Open Plugins')))
 }
 
@@ -582,7 +582,7 @@ export function BotSchedules({ bot, roster, actions }) {
                   : restartRequired ? t('Restart DS Bot for scheduled tasks to take effect.')
                     : canEnable || lockedDisabled ? t('Scheduled tasks are off')
                       : view.reason === 'error' ? t('Scheduled tasks failed to start')
-                        : t('Switch on Automation tasks on the Plugins page in Settings.'))),
+                        : t('Switch on Automation tasks on the Extensions page in Settings.'))),
               pending || restartRequired || lockedDisabled
                 ? null
                 : canEnable
@@ -607,7 +607,7 @@ export function ScheduleSummary({ bot, actions }) {
     : view?.restartRequired ? t('Restart DS Bot for scheduled tasks to take effect.')
       : view?.canEnable || view?.reason === 'disabled' ? t('Scheduled tasks are off')
         : view?.reason === 'error' ? t('Scheduled tasks failed to start')
-          : t('Switch on Automation tasks on the Plugins page in Settings.')
+          : t('Switch on Automation tasks on the Extensions page in Settings.')
   return h('div', null,
     h('div', { className: 'bt-section-title' }, tasks.length === 0 ? t('Scheduled tasks') : t('Scheduled tasks · {count}', { count: tasks.length })),
     tasks.length === 0
