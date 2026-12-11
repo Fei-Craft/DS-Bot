@@ -630,6 +630,8 @@ test('mobile callbacks fail closed on a storage fault and never exchange or expo
     assert.ok(!page.includes(state))
     const api = await callback('application/json', 'en')
     assert.equal(api.status, 503)
+    assert.equal(api.headers.get('cache-control'), 'no-store')
+    assert.equal(api.headers.get('referrer-policy'), 'no-referrer')
     assert.deepEqual(await api.json(), { error: 'storage_unavailable' })
     assert.equal(exchanges, 0)
     await env.DB.prepare('DROP TRIGGER fail_claim').bind().run()
