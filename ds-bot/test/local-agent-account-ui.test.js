@@ -853,6 +853,69 @@ test('dangerous challenge url is not rendered as a link and readOnly disables th
   harness.unmount()
 })
 
+
+test('enter and click in one render batch fire a single authorization-code submit, and the lock releases for a retry', async (t) => {
+  const { harness, AccountRow } = await load()
+  const expiresAt = Date.now() + 60_000
+  let resolveFirst
+  let submitCount = 0
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-submit') {
+      submitCount += 1
+      if (submitCount === 1) return new Promise(resolve => { resolveFirst = resolve })
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', acceptsCode: true, state: 'complete' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  const input = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  assert.ok(input, 'the paste-back input is rendered')
+  input.props.onChange({ target: { value: 'right-code-123' } })
+  tree = render()
+  const inputNow = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  const submitBtn = buttonByText(tree, 'Submit code')
+  // Enter and the click land in the same render batch: both close over the pre-commit
+  // `submitting === false`, so only a synchronous claim can stop the second call.
+  inputNow.props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+  submitBtn.props.onClick()
+  await flush(2)
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-submit').length, 1, 'one batch of triggers sends exactly one submit RPC')
+
+  // While the first submit is in flight, a re-rendered trigger must also be refused.
+  tree = render()
+  const submitBtnBusy = find(tree, node => node.type === 'button' && textOf(node) === 'Submit code')
+  assert.ok(submitBtnBusy === undefined || submitBtnBusy.props.disabled === true, 'the button is disabled while the submit is in flight')
+
+  resolveFirst({ flow: 'code', url: 'https://claude.ai/oauth/authorize', acceptsCode: true, state: 'waiting' })
+  await flush(6)
+  tree = render()
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-submit').length, 1, 'no second RPC appeared while the first was pending')
+
+  // The lock is released once the first submit settles: a fresh trigger goes out.
+  // (A completed submit clears the input, so the retry types the code again.)
+  const inputAgain = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  inputAgain.props.onChange({ target: { value: 'right-code-123' } })
+  tree = render()
+  const inputReady = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  inputReady.props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+  await flush(8)
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-submit').length, 2, 'the lock releases after settle and a retry reaches the host')
+  harness.unmount()
+})
+
 test('browser flow with acceptsCode shows the paste-back hint, not the generic browser copy', async (t) => {
   const { harness, AccountRow } = await load()
   installFetch(t, async (endpoint) => {

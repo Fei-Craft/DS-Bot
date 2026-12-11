@@ -265,7 +265,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   // set and closing the panel still asks the host to stop it.
   const [lost, setLost] = useState(false)
   // `attempt` numbers each sign-in run; an answer that belongs to an earlier run is dropped.
-  const live = useRef({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: undefined })
+  const live = useRef({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: undefined, submittingId: undefined })
   const panel = useRef(null)
   const route = account.route
   const stage = stageOf(challenge)
@@ -312,6 +312,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       live.current.misses = 0
       live.current.polling = false
       live.current.active = true
+      live.current.submittingId = undefined
       return call('local-agent-login-begin', { route }).then(
         next => adopt(next, attempt),
         (failure) => {
@@ -363,12 +364,19 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     const value = code.trim()
     if (value === '' || submitting) return
     const mine = live.current.attempt
+    // Two triggers in one render batch (Enter plus click) both close over `submitting ===
+    // false`; the claim must be synchronous so the second one stops here.
+    if (live.current.submittingId !== undefined) return
+    live.current.submittingId = mine
     setSubmitting(true)
     setError('')
     call('local-agent-login-submit', { route, code: value }).then(
       (next) => { if (mine === live.current.attempt) setCode(''); adopt(next, mine) },
       (failure) => { if (mine === live.current.attempt && !live.current.closed) setError(failure?.message ?? t('Sign-in failed')) },
-    ).finally(() => { if (mine === live.current.attempt && !live.current.closed) setSubmitting(false) })
+    ).finally(() => {
+      if (live.current.submittingId === mine) live.current.submittingId = undefined
+      if (mine === live.current.attempt && !live.current.closed) setSubmitting(false)
+    })
   }
 
   const url = challenge?.url === undefined || challenge?.url === null ? null : safeAuthUrl(challenge.url)

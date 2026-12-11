@@ -80947,7 +80947,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [submitting, setSubmitting] = (0, import_react79.useState)(false);
   const [now3, setNow] = (0, import_react79.useState)(() => Date.now());
   const [lost, setLost] = (0, import_react79.useState)(false);
-  const live = (0, import_react79.useRef)({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: void 0 });
+  const live = (0, import_react79.useRef)({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: void 0, submittingId: void 0 });
   const panel = (0, import_react79.useRef)(null);
   const route = account.route;
   const stage = stageOf(challenge);
@@ -80998,6 +80998,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       live.current.misses = 0;
       live.current.polling = false;
       live.current.active = true;
+      live.current.submittingId = void 0;
       return call("local-agent-login-begin", { route }).then(
         (next) => adopt2(next, attempt),
         (failure2) => {
@@ -81056,6 +81057,8 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     const value = code.trim();
     if (value === "" || submitting) return;
     const mine = live.current.attempt;
+    if (live.current.submittingId !== void 0) return;
+    live.current.submittingId = mine;
     setSubmitting(true);
     setError("");
     call("local-agent-login-submit", { route, code: value }).then(
@@ -81067,6 +81070,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
         if (mine === live.current.attempt && !live.current.closed) setError(failure2?.message ?? t("Sign-in failed"));
       }
     ).finally(() => {
+      if (live.current.submittingId === mine) live.current.submittingId = void 0;
       if (mine === live.current.attempt && !live.current.closed) setSubmitting(false);
     });
   };
