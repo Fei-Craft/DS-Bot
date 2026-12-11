@@ -594,8 +594,12 @@ test('a card carried from an earlier part records its close on the part that ask
   let open = (await call('state')).value
   assert.equal(open.closedViews, undefined)
   assert.equal('closedViews' in host.state, false)
-  await call('dismiss-question', { sessionId: 'writer-now' })
-  await call('dismiss-view', { sessionId: 'writer-now' })
+  for (const [kind, id] of [['question', 'q1'], ['view', 'v1']]) {
+    const dismiss = cardId => call('dismiss-' + kind, { sessionId: 'writer-old', [kind + 'Id']: cardId })
+    assert.equal((await dismiss('another-card')).error.code, 'bot/stale')
+    assert.equal((await dismiss(id)).ok, true)
+    assert.equal((await dismiss(id)).error.code, 'bot/stale')
+  }
   open = (await call('state')).value
   assert.equal(open.questions['writer-now'], undefined)
   assert.equal(open.views['writer-now'], undefined)
