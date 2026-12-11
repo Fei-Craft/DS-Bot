@@ -1083,6 +1083,93 @@ test('a slot revoked by lifecycle invalidation before writeCheckpoint consumptio
   assert.equal(compactionCalls, 2, 'a revoked slot must degrade to a synchronous summary — its cached result is never consumed')
 })
 
+test('a slot revoked while writeCheckpoint awaits context lines after validating never commits the cached summary', async (t) => {
+  // R2 P1: validation and consumption are separated by writeCheckpoint's async boundary
+  // (await contextLines / checkpointContext). The invalidation here lands after the
+  // handoff slot passed every check but before the checkpoint text is built — only the
+  // post-await re-verification can keep the stale summary off disk.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-precompact-midcommit-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const events = makeEvents([
+    { type: 'system/message', data: { content: [{ type: 'text', text: 'sys' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'u1' }] } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'a1' }] } } },
+  ])
+  const session = makeSyntheticSession(events)
+  let tokens = 82_000
+  const nodeTokens = [
+    { seq: 0, tokens: 2_000 },
+    { seq: 1, tokens: 40_000 },
+    { seq: 2, tokens: 40_000 },
+  ]
+  let compactionCalls = 0
+  let rtRef
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { return { ok: true } },
+    async compactRegion(_s, _e, agent, signal) {
+      // summarize() enters writeCheckpoint: the slot passes validation and its summary
+      // is selected. Invalidating in the microtask right after the call lands lands
+      // inside writeCheckpoint's async tail — after validation, before the commit.
+      const pending = this.summarize({ messages: session.deriveMessages() }, agent, signal)
+      queueMicrotask(() => { if (rtRef !== undefined) rtRef.releaseSession('b2', { reason: 'idle-unload', force: true }) })
+      await pending
+      return { ok: true }
+    },
+    async summarize() { return { summary: [] } },
+  }
+  const ctx = fakeContext({
+    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens, nodes: nodeTokens }) } },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'v4' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 4_000 }),
+      stream(options) {
+        if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
+        compactionCalls += 1
+        const stream = makeStream({ text: compactionCalls === 1 ? '- STALE_MIDCOMMIT summary' : '- SYNC_AFTER_MIDCOMMIT summary' })()
+        if (compactionCalls === 1 && precompactStreamDone !== undefined) {
+          return (async function* () {
+            yield* stream
+            precompactStreamDone()
+          })()
+        }
+        return stream
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session } }),
+      page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  rtRef = rt
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  await rt.load()
+
+  const agent = { id: 'b2', status: 'running', inbox: { nextStep: [], nextTurn: [] }, session }
+  ctx.listeners.get('agent/created').find(l => /adoptCompaction/.test(String(l)))({ agent })
+  const preStep = ctx.listeners.get('agent/pre-step').find(l => /adoptCompaction/.test(String(l)))
+
+  // Step 2 fires the background pre-compaction over the unchanged surface.
+  let precompactStreamDone
+  const precompactDone = new Promise(r => { precompactStreamDone = r })
+  await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await precompactDone
+  assert.equal(compactionCalls, 1)
+
+  // Step 3 hits hard; the volatile release lands after the slot validates but inside
+  // writeCheckpoint's async window, so the post-await re-check must refuse the cache.
+  tokens = 96_000
+  await preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  assert.equal(compactionCalls, 2, 'a slot invalidated inside writeCheckpoint\'s async window must degrade to a synchronous summary — its cached result is never committed')
+})
+
 test('concurrent awaitReady waiters share one counted keep-alive: an early abort never unrefs the timer another waiter still needs (child process, no --test-force-exit)', async (t) => {
   const { spawnSync } = await import('node:child_process')
   // The child holds no event-loop handle of its own: the abort scheduling timer is

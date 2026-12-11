@@ -1797,17 +1797,17 @@ export function install(rt) {
     const preCompactHit = activePreCompacts.get(session.id)
     let written
     let reusedPreCompact = false
-    if (preCompactHit !== undefined && !preCompactHit.used) {
-      const surfaceMatchesPrefix = () => {
-        const surfaceNodes = session?.surface?.nodes
-        if (!Array.isArray(surfaceNodes) || !Array.isArray(preCompactHit.prefixSeqs) || preCompactHit.prefixSeqs.length === 0) return false
-        const firstIdx = session.eventAt?.(surfaceNodes[0])?.type === 'system/message' ? 1 : 0
-        if (surfaceNodes.length - firstIdx < preCompactHit.prefixSeqs.length) return false
-        for (let i = 0; i < preCompactHit.prefixSeqs.length; i += 1) {
-          if (surfaceNodes[firstIdx + i] !== preCompactHit.prefixSeqs[i]) return false
-        }
-        return true
+    const surfaceMatchesPrefix = () => {
+      const surfaceNodes = session?.surface?.nodes
+      if (preCompactHit === undefined || !Array.isArray(surfaceNodes) || !Array.isArray(preCompactHit.prefixSeqs) || preCompactHit.prefixSeqs.length === 0) return false
+      const firstIdx = session.eventAt?.(surfaceNodes[0])?.type === 'system/message' ? 1 : 0
+      if (surfaceNodes.length - firstIdx < preCompactHit.prefixSeqs.length) return false
+      for (let i = 0; i < preCompactHit.prefixSeqs.length; i += 1) {
+        if (surfaceNodes[firstIdx + i] !== preCompactHit.prefixSeqs[i]) return false
       }
+      return true
+    }
+    if (preCompactHit !== undefined && !preCompactHit.used) {
       // The cached summary is bound to exactly one operation: its epoch, its route, and
       // the exact head snapshot it condensed. Whatever happens between validation and
       // this consumption — a lifecycle invalidation flipping `revoked`, the session
@@ -1846,6 +1846,24 @@ export function install(rt) {
       includeRecent: !forSwitch && tail.length <= 1,
       tailText,
     })
+    if (reusedPreCompact) {
+      // The awaits above are exactly the window a lifecycle invalidation needs to land
+      // after validation: a part switch, a release, a route change or an external
+      // surface mutation in there must not commit the cached summary. Re-verify the
+      // same contract one last time; a stale hit drops back to summarizing the real
+      // head synchronously (which aborts normally when the signal is already aborted).
+      const stillValid = activePreCompacts.get(session.id) === preCompactHit
+        && preCompactHit.revoked !== true
+        && preCompactHit.epoch === contextRuntime.epochOf(session.id)
+        && preCompactHit.routeKey === routeKeyOf(route)
+        && surfaceMatchesPrefix()
+        && isDeepStrictEqual(head, preCompactHit.head)
+      if (!stillValid) {
+        reusedPreCompact = false
+        const prompt = tail.length === 0 ? CHECKPOINT_PROMPT : `${CHECKPOINT_PROMPT}\n\n${checkpointTailNote(tail)}`
+        written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, prefixPreserved })
+      }
+    }
     const checkpoint = (summary, kept, more, recent = [], tools = []) => checkpointText({ number: checkpointCount(input.messages) + 1, summary, kept, more, recent, tools })
     const redact = rt.groupVaultMask?.(agent.id) ?? (value => value)
     let summary = redact(written?.summary ?? NO_SUMMARY)
