@@ -1261,7 +1261,10 @@ export function install(rt) {
                 }
               } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
                 if (source.kind === 'user') entry.steeredAt = ev.time ?? Date.now()
-                if (rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) entry.userInput = true
+                if (rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
+                  entry.userInput = true
+                  if (Number.isInteger(entry.turn)) unmarkExchangeTurn(sessionId, entry.turn)
+                }
               } else if (source?.kind === SOURCE_KIND && (expectsReply(source) || source.role === 'room') && !answersUser(source)
                 && source.exchangeId !== entry.info?.exchangeId
                 && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
@@ -3018,6 +3021,7 @@ export function install(rt) {
           const own = rt.chatOwners.get(id)
           if (own !== undefined && !rt.taskOwners?.has(id)) {
             entry.userInput = true
+            if (Number.isInteger(entry.turn)) unmarkExchangeTurn(id, entry.turn)
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }

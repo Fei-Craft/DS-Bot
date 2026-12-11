@@ -1524,6 +1524,17 @@ test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; b
   emit('a', 'turn/end', { turn: 16, reason: { kind: 'completed' } })
   assert.equal((rt.state.exchangeTurns.a ?? []).includes(16), false, 'human-steered Bot turn must never enter exchangeTurns')
 
+  // Internal `request` pre-marked into `exchangeTurns` by `claimTrigger` must be
+  // unmarked once a human steers the same turn, so their reply is never hidden.
+  emit('a', 'turn/start', { turn: 18 })
+  emit('a', 'user/message', { content: textBlock('[Internal request]'), source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'b', exchangeId: 'm18' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), true, 'internal request starts hidden')
+  emit('a', 'user/message', { content: textBlock('测试过了吗？'), source: { kind: 'user' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'human steer clears pre-existing exchangeTurns mark')
+  emit('a', 'assistant/message', assistantText('pass'))
+  emit('a', 'turn/end', { turn: 18, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'human-steered internal request stays visible after turn/end')
+
   // Multi-block assistant message starting with `[PASS]` keeps `mentionRefs`
   // aligned to the surviving text block's original index.
   const origMentionRefs = rt.assistantMentionRefs

@@ -22,7 +22,7 @@ const PASS_STREAM_RE = /^[[【]\s*(?:p(?:a(?:s(?:s\s*[\]】]?)?)?)?)?$/i
 const SILENT_RE = /^(?:[[【(（]\s*(?:pass|silen(?:t|ce)|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完毕?|无需?回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)$/i
 const BOT_ROLE_RE = /^(?:(?:task-)?report|reply|ask_back|answer|request)$/
 const hideText = (s, b) => PASS_RE.test(s) || (b && SILENT_RE.test(s))
-const chunkOpen = (c) => { const t = (c?.chunk ?? c)?.type; return t === 'text-delta' || t === 'block-start' ? 1 : t === 'block-end' || t === 'finish' ? 0 : -1 }
+const chunkOpen = (c) => { const t = (c?.chunk ?? c)?.type; return t === 'text-delta' || t === 'text-chunks' || t === 'block-start' ? 1 : t === 'block-end' || t === 'finish' ? 0 : -1 }
 const isTextChunkOpen = (w) => {
   for (let a = w?.tail; a; a = a.before) { const r = chunkOpen(a.chunk); if (r >= 0) return r > 0 }
   for (let i = w?.base?.length ?? 0; i--;) { const r = chunkOpen(w.base[i]); if (r >= 0) return r > 0 }

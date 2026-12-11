@@ -3835,6 +3835,31 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
     },
   }).log
   assert.deepEqual([...assistantTexts(buildSessionRows(reconLog, { roster, sessionId: 's1' }))], ['[PA'], 'snapshot reconnect unwraps record.chunk block-end for closed [PA')
+  // Snapshot reconnect with an open `text-chunks` stream still holds back `[PA`.
+  const reconOpenLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      ev('turn/start', 1, 1000, { turn: 1 }),
+      ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+    ],
+    assistantStream: {
+      revision: 3,
+      activeAttempt: {
+        attemptId: 'att-recon-open',
+        turn: 1,
+        step: 1,
+        startedAfterSeq: 2,
+        nextIndex: 1,
+        stream: [
+          { type: 'text-chunks', index: 0, time0: 2100, dt: [1], texts: ['[', 'PA'] },
+        ],
+      },
+    },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(reconOpenLog, { roster, sessionId: 's1' }))], [], 'snapshot reconnect with open text-chunks holds back [PA prefix')
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 6, index: 4, time: 2304, chunk: { type: 'block-start', index: 1, blockType: 'reasoning' } } }).log
   closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 7, index: 5, time: 2305, chunk: { type: 'reasoning-delta', index: 1, text: '思考中' } } }).log
   assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block stays visible once next block starts')
