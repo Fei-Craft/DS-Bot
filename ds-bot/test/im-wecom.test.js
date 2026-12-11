@@ -183,7 +183,7 @@ test('a pushed group message counts as a mention without any mention field', asy
   assert.equal(messages[0].chat.kind, 'group')
   assert.equal(messages[0].chat.key, 'c1')
   assert.equal(messages[0].mentioned, true, 'every pushed group message is a mention: the server only pushes @-ed ones')
-  assert.equal(messages[0].text, '在吗', 'the leading "@BotName " is stripped so the model reads what the user wrote')
+  assert.equal(messages[0].text, '@RobotA 在吗', 'no reliable bot display name exists on the wire or in the config, so the text is preserved verbatim rather than cut by a guess')
 })
 
 // Non-@ group messages never arrive — the server does not push them — but a
@@ -209,25 +209,11 @@ test('a direct chat is never a mention and its text is never stripped', async (t
   assert.equal(messages[0].text, '@someone hello', 'direct text keeps every mention verbatim')
 })
 
-// The strip only fires on a clear whitespace separator: "@RobotA 在吗" strips,
-// but "@小助手在吗" (mention flush against the text) or a spaced bot name must
-// never lose what the user wrote — leftover noise costs a word, a wrong cut
-// loses the message.
-test('stripGroupMention cuts only a clearly separated leading mention', async () => {
-  const { stripGroupMention } = await import('../src/host/im/platforms/wecom.js')
-  assert.equal(stripGroupMention('@RobotA hello robot'), 'hello robot')
-  assert.equal(stripGroupMention('@RobotA  在吗'), '在吗')
-  assert.equal(stripGroupMention('@小助手在吗'), '@小助手在吗', 'no separator: keep the text intact rather than eating it')
-  assert.equal(stripGroupMention('@My Bot hello'), 'Bot hello', 'a spaced bot name leaves noise instead of guessing')
-  assert.equal(stripGroupMention('@RobotA'), '@RobotA', 'a bare mention stays untouched')
-  assert.equal(stripGroupMention('hello @RobotA'), 'hello @RobotA', 'a mid-text mention is not the leading one')
-  assert.equal(stripGroupMention('hello robot'), 'hello robot')
-  assert.equal(stripGroupMention(''), '')
-})
-
-// The mixed-message caption carries the instruction, so its leading mention
-// is stripped the same way as a plain group text.
-test('a group mixed message strips the mention from its caption', async (t) => {
+// Only the two documented chat types are dispatched. A frame with a missing
+// or unknown chattype (a compat_info channel relay, an ai-assistant call, or
+// a future type) must never fall through as a group mention: nothing was
+// @-ed there, and ringing the binding flow for it would misfire.
+test('a missing or unknown chattype is never dispatched', async (t) => {
   const fake = await fakeWecom()
   const messages = []
   const handle = wecom.connect(FIELDS, env(fake), {
@@ -238,10 +224,43 @@ test('a group mixed message strips the mention from its caption', async (t) => {
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
   await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe'))
-  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g2' }, body: { msgid: 'mg2', msgtype: 'mixed', chattype: 'group', chatid: 'c1', from: { userid: 'u1' }, mixed: { msg_item: [{ msgtype: 'text', text: { content: '@RobotA 看下这个' } }] } } })
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-x1' }, body: { msgid: 'mx1', msgtype: 'text', chatid: 'c9', from: { userid: 'u1' }, text: { content: 'no chattype at all' } } })
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-x2' }, body: { msgid: 'mx2', msgtype: 'text', chattype: 'channel', chatid: 'c9', from: { userid: 'u1' }, text: { content: 'a future chat type' } } })
+  // Both bad frames must be ignored. Then a normal group frame proves the
+  // connection itself still dispatches — and it is what the assertion waits
+  // on, so the negative is real evidence, not a race: inbound of one chat is
+  // serialized, and the good frame shares the bad ones' chat key.
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(messages.length, 0, 'neither frame reached the core')
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-x3' }, body: { msgid: 'mx3', msgtype: 'text', chattype: 'group', chatid: 'c9', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  assert.ok(await until(() => messages.length === 1), 'the documented group frame still dispatches')
+  assert.equal(messages[0].text, 'hello')
+  assert.equal(messages[0].mentioned, true)
+})
+
+// A group mixed message carries its caption verbatim — mention and all — and
+// its encrypted image intact: the caption is the whole instruction.
+test('a group mixed message keeps its image and every text item verbatim', async (t) => {
+  const { createCipheriv, randomBytes } = await import('node:crypto')
+  const key = randomBytes(32)
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(20)])
+  const pad = 32 - (png.length % 32)
+  const cipher = createCipheriv('aes-256-cbc', key, key.subarray(0, 16))
+  cipher.setAutoPadding(false)
+  const encrypted = Buffer.concat([cipher.update(Buffer.concat([png, Buffer.alloc(pad, pad)])), cipher.final()])
+  const fake = await fakeWecom()
+  const messages = []
+  const mediaEnv = { ...env(fake), fetch: async () => ({ ok: true, headers: { get: () => null }, arrayBuffer: async () => encrypted }) }
+  const handle = wecom.connect(FIELDS, mediaEnv, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g2' }, body: { msgid: 'mg2', msgtype: 'mixed', chattype: 'group', chatid: 'c1', from: { userid: 'u1' }, mixed: { msg_item: [{ msgtype: 'text', text: { content: '@RobotA 看下这个' } }, { msgtype: 'image', image: { url: 'https://cdn.invalid/i', aeskey: key.toString('base64') } }, { msgtype: 'text', text: { content: '重点看第二列' } }] } } })
   assert.ok(await until(() => messages.length === 1), 'the mixed message reached the core')
   assert.equal(messages[0].mentioned, true)
-  assert.equal(messages[0].text, '看下这个')
+  assert.equal(messages[0].text, '@RobotA 看下这个\n重点看第二列', 'no text item is cut by a mention guess — a later "@someone" item is the user\'s own words')
+  assert.equal(messages[0].images.length, 1)
+  assert.equal(messages[0].images[0].mediaType, 'image/png')
 })
 
 test('a send replies through the callback req_id, and after that window aibot_send_msg', async (t) => {

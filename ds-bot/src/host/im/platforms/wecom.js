@@ -64,22 +64,6 @@ const socketError = (error) => {
   return code !== undefined && !message.includes(code) ? `${message} (${code})` : message
 }
 
-// The wire carries no structured mention flag and WeCom does not strip the
-// leading "@BotName" off a group text — the documented payload is literally
-// "@RobotA hello robot". Since only messages that @-ed the bot are ever
-// pushed, a leading mention is the bot's own and is dropped here, the same
-// way Telegram strips its own username, so command parsing and the model see
-// what the user wrote. The strip only fires on a clear whitespace separator:
-// a bot display name can itself contain spaces and a mention can sit flush
-// against the message ("@小助手在吗"), and the wire never says which it is —
-// leftover noise costs a stray word, a wrong cut would lose what the user
-// wrote. Anything that does not start with '@' is left alone.
-export function stripGroupMention(text) {
-  const mention = /^@\S+\s+/.exec(text)
-  if (mention === null) return text
-  return text.slice(mention[0].length).trimStart()
-}
-
 export default {
   id: 'wecom',
 
@@ -362,6 +346,13 @@ export default {
 
     const onCallback = async (headers, body, session = {}) => {
       if (stopped) return
+      // Only the two documented chat types are dispatched. A callback with a
+      // missing or unknown chattype would otherwise fall through as a "group"
+      // with mentioned=true — a channel/ai-assistant compat frame or a future
+      // chat type would ring the group binding flow for a message nobody
+      // @-ed. Undispatched frames must not be remembered either: nothing of
+      // theirs is ever answered through the passive req_id.
+      if (body.chattype !== 'single' && body.chattype !== 'group') return
       const key = chatKeyOf(body)
       // Inside the serialized item, so the id replaces the previous chat's one
       // only once the message it came with is the one being handled. Only a
@@ -377,9 +368,7 @@ export default {
       // A voice message carries its own transcription, which is all of the text
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
-      const text = direct
-        ? String(body.text?.content ?? body.voice?.content ?? '').trim()
-        : stripGroupMention(String(body.text?.content ?? body.voice?.content ?? '').trim())
+      const text = String(body.text?.content ?? body.voice?.content ?? '').trim()
       const images = []
       const files = []
       if (body.msgtype === 'image' && body.image?.url !== undefined) {
@@ -402,8 +391,7 @@ export default {
         for (const item of body.mixed.msg_item) {
           if (item?.msgtype === 'text') {
             const itemText = String(item.text?.content ?? '').trim()
-            const itemWords = direct ? itemText : stripGroupMention(itemText)
-            if (itemWords !== '') mixedText.push(itemWords)
+            if (itemText !== '') mixedText.push(itemText)
             continue
           }
           if (item?.msgtype !== 'image' || item.image?.url === undefined) continue
@@ -427,8 +415,11 @@ export default {
         // contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调), and the
         // wire carries no mention flag at all — mention_robot was a guessed field
         // that never exists, so requiring it dropped every group mention in the
-        // core before pairing, registration or routing ever ran.
-        mentioned: !direct,
+        // core before pairing, registration or routing ever ran. The leading
+        // "@BotName" is NOT stripped here: nothing on the wire or in the config
+        // names the bot's display name (botId is the id, not the mention text),
+        // so guessing a cut would eat what the user wrote.
+        mentioned: body.chattype === 'group',
         messageId: String(body.msgid ?? ''),
       })
     }
