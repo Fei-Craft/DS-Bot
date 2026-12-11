@@ -522,8 +522,16 @@ export interface HostRuntime {
   ensureRoomLog: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
+  /** @owner src/host/events/index.js */
+  events: any
   /** @owner src/host/chat-index.js */
   eventsBackwards: any
+  /** @owner src/host/events/index.js */
+  eventsIngest: any
+  /** @owner src/host/events/index.js */
+  eventsOnRoomSignal: any
+  /** @owner src/host/events/index.js */
+  eventsOnSessionSignal: any
   /** @owner src/host/session-pool.js */
   evictIdleSessions: any
   /** @owner src/host/delivery.js */
@@ -749,7 +757,15 @@ export interface HostRuntime {
   /** @owner src/host/images.js */
   imagesForGroup: any
   /** @owner src/host/im/index.js */
+  imDeliverProactiveNotify: any
+  /** @owner src/host/im/index.js */
   imEndpoint: any
+  /** @owner src/host/im/index.js */
+  imProactiveList: any
+  /** @owner src/host/im/index.js */
+  imProactiveRoutes: any
+  /** @owner src/host/im/index.js */
+  imProactiveSet: any
   /** @owner src/host/handoffs.js */
   imReplyOrigin: any
   /** @owner src/host/im/index.js */
@@ -1904,8 +1920,6 @@ export interface HostRuntime {
   dispatchFlushTimeoutMs?: any
   /** @externalHook test spawn override in dsh-update.js */
   dshSpawn?: any
-  /** @externalHook optional event-driven router hook in api/routes.js */
-  eventsIngest?: any
   /** @externalHook desktop Electron host IPC bridge in workspace-panel.js */
   hostIpc?: any
   /** @externalHook test write-drain sync-point hook in im/index.js */

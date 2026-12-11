@@ -242,6 +242,23 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
+  // --- Unified Event-Driven Watch Engine ---
+  entry({
+    name: 'events',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/events/index.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Atomic temp+rename JSON files (watches.json, dead-letters.json, context-queue.json, runtime/<watchId>.json) fenced by assertTeamWriteLease; missing runtime files cleanly re-baseline on next poll.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+  }),
+
   // --- Conversation ledger ---
   entry({
     name: 'ledger',
