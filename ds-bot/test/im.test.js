@@ -1864,8 +1864,16 @@ test('token reservations recover interrupted sends without replaying completed d
       if (s !== undefined) await s.stop()
       else rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     })
+    // The child host also emits housekeeping IPC (chatgpt status pings since the
+    // merge with dev): wait for the actual delivery message by shape instead of
+    // blindly taking the first one.
     const delivery = await new Promise((resolve, reject) => {
-      child.once('message', resolve)
+      child.on('message', function onMessage(message) {
+        if (message && typeof message === 'object' && message.code !== undefined && message.viewId !== undefined) {
+          child.off('message', onMessage)
+          resolve(message)
+        }
+      })
       child.once('error', reject)
       child.once('exit', (code, signal) => reject(new Error(`worker exited ${code}/${signal}: ${stderr}`)))
     })
