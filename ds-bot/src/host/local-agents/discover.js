@@ -61,7 +61,100 @@ export function cleanEnv(extra = {}) {
   for (const [key, value] of Object.entries(extra)) {
     setCaseInsensitiveEnv(env, key, value)
   }
+  // An isolated Grok home (any spec carrying GROK_HOME) and the host's
+  // GROK_AUTH_PATH single-file override are mutually exclusive: if both reach
+  // the child, the CLI reads and writes the GLOBAL credential file while every
+  // probe watches the isolated one. The override never survives into such a
+  // child — login, logout, status probes and the ACP engine alike.
+  if (Object.keys(env).some(key => key.toUpperCase() === 'GROK_HOME')) {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'GROK_AUTH_PATH') delete env[key]
+    }
+  }
   return env
+}
+
+// Loopback entries every NO_PROXY merge carries: the IPv6 loopback goes in both
+// spellings because Node's undici matches the unbracketed form while curl and
+// older Bun builds only match the bracketed literal `[::1]`. Team tools reach a
+// CLI over a loopback MCP server; unlike Node's fetch, some CLIs route even
+// 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY (Bun does, #3347) unless loopback is
+// excluded.
+const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1', '[::1]']
+
+// Merges the loopback exclusions into the NO_PROXY/no_proxy of a copy of `env`.
+// Existing entries keep their order and survive; the loopback entries are
+// appended when missing (matching entries compare case-insensitively, as every
+// NO_PROXY reader does) — except when the user already bypasses everything with
+// a standalone `*` wildcard: curl and undici honor `*` only as the whole list,
+// so rewriting it to `*,127.0.0.1,...` would silently re-enable proxying for
+// hosts the user excluded. `*` alone already covers loopback, so it survives
+// untouched. Odd casings (Windows `No_Proxy`) fold into the two canonical keys
+// instead of becoming case duplicates on a case-insensitive process environment.
+//
+// POSIX children get both canonical spellings (curl honors only lowercase
+// no_proxy while other readers honor only the uppercase form), each keeping its
+// own exclusion list. Windows is different: the environment block is
+// case-insensitive, so a child receives exactly one effective value even when
+// the block carries several case variants — and which one wins is the
+// unpredictable result of sorting and merging. If a narrow `no_proxy` and a
+// global `NO_PROXY=*` both reached the block, the `*` could silently swallow
+// the narrow exemptions, or vice versa. So on win32 this merges every variant
+// into a deterministic pick (the same preference order POSIX lowercase readers
+// use: lowercase, then uppercase, then odd casings) and writes exactly one
+// `NO_PROXY` key.
+export function withLoopbackNoProxy(env, { platform = process.platform } = {}) {
+  const next = { ...env }
+  // Only the literal empty string `''` counts as unset, matching curl's own
+  // `no_proxy[0] == '\0'` check (whitespace-only `' '` still takes precedence).
+  const nonEmpty = value => (typeof value === 'string' && value !== '' ? value : undefined)
+  let upperRaw
+  let lowerRaw
+  let oddRaw
+  for (const key of Object.keys(next)) {
+    if (key.toUpperCase() !== 'NO_PROXY') continue
+    const value = next[key]
+    delete next[key]
+    if (key === 'NO_PROXY') upperRaw = value
+    else if (key === 'no_proxy') lowerRaw = value
+    // An empty odd-cased duplicate must not shadow a real value the way a raw
+    // undefined check would: only the first NON-EMPTY odd casing counts.
+    else if (oddRaw === undefined && nonEmpty(value) !== undefined) oddRaw = value
+  }
+  const upper = nonEmpty(upperRaw)
+  const lower = nonEmpty(lowerRaw)
+  const odd = nonEmpty(oddRaw)
+  if (platform === 'win32') {
+    const base = lower ?? upper ?? odd
+    next.NO_PROXY = mergeLoopbackEntries(base)
+    return next
+  }
+  // Keep each canonical spelling's own non-empty exclusion list when both are
+  // set so an overridden uppercase `NO_PROXY=*` is never promoted into
+  // lowercase `no_proxy` (which curl prefers) and vice versa.
+  const baseUpper = upper ?? lower ?? odd
+  const baseLower = lower ?? upper ?? odd
+  next.NO_PROXY = mergeLoopbackEntries(baseUpper)
+  next.no_proxy = mergeLoopbackEntries(baseLower)
+  return next
+}
+
+function mergeLoopbackEntries(rawValue) {
+  // Only the exact literal `*` (before trimming or splitting) means global
+  // bypass in curl; values like `' * '`, `'*,*'`, or `'*,'` are not global
+  // wildcards in curl and must not be normalized into bare `*`.
+  if (rawValue === '*') return '*'
+  const values = []
+  if (typeof rawValue === 'string') {
+    for (const entry of rawValue.split(',')) {
+      const trimmed = entry.trim()
+      if (trimmed !== '' && !values.some(seen => seen.toLowerCase() === trimmed.toLowerCase())) values.push(trimmed)
+    }
+  }
+  for (const entry of LOOPBACK_NO_PROXY) {
+    if (!values.some(seen => seen.toLowerCase() === entry)) values.push(entry)
+  }
+  return values.join(',')
 }
 
 // Background probes disable mise auto-install/network metadata fetches unless the
@@ -79,6 +172,8 @@ export function probeEnv(extra = {}) {
   return withProbeEnv(cleanEnv(extra))
 }
 
+const ALLOWED_PROFILE_PROBE_ENV = new Set(['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'])
+
 // Builds a probe environment from sanitized host env + explicit caller/profile
 // overrides (CLAUDE_CONFIG_DIR, CODEX_HOME, MISE_OFFLINE, etc.)
 // without leaking dropped host secrets or losing PATH when overrideEnv is sparse.
@@ -92,7 +187,7 @@ function probeEnvWithOverride(overrideEnv, extraEnv) {
   }
   if (extraEnv !== undefined && extraEnv !== null) {
     for (const [key, value] of Object.entries(extraEnv)) {
-      if (value === undefined || isDroppedEnvKey(key)) continue
+      if (value === undefined || (isDroppedEnvKey(key) && !ALLOWED_PROFILE_PROBE_ENV.has(key.toUpperCase()))) continue
       setCaseInsensitiveEnv(merged, key, String(value))
     }
   }
@@ -107,6 +202,33 @@ export function agentEnv(executable, env, { platform = process.platform, find = 
 
 function isChildAlive(child) {
   return child !== undefined && child.exitCode == null && child.signalCode == null
+}
+
+// Whether ANY process of the detached child's POSIX process group still lives.
+// `kill(-pid, 0)` answers for the whole group: a leader that exited first does
+// not prove its descendants are gone — they are exactly the processes that can
+// keep ignoring SIGTERM. EPERM means the group exists but belongs to another
+// user, which for liveness purposes is still alive.
+export function processGroupAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+// Signals the whole process group of a detached child; false when there is no
+// such group left. Guarded against pgid 0/-1 exactly like signalChild.
+export function signalProcessGroup(pid, signal) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try {
+    process.kill(-pid, signal)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function killWindowsTree(child, spawnKiller = spawn) {
@@ -388,6 +510,7 @@ function searchDirs() {
   const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
   for (const extra of [
     ...found.dirs,
+    join(home, '.grok', 'bin'),
     join(home, '.local', 'bin'),
     join(home, '.local', 'share', 'devin', 'cli', '_versions', 'current', 'bin'),
     join(home, '.opencode', 'bin'),
@@ -507,22 +630,42 @@ export function terminateChild(child, { forceKillAfterMs = DEFAULT_FORCE_KILL_AF
     return
   }
   signalChild(child, 'SIGTERM', { processGroup, platform, spawnKiller })
-  if (!isChildAlive(child)) return
-  const clear = () => {
+  const groupMode = processGroup === true
+  // Outside process-group mode the child itself is the whole target, so any of
+  // exit/close/error settles it: the escalation disarms even when the fake or
+  // the event ordering still answers isChildAlive. In process-group mode the
+  // escalation target is the group, not the leader: a leader that exits first
+  // must not disarm the SIGKILL while descendants still ignore the SIGTERM.
+  const targetGone = () => !isChildAlive(child) && (!groupMode || !processGroupAlive(child.pid))
+  if (targetGone()) return
+  let timer
+  const disarm = () => {
     clearTimeout(timer)
-    child.off?.('exit', clear)
-    child.off?.('close', clear)
-    child.off?.('error', clear)
+    child.off?.('exit', onEnd)
+    child.off?.('close', onEnd)
+    child.off?.('error', onEnd)
   }
-  const timer = setTimeout(() => {
-    clear()
-    if (isChildAlive(child)) signalChild(child, 'SIGKILL', { processGroup, platform, spawnKiller })
+  const onEnd = () => {
+    // In group mode only a dead target disarms the escalation; the listeners
+    // stay in place while the group still lives so a late descendant death
+    // shortens the wait.
+    if (!groupMode || targetGone()) disarm()
+  }
+  timer = setTimeout(() => {
+    disarm()
+    if (groupMode) {
+      if (processGroupAlive(child.pid) || isChildAlive(child)) {
+        signalChild(child, 'SIGKILL', { processGroup, platform, spawnKiller })
+      }
+    } else if (isChildAlive(child)) {
+      signalChild(child, 'SIGKILL', { processGroup, platform, spawnKiller })
+    }
   }, Math.max(0, forceKillAfterMs))
   timer.unref?.()
   if (typeof child.once === 'function') {
-    child.once('exit', clear)
-    child.once('close', clear)
-    child.once('error', clear)
+    child.on?.('exit', onEnd)
+    child.on?.('close', onEnd)
+    child.on?.('error', onEnd)
   }
 }
 
@@ -543,8 +686,18 @@ export async function probeVersion(executable, args, env, { timeoutMs = 10_000, 
       env: withProbeEnv(env ?? cleanEnv()),
       spawnOptions: launch.options,
     })
-    if (result.timedOut || result.aborted || result.overflowed) return { ok: false, version: undefined }
-    const text = `${result.stdout}${result.stderr}`.split('\n').map(line => line.trim()).find(Boolean)
+    if (!result.ok || result.timedOut || result.aborted || result.overflowed) return { ok: false, version: undefined }
+    // Strip ANSI escapes and skip leading warning/error lines (e.g. a keychain
+    // warning printed before the actual version string).
+    // eslint-disable-next-line no-control-regex
+    const clean = text => String(text ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    const lines = `${clean(result.stdout)}\n${clean(result.stderr)}`
+      .split(/\r?\n/u)
+      .map(line => line.trim())
+      .filter(Boolean)
+    const text = lines.find(line => /\d+\.\d+/.test(line) && !/^(?:error|warn(?:ing)?):/iu.test(line))
+      ?? lines.find(line => !/^(?:error|warn(?:ing)?):/iu.test(line))
+      ?? lines[0]
     return { ok: result.ok, version: text }
   } catch {
     return { ok: false, version: undefined }
@@ -779,7 +932,10 @@ function rawEnvValue(env, name, platform) {
 const envValue = (env, name, platform) => rawEnvValue(env, name, platform).trim()
 
 function probeGrokAuth(home, platform, env, isolated) {
-  let file = rawEnvValue(env, 'GROK_AUTH_PATH', platform)
+  // Inside an isolated profile GROK_HOME alone decides where auth.json lives:
+  // GROK_AUTH_PATH is a single-file escape hatch, and honoring it here would
+  // let two profiles share (or probe) one auth store.
+  let file = isolated === true ? '' : rawEnvValue(env, 'GROK_AUTH_PATH', platform)
   if (!file) {
     const root = rawEnvValue(env, 'GROK_HOME', platform) || (isolated ? '' : join(home, '.grok'))
     if (!root) return null
@@ -964,11 +1120,24 @@ function resolveSimpleFile(check, home, platform, env, { isolated = false } = {}
   return join(home, ...check.file)
 }
 
+const ANTIGRAVITY_PROFILE_TOKENS = {
+  stringGroups: [[['refresh_token']], [['token', 'refresh_token']], [['access_token']], [['token', 'access_token']]],
+}
+
+function probeAntigravityProfileAuth(profileDir) {
+  if (typeof profileDir !== 'string' || profileDir.trim() === '') return false
+  const appDir = join(profileDir, 'antigravity-acp')
+  for (const name of ['antigravity-oauth-token', 'acp_token.json']) {
+    if (probeFile(join(appDir, name), ANTIGRAVITY_PROFILE_TOKENS) === true) return true
+  }
+  return false
+}
+
 function hasIsolatedProfileEnv(env, extraEnv, isolated) {
   if (isolated === true) return true
   const checkKeys = (obj, keys) => obj !== undefined && obj !== null
     && Object.keys(obj).some(key => keys.includes(key.toUpperCase()) && String(obj[key] ?? '').trim() !== '')
-  if (checkKeys(extraEnv, ['CLAUDE_CONFIG_DIR', 'CODEX_HOME'])) return true
+  if (checkKeys(extraEnv, ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'])) return true
   if (env !== process.env && checkKeys(env, ['CLAUDE_CONFIG_DIR', 'CODEX_HOME'])) return true
   return false
 }
@@ -1005,6 +1174,7 @@ function probeOne(executable, check, { home, platform, env, extraEnv, isolated, 
   if (check.grokAuth === true) return Promise.resolve(probeGrokAuth(home, platform, fileEnv, isIsolated))
   if (check.kimiAuth === true) return Promise.resolve(probeKimiAuth(home, platform, fileEnv, isIsolated))
   if (check.openCodeAuth === true) return Promise.resolve(probeOpenCodeAuth(home, platform, fileEnv, isIsolated))
+  if (typeof check.antigravityProfileDir === 'string') return Promise.resolve(probeAntigravityProfileAuth(check.antigravityProfileDir))
   if (check.file !== undefined) {
     const file = resolveSimpleFile(check, home, platform, fileEnv, { isolated: isIsolated })
     return Promise.resolve(file === undefined ? null : probeFile(file, check))

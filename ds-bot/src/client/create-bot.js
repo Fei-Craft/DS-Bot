@@ -5,6 +5,7 @@ import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { DEFAULT_SHAPES, DEFAULT_COLORS } from './characters.js'
 import { ChevronLeftIcon, CloseIcon } from './icons.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { createPayload, freshBotName, startModel } from './bot-draft.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
@@ -155,7 +156,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),
       h('button', { type: 'button', className: 'bt-send bt-create-go', disabled: blocked, onClick: () => void create() }, busy ? t('Creating…') : t('Create'))))
   if (inline) return h('div', { className: 'bt-create-inline', role: 'group', 'aria-label': t('Create Bot') }, card)
-  return h('div', { ref: dialogRef, className: 'bt-create', role: 'dialog', 'aria-modal': true, 'aria-label': t('Create Bot') },
+  return h(Dialog, { variant: 'sheet', ariaModal: true, dismiss: 'none', dialogRef, label: t('Create Bot'), className: 'bt-create' },
     h('div', { className: 'bt-create-head' },
       canGoBack ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to new chat'), onClick: onBack }, h(ChevronLeftIcon)) : h('span', { className: 'bt-create-gap' }),
       h('span', { className: 'bt-create-title' }, t('Create Bot')),

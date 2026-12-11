@@ -10,7 +10,21 @@ import {
   verifyAccessToken,
   verifyPkceS256,
 } from './crypto.js'
-import { htmlResponse, renderErrorPage, renderMobileHandoffPage } from './oauth-pages.js'
+import {
+  DSBOT_FAVICON_SVG,
+  htmlResponse,
+  renderErrorPage,
+  renderMobileHandoffPage,
+} from './oauth-pages.js'
+import {
+  DEVICE_GRANT_TYPE,
+  handleDeviceOAuthCallback,
+  handleDeviceStart,
+  handleDeviceTokenExchange,
+  handleDeviceVerifyGet,
+  handleDeviceVerifyPost,
+  revokeUserDeviceSessions,
+} from './device-auth.js'
 import {
   handleOAuth2AuthorizeGet,
   handleOAuth2AuthorizePost,
@@ -541,6 +555,19 @@ async function handleOAuthCallback(request, env, providerId, nowMs, fetchFn) {
     })
   }
 
+  if (authReq.client_type === 'device') {
+    return handleDeviceOAuthCallback(request, env, {
+      authReq,
+      provider,
+      upstreamError,
+      upstreamCode,
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      fetchFn,
+      upsertIdentity,
+    })
+  }
+
   const finishClientCallback = (params, { ok, errorCode = '' }) => {
     const targetUrl = appendRedirectParams(authReq.redirect_uri, params)
     if (authReq.client_type === 'mobile' && wantsHtml(request)) {
@@ -750,6 +777,19 @@ async function handleToken(request, env, nowMs) {
     return jsonResponse(tokens, { status: 200, request, env })
   }
 
+  if (grantType === DEVICE_GRANT_TYPE) {
+    return handleDeviceTokenExchange(body, env, {
+      request,
+      issuer,
+      audience,
+      signing,
+      nowMs,
+      jsonResponse,
+      loadUserSummary,
+      issueSessionTokens,
+    })
+  }
+
   return jsonResponse({ error: 'unsupported_grant_type' }, { status: 400, request, env })
 }
 
@@ -809,6 +849,7 @@ async function handleLogout(request, env, nowMs) {
       'UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
     ).bind(nowIso, verified.claims.sub).run()
     await revokeUserBrowserSessions(env.DB, verified.claims.sub, nowIso)
+    await revokeUserDeviceSessions(env.DB, verified.claims.sub, nowIso)
     return jsonResponse({ ok: true }, { status: 200, request, env })
   }
 
@@ -835,6 +876,17 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
     return new Response('ok\n', {
       status: 200,
       headers: { ...BASE_SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+    })
+  }
+
+  if (request.method === 'GET' && url.pathname === '/dsbot-icon.svg') {
+    return new Response(DSBOT_FAVICON_SVG, {
+      status: 200,
+      headers: {
+        ...BASE_SECURITY_HEADERS,
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'public, max-age=86400',
+      },
     })
   }
 
@@ -881,6 +933,32 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
   const startMatch = url.pathname.match(/^\/v1\/oauth\/([a-z0-9_-]+)\/start$/)
   if (request.method === 'GET' && startMatch) {
     return enforceWriteQuota('oauth-start') ?? handleOAuthStart(request, env, startMatch[1], nowMs)
+  }
+
+  if (url.pathname === '/v1/device/start') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } })
+    return enforceWriteQuota('device-start') ?? handleDeviceStart(request, env, {
+      issuer: resolveIssuer(request, env),
+      nowMs,
+      readBoundedJson,
+      jsonResponse,
+    })
+  }
+
+  if (url.pathname === '/v1/device/verify') {
+    if (request.method === 'GET') {
+      return handleDeviceVerifyGet(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+      })
+    }
+    if (request.method === 'POST') {
+      return enforceWriteQuota('device-verify') ?? handleDeviceVerifyPost(request, env, {
+        issuer: resolveIssuer(request, env),
+        nowMs,
+      })
+    }
+    return new Response(null, { status: 405, headers: { allow: 'GET, POST' } })
   }
 
   const cbMatch = url.pathname.match(/^\/oauth\/([a-z0-9_-]+)\/callback$/)

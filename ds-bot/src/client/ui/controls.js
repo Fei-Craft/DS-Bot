@@ -1,14 +1,99 @@
 // Canonical form & settings controls (`Switch`, `SwitchRow`, `InlineText`,
 // `SettingSection`, `SettingCard`, `SettingRow`, `Choice`, `StatusAlert`, `EmptyState`,
-// `SearchInput`). Re-exports `SelectMenu` and `Segmented` so business pages import all
-// standard controls from one place.
-import { createElement as h, useEffect, useRef, useState } from 'react'
+// `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
+// `Segmented` so business pages import all standard controls from one place.
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CloseIcon, SearchIcon } from '../icons.js'
 import { t } from '../i18n.js'
 import { Segmented } from '../motion.js'
 import { SelectMenu } from '../select-menu.js'
 
 export { Segmented, SelectMenu }
+
+// Splits a path, identifier, or long label into `{ head, tail }` so CSS truncates the
+// redundant middle while keeping the distinguishing suffix visible. Copy, find-in-page,
+// and screen readers still read the exact uninterrupted original string.
+export function splitMiddleEllipsis(raw, { kind = 'auto', minLength = 12 } = {}) {
+  const text = String(raw ?? '')
+  if (text.length <= minLength) return { head: text, tail: '' }
+  const isPath = kind === 'path' || (kind === 'auto' && /[\\/]/.test(text))
+  if (isPath) {
+    const trimmed = text.replace(/[\\/]+$/, '')
+    const sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+    if (sep > 0 && sep < text.length - 1) {
+      const tail = text.slice(sep)
+      if (tail.length <= 24) return { head: text.slice(0, sep), tail }
+      // Very long leaf filename: preserve extension or final distinguishing characters.
+      const dot = tail.lastIndexOf('.')
+      const suffixLen = dot > 1 && tail.length - dot <= 10 ? Math.min(tail.length - 1, (tail.length - dot) + 6) : 12
+      const cut = text.length - suffixLen
+      if (cut > 3) return { head: text.slice(0, cut), tail: text.slice(cut) }
+    }
+    // Bare long filename with no path separator: preserve extension + trailing chars.
+    const dot = trimmed.lastIndexOf('.')
+    if (dot > 3 && trimmed.length - dot <= 10) {
+      const suffixLen = Math.min(trimmed.length - 3, (trimmed.length - dot) + 6)
+      const cut = text.length - suffixLen
+      if (cut > 3) return { head: text.slice(0, cut), tail: text.slice(cut) }
+    }
+  }
+  const isId = kind === 'id' || (kind === 'auto' && !/\s/.test(text) && /[_-]/.test(text))
+  if (isId) {
+    const sep = Math.max(text.lastIndexOf('_'), text.lastIndexOf('-'))
+    if (sep > 3 && text.length - sep >= 4 && text.length - sep <= 14) {
+      return { head: text.slice(0, sep), tail: text.slice(sep) }
+    }
+    const keep = Math.min(8, Math.max(5, Math.floor(text.length * 0.3)))
+    return { head: text.slice(0, text.length - keep), tail: text.slice(text.length - keep) }
+  }
+  const keep = Math.min(10, Math.max(4, Math.floor(text.length * 0.35)))
+  return { head: text.slice(0, text.length - keep), tail: text.slice(text.length - keep) }
+}
+
+export function MiddleEllipsis({ text, kind = 'auto', minLength = 12, className = '', title }) {
+  const raw = String(text ?? '')
+  const { head, tail } = splitMiddleEllipsis(raw, { kind, minLength })
+  const cls = className ? `bt-mid-ellipsis ${className}` : 'bt-mid-ellipsis'
+  const resolvedTitle = title === null ? undefined : (title ?? raw)
+  if (tail === '') return h('span', { className: cls, title: resolvedTitle }, raw)
+  return h('span', { className: cls, title: resolvedTitle },
+    h('span', { className: 'bt-mid-head' }, head),
+    h('span', { className: 'bt-mid-tail' }, tail))
+}
+
+// Locks an async action button's minimum width to its pre-busy width so shorter busy labels
+// (e.g. "Check for updates" -> "Checking…") never shrink and pull sibling controls sideways,
+// while still allowing longer translated busy labels to render without clipping. Releases once idle.
+export function useStableBusyWidth(busy) {
+  const ref = useRef(null)
+  const measured = useRef(0)
+
+  const readWidth = () => {
+    const el = ref.current
+    if (!el) return 0
+    const w = el.getBoundingClientRect?.().width || el.offsetWidth || 0
+    return w > 0 ? Math.ceil(w) : 0
+  }
+
+  useLayoutEffect(() => {
+    if (!busy) {
+      const w = readWidth()
+      if (w > 0) measured.current = w
+    }
+  }, [busy])
+
+  const capture = () => {
+    const w = readWidth()
+    if (w > 0) measured.current = w
+  }
+
+  const width = busy ? (measured.current || readWidth()) : 0
+  return {
+    ref,
+    capture,
+    style: width > 0 ? { minWidth: `${width}px` } : undefined,
+  }
+}
 
 export function Switch({ on, label, disabled = false, className = '', onChange }) {
   return h('button', {

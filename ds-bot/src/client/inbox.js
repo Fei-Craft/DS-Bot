@@ -4,12 +4,13 @@
 // Each waiting item pairs a quiet attribution eyebrow with the chat's own canonical
 // ViewCard in a single column so the user can triage top-to-bottom with zero nested boxes.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useOptionKeys } from 'deep-view/react'
+import { useOptionKeys as useBlueprintOptionKeys } from 'deep-view/react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_TRAIL, Segmented, reducedMotion, spring } from './motion.js'
 import { Collapse } from './ui/popover.js'
-import { ViewCard } from './ui/card.js'
-import { useCloseLayer, useEscape } from './overlay-hooks.js'
+import { DeepView } from './ui/deep-view.js'
+import { useOptionKeys } from './ui/deep-view-blocks.js'
+import { Dialog } from './ui/dialog.js'
 import { CheckIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { Elapsed } from './cells.js'
 import { ApprovalCard, ComputerAppApprovalCard } from './member-status.js'
@@ -61,6 +62,8 @@ function OptionKeyGuard() {
   const emptyRef = useRef(null)
   useOptionKeys(1, noop, emptyRef)
   useOptionKeys(1, noop, emptyRef)
+  useBlueprintOptionKeys(1, noop, emptyRef)
+  useBlueprintOptionKeys(1, noop, emptyRef)
   return null
 }
 
@@ -145,15 +148,18 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
     return pending
   }
   const open = () => openItem(item, actions)
-  const compact = (label, onClick, { disabled = false, primary = true, dotTone = null } = {}) => h(ViewCard, {
-    wrap: false,
+  const compact = (label, onClick, { disabled = false, primary = true, dotTone = null, secondary = null } = {}) => h(DeepView, {
     as: 'div',
     className: 'bt-ib-compact-card',
     ariaLabel: summary || undefined,
     header: h('div', { className: 'bt-ib-compact' },
       dotTone ? h('span', { className: 'bt-card-dot bt-ib-compact-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null,
       h('span', { className: 'bt-ib-compact-text' }, summary),
-      h('button', { type: 'button', className: primary ? 'bt-q-submit bt-ib-btn' : 'bt-q-btn bt-ib-btn', disabled: disabled || locked, onClick }, t(label))),
+      secondary
+        ? h('span', { className: 'bt-ib-actions' },
+            h('button', { type: 'button', className: 'bt-q-btn bt-ib-btn', disabled: (secondary.disabled ?? disabled) || locked, onClick: secondary.onClick }, t(secondary.label)),
+            h('button', { type: 'button', className: primary ? 'bt-q-submit bt-ib-btn' : 'bt-q-btn bt-ib-btn', disabled: disabled || locked, onClick }, t(label)))
+        : h('button', { type: 'button', className: primary ? 'bt-q-submit bt-ib-btn' : 'bt-q-btn bt-ib-btn', disabled: disabled || locked, onClick }, t(label))),
   })
   const openFallback = () => compact('Open in chat', open, { primary: false })
   // Guard synchronous double-clicks on approval buttons (returning the in-flight promise
@@ -205,10 +211,25 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
       }
       return h(PendingHandoff, { sessionId: item.sessionId ?? currentPart(bot), bot, hold: payload, hooks: hooks.browser, actions: guardedActions, inline: true })
     case 'room-paused':
-      return compact('Continue', () => void run(() => actions.resumeRoomPause(item.roomId)), { disabled: busy, dotTone: 'warn' })
+      return compact('Continue', () => { if (!readOnly) void run(() => actions.resumeRoomPause(item.roomId)) }, { disabled: busy || readOnly, dotTone: 'warn' })
     // The chat's own failure card holds every fix (a key, a sign-in, another model).
+    // Dismiss clears the notice for one the user chooses not to retry.
     case 'blocked':
-      return compact('Retry', () => void run(() => actions.resume(item.botId, { sessionId: item.sessionId, roomId: item.roomId })), { disabled: busy, dotTone: 'danger' })
+      return compact(
+        'Retry',
+        () => { if (!readOnly) void run(() => actions.resume(item.botId, { sessionId: item.sessionId, roomId: item.roomId })) },
+        {
+          disabled: busy || readOnly,
+          dotTone: 'danger',
+          secondary: typeof actions.dismissBlocked === 'function'
+            ? {
+                label: 'Dismiss',
+                disabled: busy || readOnly,
+                onClick: () => { if (!readOnly) void run(() => actions.dismissBlocked(item.botId, item.at)) },
+              }
+            : null,
+        },
+      )
     case 'learning':
       return payload ? h(ProposalCard, { proposal: payload, actions, onFailure: () => {}, onResolved: () => {} }) : openFallback()
     default:
@@ -292,9 +313,8 @@ function TriageCard({ item, bot, room, livePayload, generation, leavePhase, outc
       onKeyDownCapture: captureHeight,
     },
     scrub
-      ? h(ViewCard, {
+      ? h(DeepView, {
           settled: true,
-          inline: false,
           className: 'bt-ib-scrub-card',
           title: summary || who,
           ariaLabel: summary || who,
@@ -427,10 +447,13 @@ function Empty({ text, soft = false }) {
 export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }) {
   const [tab, setTab] = useState('wait')
   const [who, setWho] = useState('all')
+  const [dismissingAll, setDismissingAll] = useState(false)
+  const dismissingAllRef = useRef(false)
   const paneRef = useRef(null)
   const stageRef = useRef(null)
   const pillsSlotRef = useRef(null)
   const refs = useRef(new Map())
+  const readOnly = Boolean(roster?.readOnly)
   const lastFocusedIdRef = useRef(null)
   const hadPayloadRef = useRef(new Set())
   const outcomesRef = useRef(new Map())
@@ -549,8 +572,6 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   }, [tab, activeWho])
   const nameOf = id => roster.byId?.[id]?.name ?? roster.roomsById?.[id]?.name ?? ''
   useEffect(() => { if (who !== 'all' && !sources.includes(who)) setWho('all') }, [who, sourcesKey])
-  useEscape(() => actions.closeInbox?.())
-  useCloseLayer(() => actions.closeInbox?.())
 
   // Conversations with replies not read yet: a Bot's own chat, or a group chat. A Bot's
   // chat reads the window's completions (bot-completions.js leaves out exchanges the user
@@ -653,6 +674,15 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   }
 
   const count = items.length
+  const dismissAllBlocked = (targets) => {
+    if (readOnly || dismissingAllRef.current || targets.length === 0 || typeof actions.dismissBlocked !== 'function') return
+    dismissingAllRef.current = true
+    setDismissingAll(true)
+    void Promise.resolve()
+      .then(() => actions.dismissBlocked(targets.map(item => ({ botId: item.botId, at: item.at }))))
+      .catch(error => actions.reportError?.(error, 'inbox'))
+      .finally(() => { dismissingAllRef.current = false; setDismissingAll(false) })
+  }
   const showPills = tab === 'wait' && sources.length > 1
   useLayoutEffect(() => {
     const node = pillsSlotRef.current
@@ -674,7 +704,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
 
   return h('div', { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
     h(OptionKeyGuard),
-    h('div', { ref: paneRef, tabIndex: -1, className: 'bt-ib-page', role: 'dialog', 'aria-modal': modal || undefined, 'aria-label': t('Inbox'), onKeyDown: onKey, onFocusCapture },
+    h(Dialog, { variant: 'sheet', local: true, ariaModal: Boolean(modal), focusTrap: false, dialogRef: paneRef, label: t('Inbox'), onClose: () => actions.closeInbox?.(), className: 'bt-ib-page', dataAttrs: { onKeyDown: onKey, onFocusCapture } },
       h('div', { className: 'bt-ib-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, announcement),
       h('header', { className: 'bt-ib-top', 'data-window-drag': true },
         h('div', { className: 'bt-ib-top-in' },
@@ -713,14 +743,25 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
                 : h('div', { className: 'bt-ib-sections' }, sections.map(({ group, title, rows }) => {
                     const left = rows.filter(item => !gone.has(item.id)).length
                     const sectionExiting = rows.length > 0 && rows.every(item => gone.get(item.id)?.phase === 'exiting')
+                    const dismissible = group === 'fix' ? rows.filter(item => !gone.has(item.id) && item.kind === 'blocked') : NONE
+                    const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === 'function'
                     return h('div', { key: group, className: 'bt-ib-sec-slot', 'data-exiting': sectionExiting || undefined },
                       h('section', { className: 'bt-ib-sec', 'data-exiting': sectionExiting || undefined },
                         h('div', { className: 'bt-ib-sec-head-slot', 'data-exiting': sectionExiting || undefined },
                           h('div', { className: 'bt-ib-sec-head-in' },
-                            h('h3', null,
-                              h('span', { className: 'bt-ib-dot', 'data-group': group, 'aria-hidden': true }),
-                              t(title),
-                              left > 0 ? h('span', { className: 'bt-ib-sec-n' }, String(left)) : null))),
+                            h('div', { className: 'bt-ib-sec-head' },
+                              h('h3', null,
+                                h('span', { className: 'bt-ib-dot', 'data-group': group, 'aria-hidden': true }),
+                                t(title),
+                                left > 0 ? h('span', { className: 'bt-ib-sec-n' }, String(left)) : null),
+                              showDismissAll
+                                ? h('button', {
+                                    type: 'button',
+                                    className: 'bt-ib-sec-act',
+                                    disabled: dismissingAll || readOnly,
+                                    onClick: () => dismissAllBlocked(dismissible),
+                                  }, t('Dismiss all'))
+                                : null))),
                         h('div', { className: 'bt-ib-list' }, rows.map((item) => {
                           const bot = item.botId === undefined ? undefined : roster.byId?.[item.botId]
                           const room = item.roomId === undefined ? undefined : roster.roomsById?.[item.roomId]
@@ -790,7 +831,7 @@ body[data-ds-dark-theme] .bt-ib-page{--bt-ib-settled-bg:color-mix(in srgb,var(--
 .bt-ib-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:0;border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}
 .bt-ib-pill:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ib-pill[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ib-pill:focus-visible,.bt-ib-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-ib-pill:focus-visible,.bt-ib-link:focus-visible,.bt-ib-sec-act:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-ib-scroll{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:22px 28px 44px;display:flex;flex-direction:column;box-sizing:border-box}
 .bt-ib-stage{width:100%;max-width:680px;margin:0 auto;box-sizing:border-box;animation:bt-ib-fade .16s ease-out backwards}
 .bt-ib-sections{display:flex;flex-direction:column;margin-bottom:-28px}
@@ -800,7 +841,11 @@ body[data-ds-dark-theme] .bt-ib-page{--bt-ib-settled-bg:color-mix(in srgb,var(--
 .bt-ib-sec-head-slot{display:grid;grid-template-rows:1fr;transition:${spring(SPRING_TRAIL, 'grid-template-rows')},opacity .2s ease-out}
 .bt-ib-sec-head-slot[data-exiting]{grid-template-rows:0fr;opacity:0}
 .bt-ib-sec-head-in{min-height:0;overflow:hidden}
-.bt-ib-sec h3{display:flex;align-items:center;gap:7px;margin:0 0 12px;padding:0 4px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
+.bt-ib-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;padding:0 4px}
+.bt-ib-sec-head h3{display:flex;align-items:center;gap:7px;margin:0;padding:0;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
+.bt-ib-sec-act{flex:none;display:inline-flex;align-items:center;height:24px;padding:0 8px;margin:-4px -4px -4px 0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}
+.bt-ib-sec-act:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-ib-sec-act:disabled{opacity:.45;cursor:default}
 .bt-ib-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;flex:none;background:var(--bt-ink-3)}
 .bt-ib-dot[data-group=decide]{background:var(--bt-star)}
 .bt-ib-dot[data-group=fix]{background:var(--bt-danger)}
@@ -852,9 +897,10 @@ body[data-ds-dark-theme] .bt-ib-page .bt-ib-row:hover:not([data-settled])>.bt-ib
 .bt-ib-page .bt-ib-detail .bt-q-submit,.bt-ib-page .bt-ib-detail .dv-q-submit{animation:none}
 .bt-ib-scrub-card{min-height:inherit;justify-content:center}
 .bt-ib-scrub-card .bt-q-title{color:var(--bt-ink-2)}
-.bt-ib-compact{display:flex;align-items:center;gap:10px;min-width:0}
+.bt-ib-compact{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0}
 .bt-ib-compact-dot{margin-top:0}
 .bt-ib-compact-text{flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-ib-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
 .bt-ib-btn{flex:none}
 .bt-ib-replies{display:flex;flex-direction:column;gap:4px}
 .bt-ib-row.bt-ib-reply-row{width:100%;display:flex;flex-direction:row;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;background:transparent;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
@@ -877,5 +923,5 @@ body[data-ds-dark-theme] .bt-ib-page .bt-ib-row:hover:not([data-settled])>.bt-ib
 @keyframes bt-ib-ok-shift{from{translate:4px 0}}
 @keyframes bt-ib-gleam{0%{translate:-62% 0;opacity:0}8%{opacity:1}86%{opacity:1}100%{translate:62% 0;opacity:0}}
 @keyframes bt-ib-gleam-rim{0%,100%{opacity:0}28%{opacity:1}}
-@media (prefers-reduced-motion:reduce){.bt-ib-page,.bt-ib-stage,.bt-ib-slot[data-entering],.bt-ib-ok,.bt-ib-ok svg,.bt-ib-empty[data-soft]{animation:none}.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::before,.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::after{animation:none;display:none}.bt-ib-pills-slot,.bt-ib-pill,.bt-ib-sec-slot,.bt-ib-sec-head-slot,.bt-ib-list,.bt-ib-slot,.bt-ib-row,.bt-ib-who,.bt-ib-page .bt-ib-detail .bt-q,.bt-ib-page .bt-ib-detail .bt-q-inline .bt-q,.bt-ib-page .bt-ib-detail .bt-q>*,.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q>*,.bt-ib-btn,.bt-ib-row.bt-ib-reply-row,.bt-ib-link,.bt-ib-go{transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-ib-page,.bt-ib-stage,.bt-ib-slot[data-entering],.bt-ib-ok,.bt-ib-ok svg,.bt-ib-empty[data-soft]{animation:none}.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::before,.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q::after{animation:none;display:none}.bt-ib-pills-slot,.bt-ib-pill,.bt-ib-sec-slot,.bt-ib-sec-head-slot,.bt-ib-list,.bt-ib-slot,.bt-ib-row,.bt-ib-who,.bt-ib-page .bt-ib-detail .bt-q,.bt-ib-page .bt-ib-detail .bt-q-inline .bt-q,.bt-ib-page .bt-ib-detail .bt-q>*,.bt-ib-page .bt-ib-row[data-settled][data-tone=ok]>.bt-ib-detail .bt-q>*,.bt-ib-btn,.bt-ib-row.bt-ib-reply-row,.bt-ib-link,.bt-ib-sec-act,.bt-ib-go{transition:none}}
 `

@@ -10,6 +10,8 @@ export interface ViewLikeItem {
   id?: string
   callId?: string
   pending?: boolean
+  sessionId?: string
+  views?: { id: string }[]
 }
 
 export interface ChatViewEntry {
@@ -33,6 +35,8 @@ export function viewHasControls(node: unknown): boolean {
   return false
 }
 
+// A pending transcript row matches its view card by id, or by callId only when one
+// side has no id. Ids that both exist and disagree never fall back to the callId.
 export function matchesPendingView(item: ViewLikeItem, pending: ShownView): boolean {
   if (item.kind !== 'view' || item.pending !== true) return false
   if (pending.id !== undefined && item.id !== undefined) return item.id === pending.id
@@ -40,32 +44,61 @@ export function matchesPendingView(item: ViewLikeItem, pending: ShownView): bool
   return false
 }
 
-// Splits a chat's pending show_view cards into two groups, matching desktop WidgetCell + WidgetDock:
-// - `inline`: drawn at the call site inside the transcript; above the composer only a single-line jump reminder shows.
-// - `dock`: not present in the loaded transcript (hidden turn, rolled-over part, unloaded history, or older host),
-//   so the full card floats above the composer as a fallback.
+// The same identity, whatever the row's pending flag: the overlap check that keeps a
+// view already saved into the transcript from reappearing as a tail ghost.
+function sameViewIdentity(item: ViewLikeItem, view: ShownView): boolean {
+  if (item.kind !== 'view') return false
+  if (view.id !== undefined && item.id !== undefined) return item.id === view.id
+  if (view.callId !== undefined && item.callId !== undefined) return item.callId === view.callId
+  return false
+}
+
+// Split a chat's pending show_view cards into three groups, matching the desktop's
+// WidgetCell + WidgetDock and closing the overlap window between team state and the
+// transcript:
+// - `inline`: the transcript holds the view's tool call still pending — the card
+//   renders at its call site inside the transcript.
+// - `suppressed`: the transcript already shows the same view settled (or an answer
+//   that carries it), so the team-state copy is a stale ghost: no tail card, no
+//   duplicate key, no double render.
+// - `tail`: missing from the loaded transcript (hidden turn, rolled-over part,
+//   unloaded history, or older host) — a full card at the tail as the fallback.
 export function splitChatViews<R extends { item: ViewLikeItem; key: string }>(
   rows: readonly R[],
   shownViews: readonly ChatViewEntry[],
 ): {
   inline: InlineViewMatch[]
-  dock: ChatViewEntry[]
+  tail: ChatViewEntry[]
+  suppressed: ChatViewEntry[]
   inlineByKey: Map<string, ChatViewEntry>
 } {
   const inline: InlineViewMatch[] = []
-  const dock: ChatViewEntry[] = []
+  const tail: ChatViewEntry[] = []
+  const suppressed: ChatViewEntry[] = []
   const inlineByKey = new Map<string, ChatViewEntry>()
+  const seenTail = new Set<string>()
   for (const entry of shownViews) {
     const rowIndex = rows.findIndex(row => matchesPendingView(row.item, entry.view))
     if (rowIndex >= 0) {
       const rowKey = rows[rowIndex].key
       inline.push({ sessionId: entry.sessionId, view: entry.view, rowIndex, rowKey })
       inlineByKey.set(rowKey, entry)
-    } else {
-      dock.push(entry)
+      continue
     }
+    const settled = rows.some(row =>
+      sameViewIdentity(row.item, entry.view)
+      || (row.item.kind === 'answer' && entry.view.id !== undefined
+        && (row.item.views ?? []).some(reply => reply.id === entry.view.id)))
+    if (settled) {
+      suppressed.push(entry)
+      continue
+    }
+    const dedupe = `${entry.sessionId}:${entry.view.id ?? entry.view.callId ?? ''}`
+    if (seenTail.has(dedupe)) continue
+    seenTail.add(dedupe)
+    tail.push(entry)
   }
-  return { inline, dock, inlineByKey }
+  return { inline, tail, suppressed, inlineByKey }
 }
 
 export function viewReminderLabel(
@@ -80,6 +113,8 @@ export function viewReminderLabel(
     : translate('{bot} is waiting for your reply', { bot })
 }
 
+// The focus key a pending view answers to, namespaced by its session so two group
+// members' cards never collide. Matches the tail card id in tail-model.ts.
 export function viewFocusKey(entry: ChatViewEntry): string {
-  return `view-${entry.view.id ?? entry.sessionId}`
+  return `view:${entry.sessionId}:${entry.view.id ?? entry.view.callId ?? ''}`
 }

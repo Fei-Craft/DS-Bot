@@ -244,9 +244,46 @@ export function install(rt) {
   const hasExistingCoordDb = () => existingCoordDb() !== null
   const writableCoordDb = () => hasCoordDb() && rt.coordDb.readonly !== true && writes()
 
-  // In-memory cache of full result bodies written during this process lifetime,
+  // Bounded LRU in-memory cache of full result bodies written during this process lifetime
+  // (resultText() transparently falls back to <home>/handoff-results/<id>.txt on eviction),
   // and bounded fallback map for non-work reply exchange IM origins (never written to state.json).
   const whole = new Map()
+  const unbackedWhole = new Map()
+  let wholeChars = 0
+  const WHOLE_CACHE_MAX = 32
+  const WHOLE_CACHE_MAX_CHARS = 4 * 1024 * 1024
+  const setWhole = (id, body) => {
+    unbackedWhole.delete(id)
+    if (whole.has(id)) {
+      wholeChars -= whole.get(id).length
+      whole.delete(id)
+    }
+    if (body.length > WHOLE_CACHE_MAX_CHARS) return
+    whole.set(id, body)
+    wholeChars += body.length
+    while (whole.size > WHOLE_CACHE_MAX || wholeChars > WHOLE_CACHE_MAX_CHARS) {
+      const oldest = whole.keys().next().value
+      if (oldest === undefined) break
+      wholeChars -= whole.get(oldest).length
+      whole.delete(oldest)
+    }
+  }
+  const setUnbackedWhole = (id, body) => {
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+    unbackedWhole.set(id, body)
+  }
+  const deleteWhole = (id) => {
+    unbackedWhole.delete(id)
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+  }
   const transientImOrigins = new Map()
   const TRANSIENT_IM_MAX = 200
   // Bounded process-local cache of abandoned work metadata so late subagent/reply checks stay O(1).
@@ -324,7 +361,6 @@ export function install(rt) {
   function keepResult(id, text) {
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || !writes()) return undefined
-    whole.set(id, body)
     const name = resultName(id)
     const path = resultPath(name)
     // Unique random suffix: a leftover temp from a dead process can never be
@@ -358,6 +394,8 @@ export function install(rt) {
       createdDir = mkdirSync(resultsDir, { recursive: true })
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
     // Every directory that gained an entry from this mkdir must be flushed
@@ -420,6 +458,8 @@ export function install(rt) {
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
     // The rename is already published atomically, so a directory-fsync failure
@@ -434,6 +474,7 @@ export function install(rt) {
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
     }
+    setWhole(id, body)
     if (!startupSweepDone) uncommittedStartupResults.add(name)
     return name
   }
@@ -450,7 +491,15 @@ export function install(rt) {
 
   function resultText(result) {
     if (result == null) return { text: '', whole: true }
-    if (result.id !== undefined && whole.has(result.id)) return { text: whole.get(result.id), whole: true }
+    if (result.id !== undefined) {
+      if (unbackedWhole.has(result.id)) return { text: unbackedWhole.get(result.id), whole: true }
+      if (whole.has(result.id)) {
+        const hit = whole.get(result.id)
+        whole.delete(result.id)
+        whole.set(result.id, hit)
+        return { text: hit, whole: true }
+      }
+    }
     const ref = result.file ?? result.resultRef ?? result.bodyRef
     const fromDisk = readResultFile(ref)
     if (fromDisk !== undefined && (result.length === undefined || fromDisk.length === result.length)) {
@@ -1475,7 +1524,7 @@ export function install(rt) {
         },
       },
     })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
     if (res.wokenParents?.length > 0 || res.wokenAskers?.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
@@ -1621,7 +1670,7 @@ export function install(rt) {
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status)) return
     rt.coordDb.stopWork(work.workId, { reason: 'dropped', cascadeChildren: false, notifyParents: false })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
   }
 
   // Gives up waiting on one child work/call: settles it as stopped with an explicit result
@@ -2074,7 +2123,13 @@ export function install(rt) {
       for (const work of activeWorks) {
         if (work.originKind === 'request_dedup') continue
         if (work.status === 'paused' || work.status === 'needs_verification') {
-          lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          if (work.status === 'needs_verification' && work.kind !== 'foreground') {
+            // #1656: a delegated work interrupted mid-turn must never read as "still working"
+            // or as waiting for the user — it is held for verification and its caller decides.
+            lines.push(`interrupted work ${work.workRef ?? work.workId} (paused awaiting verification after a mid-turn transport failure; its caller was notified to cancel it or delegate it afresh)`)
+          } else {
+            lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          }
           continue
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })
@@ -2173,6 +2228,7 @@ export function install(rt) {
     workRef,
     follows,
     length,
+    displayLength,
     files,
     replyTo,
     audience,
@@ -2196,7 +2252,13 @@ export function install(rt) {
       time: now,
       ...(workRef ? { workRef } : {}),
       ...(follows ? { follows } : {}),
-      ...(length !== undefined ? { length, ...(Array.isArray(files) ? { files } : {}) } : {}),
+      ...(length !== undefined
+        ? {
+            length,
+            ...(Number.isFinite(displayLength) ? { displayLength } : {}),
+            ...(Array.isArray(files) ? { files } : {}),
+          }
+        : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(roomId ? { roomId } : {}),
@@ -2356,6 +2418,8 @@ export function install(rt) {
 
   const offAdopted = rt.onAdopted?.(() => {
     whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
     heldAnswers.clear()
     deliveredPairMarks.clear()
     resetWorkRefSeq()
@@ -2382,6 +2446,8 @@ export function install(rt) {
       offAdopted?.()
       await waitForResultPrunes()
       whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
       heldAnswers.clear()
       transientImOrigins.clear()
       abandonedCache.clear()

@@ -17,7 +17,7 @@ import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
-import { FishLogo, GearIcon, PeopleIcon, PlusIcon, SearchIcon, SidebarIcon, SideIcon } from '../ui/icons.tsx'
+import { FishLogo, GearIcon, InboxIcon, PeopleIcon, PlusIcon, SearchIcon, SidebarIcon, SideIcon } from '../ui/icons.tsx'
 import { Account } from '../screens/Account.tsx'
 import { AppUpdate } from '../screens/AppUpdate.tsx'
 import { ChatView, prefetchChat } from '../screens/Chat.tsx'
@@ -30,7 +30,10 @@ import { Providers, Connectors, Capabilities, TeamUsage, Location, Updates, Abou
 import { Side } from '../screens/side.tsx'
 import { BotBrowser } from '../screens/manage.tsx'
 import type { Agent, Bot, Room } from '../connection.ts'
-import { pendingCountOf } from './pending.ts'
+import { formatInboxBadge, pendingCountOf } from './pending.ts'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
+import { connectorCanConnectOnMobile } from '../team/connectors.ts'
+import { RECONNECT_BANNER_DELAY_MS, resolveHeaderBannerMode, shouldShowReconnectImmediately } from '../screens/chat/activity.ts'
 import { botMarkState } from '../team/mark-state.ts'
 import { activeChatTarget, openChat } from './open-chat.ts'
 import { Sheet, SheetHeader } from './sheet.tsx'
@@ -91,11 +94,25 @@ function DrawerContent() {
   }
   return (
     <View style={{ flex: 1, backgroundColor: p.sidebar }}>
-      {/* The desktop sidebar's head: the product name, search and New. */}
-      <View style={[styles.drawerHead, { paddingTop: insets.top + 6 }]}>
+      {/* The desktop sidebar's head: product name, search, Inbox (with count badge), and New. */}
+      <View style={[styles.drawerHead, { paddingTop: insets.top + 8 }]}>
         <Text style={{ color: p.ink, fontSize: 17, fontWeight: '600', flex: 1 }}>DS Bot</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Search')} onPress={() => setSearching(on => !on)} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
           <SearchIcon size={16} color={p.ink2} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={pending > 0 ? t('Inbox, {count} waiting for you', { count: pending }) : t('Inbox')}
+          onPress={() => open({ kind: 'needs' })}
+          hitSlop={4}
+          style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}
+        >
+          <InboxIcon size={16} color={p.ink2} />
+          {pending > 0 ? (
+            <View style={[styles.inboxBadge, { backgroundColor: p.accent, borderColor: p.sidebar }]}>
+              <Text style={[styles.inboxBadgeText, { color: p.accentInk }]}>{formatInboxBadge(pending)}</Text>
+            </View>
+          ) : null}
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t('New')} onPress={() => setNewOpen(true)} hitSlop={4} style={[styles.round, { borderColor: p.line, backgroundColor: p.card }]}>
           <PlusIcon size={16} color={p.ink2} />
@@ -107,13 +124,6 @@ function DrawerContent() {
           <TextInput value={query} onChangeText={setQuery} placeholder={t('Search the team')} placeholderTextColor={p.ink3} autoFocus
             style={{ flex: 1, fontSize: 15, paddingVertical: 4, color: p.ink }} autoCapitalize="none" autoCorrect={false} />
         </View>
-      ) : null}
-      {pending > 0 ? (
-        <Pressable accessibilityRole="button" onPress={() => open({ kind: 'needs' })}
-          style={({ pressed }) => [styles.needsRow, { backgroundColor: pressed ? p.hover : 'transparent' }]}>
-          <Text style={[typeScale.rowName, { color: p.accent, flex: 1 }]}>{t('Needs you')}</Text>
-          <View style={[styles.badge, { backgroundColor: p.accent }]}><Text style={{ color: p.accentInk, fontSize: 12, fontWeight: '600' }}>{pending}</Text></View>
-        </Pressable>
       ) : null}
       <View style={{ flex: 1 }}>
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
@@ -165,15 +175,85 @@ function Pill({ title, bot, room, agent, bots }: { title: string; bot?: Paramete
   )
 }
 
+// A Bot holding the computer: its state and Stop stay with the title, in reach wherever
+// the chat is scrolled. Mounted per host and bot, so switching computers rebuilds it
+// instead of dragging the old machine's error along.
+function ComputerControl({ botId, team, call }: { botId: string; team: unknown; call: (endpoint: string, payload?: unknown) => Promise<unknown> }) {
+  const { p } = useTheme()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const aliveRef = useRef(true)
+  useEffect(() => () => { aliveRef.current = false }, [])
+  const control = (team as { computerLive?: { bots?: Record<string, { state?: string; app?: string }> } } | null)?.computerLive?.bots?.[botId]
+  const active = control?.state !== undefined && control.state !== 'idle'
+  const app = control?.app ?? ''
+  useEffect(() => {
+    setError('')
+    if (!active) {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [active, app])
+  if (!active) return null
+  const canStop = canCallEndpoint('computer-stop', Platform.OS)
+  const stop = () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError('')
+    call('computer-stop', { botId })
+      .then(() => { if (aliveRef.current) setError('') })
+      .catch((failure: Error) => { if (aliveRef.current) setError(failure?.message ?? String(failure)) })
+      .finally(() => { busyRef.current = false; if (aliveRef.current) setBusy(false) })
+  }
+  return (
+    <View style={styles.computer}>
+      <View style={[styles.pill, { backgroundColor: p.card, borderColor: p.line2, paddingRight: canStop ? 4 : 14 }]}>
+        <Text style={[typeScale.caption, { color: p.ink, flexShrink: 1 }]} numberOfLines={1}>{app !== '' ? `${t('Computer use')} · ${app}` : t('Computer use')}</Text>
+        {canStop ? (
+          <Pressable accessibilityRole="button" accessibilityState={{ busy }} disabled={busy} onPress={stop} hitSlop={6} style={styles.computerStop}>
+            <Text style={[typeScale.caption, { color: p.danger, fontWeight: '600' }]}>{busy ? t('Stopping…') : t('Stop')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {error !== '' ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+          <Text accessibilityRole="alert" style={[typeScale.caption, { color: p.danger, flexShrink: 1 }]}>{error}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t('Dismiss')} onPress={() => setError('')} hitSlop={8} style={{ minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={[typeScale.caption, { color: p.ink3 }]}>✕</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  )
+}
+
 function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, onSignIn }: { title: string; bot?: Parameters<typeof Avatar>[0]['bot']; room?: Room; agent?: Agent; bots?: Bot[]; onMenu: () => void; onPill?: () => void; onSide?: () => void; onSignIn?: () => void }) {
   const { p } = useTheme()
-  const { team, online, authError, error } = useTeam()
+  const { team, online, authError, error, call, computer } = useTeam()
   const pending = pendingCountOf(team) > 0
   const insets = useSafeAreaInsets()
-  // The link dropped after the team loaded: the screen keeps what it shows and says so.
-  const reconnecting = team !== null && !online
+  // Delay non-auth Reconnecting… so sub-second transparent reconnects do not flash or jump the page.
+  const offlineWithTeam = team !== null && !online
+  const immediateAuth = shouldShowReconnectImmediately({ hasTeam: team !== null, online, hasAuthError: Boolean(authError) })
+  const [delayedOffline, setDelayedOffline] = useState(false)
+  useEffect(() => {
+    if (!offlineWithTeam || immediateAuth) {
+      setDelayedOffline(false)
+      return undefined
+    }
+    const timer = setTimeout(() => setDelayedOffline(true), RECONNECT_BANNER_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [offlineWithTeam, immediateAuth])
+  const bannerMode = resolveHeaderBannerMode({
+    hasTeam: team !== null,
+    online,
+    hasAuthError: Boolean(authError),
+    delayedOffline,
+  })
   return (
-    <View style={{ backgroundColor: p.main }}>
+    <View style={{ backgroundColor: p.main, zIndex: 5 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: insets.top + 4, paddingBottom: 8, paddingHorizontal: 10 }}>
       <Pressable accessibilityRole="button" accessibilityLabel={t('Open team list')} onPress={onMenu} hitSlop={8} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
         <SidebarIcon size={20} color={p.ink2} />
@@ -191,9 +271,10 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, on
         </Pressable>
       ) : <View style={{ width: 44 }} />}
     </View>
-    {reconnecting ? (
-      authError ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingBottom: 6, paddingHorizontal: 16 }} accessibilityRole="alert">
+    {bot !== undefined ? <ComputerControl key={`${computer?.hostDeviceId ?? ''}:${bot.id}`} botId={bot.id} team={team} call={call} /> : null}
+    {bannerMode === 'auth-inline' ? (
+      <View style={styles.authBannerRow}>
+        <View style={[styles.reconnectPill, { backgroundColor: p.card, borderColor: p.line2 }, shadow(1)]} accessibilityRole="alert">
           <Text style={[typeScale.caption, { color: p.danger, flexShrink: 1 }]} numberOfLines={2}>{error ?? t('Sign in with your DS Bot account to use this Relay Server.')}</Text>
           {onSignIn !== undefined ? (
             <Pressable accessibilityRole="button" onPress={onSignIn} hitSlop={8}>
@@ -201,12 +282,14 @@ function Header({ title, bot, room, agent, bots = [], onMenu, onPill, onSide, on
             </Pressable>
           ) : null}
         </View>
-      ) : (
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingBottom: 6 }} accessibilityRole="alert">
+      </View>
+    ) : bannerMode === 'reconnecting-float' ? (
+      <View pointerEvents="none" style={styles.reconnectFloat}>
+        <View style={[styles.reconnectPill, { backgroundColor: p.card, borderColor: p.line2 }, shadow(1)]} accessibilityRole="alert">
           <ActivityIndicator size="small" color={p.ink3} />
           <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('Reconnecting…')}</Text>
         </View>
-      )
+      </View>
     ) : null}
     </View>
   )
@@ -262,8 +345,15 @@ function ChatScreenB({ route, navigation }: any) {
 function NeedsSheet({ navigation }: any) {
   return (
     <Sheet>
-      <SheetHeader title={t('Needs you')} right={{ label: t('Done'), onPress: () => navigation.goBack(), strong: true }} />
-      <NeedsYou onOpen={target => openChat(navigation, target)} />
+      <SheetHeader title={t('Inbox')} right={{ label: t('Done'), onPress: () => navigation.goBack(), strong: true }} />
+      <NeedsYou
+        onOpen={target => openChat(navigation, target)}
+        onOpenConnector={connectorId => {
+          if (connectorCanConnectOnMobile(connectorId)) {
+            navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false })
+          }
+        }}
+      />
     </Sheet>
   )
 }
@@ -483,11 +573,14 @@ export default function ShellB({ openLink, onOpenLinkHandled }: { openLink?: Ope
 }
 
 const styles = StyleSheet.create({
-  needsRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 4, borderRadius: 10, paddingHorizontal: 12, height: 44 },
-  badge: { minWidth: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   foot: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 8 },
   drawerHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
   round: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  inboxBadge: { position: 'absolute', top: -5, right: -5, minWidth: 16, height: 16, paddingHorizontal: 3.5, borderRadius: 8, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  inboxBadgeText: { fontSize: 9, lineHeight: 11, fontWeight: '700', fontVariant: ['tabular-nums'], textAlign: 'center' },
+  authBannerRow: { paddingHorizontal: 16, paddingBottom: 8, alignItems: 'center' },
+  reconnectFloat: { position: 'absolute', left: 16, right: 16, top: '100%', alignItems: 'center', paddingTop: 2 },
+  reconnectPill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, maxWidth: '100%' },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 14, marginBottom: 8, borderRadius: 10, paddingHorizontal: 10, height: 36 },
   you: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, height: 44 },
   sheetScrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', justifyContent: 'flex-end' },
@@ -499,4 +592,6 @@ const styles = StyleSheet.create({
   noticeCopy: { flex: 1, minWidth: 0 },
   noticeSender: { width: NOTICE_AVATAR, height: NOTICE_AVATAR },
   pill: { flexDirection: 'row', alignItems: 'center', height: 40, borderRadius: 20, paddingHorizontal: 14, borderWidth: 0.5, maxWidth: '100%', ...shadow(1) },
+  computer: { alignItems: 'center', paddingBottom: 6, paddingHorizontal: 16 },
+  computerStop: { minHeight: 32, justifyContent: 'center', paddingHorizontal: 10, marginLeft: 6 },
 })
