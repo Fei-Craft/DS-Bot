@@ -1,16 +1,32 @@
 // DynamicIsland pod for persistent Watches attached to the active Bot or Group chat.
 // Zero polling: reads from the shared events store refreshed only on chat switch or host revision.
 import { createElement as h, useState } from 'react'
-import { PauseIcon, ResumeIcon, TrashIcon, WatchIcon } from './icons.js'
+import { PauseIcon, ResumeIcon, TrashIcon } from './icons.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
 import { hostText, t } from './i18n.js'
 import {
   kindLabel,
-  removeWatchFromStore,
   statusLabel,
-  upsertWatchInStore,
+  WatchIcon,
   watchSourceSummary,
+} from './events-format.js'
+import {
+  getEventsSnapshot,
+  refreshWatches,
+  removeWatchFromStore,
+  subscribeEventsStore,
+  upsertWatchInStore,
+  useChatWatches,
+  watchesForChat,
 } from './events-store.js'
+
+export {
+  getEventsSnapshot,
+  refreshWatches,
+  subscribeEventsStore,
+  useChatWatches,
+  watchesForChat,
+}
 
 function islandBarLabel({ items, active, paused }) {
   if (paused > 0 && active > 0) {

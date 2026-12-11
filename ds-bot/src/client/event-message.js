@@ -2,10 +2,10 @@
 // Uses the native `.bt-event` transcript vocabulary (never a user bubble or bespoke `.bt-q` card)
 // and clearly separates internal events from untrusted external sources.
 import { createElement as h } from 'react'
-import { ChevronRightIcon, ShieldIcon, WatchIcon } from './icons.js'
+import { ChevronRightIcon, ShieldIcon } from './icons.js'
 import { t } from './i18n.js'
 import { clockLabel, contentText, messageClock } from './text.js'
-import { kindLabel } from './events-store.js'
+import { kindLabel, WatchIcon } from './events-format.js'
 
 const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'mail', 'push'])
 
@@ -60,7 +60,10 @@ export function parseEventTrigger(source = {}, content = null) {
   }
 }
 
-export function EventMessageRow({ event, time, actions }) {
+export function EventMessageRow({ event: rawEvent, source, content, time, actions }) {
+  const event = rawEvent && typeof rawEvent === 'object'
+    ? rawEvent
+    : (source && typeof source === 'object' ? parseEventTrigger(source, content) : null)
   if (!event || typeof event !== 'object') return null
   const isExternal = event.trust === 'external_untrusted'
   const trust = isExternal ? 'external_untrusted' : 'internal'

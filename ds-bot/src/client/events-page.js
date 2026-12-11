@@ -18,25 +18,27 @@ import {
   SendIcon,
   ShieldIcon,
   TrashIcon,
-  WatchIcon,
 } from './icons.js'
 import { Segmented, SelectMenu, Switch } from './ui/controls.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import {
-  isEventsUnavailableError,
   kindLabel,
   modeLabel,
   POLLING_KINDS,
-  removeWatchFromStore,
   statusLabel,
   statusTone,
+  WATCH_KINDS,
+  WATCH_MODES,
+  WatchIcon,
+  watchSourceSummary,
+  watchTargetLabel,
+} from './events-format.js'
+import {
+  isEventsUnavailableError,
+  removeWatchFromStore,
   targetKeyOf,
   upsertWatchInStore,
   useEventsStore,
-  WATCH_KINDS,
-  WATCH_MODES,
-  watchSourceSummary,
-  watchTargetLabel,
 } from './events-store.js'
 
 const SESSION_EVENT_OPTIONS = [
