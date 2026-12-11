@@ -482,7 +482,13 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-search-hit:hover,.bt-set-search-hit[data-active]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-set-search-hit>svg{flex:none;width:14px;height:14px;color:var(--bt-ink-2)}
 .bt-set-search-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-set-search-mark{background:none;color:var(--bt-accent);font-weight:600}
+.bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes bt-set-focus-pulse{0%{background-color:color-mix(in srgb,var(--bt-accent) 16%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}50%{background-color:color-mix(in srgb,var(--bt-accent) 11%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}100%{background-color:transparent;box-shadow:inset 3px 0 0 transparent}}
+.bt-set-row[data-search-focus],.bt-sc-item[data-search-focus]>.bt-set-row,.bt-dsh-item[data-search-focus]>.bt-set-row,.bt-look-themes[data-search-focus]{animation:bt-set-focus-pulse 2.2s ease-out}
+.bt-set-section[data-search-focus]>.bt-set-card{border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line));box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 18%,transparent);transition:border-color .35s ease,box-shadow .35s ease}
+body[data-bt-effects=off] :is(.bt-set-row[data-search-focus],.bt-sc-item[data-search-focus]>.bt-set-row,.bt-dsh-item[data-search-focus]>.bt-set-row,.bt-look-themes[data-search-focus]){animation:none;background-color:color-mix(in srgb,var(--bt-accent) 12%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}
+@media (prefers-reduced-motion:reduce){.bt-set-row[data-search-focus],.bt-sc-item[data-search-focus]>.bt-set-row,.bt-dsh-item[data-search-focus]>.bt-set-row,.bt-look-themes[data-search-focus]{animation:none;background-color:color-mix(in srgb,var(--bt-accent) 12%,transparent);box-shadow:inset 3px 0 0 var(--bt-accent)}}
 .bt-set-search-empty{padding:16px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-settings-nav{position:relative;width:var(--bt-set-nav-w);flex:none;padding:16px 12px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:color-mix(in srgb,var(--bt-sidebar) 88%,var(--bt-main));box-sizing:border-box}
 .bt-settings-rail>.bt-settings-nav{width:100%;flex:1;min-height:0;padding:4px 12px 20px;border-right:0;background:none}

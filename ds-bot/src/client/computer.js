@@ -81,7 +81,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
   }
   return [
     h(Section, { key: 'switch', tour: 'comp-switch' },
-      h(Row, { label: t('Let Bots use the computer') },
+      h(Row, { label: t('Let Bots use the computer'), settingId: 'computer-enabled' },
         Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on)) }))),
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
       h(Row, { label: t(PROVIDER_TEXT[provider.state]?.[0] ?? PROVIDER_TEXT.error[0]), hint: provider.message },

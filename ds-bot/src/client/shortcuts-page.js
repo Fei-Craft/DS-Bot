@@ -310,7 +310,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
         const isRecording = recordingId === def.id
         const rowNotice = notice?.id === def.id ? notice : null
         const label = labelForDef(def, classic)
-        return h('div', { key: def.id, className: 'bt-sc-item', 'data-shortcut-row': def.id },
+        return h('div', { key: def.id, className: 'bt-sc-item', 'data-shortcut-row': def.id, 'data-setting': `shortcut:${def.id}` },
           h(Row, {
             label: h('span', { className: 'bt-sc-name' },
               label,
