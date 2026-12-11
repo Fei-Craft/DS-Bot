@@ -410,7 +410,7 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
   await emit(chat, { type: 'assistant/message', data: { turn: 5, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'Real update' }] } } })
   await emit(chat, { type: 'assistant/message', data: { turn: 6, message: { content: [{ type: 'text', text: '[PASS]' }] } } })
   // A user-resumed `continue` turn keeps bare `pass` in mobile notices.
-  rt.live.set(chat, { turn: 7, info: { kind: 'bot', role: 'continue' } })
+  rt.live.set(chat, { turn: 7, texts: [], info: { kind: 'bot', role: 'continue' } })
   await emit(chat, { type: 'assistant/message', data: { turn: 7, message: { content: [{ type: 'text', text: 'pass' }] } } })
   rt.live.delete(chat)
   rt.state.exchangeTurns[chat] = [4]

@@ -6296,6 +6296,7 @@ export function install(rt) {
     // Files a turn presented, attached to its closing Bot row so the phone can save
     // them: the card shows name and type, the save action names seq and index.
     const presented = []
+    const strippedTurns = new Set()
     // Call ids of the page's group_relay calls; their tool/result events carry the
     // round's replies. A result without its call on the page (the page cut between
     // them) draws nothing rather than guessing.
@@ -6359,7 +6360,10 @@ export function install(rt) {
         const texts = content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => stripToolCallTags(safeText(block.text))).filter(text => text.trim() !== '')
         for (const [index, text] of texts.entries()) {
-          if (filterSilent && shouldHideSilentText(text, botTriggered)) continue
+          if (filterSilent && shouldHideSilentText(text, botTriggered)) {
+            strippedTurns.add(eventTurn)
+            continue
+          }
           stamp(event, { kind: 'bot', text, time: event.time, ...(refs === undefined ? {} : { mentionRefs: refs[index] }), ...(step !== undefined ? { step } : {}) })
         }
         continue
@@ -6556,6 +6560,7 @@ export function install(rt) {
         owner.files = [...(owner.files ?? []), ...mapped]
         continue
       }
+      if (!strippedTurns.has(entry.turn)) continue
       // If the turn's only text was stripped (e.g. a files-only `[PASS]` reply),
       // keep a files-only bot row so mobile history still offers download chips.
       const row = {

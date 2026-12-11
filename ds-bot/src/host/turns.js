@@ -3090,7 +3090,7 @@ export function install(rt) {
         const messageUsage = event.data?.usage ?? usageChunk(event.data?.stream)
         if (messageUsage !== undefined) entry.usage = messageUsage
         if (reply !== '' && reply !== HANDOFF_ACK) {
-          entry.texts.push(reply)
+          ;(entry.texts ??= []).push(reply)
           if (entry.turn !== undefined) showSteps(id, entry, called ? entry.texts.length : entry.texts.length - 1, roomParts)
         }
         entry.lastText = fullText
