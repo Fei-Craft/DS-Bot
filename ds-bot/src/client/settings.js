@@ -1,6 +1,7 @@
 import { Component, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { ApiIcon, BlocksIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PlusIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
+import { WatchIcon } from './events-format.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
@@ -40,6 +41,7 @@ import {
   ConnectorsPage,
   CreateBot,
   DeepSeekServicesPage,
+  EventsPage,
   FeedbackPage,
   GroupSettingsForm,
   ImPage,
@@ -81,7 +83,7 @@ const NAV_GROUPS = [
     id: 'team',
     label: 'Team',
     icon: 'bots',
-    pages: [['bots', 'Bots'], ['groups', 'Group chats'], ['schedules', 'Scheduled tasks']],
+    pages: [['bots', 'Bots'], ['groups', 'Group chats'], ['schedules', 'Scheduled tasks'], ['events', 'Watches']],
     section: 'main',
   },
   {
@@ -126,7 +128,7 @@ export const dshPages = dsh => (dsh?.sections ?? []).filter(row => row.id !== ''
 const hasSection = (dsh, id) => (dsh?.sections ?? []).some(row => row.id === id)
 const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data-item': id },
   dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot('settings.general.item', { SelectMenu }, { only: id }))
-const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
+const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, events: WatchIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
 // What each MEMORY.md holds by default, in characters of entry text.
 const MEMORY_SIZES = [
@@ -557,7 +559,7 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 // Parts whose own top section heading already titles the part (promoted directly to
 // Level-2 typography so no duplicate outer heading ever stacks above it).
-const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
+const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'events', 'capabilities', 'feedback'])
 
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
@@ -791,7 +793,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   // its own entrance and its data across its own levels, so they share one page.
   const pageKey = parts
     ? `group:${activeGroup.id}`
-    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : shown === 'schedules' ? (id ?? '') : '')}`
+    : `${shown}:${bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : (shown === 'schedules' || shown === 'events') ? (id ?? '') : '')}`
   // The part an anchor scrolled to itself; the route it sets preserves any saved part request.
   const anchored = useRef(null)
   // A request a part opened with (a search's model preset, a new-task link, a Bot filter) stays
@@ -802,7 +804,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const route = `${shown}|${id ?? ''}|${jump}`
   if (requests.current.route !== route) {
     requests.current.route = route
-    if (shown === 'bot-models' || shown === 'schedules') {
+    if (shown === 'bot-models' || shown === 'schedules' || shown === 'events') {
       if (id) requests.current.parts[shown] = { key: `${shown}:${id}:${jump}`, id }
       else if (anchored.current !== shown) delete requests.current.parts[shown]
     }
@@ -1114,6 +1116,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       case 'bots': return h(BotsPage, { roster, actions, run })
       case 'groups': return h(GroupsPage, { roster, actions, run })
       case 'schedules': return h(SchedulesPage, { key: request('schedules')?.key ?? 'schedules', roster, actions, start: request('schedules')?.id })
+      case 'events': return h(EventsPage, { key: request('events')?.key ?? 'events', roster, actions, start: request('events')?.id })
       case 'connectors': return h(ConnectorsPage, { roster, actions })
       case 'im': return h(ImPage, { roster, actions })
       case 'phone': return h(PhonePage, { roster, actions, Section: SetSection, Row: SetRow })

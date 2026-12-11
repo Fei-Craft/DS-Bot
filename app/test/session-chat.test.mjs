@@ -3592,3 +3592,50 @@ test('Chat hides stale QueueDock rows on the exact frame session-follow steers o
     inst.unmount()
   }
 })
+
+test('buildSessionRows routes bot role:"event" and kind:"event" to watch-event rows', () => {
+  const now = Date.now()
+  const events = [
+    {
+      seq: 1,
+      time: now,
+      type: 'user/message',
+      data: {
+        turn: 1,
+        source: {
+          kind: 'bot',
+          role: 'event',
+          trust: 'external_untrusted',
+          sourceKind: 'github',
+          sourceName: 'Fei-Craft/DS-Bot',
+          title: 'PR #101 merged',
+          summary: 'Merged into dev',
+        },
+        content: [{ type: 'text', text: 'PR #101 merged' }],
+      },
+    },
+    {
+      seq: 2,
+      time: now + 1000,
+      type: 'user/message',
+      data: {
+        turn: 2,
+        source: {
+          kind: 'event',
+          trust: 'internal',
+          sourceKind: 'session',
+          sourceName: 'Reviewer-Neon',
+          title: 'Reviewer finished',
+        },
+        content: [{ type: 'text', text: 'Reviewer finished' }],
+      },
+    },
+  ]
+  const rows = buildSessionRows({ ...emptyLog(), events }, { sessionId: 'chief', roster: { bots: [], rooms: [], byId: {}, roomsById: {}, exchangeTurns: {} } })
+  const evRows = rows.filter(r => r.kind === 'event' && r.eventKind === 'watch-event')
+  assert.equal(evRows.length, 2, 'session-transcript must map both bot role:"event" and kind:"event" into watch-event rows')
+  assert.equal(evRows[0].source.title, 'PR #101 merged')
+  assert.equal(evRows[0].source.trust, 'external_untrusted')
+  assert.equal(evRows[1].source.title, 'Reviewer finished')
+  assert.equal(evRows[1].source.trust, 'internal')
+})

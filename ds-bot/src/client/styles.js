@@ -1791,6 +1791,33 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-whole>span:first-child{margin-right:2px}
 /* One button cannot wrap like separate parts, so a long name is cut to fit the chat. */
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-ev-trust{flex:none;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11px;line-height:15px;font-weight:500;white-space:nowrap;background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-ev-trust svg{width:11px;height:11px;flex:none}
+.bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
+.bt-event.bt-ev-msg{display:block;width:100%;max-width:min(680px,100%);margin:6px auto;padding:0;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2);text-align:left;box-sizing:border-box;overflow:hidden}
+.bt-event.bt-ev-msg[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 6%,var(--bt-card));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 36%,var(--bt-line))}
+.bt-event.bt-ev-msg>span.bt-ev-msg-head{padding:8px 12px}
+.bt-ev-msg-trigger{list-style:none;display:block;padding:8px 12px;cursor:pointer;transition:background-color .12s ease}
+.bt-ev-msg-trigger::-webkit-details-marker{display:none}
+.bt-ev-msg-trigger:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-ev-msg-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:10px}
+.bt-ev-msg-head{display:flex;flex-direction:column;gap:3px;min-width:0}
+.bt-ev-msg-top{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.bt-ev-msg-source{flex:none;font-size:11.5px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-ev-msg-title{flex:1 1 120px;min-width:0;font-size:12.5px;line-height:17px;font-weight:500;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-ev-msg-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-ev-msg-chev{flex:none;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);transition:transform .14s ease}
+.bt-event.bt-ev-msg[open] .bt-ev-msg-chev{transform:rotate(90deg)}
+.bt-ev-msg-summary{font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.bt-event.bt-ev-msg[open] .bt-ev-msg-summary{display:block;-webkit-line-clamp:unset;overflow:visible}
+.bt-ev-msg-detail{display:flex;flex-direction:column;gap:6px;padding:8px 12px 10px;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
+.bt-ev-msg-warn{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;line-height:16px;font-weight:500;color:var(--bt-warn)}
+.bt-ev-msg-warn svg{width:12px;height:12px;flex:none}
+.bt-ev-msg-meta{font-size:11.5px;line-height:16px;color:var(--bt-ink-3);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);overflow-wrap:anywhere}
+.bt-ev-msg-body{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text}
+.bt-ev-msg-foot{display:flex;justify-content:flex-end}
+.bt-event.bt-ev-msg button.bt-ev-msg-link{height:24px;padding:0 8px;border-radius:8px;font-size:11.5px;color:var(--bt-ink-2)}
+.bt-event.bt-ev-msg button.bt-ev-msg-link:hover{background:var(--bt-hover);color:var(--bt-ink)}
 /* Keep message tools outside paint containment; keep newest tail rows laid out at true height. */
 .bt-bubble,.bt-ububble{content-visibility:auto;contain-intrinsic-size:auto 160px}
 [data-bt-flow]>:nth-last-child(-n+12):not(.bt-earlier) :is(.bt-bubble,.bt-ububble){content-visibility:visible}

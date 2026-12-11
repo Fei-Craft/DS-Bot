@@ -37,6 +37,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
+  const evCall = (ep, body) => call(`events-${ep}`, body)
   // Cards of long pastes, numbered as they come; each waits for the shell's attachment.
   let pastes = 0
   const pasteState = (state, sessionId, blocks) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks } })
@@ -645,6 +646,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     schedulePause: (sessionId, id, active) => call('schedule-pause', { sessionId, id, active }),
     scheduleRun: (id, dryRun = false) => call('schedule-run', { id, dryRun }),
     scheduleTest: draft => call('schedule-test', draft),
+    eventsWatchesList: () => evCall('watches-list'),
+    eventsWatchSave: watch => evCall('watch-save', watch),
+    eventsWatchToggle: (id, enabled) => evCall('watch-toggle', { id, enabled }),
+    eventsWatchResume: id => evCall('watch-resume', { id }),
+    eventsWatchDelete: id => evCall('watch-delete', { id }),
+    eventsWatchPoll: id => evCall('watch-poll', { id }),
+    eventsList: (filter = {}) => evCall('list', filter),
+    eventsRead: id => evCall('read', { id }),
+    eventsDlqList: (filter = {}) => evCall('dlq-list', filter),
+    eventsDlqReplay: id => evCall('dlq-replay', { id }),
     exchange: (a, b) => call('exchange', { a, b }).catch(() => []),
     exchangeText: (id, a, b) => call('exchange-text', { id, ...(a !== undefined && b !== undefined ? { a, b } : {}) }).catch(() => undefined),
     fileText: file => call('file-text', { file }).catch(() => undefined),
@@ -1346,7 +1357,7 @@ export function startComputerBridge({
 export const SETTINGS_PANEL_IDS = new Set([
   'overview', 'account', 'general', 'shortcuts', 'appearance',
   'models', 'local-agents', 'bot-models', 'deepseek-services',
-  'bots', 'groups', 'schedules',
+  'bots', 'groups', 'schedules', 'events',
   'connectors', 'im', 'phone', 'api',
   'computer', 'browser', 'web-search', 'capabilities', 'secrets',
   'plugins', 'usage', 'about', 'privacy', 'feedback',
