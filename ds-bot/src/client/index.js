@@ -102,6 +102,7 @@ import { IM_CSS } from './im-page.js'
 import { GOAL_CSS } from './goal.js'
 import { BotMention, USER_MESSAGE_CSS, UserMessageCell, canDrawUserMessages, installUserBubble } from './user-message.js'
 import { BOT_MENTION_ID, installBotMentionRule } from './user-text-rule.js'
+import { installBotActiveConversation } from './bot-active-conversation.js'
 import { SessionQueueDock, QUEUE_CSS } from './queue-dock.js'
 import { PASTE_CSS } from './paste-card.js'
 import { DSH_PASTE_CSS, PasteGuard } from './paste-card-dsh.js'
@@ -1345,6 +1346,13 @@ export function apply(ctx) {
       () => installBotMentionRule(ctx.uiConversation.userText, roster),
       () => shadow('conversation.user.text.node', { key: BOT_MENTION_ID, inject: face }, BotMention),
     ] : []),
+    () => installBotActiveConversation({
+      uiConversation: ctx.uiConversation,
+      uiSession: ctx.uiSession,
+      sessions: ctx.sessions,
+      roster,
+      isAgentSession: isAgentSessionId,
+    }),
     () => shadow('conversation.input.permission', { priority: BOT_PRIORITY }, Nothing),
     () => shadow('conversation.input.plan', { priority: BOT_PRIORITY }, Nothing),
     // The composer carries no model picker or run statistics; a Bot's model lives
