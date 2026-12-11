@@ -578,6 +578,16 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const [moreColorsToken, setMoreColorsToken] = useState(0)
   const [settingFocusToken, setSettingFocusToken] = useState(0)
   const [searchSpot, setSearchSpot] = useState(null)
+  const highlightedRef = useRef({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null })
+  const clearSearchHighlight = useCallback(() => {
+    const cur = highlightedRef.current
+    clearTimeout(cur.fadeTimer)
+    clearTimeout(cur.clearTimer)
+    cur.stopTrack?.()
+    cur.el?.removeAttribute?.('data-search-focus')
+    highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null }
+    setSearchSpot(null)
+  }, [])
   const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const dialogRef = useRef(null)
   const scrollRef = useRef(null)
@@ -639,7 +649,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     clearSearchHighlight()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
-  }, [])
+  }, [clearSearchHighlight])
   const dismissTour = useCallback(() => {
     if (tourRef.current?.mode === 'full') markTourSeen()
     setTour(null)
@@ -649,7 +659,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     if (tourRef.current) dismissTour()
     clearSearchHighlight()
     setPalette(true)
-  }, [dismissTour])
+  }, [dismissTour, clearSearchHighlight])
   // ⌘K on a Mac, Ctrl+K elsewhere, toggles search from anywhere in Settings. Ctrl+K on a
   // Mac stays the text fields' delete-to-end.
   useEffect(() => {
@@ -749,7 +759,11 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const label = section ? section.label : creatingBot ? t('New Bot') : enginePlugins ? t('Engine plugins') : atHome && narrowNav ? t('Settings') : t(activeGroup.label)
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
-  const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
+  const goBack = () => {
+    pendingSettingRef.current = null
+    clearSearchHighlight()
+    actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
+  }
   const navKey = section ? `dsh:${section.id}` : activeGroup.id
   const lookPrefs = roster?.prefs?.appearance
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ''}:${lookPrefs?.lineHeight ?? ''}:${lookPrefs?.density ?? ''}:${lookPrefs?.font ?? ''}:${t('Appearance')}`
@@ -820,7 +834,17 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     }
   }
   const request = part => requests.current.parts[part]
-  useEffect(() => { setError('') }, [pageKey])
+  useEffect(() => {
+    setError('')
+    const cur = highlightedRef.current
+    if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight()
+  }, [pageKey, clearSearchHighlight])
+  useEffect(() => {
+    if (leaving) {
+      pendingSettingRef.current = null
+      clearSearchHighlight()
+    }
+  }, [leaving, clearSearchHighlight])
   useEffect(() => {
     if (shown !== 'general') {
       pendingAdvancedScroll.current = false
@@ -841,18 +865,8 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const userScrolled = useRef(false)
   const pendingAdvancedScroll = useRef(false)
   const pendingSettingRef = useRef(null)
-  const highlightedRef = useRef({ el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null })
   const heading = useRef(null)
   const headingTimer = useRef(0)
-  const clearSearchHighlight = () => {
-    const cur = highlightedRef.current
-    clearTimeout(cur.fadeTimer)
-    clearTimeout(cur.clearTimer)
-    cur.stopTrack?.()
-    cur.el?.removeAttribute?.('data-search-focus')
-    highlightedRef.current = { el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null }
-    setSearchSpot(null)
-  }
   useEffect(() => () => {
     clearTimeout(headingTimer.current)
     const cur = highlightedRef.current
@@ -863,7 +877,11 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   }, [])
   const syncSearchSpot = (el) => {
     const dialogEl = dialogRef.current
-    if (!el || !dialogEl) { setSearchSpot(null); return }
+    if (!el || !dialogEl || el.isConnected === false) {
+      if (highlightedRef.current.el === el) clearSearchHighlight()
+      else setSearchSpot(null)
+      return
+    }
     const measured = measureSpotlightElement(dialogEl, el)
     setSearchSpot(prev => {
       if (!measured) return null
@@ -875,20 +893,23 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     if (!el?.setAttribute) return
     clearSearchHighlight()
     el.setAttribute('data-search-focus', '')
-    syncSearchSpot(el)
     const dialogEl = dialogRef.current
     let raf = 0
     const track = () => {
       if (highlightedRef.current.el !== el) return
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
-      if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(() => syncSearchSpot(el))
-      else syncSearchSpot(el)
+      if (typeof requestAnimationFrame === 'function') {
+        raf = requestAnimationFrame(() => {
+          if (highlightedRef.current.el === el) syncSearchSpot(el)
+        })
+      } else {
+        syncSearchSpot(el)
+      }
     }
     const onResize = () => track()
     const onScroll = () => track()
     if (typeof window !== 'undefined') window.addEventListener?.('resize', onResize)
     dialogEl?.addEventListener?.('scroll', onScroll, true)
-    track()
     const stopTrack = () => {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
       if (typeof window !== 'undefined') window.removeEventListener?.('resize', onResize)
@@ -902,17 +923,28 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       if (highlightedRef.current.el !== el) return
       clearSearchHighlight()
     }, 2250)
-    highlightedRef.current = { el, fadeTimer, clearTimer, stopTrack }
+    highlightedRef.current = { el, pageKey, fadeTimer, clearTimer, stopTrack }
+    syncSearchSpot(el)
+    track()
   }
   const findSettingEl = (box, settingId) => {
     if (!box || !settingId) return null
-    const esc = String(settingId).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-    const direct = box.querySelector?.(`[data-setting="${esc}"]`)
-      ?? box.querySelector?.(`[data-item="${esc}"]`)
-      ?? box.querySelector?.(`[data-diagnostic-item="${esc}"]`)
+    const raw = String(settingId)
+    const esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(raw)
+      : raw.replace(/[\0-\x1f\x7f"\\]/g, ch => `\\${ch.codePointAt(0).toString(16)} `)
+    const safeQuery = (selector) => {
+      try { return box.querySelector?.(selector) ?? null } catch { return null }
+    }
+    const direct = safeQuery(`[data-setting="${esc}"]`)
+      ?? safeQuery(`[data-item="${esc}"]`)
+      ?? safeQuery(`[data-diagnostic-item="${esc}"]`)
     if (direct) return direct
-    // Fallback: composer-enter DSH item holds "Enter while running" when rendered by DSH.
-    if (settingId === 'enter-while-running') return box.querySelector?.('[data-item="composer-enter"]') ?? null
+    // Fallbacks when a control is hosted by a DSH item or conditionally hidden beneath its parent switch.
+    if (raw === 'enter-while-running') return safeQuery('[data-item="composer-enter"]')
+    if (raw === 'color-mode') return safeQuery('[data-item="appearance"]')
+    if (raw === 'svc-voice') return safeQuery('[data-setting="svc-tts"]')
+    if (raw === 'cloud-sign-in') return safeQuery('.bt-dsh-section')
     return null
   }
   const scrollToSetting = () => {
@@ -1046,7 +1078,9 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         settle()
       })
       const observed = [...(box.querySelectorAll?.('[data-part]') ?? [])]
+      const children = [...(box.children ?? [])]
       if (observed.length > 0) for (const el of observed) observer.observe(el)
+      else if (children.length > 0) for (const el of children) observer.observe(el)
       else if (box.firstElementChild) observer.observe(box.firstElementChild)
       else observer.observe(box)
       stopObserve = setTimeout(() => {

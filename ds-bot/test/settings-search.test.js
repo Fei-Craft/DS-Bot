@@ -258,11 +258,42 @@ test('searchHits finds real granular settings across pages in both Chinese and E
   assert.equal(searchHits('openai compatibility', { roster, dsh: dshDesktop })[0]?.id, 'api-openai-compat')
   assert.equal(searchHits('toggle sidebar', { roster, dsh: dshDesktop })[0]?.id, 'shortcut:sidebar')
 
-  // Desktop-only items stay hidden when ownWindow is false.
-  const webDsh = { ...dshDesktop, ownWindow: false }
+  // Desktop-only items stay hidden when ownWindow is false, unless hosted by a matching DSH item.
+  const webDsh = { ...dshDesktop, ownWindow: false, items: [{ id: 'language' }] }
   assert.equal(searchHits('color mode', { roster, dsh: webDsh }).some(h => h.id === 'color-mode'), false)
   assert.equal(searchHits('window material', { roster, dsh: webDsh }).some(h => h.id === 'window-material'), false)
   assert.equal(searchHits('automatic updates', { roster, dsh: webDsh }).some(h => h.id === 'auto-update'), false)
+  assert.equal(searchHits('notifications', { roster, dsh: webDsh }).some(h => h.id === 'notifications'), false)
+  assert.equal(searchHits('permission', { roster, dsh: webDsh }).some(h => h.id === 'permission'), false)
+
+  // DSH plugin mode exposes color-mode / font-size when DSH provides those look items.
+  const webDshWithLook = { ...webDsh, items: [{ id: 'appearance' }, { id: 'font-size' }] }
+  assert.equal(searchHits('color mode', { roster, dsh: webDshWithLook }).some(h => h.id === 'color-mode'), true)
+  assert.equal(searchHits('font size', { roster, dsh: webDshWithLook }).some(h => h.id === 'font-size'), true)
+
+  // Text width is only shown in flat message layout.
+  assert.equal(searchHits('text width', { roster, dsh: dshDesktop }).some(h => h.id === 'text-width'), false)
+  assert.equal(
+    searchHits('text width', { roster: { ...roster, prefs: { layout: 'flat' } }, dsh: dshDesktop }).some(h => h.id === 'text-width'),
+    true,
+  )
+
+  // Classic Agent mode hides Bot-only shortcuts; browser === false hides browser shortcut.
+  const classicDsh = { ...dshDesktop, surfaceMode: 'agent' }
+  assert.equal(searchHits('open inbox', { roster, dsh: classicDsh }).some(h => h.id === 'shortcut:inbox'), false)
+  assert.equal(searchHits('open memory', { roster, dsh: classicDsh }).some(h => h.id === 'shortcut:memory'), false)
+  assert.equal(searchHits('toggle browser', { roster: { ...roster, browser: false }, dsh: dshDesktop }).some(h => h.id === 'shortcut:browser'), false)
+
+  // DSH dynamic general items preserve localized host labels.
+  const dshWithLocalizedItem = { ...dshDesktop, items: [{ id: 'transcript-view', label: '对话视图' }] }
+  setLocale('zh')
+  const tvHit = searchHits('对话视图', { roster, dsh: dshWithLocalizedItem }).find(h => h.id === 'dsh-item:transcript-view')
+  assert.equal(tvHit?.title, '对话视图')
+
+  // Edge queries (empty, punctuation-only, CSS/regex metacharacters) never throw.
+  for (const q of ['', '   ', ':::', '[a](b)"\\', '---']) {
+    assert.ok(Array.isArray(searchHits(q, { roster, dsh: dshDesktop })))
+  }
   } finally {
     uninstall()
   }
@@ -298,7 +329,10 @@ test('every settingId declared in SEARCH_ENTRIES has a matching anchor in client
     'color-bg', 'color-text', 'color-sidebar', 'color-bubble', 'color-card', 'color-user', 'color-userText',
   ])
 
+  const seenIds = new Set()
   for (const entry of SEARCH_ENTRIES) {
+    assert.equal(seenIds.has(entry.id), false, `duplicate SEARCH_ENTRIES id "${entry.id}"`)
+    seenIds.add(entry.id)
     if (!entry.settingId) continue
     if (dshItemIds.has(entry.settingId) || templatedIds.has(entry.settingId)) continue
     const found = corpus.includes(`settingId: '${entry.settingId}'`)
@@ -325,6 +359,16 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   const prevDocument = globalThis.document
   const hadWindow = 'window' in globalThis
   const prevWindow = globalThis.window
+  const hadRaf = 'requestAnimationFrame' in globalThis
+  const prevRaf = globalThis.requestAnimationFrame
+  const hadCancelRaf = 'cancelAnimationFrame' in globalThis
+  const prevCancelRaf = globalThis.cancelAnimationFrame
+  const rafQueue = []
+  globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length }
+  globalThis.cancelAnimationFrame = () => {}
+  const flushRaf = () => {
+    while (rafQueue.length > 0) rafQueue.shift()?.()
+  }
   globalThis.document = {
     body: { hasAttribute: () => false },
     activeElement: null,
@@ -408,11 +452,21 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   assert.equal(currentPage, 'appearance')
   assert.ok(scrollCalls.some(top => top > 700), `expected scroll to show-thinking anchor, got ${JSON.stringify(scrollCalls)}`)
   assert.ok(focusedAttrs.some(entry => entry.top === 920), 'show-thinking anchor received data-search-focus highlight')
-  // Re-render to observe the SettingsTour-style spotlight ring (.bt-tour-spot.bt-search-spot).
+  // Re-render and flush first-frame rAF track() to observe the shared SettingsTour spotlight ring.
+  flushRaf()
   tree = draw()
   const spotEl = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-spot') && n.props.className.includes('bt-search-spot'))[0]
   assert.ok(spotEl, 'renders shared SettingsTour spotlight ring (.bt-tour-spot.bt-search-spot) around matched setting')
   assert.ok(spotEl.props.style.width > 0 && spotEl.props.style.height > 0, 'spotlight ring has non-zero geometry')
+
+  // Switching to a different page clears the spotlight ring so no ghost ring lingers across pages.
+  currentPage = 'overview'
+  tree = draw()
+  tree = draw()
+  const ghostSpot = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-search-spot'))[0]
+  assert.equal(ghostSpot, undefined, 'spotlight ring clears immediately when navigating to another page')
+  currentPage = 'appearance'
+  tree = draw()
 
   // Pick a folded color setting ("侧栏") -> expands ColorsSection more settings and scrolls to color-sidebar.
   scrollCalls.length = 0
@@ -449,6 +503,10 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
     else delete globalThis.document
     if (hadWindow) globalThis.window = prevWindow
     else delete globalThis.window
+    if (hadRaf) globalThis.requestAnimationFrame = prevRaf
+    else delete globalThis.requestAnimationFrame
+    if (hadCancelRaf) globalThis.cancelAnimationFrame = prevCancelRaf
+    else delete globalThis.cancelAnimationFrame
     uninstall()
   }
 })

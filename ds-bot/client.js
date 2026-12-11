@@ -83815,7 +83815,7 @@ function measureSpotlightElement(dialogEl, el) {
   if (!el || !dialogEl || typeof dialogEl.getBoundingClientRect !== "function" || typeof el.getBoundingClientRect !== "function") return null;
   const dialogRect = dialogEl.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
-  if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 && rect.height <= 0) return null;
+  if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 || rect.height <= 0) return null;
   let left = rect.left - dialogRect.left - PAD;
   let top = rect.top - dialogRect.top - PAD;
   let right = rect.right - dialogRect.left + PAD;
@@ -101260,8 +101260,8 @@ var SEARCH_ENTRIES = [
   { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
   { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
   { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
-  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
-  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresLanguageItem: true, keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
+  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
@@ -101279,12 +101279,12 @@ var SEARCH_ENTRIES = [
   { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
   { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
   { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
-  { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
+  { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
   // Shortcuts
   { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
   // Appearance
   { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
-  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindow: true, keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 跟随系统 颜色模式 明暗" },
+  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 跟随系统 颜色模式 明暗" },
   { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
   { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
   { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
@@ -101297,14 +101297,14 @@ var SEARCH_ENTRIES = [
   { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
   { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
   { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
-  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindow: true, keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放" },
+  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放" },
   { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
   { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
   { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
   { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
   { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版" },
   { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
-  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
+  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
   { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
   { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation effects reduced quiet normal lively 动效 动画 界面动效" },
   { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
@@ -101386,9 +101386,9 @@ var DSH_KEYWORDS = {
   "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
 };
 var DSH_GENERAL_ITEM_META = {
-  "transcript-view": { label: "Transcript view", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
-  "link-opening": { label: "Link opening", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
-  "performance-usage": { label: "Performance & usage", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
+  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
+  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
+  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
   "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
 };
 var SHORTCUT_KEYWORDS = {
@@ -101448,8 +101448,9 @@ function cjkChunks(core) {
   return [...new Set(chunks)];
 }
 function buildQueryPlan(query) {
-  const raw = query.trim().toLowerCase();
-  const norm3 = normalize(query);
+  const str = String(query ?? "");
+  const raw = str.trim().toLowerCase();
+  const norm3 = normalize(str);
   const tokens = norm3.split(" ").filter(Boolean);
   const hasCjk = CJK_RE.test(norm3);
   const stripped = hasCjk ? stripZhFillers(norm3) : "";
@@ -101517,13 +101518,23 @@ function dynamicDshItemEntries(dsh) {
   const items = dsh?.items ?? [];
   if (items.length === 0) return [];
   const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
+  const locale = dsh?.preferences?.locale;
   const entries3 = [];
   for (const row of items) {
     const id = row?.id;
     if (!id || handled.has(id)) continue;
     const known = DSH_GENERAL_ITEM_META[id];
-    const label = row.label || known?.label || id;
-    const title = known ? t(known.label) : label;
+    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
+    let prefTitle = "";
+    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
+      try {
+        const translated2 = locale.bind(known.localeNs)(known.localeKey);
+        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
+      } catch {
+      }
+    }
+    const label = known?.label || hostLabel || id;
+    const title = hostLabel || prefTitle || t(label);
     const meta = `${t("General")} › ${t("Advanced")}`;
     const keywords = known?.keywords ?? id;
     entries3.push({
@@ -101543,9 +101554,10 @@ function dynamicDshItemEntries(dsh) {
   }
   return entries3;
 }
-function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode }) {
+function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
   const host = ownWindow ? "desktop" : "plugin";
-  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (def.slot === void 0 || def.slot === 0));
+  const classic = surfaceMode === "agent";
+  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
   return defs.map((def) => {
     const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
     const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
@@ -101586,11 +101598,13 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
   if (plan.tokens.length === 0) return [];
   const dshSections = dsh?.sections ?? [];
   const dshItems = dsh?.items ?? [];
+  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
+  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
   const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
   const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
   const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
-  const hasLanguageItem = dsh === null || dshItems.length === 0 || dshItems.some((row) => row?.id === "language");
   const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
+  const flatLayout = layoutOf(roster?.prefs) === "flat";
   const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
   const surfaceMode = dsh?.surfaceMode ?? "bot";
   const engineEntries = [
@@ -101618,7 +101632,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresLanguageItem || hasLanguageItem)).map((entry) => {
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
     return {
@@ -101646,7 +101660,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     };
   });
   const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
-  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode }) : [];
+  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
   const scoredSettings = [
     ...baseSettings,
     ...dshExtraEntries,
@@ -101686,9 +101700,8 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
   return [...scoredSettings, ...bots, ...rooms, ...models2];
 }
 var KIND_TITLES = { setting: "Settings", bot: "Bots", room: "Group chats", model: "Models", action: "Models" };
-function highlightTitle(text, query) {
-  if (!text || !query) return text;
-  const plan = buildQueryPlan(query);
+function highlightTitle(text, plan) {
+  if (!text || !plan || plan.tokens.length === 0) return text;
   const needles = [...new Set([
     ...plan.raw.length >= 1 ? [plan.raw] : [],
     ...plan.tokens,
@@ -101733,9 +101746,10 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
     };
   }, []);
   const empty = query.trim() === "";
+  const queryPlan = (0, import_react101.useMemo)(() => empty ? null : buildQueryPlan(query), [empty, query]);
   const hits = (0, import_react101.useMemo)(
     () => empty ? quickHits({ roster, pageAvailable, hasSurface }) : searchHits(query, { roster, extra, dsh, pageAvailable, hasSurface }),
-    [empty, query, roster, extra, dsh, hasSurface]
+    [empty, query, roster, extra, dsh, pageAvailable, hasSurface]
   );
   (0, import_react101.useEffect)(() => {
     setIndex(0);
@@ -101783,7 +101797,7 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
         onClick: () => pick2(hit)
       },
       icon4(hit),
-      (0, import_react101.createElement)("span", { className: "bt-set-search-title" }, empty ? hit.title : highlightTitle(hit.title, query)),
+      (0, import_react101.createElement)("span", { className: "bt-set-search-title" }, empty ? hit.title : highlightTitle(hit.title, queryPlan)),
       hit.meta && hit.meta !== hit.title ? (0, import_react101.createElement)("span", { className: "bt-set-search-meta" }, hit.meta) : null
     ));
   });
@@ -104061,6 +104075,16 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const [moreColorsToken, setMoreColorsToken] = (0, import_react104.useState)(0);
   const [settingFocusToken, setSettingFocusToken] = (0, import_react104.useState)(0);
   const [searchSpot, setSearchSpot] = (0, import_react104.useState)(null);
+  const highlightedRef = (0, import_react104.useRef)({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null });
+  const clearSearchHighlight = (0, import_react104.useCallback)(() => {
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
+    highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
+    setSearchSpot(null);
+  }, []);
   const [tour, setTour] = (0, import_react104.useState)(() => !leaving && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const dialogRef = (0, import_react104.useRef)(null);
   const scrollRef = (0, import_react104.useRef)(null);
@@ -104117,7 +104141,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     clearSearchHighlight();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
-  }, []);
+  }, [clearSearchHighlight]);
   const dismissTour = (0, import_react104.useCallback)(() => {
     if (tourRef.current?.mode === "full") markTourSeen();
     setTour(null);
@@ -104127,7 +104151,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (tourRef.current) dismissTour();
     clearSearchHighlight();
     setPalette(true);
-  }, [dismissTour]);
+  }, [dismissTour, clearSearchHighlight]);
   (0, import_react104.useEffect)(() => {
     if (leaving || typeof window === "undefined") return void 0;
     const mac = isMac2();
@@ -104204,7 +104228,11 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const atHome = shown === "overview";
   const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
-  const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
+  const goBack = () => {
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
+    actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
+  };
   const navKey = section ? `dsh:${section.id}` : activeGroup.id;
   const lookPrefs = roster?.prefs?.appearance;
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ""}:${lookPrefs?.lineHeight ?? ""}:${lookPrefs?.density ?? ""}:${lookPrefs?.font ?? ""}:${t("Appearance")}`;
@@ -104260,7 +104288,15 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const request2 = (part) => requests.current.parts[part];
   (0, import_react104.useEffect)(() => {
     setError("");
-  }, [pageKey]);
+    const cur = highlightedRef.current;
+    if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
+  }, [pageKey, clearSearchHighlight]);
+  (0, import_react104.useEffect)(() => {
+    if (leaving) {
+      pendingSettingRef.current = null;
+      clearSearchHighlight();
+    }
+  }, [leaving, clearSearchHighlight]);
   (0, import_react104.useEffect)(() => {
     if (shown !== "general") {
       pendingAdvancedScroll.current = false;
@@ -104276,18 +104312,8 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const userScrolled = (0, import_react104.useRef)(false);
   const pendingAdvancedScroll = (0, import_react104.useRef)(false);
   const pendingSettingRef = (0, import_react104.useRef)(null);
-  const highlightedRef = (0, import_react104.useRef)({ el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null });
   const heading = (0, import_react104.useRef)(null);
   const headingTimer = (0, import_react104.useRef)(0);
-  const clearSearchHighlight = () => {
-    const cur = highlightedRef.current;
-    clearTimeout(cur.fadeTimer);
-    clearTimeout(cur.clearTimer);
-    cur.stopTrack?.();
-    cur.el?.removeAttribute?.("data-search-focus");
-    highlightedRef.current = { el: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
-    setSearchSpot(null);
-  };
   (0, import_react104.useEffect)(() => () => {
     clearTimeout(headingTimer.current);
     const cur = highlightedRef.current;
@@ -104298,8 +104324,9 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   }, []);
   const syncSearchSpot = (el) => {
     const dialogEl = dialogRef.current;
-    if (!el || !dialogEl) {
-      setSearchSpot(null);
+    if (!el || !dialogEl || el.isConnected === false) {
+      if (highlightedRef.current.el === el) clearSearchHighlight();
+      else setSearchSpot(null);
       return;
     }
     const measured = measureSpotlightElement(dialogEl, el);
@@ -104313,20 +104340,23 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (!el?.setAttribute) return;
     clearSearchHighlight();
     el.setAttribute("data-search-focus", "");
-    syncSearchSpot(el);
     const dialogEl = dialogRef.current;
     let raf = 0;
     const track = () => {
       if (highlightedRef.current.el !== el) return;
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
-      if (typeof requestAnimationFrame === "function") raf = requestAnimationFrame(() => syncSearchSpot(el));
-      else syncSearchSpot(el);
+      if (typeof requestAnimationFrame === "function") {
+        raf = requestAnimationFrame(() => {
+          if (highlightedRef.current.el === el) syncSearchSpot(el);
+        });
+      } else {
+        syncSearchSpot(el);
+      }
     };
     const onResize2 = () => track();
     const onScroll = () => track();
     if (typeof window !== "undefined") window.addEventListener?.("resize", onResize2);
     dialogEl?.addEventListener?.("scroll", onScroll, true);
-    track();
     const stopTrack = () => {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
       if (typeof window !== "undefined") window.removeEventListener?.("resize", onResize2);
@@ -104340,14 +104370,27 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       if (highlightedRef.current.el !== el) return;
       clearSearchHighlight();
     }, 2250);
-    highlightedRef.current = { el, fadeTimer, clearTimer, stopTrack };
+    highlightedRef.current = { el, pageKey, fadeTimer, clearTimer, stopTrack };
+    syncSearchSpot(el);
+    track();
   };
   const findSettingEl = (box, settingId) => {
     if (!box || !settingId) return null;
-    const esc = String(settingId).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const direct = box.querySelector?.(`[data-setting="${esc}"]`) ?? box.querySelector?.(`[data-item="${esc}"]`) ?? box.querySelector?.(`[data-diagnostic-item="${esc}"]`);
+    const raw = String(settingId);
+    const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(raw) : raw.replace(/[\0-\x1f\x7f"\\]/g, (ch) => `\\${ch.codePointAt(0).toString(16)} `);
+    const safeQuery = (selector) => {
+      try {
+        return box.querySelector?.(selector) ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const direct = safeQuery(`[data-setting="${esc}"]`) ?? safeQuery(`[data-item="${esc}"]`) ?? safeQuery(`[data-diagnostic-item="${esc}"]`);
     if (direct) return direct;
-    if (settingId === "enter-while-running") return box.querySelector?.('[data-item="composer-enter"]') ?? null;
+    if (raw === "enter-while-running") return safeQuery('[data-item="composer-enter"]');
+    if (raw === "color-mode") return safeQuery('[data-item="appearance"]');
+    if (raw === "svc-voice") return safeQuery('[data-setting="svc-tts"]');
+    if (raw === "cloud-sign-in") return safeQuery(".bt-dsh-section");
     return null;
   };
   const scrollToSetting = () => {
@@ -104497,7 +104540,9 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         settle();
       });
       const observed = [...box.querySelectorAll?.("[data-part]") ?? []];
+      const children = [...box.children ?? []];
       if (observed.length > 0) for (const el of observed) observer2.observe(el);
+      else if (children.length > 0) for (const el of children) observer2.observe(el);
       else if (box.firstElementChild) observer2.observe(box.firstElementChild);
       else observer2.observe(box);
       stopObserve = setTimeout(() => {

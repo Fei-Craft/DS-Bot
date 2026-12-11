@@ -7,6 +7,7 @@ import { isLocalRoute } from './agent-routes.js'
 import { isImeComposing } from './enter-key.js'
 import { ESCAPE_PRIORITY, topEscapePriority } from './overlay-hooks.js'
 import { shortcutsForHost } from './shortcuts-model.js'
+import { layoutOf } from './themes.js'
 import { Dialog } from './ui/dialog.js'
 import { t } from './i18n.js'
 
@@ -22,8 +23,8 @@ export const SEARCH_ENTRIES = [
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', isPage: true, keywords: 'basics language workspace 通用 基础 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-model', keywords: 'new bots model default 默认模型 新建 机器人 模型' },
   { id: 'default-agent-preset', label: 'Agent preset', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-agent-preset', keywords: 'new bots team default preset agent 新建 默认预设 预设 角色' },
-  { id: 'permission', label: 'Default permissions', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'permission', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问' },
-  { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresLanguageItem: true, keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
+  { id: 'permission', label: 'Default permissions', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'permission', requiresDshItem: 'permission', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问' },
+  { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
   { id: 'enter-while-running', label: 'Enter while running', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-while-running', keywords: 'enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送' },
   { id: 'approval-model', label: 'Approval model', group: 'General', section: 'Approvals', page: 'general', icon: 'general', settingId: 'approval-model', keywords: 'approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查' },
@@ -41,14 +42,14 @@ export const SEARCH_ENTRIES = [
   { id: 'memory-limit-bot', label: 'Bot memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-bot', expandAdvanced: true, keywords: 'bot memory size limit characters Bot 记忆上限 记忆大小 容量' },
   { id: 'memory-limit-team', label: 'Team memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-team', expandAdvanced: true, keywords: 'team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量' },
   { id: 'background', label: 'Background commands after (seconds)', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'background-after', expandAdvanced: true, keywords: 'background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒' },
-  { id: 'notifications', label: 'Notifications', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'notifications', expandAdvanced: true, keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
+  { id: 'notifications', label: 'Notifications', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'notifications', expandAdvanced: true, requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
 
   // Shortcuts
   { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'General', page: 'shortcuts', icon: 'shortcuts', isPage: true, keywords: 'shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘' },
 
   // Appearance
   { id: 'appearance', label: 'Appearance', group: 'Appearance', page: 'appearance', icon: 'appearance', isPage: true, keywords: 'theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表' },
-  { id: 'color-mode', label: 'Color mode', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'color-mode', requiresOwnWindow: true, keywords: 'dark light system mode night theme appearance 深色 浅色 暗黑 亮色 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 跟随系统 颜色模式 明暗' },
+  { id: 'color-mode', label: 'Color mode', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'color-mode', requiresOwnWindowOrDshItem: 'appearance', keywords: 'dark light system mode night theme appearance 深色 浅色 暗黑 亮色 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 跟随系统 颜色模式 明暗' },
   { id: 'theme-picker', label: 'Theme', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'theme-picker', keywords: 'theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code' },
   { id: 'accent', label: 'Accent', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'accent', keywords: 'accent color highlight primary tint swatch 强调色 主题色 高亮色 配色' },
   { id: 'colors-bg', label: 'Background color', group: 'Appearance', section: 'Colors', page: 'appearance', icon: 'appearance', settingId: 'color-bg', keywords: 'background color canvas theme colors 背景颜色 背景色 底色 配色' },
@@ -61,14 +62,14 @@ export const SEARCH_ENTRIES = [
   { id: 'colors-derive', label: 'Derive from 2 colors', group: 'Appearance', section: 'Colors', page: 'appearance', icon: 'appearance', settingId: 'colors-derive', keywords: 'derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题' },
   { id: 'ui-font', label: 'Interface font', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'ui-font', keywords: 'font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体' },
   { id: 'code-font', label: 'Code font', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'code-font', keywords: 'code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体' },
-  { id: 'font-size', label: 'Font size', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'font-size', requiresOwnWindow: true, keywords: 'font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放' },
+  { id: 'font-size', label: 'Font size', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'font-size', requiresOwnWindowOrDshItem: 'font-size', keywords: 'font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放' },
   { id: 'line-height', label: 'Line height', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'line-height', requiresOwnWindow: true, keywords: 'line height spacing leading text 行高 行距 文字间距' },
   { id: 'density', label: 'Density', group: 'Appearance', page: 'appearance', icon: 'appearance', settingId: 'density', keywords: 'density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距' },
   { id: 'window-background', label: 'Window background', group: 'Appearance', page: 'appearance', icon: 'appearance', settingId: 'window-background', keywords: 'background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度' },
   { id: 'window-material', label: 'Window material', group: 'Appearance', section: 'Window background', page: 'appearance', icon: 'appearance', settingId: 'window-material', requiresOwnWindow: true, keywords: 'window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果' },
   { id: 'layout', label: 'Message layout', group: 'Appearance', section: 'Messages', page: 'appearance', icon: 'appearance', settingId: 'message-layout', keywords: 'message layout bubble flat width 消息布局 气泡 平铺 排版' },
   { id: 'bubble-width', label: 'Bubble width', group: 'Appearance', section: 'Messages', page: 'appearance', icon: 'appearance', settingId: 'bubble-width', keywords: 'bubble width message max width 气泡宽度 消息宽度 宽度' },
-  { id: 'text-width', label: 'Text width', group: 'Appearance', section: 'Messages', page: 'appearance', icon: 'appearance', settingId: 'text-width', keywords: 'text width flat width reading column 正文宽度 文本宽度 平铺宽度' },
+  { id: 'text-width', label: 'Text width', group: 'Appearance', section: 'Messages', page: 'appearance', icon: 'appearance', settingId: 'text-width', requiresFlatLayout: true, keywords: 'text width flat width reading column 正文宽度 文本宽度 平铺宽度' },
   { id: 'show-thinking', label: 'Show thinking', group: 'Appearance', section: 'Messages', page: 'appearance', icon: 'appearance', settingId: 'show-thinking', keywords: 'show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链' },
   { id: 'motion', label: 'Motion', group: 'Appearance', page: 'appearance', icon: 'appearance', settingId: 'motion-section', keywords: 'motion animation effects reduced quiet normal lively 动效 动画 界面动效' },
   { id: 'interface-motion', label: 'Interface motion', group: 'Appearance', section: 'Motion', page: 'appearance', icon: 'appearance', settingId: 'interface-motion', keywords: 'interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画' },
@@ -159,9 +160,9 @@ const DSH_KEYWORDS = {
 
 // DSH general items dynamically placed under General → Advanced (when registered by host/plugins).
 const DSH_GENERAL_ITEM_META = {
-  'transcript-view': { label: 'Transcript view', keywords: 'transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示' },
-  'link-opening': { label: 'Link opening', keywords: 'link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页' },
-  'performance-usage': { label: 'Performance & usage', keywords: 'performance usage token speed compact detailed 性能与用量 用量显示 速度' },
+  'transcript-view': { label: 'Transcript view', localeNs: 'chat', localeKey: 'settings.transcript.title', keywords: 'transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示' },
+  'link-opening': { label: 'Link opening', localeNs: 'chat', localeKey: 'settings.links.title', keywords: 'link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页' },
+  'performance-usage': { label: 'Performance & usage', localeNs: 'chat', localeKey: 'settings.performance.title', keywords: 'performance usage token speed compact detailed 性能与用量 用量显示 速度' },
   'developer-tools': { label: 'Developer tools', keywords: 'developer tools devtools inspect debug console 开发者工具 调试 控制台' },
 }
 
@@ -237,8 +238,9 @@ function cjkChunks(core) {
 }
 
 function buildQueryPlan(query) {
-  const raw = query.trim().toLowerCase()
-  const norm = normalize(query)
+  const str = String(query ?? '')
+  const raw = str.trim().toLowerCase()
+  const norm = normalize(str)
   const tokens = norm.split(' ').filter(Boolean)
   const hasCjk = CJK_RE.test(norm)
   const stripped = hasCjk ? stripZhFillers(norm) : ''
@@ -319,13 +321,22 @@ function dynamicDshItemEntries(dsh) {
   const items = dsh?.items ?? []
   if (items.length === 0) return []
   const handled = new Set(['appearance', 'font-size', 'permission', 'language', 'composer-enter', 'session-log-deepseek', 'notifications'])
+  const locale = dsh?.preferences?.locale
   const entries = []
   for (const row of items) {
     const id = row?.id
     if (!id || handled.has(id)) continue
     const known = DSH_GENERAL_ITEM_META[id]
-    const label = row.label || known?.label || id
-    const title = known ? t(known.label) : label
+    const hostLabel = typeof row.label === 'string' && row.label.trim() !== '' && row.label !== id ? row.label.trim() : ''
+    let prefTitle = ''
+    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === 'function') {
+      try {
+        const translated = locale.bind(known.localeNs)(known.localeKey)
+        if (translated && translated !== known.localeKey) prefTitle = translated
+      } catch { /* fallback below */ }
+    }
+    const label = known?.label || hostLabel || id
+    const title = hostLabel || prefTitle || t(label)
     const meta = `${t('General')} › ${t('Advanced')}`
     const keywords = known?.keywords ?? id
     entries.push({
@@ -346,10 +357,13 @@ function dynamicDshItemEntries(dsh) {
   return entries
 }
 
-function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode }) {
+function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
   const host = ownWindow ? 'desktop' : 'plugin'
+  const classic = surfaceMode === 'agent'
   const defs = shortcutsForHost(host).filter(def => def.id !== 'shortcuts'
     && (!def.requiresSurface || hasSurface)
+    && (!def.requiresBrowser || roster?.browser !== false)
+    && (!classic || (!def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch))
     && (def.slot === undefined || def.slot === 0))
   return defs.map((def) => {
     const rawLabel = surfaceMode === 'agent' && def.classicLabel ? def.classicLabel : def.label
@@ -392,11 +406,13 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
   if (plan.tokens.length === 0) return []
   const dshSections = dsh?.sections ?? []
   const dshItems = dsh?.items ?? []
+  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0
+  const hasDshItem = id => dshItems.some(row => row?.id === id)
   const hasDshPlugins = dshSections.some(row => row?.id === 'plugins')
   const hasWebSearch = dshSections.some(row => row?.id === 'web-search')
   const hasEngineDiagnostics = dshSections.some(row => row?.id === 'engine-diagnostics')
-  const hasLanguageItem = dsh === null || dshItems.length === 0 || dshItems.some(row => row?.id === 'language')
   const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === undefined)
+  const flatLayout = layoutOf(roster?.prefs) === 'flat'
   const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow)
   const surfaceMode = dsh?.surfaceMode ?? 'bot'
   const engineEntries = [
@@ -441,7 +457,9 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
       && (!entry.requiresDesktopProxy || hasDesktopProxy)
       && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)
       && (!entry.requiresOwnWindow || ownWindow)
-      && (!entry.requiresLanguageItem || hasLanguageItem))
+      && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem))
+      && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem))
+      && (!entry.requiresFlatLayout || flatLayout))
     .map((entry) => {
       const title = t(entry.label)
       const meta = settingMeta(entry)
@@ -471,7 +489,7 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
   })
   const dshGeneralEntries = pageAvailable('general') ? dynamicDshItemEntries(dsh) : []
   const shortcutEntries = pageAvailable('shortcuts')
-    ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode })
+    ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster })
     : []
 
   const scoredSettings = [
@@ -515,9 +533,8 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
 const KIND_TITLES = { setting: 'Settings', bot: 'Bots', room: 'Group chats', model: 'Models', action: 'Models' }
 
 // Highlights matched query terms inside a search result title without altering its text content.
-function highlightTitle(text, query) {
-  if (!text || !query) return text
-  const plan = buildQueryPlan(query)
+function highlightTitle(text, plan) {
+  if (!text || !plan || plan.tokens.length === 0) return text
   const needles = [...new Set([
     ...(plan.raw.length >= 1 ? [plan.raw] : []),
     ...plan.tokens,
@@ -564,9 +581,10 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
     return () => { if (opener && typeof opener.focus === 'function' && opener.isConnected !== false) opener.focus({ preventScroll: true }) }
   }, [])
   const empty = query.trim() === ''
+  const queryPlan = useMemo(() => (empty ? null : buildQueryPlan(query)), [empty, query])
   const hits = useMemo(
     () => (empty ? quickHits({ roster, pageAvailable, hasSurface }) : searchHits(query, { roster, extra, dsh, pageAvailable, hasSurface })),
-    [empty, query, roster, extra, dsh, hasSurface],
+    [empty, query, roster, extra, dsh, pageAvailable, hasSurface],
   )
   useEffect(() => { setIndex(0) }, [query])
   useEffect(() => { inputRef.current?.focus?.({ preventScroll: true }) }, [])
@@ -603,7 +621,7 @@ export function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasS
       onClick: () => pick(hit),
     },
     icon(hit),
-    h('span', { className: 'bt-set-search-title' }, empty ? hit.title : highlightTitle(hit.title, query)),
+    h('span', { className: 'bt-set-search-title' }, empty ? hit.title : highlightTitle(hit.title, queryPlan)),
     hit.meta && hit.meta !== hit.title ? h('span', { className: 'bt-set-search-meta' }, hit.meta) : null))
   })
   return h(Dialog, {
