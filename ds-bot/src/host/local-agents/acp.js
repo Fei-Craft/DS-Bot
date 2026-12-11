@@ -16,7 +16,14 @@ const CLIENT = { name: 'ds-bot', version: '1' }
 // DS Bot's loopback MCP server, which carries the Bot's team tools.
 const MCP_SERVER = 'dsbot'
 const AUTH_ERROR = /not signed in|not logged in|login required|unauthorized|authentication/i
+const AUTH_CODE = /^(?:auth[-_]failed|unauthorized|unauthenticated|authentication[-_]failed|not[-_]logged[-_]in|local[-_]agent[-_]signin)$/i
 const TIMEOUT_ERROR = /timed out|timeout/i
+const EMPTY_MODEL_CATALOG = Symbol('empty model catalog')
+
+function isModelAuthError(error) {
+  const upstream = [error, error?.data, error?.data?.error]
+  return upstream.some(info => AUTH_ERROR.test(String(info?.message ?? info?.detail ?? '')) || AUTH_CODE.test(info?.code ?? ''))
+}
 // One switch in the per-model walk gets a bounded share of the walk's total
 // budget, so a single slow answer cannot starve the models behind it (#2564).
 const MODEL_EFFORT_PROBE_REQUEST_MS = 5_000
@@ -58,9 +65,10 @@ const REPORTED_TOOL_CALLS_MAX = 1_000
 // {type:'context',used?,size?} (how full the CLI's own context is) |
 // {type:'compaction',status:'started'|'completed'|'failed'}
 const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not switch to a ${preset} mode, so the turn did not start. Pick a permission preset for this Session.`), { code: 'LOCAL_AGENT_MODE' })
+const openingClosed = name => Object.assign(new Error(`${name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, onListedUpdate, catalog } = {}) {
+  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs = 500, onListedUpdate, catalog } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
@@ -70,8 +78,8 @@ export class AcpEngine {
     this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.closeTimeoutMs = closeTimeoutMs
     this.unloadWaitTimeoutMs = unloadWaitTimeoutMs
+    this.catalogRetryDelayMs = catalogRetryDelayMs
     this.onListedUpdate = onListedUpdate
-    this.hasModelConfig = false
     this.child = undefined
     this.peer = undefined
     this.starting = undefined
@@ -954,11 +962,55 @@ export class AcpEngine {
   }
 
   async openInWorker(dshSessionId, openArgs) {
+    const { signal, onAttach } = openArgs
+    const pinned = openArgs.expectedPeer !== undefined || openArgs.expectedRetainedEntry !== undefined
+    const canRetry = this.engine.sessionPerProcess === true && !pinned
+    const openToken = new AbortController()
+    let pending = this.pendingOpens.get(dshSessionId)
+    if (pending === undefined) {
+      pending = new Set()
+      this.pendingOpens.set(dshSessionId, pending)
+    }
+    pending.add(openToken)
+    let attached = false
+    const workerArgs = canRetry && onAttach !== undefined
+      ? { ...openArgs, onAttach: (meta, details) => {
+        attached = meta !== undefined
+        onAttach(meta, details)
+      } }
+      : openArgs
+    try {
+      if (!canRetry) return await this.openWorkerSession(dshSessionId, workerArgs, openToken, pinned)
+      const retrySignal = signal === undefined ? openToken.signal : AbortSignal.any([signal, openToken.signal])
+      for (let attempt = 0; ; attempt += 1) {
+        retrySignal.throwIfAborted()
+        if (this.retired) throw openingClosed(this.engine.name)
+        try {
+          return await this.openWorkerSession(dshSessionId, workerArgs, openToken, pinned)
+        } catch (error) {
+          if (error?.[EMPTY_MODEL_CATALOG] !== true) throw error
+          // openWorkerSession already closed this worker. Drop its attach metadata
+          // before either waiting for a replacement or returning the final error.
+          if (attached) workerArgs.onAttach(undefined)
+          if (attempt > 0) throw error
+          try {
+            await delay(this.catalogRetryDelayMs, undefined, { signal: retrySignal })
+          } finally {
+            retrySignal.throwIfAborted()
+          }
+        }
+      }
+    } finally {
+      pending.delete(openToken)
+      if (pending.size === 0 && this.pendingOpens.get(dshSessionId) === pending) this.pendingOpens.delete(dshSessionId)
+    }
+  }
+
+  async openWorkerSession(dshSessionId, openArgs, openToken, pinned) {
     const ephemeral = openArgs.ephemeral === true
     const cwd = openArgs.cwd ? resolve(openArgs.cwd) : ''
     // Each new bridge needs a fresh Devin runtime, even when opens overlap.
     const key = this.engine.sessionPerProcess ? Symbol(dshSessionId) : cwd
-    const pinned = openArgs.expectedPeer !== undefined || openArgs.expectedRetainedEntry !== undefined
     const existing = !pinned && ephemeral && this.engine.cwdPerProcess && !this.engine.sessionPerProcess ? this.activeWorker() : undefined
     let worker = existing ?? this.workers.get(key)
     if (pinned) {
@@ -970,23 +1022,16 @@ export class AcpEngine {
       worker = this.spawnWorker(this.engine.cwdPerProcess ? cwd : undefined)
       this.workers.set(key, worker)
     }
-    const openToken = { forgotten: false }
-    let pending = this.pendingOpens.get(dshSessionId)
-    if (pending === undefined) {
-      pending = new Set()
-      this.pendingOpens.set(dshSessionId, pending)
-    }
-    pending.add(openToken)
     worker.inFlight += 1
     try {
       const session = await worker.open(dshSessionId, openArgs)
-      if (openToken.forgotten || worker.retired) {
+      if (openToken.signal.aborted || worker.retired) {
         if (worker.sessions.get(dshSessionId) === session) worker.forget(dshSessionId)
         // Skip session/close if this worker will shut down right after in finally.
-        if (openToken.forgotten && !worker.retired && (worker.committed.size > 0 || worker.inFlight > 1 || worker.keepWarm)) {
+        if (openToken.signal.aborted && !worker.retired && (worker.committed.size > 0 || worker.inFlight > 1 || worker.keepWarm)) {
           await worker.closeSession(session).catch(() => {})
         }
-        throw Object.assign(new Error(`${this.engine.name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
+        throw openingClosed(this.engine.name)
       }
       const prevWorker = this.sessionWorkers.get(dshSessionId)
       const retiredPrev = prevWorker !== undefined && prevWorker !== worker
@@ -1009,8 +1054,6 @@ export class AcpEngine {
       if (retiredPrev !== undefined) void retiredPrev.close().catch(() => {})
       return session
     } finally {
-      pending.delete(openToken)
-      if (pending.size === 0) this.pendingOpens.delete(dshSessionId)
       worker.inFlight -= 1
       if (this.maybeRetireWorker(worker)) await worker.close().catch(() => {})
     }
@@ -1272,6 +1315,10 @@ export class AcpEngine {
       if (modelKey !== '') {
         modelReply = await this.setOption(session, 'model', modelKey, { signal }).catch((error) => {
           if (signal?.aborted || peer.closeError !== undefined || this.peer === undefined || error?.code === 'LOCAL_AGENT_EXIT') throw error
+          if (isModelAuthError(error)) throw error
+          if (configOptionsOf(reply?.configOptions ?? [], 'model') === undefined && (reply?.models?.availableModels?.length ?? 0) === 0) {
+            throw Object.assign(new Error(`${this.engine.name} model catalog is temporarily unavailable.`), { code: 'LOCAL_AGENT_BUSY', [EMPTY_MODEL_CATALOG]: true })
+          }
           throw Object.assign(new Error(`${this.engine.name} did not switch to the model ${modelKey}: ${error?.message ?? error}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
         })
       }
@@ -1346,7 +1393,7 @@ export class AcpEngine {
     }
     const onReply = onReplySince()
     const option = configOptionsOf(session.configOptions ?? [], category)
-    if (category === 'model' && option === undefined && !this.hasModelConfig && (session.models?.length ?? 0) > 0) {
+    if (category === 'model' && option === undefined && !this.catalog.hasModelConfig && (session.models?.length ?? 0) > 0) {
       await peer.request('session/set_model', { sessionId: session.acpSessionId, modelId: value }, { timeout: 15_000, onReply, signal })
       return
     }
@@ -1397,7 +1444,7 @@ export class AcpEngine {
     } catch (error) {
       if (signal?.aborted || session?._aborted === true) throw error
       // Agents from before configOptions take model or mode via the legacy request.
-      if (category === 'model' && option === undefined && !this.hasModelConfig) {
+      if (category === 'model' && option === undefined && !this.catalog.hasModelConfig && !isModelAuthError(error)) {
         await peer.request('session/set_model', { sessionId: session.acpSessionId, modelId: value }, { timeout: 15_000, onReply, signal })
         return
       }
@@ -1662,7 +1709,7 @@ export class AcpEngine {
     if (this.usesWorkers) {
       const pending = this.pendingOpens.get(dshSessionId)
       if (pending !== undefined) {
-        for (const token of pending) token.forgotten = true
+        for (const token of pending) token.abort(openingClosed(this.engine.name))
       }
       const worker = this.sessionWorkers.get(dshSessionId)
       if (worker === undefined) return
@@ -1974,7 +2021,7 @@ export class AcpEngine {
     this.launchProbe?.abort(new Error(`${this.engine.name} closed`))
     this.closeRetainedMcps()
     for (const pending of this.pendingOpens.values()) {
-      for (const token of pending) token.forgotten = true
+      for (const token of pending) token.abort(openingClosed(this.engine.name))
     }
     this.pendingOpens.clear()
     const toClose = new Set(this.probeWorkers)
@@ -2086,7 +2133,7 @@ export class AcpEngine {
     const appliedSeqs = this.catalog.modelAppliedSeq ??= new Map()
     const stampModel = modelId => appliedSeqs.set(modelId, seq)
     const evidenceFresh = modelId => seq >= (appliedSeqs.get(modelId) ?? 0)
-    if (configOptionsOf(configOptions ?? [], 'model') !== undefined) this.hasModelConfig = true
+    if (configOptionsOf(configOptions ?? [], 'model') !== undefined) this.catalog.hasModelConfig = true
     const rawModes = !stale ? reply?.modes?.availableModes ?? configOptionsOf(configOptions ?? [], 'mode')?.options : undefined
     const modes = Array.isArray(rawModes) && rawModes.length > 0 ? rawModes : undefined
     const rawModels = reply?.models?.availableModels

@@ -293,6 +293,8 @@ export class LocalAgentAdapter extends LlmAdapter {
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
     const current = this.modelEpochOf(route)
     if (epoch !== undefined && epoch !== current) return false
+    const discovered = (models ?? []).filter(model => model.id !== 'default')
+    if (discovered.length === 0) return false
     const scoped = this.specOf(route)?.modelScopedThoughtLevels
     const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
     if (scoped && cwd !== undefined) this.modelCatalogCwds.set(route, cwd)
@@ -301,17 +303,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.bumpModelEpoch(route)
       this.probes.delete(route)
     }
-    const listed = (models ?? []).filter(model => model.id !== 'default')
-      .map(model => ({
-        provider: route,
-        id: model.id,
-        name: model.name ?? model.id,
-        // Every consumer of `reasoning.efforts` — the client's left-to-right
-        // effort bar and this adapter's cheapest-level pick in ask() — assumes a
-        // weak-to-strong list, while CLIs report their own order (Grok lists
-        // xhigh first). The list is normalized here, once, at the intake.
-        ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
-      }))
+    const listed = discovered.map(model => ({
+      provider: route,
+      id: model.id,
+      name: model.name ?? model.id,
+      // Every consumer of `reasoning.efforts` — the client's left-to-right
+      // effort bar and this adapter's cheapest-level pick in ask() — assumes a
+      // weak-to-strong list, while CLIs report their own order (Grok lists
+      // xhigh first). The list is normalized here, once, at the intake.
+      ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
+    }))
     this.modelCache.set(route, listed)
     if (scoped && cwd !== undefined && epoch === undefined) this.workspaceModelProbes.get(route)?.delete(`${cwd}\u0000default`)
     // Only the selected model's live options are authoritative; other entries
