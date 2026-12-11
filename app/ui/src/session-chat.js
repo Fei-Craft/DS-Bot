@@ -1322,6 +1322,7 @@ const AssistantRow = memo(function AssistantRow({
       }) : null,
       (hasTexts || hasImages) ? h('div', {
         className: 'dsb-dsh-asst',
+        title: hasTime ? clockLabel(row.time) : undefined,
         'data-bt-flow-kind': 'assistant',
         'data-in-process': inProcess ? '' : undefined,
         'data-streaming': row.streaming ? '' : undefined,
