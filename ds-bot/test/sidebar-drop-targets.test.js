@@ -7,8 +7,8 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { dropSlotKeys } from '../src/shared/sidebar-slots.js'
-import { LIST_END, mainSlotKey, nodeKeyOf, nodeOfKey, slotAtPoint } from '../src/client/sidebar-order.js'
+import { dropSlotKeys, nodeKeyOf, nodeOfKey, slotAtPoint } from '../src/client/sidebar-drop.js'
+import { LIST_END, mainSlotKey } from '../src/client/sidebar-order.js'
 import { SHELL_CSS } from '../src/client/styles.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
