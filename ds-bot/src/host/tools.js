@@ -22,6 +22,7 @@ import { within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { splitProfileRoute } from './local-agents/engines.js'
+import { admittedToolEntries } from './dsh-tools-compat.js'
 import { NAME_MAX } from './requests.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
 import { splitRef, unquote } from './text.js'
@@ -3399,12 +3400,17 @@ export function install(rt) {
     if (scope === undefined || !rt.isBotSession(id)) return
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     if (!prefixes.some(Boolean)) return
-    if (typeof ctx.tools.definitions !== 'function') return
+    // `definitions()` was removed in DSH 0.2.3 (#3633): enumerate through the compat
+    // helper (`definitions(scope, toolSet)` identity on 0.2.2, `getAll(scope)` on
+    // 0.2.3, which already applies shadowing/restrictions). No enumeration means
+    // leave the assembly untouched rather than throw on a removed API.
+    if (admittedToolEntries(ctx.tools, scope) === undefined) return
     const filtered = {
       dispose() {},
       view(viewScope) {
         if (viewScope !== scope) return new Map()
-        const tools = ctx.tools.definitions(scope, toolSet)
+        const tools = admittedToolEntries(ctx.tools, scope)
+          ?? (typeof ctx.tools.definitions === 'function' ? [...ctx.tools.definitions(scope, toolSet)] : [])
         return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
       },
     }

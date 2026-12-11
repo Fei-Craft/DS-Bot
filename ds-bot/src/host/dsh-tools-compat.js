@@ -48,6 +48,43 @@ export function resolveExecutionDefinition(tools, exec) {
   return tools?.get?.(name, exec.agent, exec.toolSet)
 }
 
+// Enumerate the tools `scope` may call as program bindings, across DSH 0.2.2 and 0.2.3.
+// Returns the admitted definitions (already filtered to executable entries), or
+// `undefined` when the host offers no enumeration at all — callers fail closed on that
+// instead of throwing on the removed 0.2.2-only APIs (#3633).
+// - DSH 0.2.2: `definitions(scope)` filtered by `executable(name, scope) === tool`, so
+//   shadowed/masked entries never become bindings.
+// - DSH 0.2.3: `definitions`/`executable` are gone; `getAll(scope)` already applies
+//   shadowing and restrictions for the scope's selected root, so its entries are the
+//   admitted set. A PTC root there serves only `run_code` — callers drop it — hence an
+//   empty result rather than approximate bindings from registrations ds-bot cannot see.
+export function admittedToolEntries(tools, scope) {
+  if (typeof tools?.definitions === 'function') {
+    let defs
+    try {
+      defs = tools.definitions(scope)
+    } catch {
+      return undefined
+    }
+    if (!Array.isArray(defs)) return undefined
+    if (typeof tools?.executable !== 'function') return defs.filter(tool => tool !== null && typeof tool === 'object' && typeof tool.name === 'string')
+    try {
+      return defs.filter(tool => tool !== null && typeof tool === 'object' && typeof tool.name === 'string' && tools.executable(tool.name, scope) === tool)
+    } catch {
+      return undefined
+    }
+  }
+  if (typeof tools?.getAll === 'function') {
+    try {
+      const entries = tools.getAll(scope)
+      return Array.isArray(entries) ? entries.filter(tool => tool !== null && typeof tool === 'object' && typeof tool.name === 'string') : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
 // Check whether a named tool is currently executable for `exec.agent` across DSH 0.2.2 and 0.2.3.
 // On 0.2.2, `tools.executable(name, agent, toolSet)` honors agent masking and per-step `toolSet`.
 // On 0.2.3 (`executable` removed):
