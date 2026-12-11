@@ -252,6 +252,8 @@ var init_zh = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
       "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
       "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
+      "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
+      "Automatic learning must be on or off": "请开启或关闭自动学习建议",
       "Review for me": "替我审批",
       "Permissions: {permission}": "权限：{permission}",
       "Read files only; changes require approval.": "只读文件；任何修改都需审批。",
@@ -4417,6 +4419,8 @@ var init_ja = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
       "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
       "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
+      "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
+      "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
       "Review for me": "代わりに審査",
       "Permissions: {permission}": "権限：{permission}",
       "Read files only; changes require approval.": "ファイルの閲覧のみ。変更には承認が必要です。",
@@ -8986,6 +8990,8 @@ var init_ko = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
       "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
       "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
+      "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
+      "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
       "Review for me": "대신 검토",
       "Permissions: {permission}": "권한: {permission}",
       "Read files only; changes require approval.": "파일 읽기만 가능하며 변경 시 승인이 필요합니다.",
@@ -13600,6 +13606,8 @@ var init_es = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
       "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
       "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
+      "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
+      "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
       "Review for me": "Revisar por mí",
       "Permissions: {permission}": "Permisos: {permission}",
       "Read files only; changes require approval.": "Solo lectura; los cambios requieren aprobación.",
@@ -18214,6 +18222,8 @@ var init_fr = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La révision automatique de la mémoire envoie des extraits de conversation et les entrées de mémoire enregistrées pertinentes au fournisseur du modèle sélectionné.",
       "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
       "Automatic memory review must be on or off": "Activez ou désactivez la révision automatique de la mémoire",
+      "Automatic skill & AGENTS.md suggestions": "Suggestions automatiques de compétences et d’AGENTS.md",
+      "Automatic learning must be on or off": "Activez ou désactivez les suggestions d’apprentissage automatiques",
       "Review for me": "Examiner pour moi",
       "Permissions: {permission}": "Autorisations : {permission}",
       "Read files only; changes require approval.": "Lecture seule ; toute modification demande votre accord.",
@@ -22783,6 +22793,8 @@ var init_de = __esm({
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
       "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
       "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
+      "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
+      "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
       "Review for me": "Für mich prüfen",
       "Permissions: {permission}": "Berechtigungen: {permission}",
       "Read files only; changes require approval.": "Nur Lesen; Änderungen erfordern eine Genehmigung.",
@@ -101155,6 +101167,7 @@ var SEARCH_ENTRIES = [
   { id: "network", label: "Proxy", group: "General", page: "general", icon: "general", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义" },
   { id: "memory", label: "Memory", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回" },
   { id: "memory-review", label: "Automatic memory review", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider 自动审查 记忆 模型" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
   { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
   { id: "notifications", label: "Notifications", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "notify alert desktop badge mute system notifications 通知 提醒 桌面通知 角标 静音" },
   { id: "permission", label: "Default permissions", group: "General", page: "general", icon: "general", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批" },
@@ -101258,7 +101271,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
   const settings = [
-    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)).map((entry) => ({
+    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true)).map((entry) => ({
       ...entry,
       kind: "setting",
       title: t(entry.label),
@@ -103273,6 +103286,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
             unsetLabel: t("Use Bot model"),
             onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
+        ) : null,
+        roster.learningAvailable === true ? (0, import_react104.createElement)(
+          SettingRow,
+          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions") },
+          (0, import_react104.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
         ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react104.createElement)(
           SettingRow,

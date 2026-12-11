@@ -204,6 +204,8 @@ export const ZH = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
   "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
   "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
+  "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
+  "Automatic learning must be on or off": "请开启或关闭自动学习建议",
   'Review for me': '替我审批',
   'Permissions: {permission}': '权限：{permission}',
   'Read files only; changes require approval.': '只读文件；任何修改都需审批。',
