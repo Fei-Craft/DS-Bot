@@ -258,22 +258,6 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
   }),
 
-  // --- Event probes, subscriptions & dead-letters ---
-  entry({
-    name: 'events',
-    scope: 'bot-home',
-    kind: 'dir',
-    owner: 'src/host/events/index.js',
-    writeDiscipline: 'dir-entries',
-    writeLeaseRequired: true,
-    recovery: 'Pull probe configs, runtime ETag/cursor snapshots, subscriptions, and dead-letters written via mode 0600 temp+flush+rename under assertTeamWriteLease; runtime cursors rebuild cleanly on next baseline.',
-    rebuildable: false,
-    hideFromBots: true,
-    moveWithData: true,
-    privacyTier: 'private-shared',
-    privacyShared: true,
-  }),
-
   // --- Memory store & write-ahead journal ---
   entry({
     name: 'memory',

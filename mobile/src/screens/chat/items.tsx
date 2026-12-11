@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
@@ -12,13 +12,14 @@ import { inkColor, radius, type as typeScale, useTheme, type Palette } from '../
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
-import { fetchChatImageEntry, originalImageCache, previewImageCache, retainImageEntry } from '../../team/image-cache.ts'
+import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
 import { ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import { viewAnswerText } from 'deep-view/core'
 import type { FileRef } from '../../team/file-preview.ts'
+import { PhotoActions } from './photo-actions.tsx'
 
 export interface ImageRef { attachmentId: string; mime?: string; name?: string }
 
@@ -414,20 +415,26 @@ function ImageGrid({ refs, sessionId, p }: { refs: ImageRef[]; sessionId: string
 export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs: ImageRef[]; index: number } | null; onClose: () => void }) {
   const insets = useSafeAreaInsets()
   const width = Dimensions.get('window').width
-  const [at, setAt] = useState(0)
-  useEffect(() => { if (open !== null) setAt(open.index) }, [open])
+  // The page comes from `open.index` in the very render that opens the viewer, and a swipe
+  // moves it from there. Waiting for an effect would let the first frame act on the page the
+  // previous opening left behind, so the photo shown, its name and its bytes could differ.
+  const [swiped, setSwiped] = useState<{ open: typeof open; at: number } | undefined>(undefined)
+  const at = open === null ? 0 : swiped?.open === open ? swiped.at : open.index
   const refs = open?.refs ?? []
   const states = useImages(open?.sessionId ?? '', refs)
   const whole = useOriginal(open?.sessionId ?? '', open !== null ? refs[at] : undefined)
+  // The computer's name for the photo, which the image itself does not carry.
+  const activeName = refs[at]?.name
+  const photo = useMemo(() => photoFromCachedImage(whole, activeName), [whole, activeName])
   return (
     <Modal visible={open !== null} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.viewer}>
         {open !== null ? (
           <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
             contentOffset={{ x: open.index * width, y: 0 }}
-            onMomentumScrollEnd={event => setAt(Math.round(event.nativeEvent.contentOffset.x / width))}>
+            onMomentumScrollEnd={event => setSwiped({ open, at: Math.round(event.nativeEvent.contentOffset.x / width) })}>
             {refs.map((ref, index) => {
-              const uri = (index === at ? whole : undefined) ?? states[index]?.uri
+              const uri = (index === at ? whole?.uri : undefined) ?? states[index]?.uri
               return (
                 <Pressable key={ref.attachmentId} onPress={onClose} style={{ width, flex: 1, justifyContent: 'center' }}>
                   {uri !== undefined ? <Image source={{ uri }} style={{ width, height: '100%' }} resizeMode="contain" accessibilityLabel={ref.name ?? t('Image')} /> : <ActivityIndicator color="#fff" />}
@@ -442,6 +449,13 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
             <Text style={[typeScale.settingsRow, { color: '#fff' }]}>{t('Done')}</Text>
           </Pressable>
         </View>
+        {open === null ? null : (
+          <PhotoActions
+            key={`${open.sessionId}:${at}:${refs[at]?.attachmentId ?? ''}`}
+            photo={photo}
+            bottom={insets.bottom + 18}
+          />
+        )}
       </View>
     </Modal>
   )
@@ -491,26 +505,29 @@ function useImages(sessionId: string, refs: ImageRef[]): ImageState[] {
 }
 
 // The original of the photo open in the viewer; the preview shows until it arrives.
-function useOriginal(sessionId: string, ref: ImageRef | undefined): string | undefined {
+// The entry is kept with the key it was fetched for: after a swipe the state still holds
+// the previous photo until the effect runs, and pairing it with the new ref's name would
+// show, share or save the wrong image.
+function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage | undefined {
   const { call, callBinary } = useTeam()
   const key = ref === undefined ? undefined : `${sessionId}:${ref.attachmentId}`
-  const [uri, setUri] = useState<string | undefined>(undefined)
+  const [held, setHeld] = useState<{ key: string; entry: CachedImage } | undefined>(undefined)
   useEffect(() => {
-    if (key === undefined || ref === undefined) { setUri(undefined); return }
+    if (key === undefined || ref === undefined) { setHeld(undefined); return }
     let live = true
     let release: (() => void) | undefined
     const kept = originalImageCache.get(key)
     if (kept?.uri !== undefined) {
       release = retainImageEntry(kept)
-      setUri(kept.uri)
+      setHeld({ key, entry: kept })
       return () => { live = false; release?.() }
     }
-    setUri(undefined)
+    setHeld(undefined)
     fetchChatImageEntry(call, callBinary, sessionId, ref.attachmentId, false)
       .then(entry => {
         if (!live || entry.uri === undefined) return
         release = retainImageEntry(entry)
-        setUri(entry.uri)
+        setHeld({ key, entry })
       })
       .catch(() => {})
     return () => {
@@ -518,7 +535,10 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): string | und
       release?.()
     }
   }, [key, call, callBinary])
-  return uri
+  if (key === undefined) return undefined
+  const cached = originalImageCache.get(key)
+  if (cached?.uri !== undefined) return cached
+  return held?.key === key ? held.entry : undefined
 }
 
 // The bottom sheet a long-press opens: copy the source text or read it in a

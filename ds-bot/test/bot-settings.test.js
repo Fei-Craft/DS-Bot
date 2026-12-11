@@ -100,17 +100,54 @@ test('a private Bot can always turn privacy off, and cannot become Main or be du
   assert.equal(tree.some(node => node.props?.onClick && node.props.className === 'bt-set-row bt-bs-row' && JSON.stringify(node).includes('Duplicate')), false)
 })
 
-test('RunModeCard combines Engine and Model into one unified card without prose hints', () => {
-  const tree = settings(bot)
-  const runCard = tree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
-  assert.ok(runCard, 'BotSettingsForm mounts RunModeCard')
-  const rendered = walk(runCard.type(runCard.props))
-  const text = JSON.stringify(rendered)
-  assert.match(text, /"title":"Model"/)
-  assert.match(text, /Built-in engine/)
-  assert.match(text, /"allowEngineSwitch":true/)
-  assert.doesNotMatch(text, /Answers with a model served by DS Bot/)
-  assert.doesNotMatch(text, /Answers through this CLI/)
+test('RunModeCard keeps Built-in engine row in global Settings while omitting redundant engine label in the right drawer', () => {
+  // Global Settings modal (default drawer=false): preserves origin/dev Built-in engine / CLI label and row structure.
+  const globalTree = settings(bot)
+  const globalCard = globalTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
+  assert.ok(globalCard, 'BotSettingsForm mounts RunModeCard')
+  assert.equal(globalCard.props.drawer, false)
+  const globalRendered = walk(globalCard.type(globalCard.props))
+  const globalText = JSON.stringify(globalRendered)
+  assert.match(globalText, /"title":"Model"/)
+  assert.match(globalText, /Built-in engine/)
+  assert.equal(globalRendered.some(node => node.props?.className === 'bt-bs-label'), true, 'global RunModeCard keeps original row label')
+  assert.equal(globalRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer')), false, 'global RunModeCard stays free of drawer-only classes')
+  assert.match(globalText, /"allowEngineSwitch":true/)
+  assert.doesNotMatch(globalText, /Answers with a model served by DS Bot/)
+  assert.doesNotMatch(globalText, /Answers through this CLI/)
+
+  // Bot right details drawer (drawer=true): omits redundant Built-in engine / duplicate CLI row label.
+  const drawerTree = walk(BotSettingsForm({
+    bot,
+    roster: { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false },
+    actions: {},
+    run: fn => fn,
+    drawer: true,
+  }))
+  const drawerCard = drawerTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
+  assert.ok(drawerCard, 'drawer BotSettingsForm mounts RunModeCard')
+  assert.equal(drawerCard.props.drawer, true)
+  const drawerRendered = walk(drawerCard.type(drawerCard.props))
+  const drawerText = JSON.stringify(drawerRendered)
+  assert.match(drawerText, /"title":"Model"/)
+  assert.doesNotMatch(drawerText, /Built-in engine/)
+  assert.equal(drawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer RunModeCard omits redundant row label')
+  assert.equal(drawerRendered.some(node => typeof node.props?.className === 'string' && node.props.className.includes('bt-runmode-drawer-row')), true, 'drawer RunModeCard uses drawer-scoped full-width row')
+
+  const cliBot = { ...bot, model: 'local-claude-code/default', engine: 'local-claude-code' }
+  const cliDrawerTree = walk(BotSettingsForm({
+    bot: cliBot,
+    roster: {
+      mainBotIds: [], mainBotId: null, rooms: [], memory: false,
+      models: [{ ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'CLI default' }],
+    },
+    actions: {},
+    run: fn => fn,
+    drawer: true,
+  }))
+  const cliDrawerCard = cliDrawerTree.find(node => typeof node.type === 'function' && node.type.name === 'RunModeCard')
+  const cliDrawerRendered = walk(cliDrawerCard.type(cliDrawerCard.props))
+  assert.equal(cliDrawerRendered.some(node => node.props?.className === 'bt-bs-label'), false, 'drawer CLI RunModeCard omits duplicate CLI row label')
 })
 
 test('working folder uses a fixed-height staged multi-select picker without layout-shifting chips', async () => {

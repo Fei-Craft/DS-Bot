@@ -70,6 +70,7 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280 } = {}
   if (/<[a-z][\s\S]*>/iu.test(protectedText)) {
     text = protectedText
       .replace(/<\s*table\b[^>]*>[\s\S]*?<\s*\/\s*table\s*>/giu, '\n')
+      .replace(/<\s*details\b[^>]*>[\s\S]*?<\s*\/\s*details\s*>/giu, '\n')
       .replace(/<\s*h([1-6])\b[^>]*>/giu, (_, level) => `\n${'#'.repeat(Number(level))} `)
       .replace(/<\s*br\s*\/?>/giu, '\n')
       .replace(/<\s*\/(?:li|p|div|h[1-6]|tr)\s*>/giu, '\n')

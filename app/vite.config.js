@@ -1,18 +1,29 @@
-import { resolve } from 'node:path'
+import { resolve, sep as nativeSep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build as esbuild } from 'esbuild'
 import { defineConfig } from 'vite'
 import { scaleCss } from '../ds-bot/src/client/css-scale.js'
 
-const here = fileURLToPath(new URL('.', import.meta.url))
-const clientDir = resolve(here, '../ds-bot/src/client')
-const primitives = fileURLToPath(new URL('./ui/src/primitives.js', import.meta.url))
-const dshClientStoreCompat = fileURLToPath(new URL('./ui/src/dsh-client-store-compat.js', import.meta.url))
-const dshPrimitivesShims = fileURLToPath(new URL('./ui/src/dsh-primitives-shims.js', import.meta.url))
-const lazySettingsEntry = fileURLToPath(new URL('./ui/src/settings-entry-lazy.js', import.meta.url))
-const lazySettingsPages = fileURLToPath(new URL('./ui/src/settings-pages-lazy.js', import.meta.url))
-const lazyClientDir = fileURLToPath(new URL('./ui/src/lazy-client/', import.meta.url))
+// Rolldown/Vite normalize module IDs to POSIX forward slashes on Windows (`C:/...`);
+// returning raw `fileURLToPath`/`path.resolve` backslash paths makes Rolldown treat the
+// same file as two distinct modules, duplicating chunks and splitting React Context/caches.
+// Only normalize when the native path separator is backslash so valid POSIX paths containing
+// literal backslashes are never rewritten.
+export const toVitePath = (p, sep = nativeSep) => (
+  typeof p === 'string' ? (sep === '\\' ? p.replaceAll('\\', '/') : p) : ''
+)
+
+const here = toVitePath(fileURLToPath(new URL('.', import.meta.url)))
+const clientDir = toVitePath(resolve(here, '../ds-bot/src/client'))
+const uiSrcDir = toVitePath(fileURLToPath(new URL('./ui/src', import.meta.url))).replace(/\/+$/, '')
+const primitives = toVitePath(fileURLToPath(new URL('./ui/src/primitives.js', import.meta.url)))
+const dshClientStoreCompat = toVitePath(fileURLToPath(new URL('./ui/src/dsh-client-store-compat.js', import.meta.url)))
+const dshPrimitivesShims = toVitePath(fileURLToPath(new URL('./ui/src/dsh-primitives-shims.js', import.meta.url)))
+const lazySettingsEntry = toVitePath(fileURLToPath(new URL('./ui/src/settings-entry-lazy.js', import.meta.url)))
+const lazySettingsPages = toVitePath(fileURLToPath(new URL('./ui/src/settings-pages-lazy.js', import.meta.url)))
+const lazyClientDir = toVitePath(fileURLToPath(new URL('./ui/src/lazy-client/', import.meta.url)))
+const lazyTarget = (file) => toVitePath(resolve(lazyClientDir, file))
 const APP_UI_SRC_CSS = /\/app\/ui\/src\/[^/]+\.css(?:\?.*)?$/
 
 // Scale static app/ui/src/*.css border-radius and px typography with --bt-r and --bt-fs
@@ -21,7 +32,7 @@ const scaleAppCss = {
   name: 'ds-bot-scale-css',
   enforce: 'pre',
   transform(code, id) {
-    const norm = id.replaceAll('\\', '/')
+    const norm = toVitePath(id)
     if (!APP_UI_SRC_CSS.test(norm)) return null
     return { code: scaleCss(code), map: null }
   },
@@ -45,7 +56,7 @@ const markdownParseOnly = {
   name: 'ds-bot-markdown-parse-only',
   enforce: 'pre',
   transform(code, id) {
-    const norm = id.replaceAll('\\', '/')
+    const norm = toVitePath(id)
     for (const [pattern, line] of REMARK_PARSE_ONLY_STRIPS) {
       if (!pattern.test(norm)) continue
       if (!code.includes(line)) {
@@ -64,11 +75,11 @@ const markdownParseOnly = {
 }
 const appResolved = new Map([
   ['@deepseek-ai/dsh-client-store', dshClientStoreCompat],
-  ['@deepseek-ai/dsh-llm/assistant-stream', fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))],
-  ['@deepseek-ai/dsh-util-values', fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))],
-  ['qrcode-generator', fileURLToPath(import.meta.resolve('qrcode-generator'))],
-  ['deep-view/react', fileURLToPath(import.meta.resolve('deep-view/react'))],
-  ['deep-view/core', fileURLToPath(import.meta.resolve('deep-view/core'))],
+  ['@deepseek-ai/dsh-llm/assistant-stream', toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream')))],
+  ['@deepseek-ai/dsh-util-values', toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values')))],
+  ['qrcode-generator', toVitePath(fileURLToPath(import.meta.resolve('qrcode-generator')))],
+  ['deep-view/react', toVitePath(fileURLToPath(import.meta.resolve('deep-view/react')))],
+  ['deep-view/core', toVitePath(fileURLToPath(import.meta.resolve('deep-view/core')))],
 ])
 const DSH_PRIMITIVES_SHIMMED_IMPORTS = new Set([
   'clsx',
@@ -112,61 +123,61 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
-  ['avatar/live.js', resolve(lazyClientDir, 'avatar-live-lazy.js')],
-  ['agent-badge.js', resolve(lazyClientDir, 'agent-badge-lazy.js')],
-  ['btw.js', resolve(lazyClientDir, 'btw-lazy.js')],
-  ['changes-card.js', resolve(lazyClientDir, 'changes-card-lazy.js')],
-  ['handoff-card.js', resolve(lazyClientDir, 'handoff-card-lazy.js')],
-  ['overlays.js', resolve(here, 'ui/src/overlays-lazy.js')],
-  ['deep-view-blueprint.js', resolve(lazyClientDir, 'deep-view-lazy.js')],
-  ['widget-cell.js', resolve(lazyClientDir, 'widget-cell-lazy.js')],
-  ['connectors.js', resolve(lazyClientDir, 'connectors-lazy.js')],
-  ['feedback.js', resolve(lazyClientDir, 'feedback-lazy.js')],
-  ['file-save.js', resolve(lazyClientDir, 'file-save-lazy.js')],
-  ['secret-card.js', resolve(lazyClientDir, 'secret-card-lazy.js')],
-  ['computer.js', resolve(lazyClientDir, 'computer-lazy.js')],
-  ['questions.js', resolve(lazyClientDir, 'questions-lazy.js')],
-  ['learning-card.js', resolve(lazyClientDir, 'learning-card-lazy.js')],
-  ['goal.js', resolve(lazyClientDir, 'goal-lazy.js')],
-  ['member-status.js', resolve(lazyClientDir, 'member-status-lazy.js')],
-  ['model-menu.js', resolve(lazyClientDir, 'model-menu-lazy.js')],
-  ['paste-card.js', resolve(lazyClientDir, 'paste-card-lazy.js')],
-  ['reading.js', resolve(lazyClientDir, 'reading-lazy.js')],
-  ['side-app-card.js', resolve(lazyClientDir, 'side-app-card-lazy.js')],
-  ['reload-recovery.js', resolve(lazyClientDir, 'reload-recovery-lazy.js')],
-  ['approval-card.js', resolve(lazyClientDir, 'approval-tail-lazy.js')],
-  ['speech.js', resolve(lazyClientDir, 'speech-lazy.js')],
-  ['text-annotation.js', resolve(lazyClientDir, 'text-annotation-lazy.js')],
-  ['todo-island.js', resolve(lazyClientDir, 'todo-island-lazy.js')],
-  ['turn-error.js', resolve(lazyClientDir, 'turn-error-lazy.js')],
+  ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
+  ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
+  ['btw.js', lazyTarget('btw-lazy.js')],
+  ['changes-card.js', lazyTarget('changes-card-lazy.js')],
+  ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
+  ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-lazy.js'))],
+  ['deep-view-blueprint.js', lazyTarget('deep-view-lazy.js')],
+  ['widget-cell.js', lazyTarget('widget-cell-lazy.js')],
+  ['connectors.js', lazyTarget('connectors-lazy.js')],
+  ['feedback.js', lazyTarget('feedback-lazy.js')],
+  ['file-save.js', lazyTarget('file-save-lazy.js')],
+  ['secret-card.js', lazyTarget('secret-card-lazy.js')],
+  ['computer.js', lazyTarget('computer-lazy.js')],
+  ['questions.js', lazyTarget('questions-lazy.js')],
+  ['learning-card.js', lazyTarget('learning-card-lazy.js')],
+  ['goal.js', lazyTarget('goal-lazy.js')],
+  ['member-status.js', lazyTarget('member-status-lazy.js')],
+  ['model-menu.js', lazyTarget('model-menu-lazy.js')],
+  ['paste-card.js', lazyTarget('paste-card-lazy.js')],
+  ['reading.js', lazyTarget('reading-lazy.js')],
+  ['side-app-card.js', lazyTarget('side-app-card-lazy.js')],
+  ['reload-recovery.js', lazyTarget('reload-recovery-lazy.js')],
+  ['approval-card.js', lazyTarget('approval-tail-lazy.js')],
+  ['speech.js', lazyTarget('speech-lazy.js')],
+  ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
+  ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([
-  ['approval-tail.js', resolve(lazyClientDir, 'approval-tail-lazy.js')],
-  ['classic-controls.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['classic-feedback.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['classic-goal-island.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['classic-questions.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['classic-session-ui.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['classic-sidebar.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['browser-computer-tool-views.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['subagent-job-tool-views.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['subagent-viewer.js', resolve(lazyClientDir, 'classic-lazy.js')],
-  ['delivered-image.js', resolve(lazyClientDir, 'delivered-image-lazy.js')],
-  ['code-highlight.js', resolve(lazyClientDir, 'code-highlight-lazy.js')],
-  ['composer-menus.js', resolve(lazyClientDir, 'composer-menus-lazy.js')],
-  ['composer-rails.js', resolve(lazyClientDir, 'composer-rails-lazy.js')],
-  ['failed-send-bar.js', resolve(lazyClientDir, 'failed-send-bar-lazy.js')],
-  ['image-lightbox.js', resolve(lazyClientDir, 'image-lightbox-lazy.js')],
-  ['queue-dock.js', resolve(lazyClientDir, 'queue-dock-lazy.js')],
-  ['session-rare-rows.js', resolve(lazyClientDir, 'session-rare-rows-lazy.js')],
-  ['tool-card.js', resolve(lazyClientDir, 'tool-card-lazy.js')],
-  ['deepseek-account-modal.js', resolve(lazyClientDir, 'deepseek-account-modal-lazy.js')],
-  ['upload.js', resolve(lazyClientDir, 'upload-lazy.js')],
+  ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],
+  ['classic-controls.js', lazyTarget('classic-lazy.js')],
+  ['classic-feedback.js', lazyTarget('classic-lazy.js')],
+  ['classic-goal-island.js', lazyTarget('classic-lazy.js')],
+  ['classic-questions.js', lazyTarget('classic-lazy.js')],
+  ['classic-session-ui.js', lazyTarget('classic-lazy.js')],
+  ['classic-sidebar.js', lazyTarget('classic-lazy.js')],
+  ['browser-computer-tool-views.js', lazyTarget('classic-lazy.js')],
+  ['subagent-job-tool-views.js', lazyTarget('classic-lazy.js')],
+  ['subagent-viewer.js', lazyTarget('classic-lazy.js')],
+  ['delivered-image.js', lazyTarget('delivered-image-lazy.js')],
+  ['code-highlight.js', lazyTarget('code-highlight-lazy.js')],
+  ['composer-menus.js', lazyTarget('composer-menus-lazy.js')],
+  ['composer-rails.js', lazyTarget('composer-rails-lazy.js')],
+  ['failed-send-bar.js', lazyTarget('failed-send-bar-lazy.js')],
+  ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
+  ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
+  ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
+  ['tool-card.js', lazyTarget('tool-card-lazy.js')],
+  ['deepseek-account-modal.js', lazyTarget('deepseek-account-modal-lazy.js')],
+  ['upload.js', lazyTarget('upload-lazy.js')],
 ])
 
 const isEagerImporter = (importer) => {
   if (!importer) return false
-  const norm = importer.replaceAll('\\', '/')
+  const norm = toVitePath(importer)
   for (const suffix of EAGER_IMPORTERS) {
     if (norm.endsWith(`/${suffix}`)) return true
   }
@@ -226,7 +237,7 @@ const RESOLVED_EAGER_CSS_ID = '\0virtual:ds-bot-eager.css'
 async function extractEagerCss() {
   const { DEEP_VIEW_CSS = '' } = await import('deep-view/react')
   const entry = EAGER_CSS_SPECS
-    .map(([file, names], i) => `import { ${names.join(', ')} } from ${JSON.stringify(resolve(clientDir, file))}; export const _${i} = [${names.join(', ')}];`)
+    .map(([file, names], i) => `import { ${names.join(', ')} } from ${JSON.stringify(toVitePath(resolve(clientDir, file)))}; export const _${i} = [${names.join(', ')}];`)
     .join('\n')
   const result = await esbuild({
     stdin: { contents: entry, resolveDir: clientDir, loader: 'js' },
@@ -288,7 +299,7 @@ const dsBotEagerCss = {
   async load(id) {
     if (id !== RESOLVED_EAGER_CSS_ID) return null
     const { css, inputs } = await extractEagerCss()
-    for (const input of inputs) this.addWatchFile(resolve(process.cwd(), input))
+    for (const input of inputs) this.addWatchFile(toVitePath(resolve(process.cwd(), input)))
     return css
   },
 }
@@ -298,54 +309,82 @@ const dsBotEagerCss = {
 // and cold-start optional modules also alias to React.lazy wrappers in the desktop build
 // while staying static in the plugin bundle. Bare packages imported by ../ds-bot/src/client/
 // resolve from app/node_modules so CI packaging works without a separate ds-bot install.
-const dshClientPrimitivesReal = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives'))
-const ownPrimitives = {
-  name: 'ds-bot-primitives',
-  enforce: 'pre',
-  resolveId(source, importer) {
-    const norm = source.replaceAll('\\', '/')
-    const imp = importer?.replaceAll('\\', '/') ?? ''
-    const fromClient = imp.includes('/ds-bot/src/client/')
-    const fromUi = imp.includes('/app/ui/src/') && !imp.includes('/app/ui/src/lazy-client/')
-    if ((norm === './dsh-primitives.js' && fromClient)
-      || norm.endsWith('/ds-bot/src/client/dsh-primitives.js')) return primitives
-    if ((norm === './settings-entry.js' && fromClient)
-      || norm.endsWith('/ds-bot/src/client/settings-entry.js')) return lazySettingsEntry
-    if ((norm === './settings-pages.js' && fromClient)
-      || norm.endsWith('/ds-bot/src/client/settings-pages.js')) return lazySettingsPages
-    if (norm === './dsh-client-primitives-entry.js' || norm.endsWith('/ui/src/dsh-client-primitives-entry.js')) {
-      return dshClientPrimitivesReal
-    }
-    const fromDshPrimitives = imp.includes('/@deepseek-ai/dsh-client-ui-primitives/')
-    if (fromDshPrimitives && (DSH_PRIMITIVES_SHIMMED_IMPORTS.has(source) || source.startsWith('@shikijs/langs/'))) {
-      if (source === 'anser') return `${dshPrimitivesShims}?anser`
-      return dshPrimitivesShims
-    }
-    if (isEagerImporter(importer)) {
-      for (const [suffix, target] of SCOPED_LAZY_ALIASES) {
-        if ((norm === `./${suffix}` && fromClient) || norm.endsWith(`/ds-bot/src/client/${suffix}`)) {
-          return target
-        }
-      }
-      if (fromUi) {
-        for (const [suffix, target] of UI_LAZY_ALIASES) {
-          if (norm === `./${suffix}`) return target
-        }
-      }
-    }
-    return appResolved.get(source) ?? null
-  },
-  load(id) {
-    if (id === `${dshPrimitivesShims}?anser`) {
-      return `import { Anser } from ${JSON.stringify(dshPrimitivesShims)}\nexport default Anser\n`
-    }
-    return null
-  },
+const dshClientPrimitivesReal = toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives')))
+
+const normalizeTargetMap = (entries, sep = nativeSep) => new Map(
+  Array.from(entries, ([key, target]) => [key, toVitePath(target, sep)]),
+)
+
+const parentDirOf = (p) => {
+  const idx = p.lastIndexOf('/')
+  return idx > 0 ? p.slice(0, idx) : ''
 }
+
+export function createOwnPrimitivesPlugin(paths = {}) {
+  const sep = paths.sep ?? nativeSep
+  const normPath = (p) => toVitePath(p, sep)
+  const primitivesPath = normPath(paths.primitives ?? primitives)
+  const appUiSrcDir = normPath(paths.uiSrcDir ?? (paths.primitives ? parentDirOf(primitivesPath) : uiSrcDir)).replace(/\/+$/, '')
+  const shimsPath = normPath(paths.dshPrimitivesShims ?? dshPrimitivesShims)
+  const settingsEntryPath = normPath(paths.lazySettingsEntry ?? lazySettingsEntry)
+  const settingsPagesPath = normPath(paths.lazySettingsPages ?? lazySettingsPages)
+  const realPrimitivesPath = normPath(paths.dshClientPrimitivesReal ?? dshClientPrimitivesReal)
+  const resolvedBare = normalizeTargetMap(paths.appResolved ?? appResolved, sep)
+  const scopedLazy = normalizeTargetMap(paths.scopedLazyAliases ?? SCOPED_LAZY_ALIASES, sep)
+  const uiLazy = normalizeTargetMap(paths.uiLazyAliases ?? UI_LAZY_ALIASES, sep)
+  const anserShimId = `${shimsPath}?anser`
+
+  return {
+    name: 'ds-bot-primitives',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      const norm = normPath(source)
+      const imp = normPath(importer)
+      const fromClient = imp.includes('/ds-bot/src/client/')
+      const fromUi = imp.startsWith(`${appUiSrcDir}/`) && !imp.startsWith(`${appUiSrcDir}/lazy-client/`)
+      const impDir = parentDirOf(imp)
+      if ((norm === './dsh-primitives.js' && fromClient)
+        || norm.endsWith('/ds-bot/src/client/dsh-primitives.js')) return primitivesPath
+      if ((norm === './settings-entry.js' && fromClient)
+        || norm.endsWith('/ds-bot/src/client/settings-entry.js')) return settingsEntryPath
+      if ((norm === './settings-pages.js' && fromClient)
+        || norm.endsWith('/ds-bot/src/client/settings-pages.js')) return settingsPagesPath
+      if (norm === './dsh-client-primitives-entry.js' || norm === `${appUiSrcDir}/dsh-client-primitives-entry.js`) {
+        return realPrimitivesPath
+      }
+      const fromDshPrimitives = imp.includes('/@deepseek-ai/dsh-client-ui-primitives/')
+      if (fromDshPrimitives && (DSH_PRIMITIVES_SHIMMED_IMPORTS.has(norm) || norm.startsWith('@shikijs/langs/'))) {
+        if (norm === 'anser') return anserShimId
+        return shimsPath
+      }
+      if (isEagerImporter(imp)) {
+        for (const [suffix, target] of scopedLazy) {
+          if ((norm === `./${suffix}` && fromClient) || norm.endsWith(`/ds-bot/src/client/${suffix}`)) {
+            return target
+          }
+        }
+        if (fromUi) {
+          for (const [suffix, target] of uiLazy) {
+            if ((norm === `./${suffix}` && impDir === appUiSrcDir) || norm === `${appUiSrcDir}/${suffix}`) return target
+          }
+        }
+      }
+      return resolvedBare.get(norm) ?? null
+    },
+    load(id) {
+      if (normPath(id) === anserShimId) {
+        return `import { Anser } from ${JSON.stringify(shimsPath)}\nexport default Anser\n`
+      }
+      return null
+    },
+  }
+}
+
+const ownPrimitives = createOwnPrimitivesPlugin()
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
-  root: fileURLToPath(new URL('./ui', import.meta.url)),
+  root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
   plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React

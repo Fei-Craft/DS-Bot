@@ -6,9 +6,11 @@ import * as Clipboard from 'expo-clipboard'
 import Svg, { Defs, LinearGradient, Rect, Stop, SvgXml } from 'react-native-svg'
 import { lexer, type Token, type Tokens } from 'marked'
 import { useTeam } from '../../team/context.tsx'
-import { fetchMarkdownImage, markdownImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
+import { fetchMarkdownImage, markdownImageCache, photoFromCachedImage, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { t } from '../../ui/i18n.ts'
 import { MONO, radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
+import { photoFromDataUri, photoUri, type PhotoUnavailable } from '../../team/photo-bytes.ts'
+import { PhotoActions } from './photo-actions.tsx'
 import {
   computeTableWidths,
   listItemInfo,
@@ -301,13 +303,33 @@ export function bumpMarkdownImageCache(): void {
   for (const listener of mdImageListeners) listener(mdImageEpoch)
 }
 
+// A link names the file it points at; a `data:` image has no name of its own, and the gallery makes one from its type.
+const mdFileName = (href: string): string | undefined =>
+  (/^data:/i.test(href) ? undefined : href.split(/[?#]/)[0].split('/').filter(Boolean).pop())
+
+const unavailableText = (reason: PhotoUnavailable) =>
+  reason === 'too-large' ? t('This image is too large to keep')
+    : reason === 'not-an-image' ? t('The link is not an image')
+      : reason === 'external' ? t('An image from a link cannot be saved or shared')
+        : t('This image cannot be saved or shared')
+
 function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
   href: string; alt: string; linkHref?: string; p: Palette; ink: Ink; sessionId?: string; botId?: string
 }) {
   const { call, callBinary } = useTeam()
-  const remote = /^https?:\/\//i.test(href) || /^data:image\//i.test(href)
+  const dataUri = /^data:image\//i.test(href)
+  const remote = /^https?:\/\//i.test(href) || dataUri
   const cacheKey = remote ? href : `${sessionId ?? ''}:${botId ?? ''}:${href}`
-  const [loaded, setLoaded] = useState<CachedImage | null>(() => (remote ? { uri: href, bytes: 0, objectUrl: false, at: Date.now() } : markdownImageCache.get(cacheKey) ?? null))
+  // Inline `data:` images decode locally without writing into global `markdownImageCache`,
+  // so large inline payloads never evict workspace image entries.
+  const dataRead = useMemo(() => (dataUri ? photoFromDataUri(href) : null), [dataUri, href])
+  const remoteEntry = useMemo<CachedImage | null>(() => {
+    if (!remote) return null
+    if (!dataUri) return { uri: href, bytes: 0, objectUrl: false, at: 0 }
+    const uri = dataRead?.photo === undefined ? href : photoUri(dataRead.photo)
+    return { uri, mime: dataRead?.photo?.mime, bytes: 0, objectUrl: false, at: 0 }
+  }, [remote, dataUri, href, dataRead])
+  const [loaded, setLoaded] = useState<CachedImage | null>(() => (remote ? remoteEntry : markdownImageCache.get(cacheKey) ?? null))
   const [fullLoaded, setFullLoaded] = useState<CachedImage | null>(null)
   const [failed, setFailed] = useState(false)
   const [aspect, setAspect] = useState<number>(16 / 9)
@@ -331,7 +353,10 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
 
   useEffect(() => {
     setFailed(false)
-    if (remote) { setLoaded({ uri: href, bytes: 0, objectUrl: false, at: Date.now() }); return }
+    if (remote) {
+      setLoaded(remoteEntry)
+      return
+    }
     const cached = markdownImageCache.get(cacheKey)
     if (lastKeyRef.current !== cacheKey) {
       lastKeyRef.current = cacheKey
@@ -360,7 +385,7 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
         if (markdownImageCache.get(cacheKey) === undefined) setFailed(true)
       })
     return () => { active = false }
-  }, [call, callBinary, cacheKey, href, remote, sessionId, botId, epoch])
+  }, [call, callBinary, cacheKey, href, remote, remoteEntry, sessionId, botId, epoch])
 
   // Load full-resolution image lazily only when the user opens the lightbox.
   useEffect(() => {
@@ -374,10 +399,19 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
     return () => { active = false }
   }, [open, remote, sessionId, href, botId, loaded?.isPreview, loaded?.rev, call, callBinary, cacheKey])
 
+  const shownEntry = remote ? remoteEntry : loaded
   const onPress = useCallback(() => {
     if (linkHref && /^https?:\/\//i.test(linkHref)) void Linking.openURL(linkHref).catch(() => {})
-    else if (loaded?.uri) setOpen(true)
-  }, [linkHref, loaded?.uri])
+    else if (shownEntry?.uri) setOpen(true)
+  }, [linkHref, shownEntry?.uri])
+
+  const unavailable: PhotoUnavailable | undefined = dataUri ? dataRead?.unavailable : remote ? 'external' : undefined
+  const photoEntry = remote ? null : (loaded?.isPreview === true ? fullLoaded : loaded)
+  const photo = useMemo(() => {
+    if (dataUri) return dataRead?.photo
+    if (remote) return undefined
+    return photoFromCachedImage(photoEntry, mdFileName(href))
+  }, [dataUri, dataRead, remote, photoEntry, href])
 
   if (failed || !href) {
     return (
@@ -387,17 +421,17 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
     )
   }
 
-  const viewerUri = fullLoaded?.uri ?? loaded?.uri
+  const viewerUri = (remote ? remoteEntry?.uri : fullLoaded?.uri ?? loaded?.uri)
 
   return (
     <View style={{ marginVertical: 4 }}>
       <Pressable accessibilityRole="imagebutton" accessibilityLabel={alt || t('Image')} onPress={onPress}
         style={[styles.imgFrame, { borderColor: ink.line, backgroundColor: ink.fill }]}>
-        {loaded?.svg ? (
-          <SvgXml xml={loaded.svg} width="100%" height={180} />
-        ) : loaded?.uri ? (
+        {shownEntry?.svg ? (
+          <SvgXml xml={shownEntry.svg} width="100%" height={180} />
+        ) : shownEntry?.uri ? (
           <Image
-            source={{ uri: loaded.uri }}
+            source={{ uri: shownEntry.uri }}
             style={{ width: '100%', aspectRatio: aspect, maxHeight: 280, minHeight: 72 }}
             resizeMode="contain"
             onLoad={e => {
@@ -411,12 +445,22 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
         )}
       </Pressable>
       <Modal visible={open && viewerUri !== undefined} animationType="fade" transparent onRequestClose={() => setOpen(false)} statusBarTranslucent>
-        <Pressable onPress={() => setOpen(false)} style={styles.imgViewer}>
-          {viewerUri ? <Image source={{ uri: viewerUri }} style={{ width: '100%', height: '82%' }} resizeMode="contain" /> : null}
-          <Pressable onPress={() => setOpen(false)} style={[styles.imgClose, { top: insets.top + 10 }]}>
+        <View style={styles.imgViewer}>
+          <Pressable onPress={() => setOpen(false)} style={styles.imgBackdrop}>
+            {viewerUri ? <Image source={{ uri: viewerUri }} style={{ width: '100%', height: '82%' }} resizeMode="contain" /> : null}
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => setOpen(false)} style={[styles.imgClose, { top: insets.top + 10 }]}>
             <Text style={[typeScale.settingsRow, { color: '#fff' }]}>{t('Done')}</Text>
           </Pressable>
-        </Pressable>
+          {open ? (
+            <PhotoActions
+              key={cacheKey}
+              photo={photo}
+              note={unavailable === undefined ? undefined : unavailableText(unavailable)}
+              bottom={insets.bottom + 18}
+            />
+          ) : null}
+        </View>
       </Modal>
     </View>
   )
@@ -531,5 +575,6 @@ const styles = StyleSheet.create({
   imgFrame: { borderRadius: radius.input, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   imgFallback: { borderRadius: radius.input, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 8 },
   imgViewer: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' },
+  imgBackdrop: { width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' },
   imgClose: { position: 'absolute', right: 16, paddingHorizontal: 12, paddingVertical: 6 },
 })
