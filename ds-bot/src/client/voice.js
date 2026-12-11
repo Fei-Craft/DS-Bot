@@ -9,6 +9,7 @@ import { Dialog } from './ui/dialog.js'
 import { t } from './i18n.js'
 import { openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
 import { createSpeechPlayer, replyVoice, settleSpeech } from './speech-playback.js'
+import { CaptionDrag } from './caption-drag.js'
 
 // Voice chat: listen, send what the user said, read the Bot's answer aloud, listen
 // again. With DSH's Voice Input plugin on, its recognizer hears the user: one
@@ -385,6 +386,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const caption = phase === 'speaking' ? said : heard
   const shownNote = note || dictation.note
   return h('div', { className: 'bt-pane bt-voice-pane', style: { left: paneLeft } },
+    h(CaptionDrag),
     h(Dialog, { variant: 'stage', label: t('Voice chat with {name}', { name }), onClose: close, registerEscape: false, dismiss: 'none', className: 'bt-voice-stage', dataAttrs: { 'data-phase': phase === 'transcribing' ? 'thinking' : phase } },
       h('div', { ref: orbRef, className: 'bt-voice-orb' },
         h('span', { className: 'bt-voice-ring', 'aria-hidden': true }),
