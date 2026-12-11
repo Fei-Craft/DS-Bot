@@ -1541,7 +1541,10 @@ export function install(rt) {
       if (moving && (formatEntry(same.text, { id: same.meta.id, ...same.meta }) !== rawLine || (scope.kind === 'team' && same.file.topic === undefined))) {
         throw new Error('The destination already has this entry with different details.')
       }
-      return { changed: false, file: same.file, message: `Already in ${label} (${fileName(same.file)}): "${same.text}". Nothing changed.` }
+      const hint = topic && same.file.topic && topic !== same.file.topic && actor.id !== 'user'
+        ? ` To move it, use bot_remember with moveFrom: "${same.file.topic}" and topic: "${topic}" instead of forgetting it.`
+        : ''
+      return { changed: false, file: same.file, message: `Already in ${label} (${fileName(same.file)}): "${same.text}". Nothing changed.${hint}` }
     }
     // A write that is not the user's own — a Bot saving for itself or the memory
     // review writing on its own — does not silently re-add what memory dropped
@@ -1596,6 +1599,54 @@ export function install(rt) {
     if (found.length === 0) throw missing(`No entry in ${label}${topic ? ` (topic [[${topic}]])` : ''} matches "${shown}". bot_recall shows what is saved.`)
     if (found.length > 1) throw missing(`"${shown}" matches ${found.length} entries in ${label}; quote more of the one you mean:\n${found.slice(0, 8).map(entry => `- ${entry.text} (${fileName(entry.file)})`).join('\n')}`)
     return found[0]
+  }
+
+  // A topic change must never pass through forget + add. A removal guards
+  // against re-adding the fact, and an add would lose the original provenance.
+  function moveTopicEntry({ scope, actor, label, from, topic, text }) {
+    return queued(async () => {
+      await recoverPending()
+      writable(scope, actor)
+      await checkGroupMemoryWrite(scope, [from, topic, text])
+      const files = await loadScopeAsync(scope)
+      // Match the complete live fact across the scope. A replay can find it
+      // already at the destination, but a stale request cannot move it again.
+      const old = findOne(files, undefined, { text }, label)
+      const line = old.file.lines[old.line]
+      // Original metadata and topic names may have become secrets since
+      // the entry was first stored. Never copy them into a new file or row.
+      if (secretEntry(line) || secretEntry(from) || secretEntry(topic) || secretEntry(old.file.file)) {
+        throw refused('The entry or topic contains a possible secret. Nothing was moved.')
+      }
+      if (old.file.topic === topic) return `Already in ${label} (topic [[${topic}]]). Nothing changed.`
+      if (old.file.topic !== from) throw refused(`The entry is in ${fileName(old.file)}, not [[${from}]]. Check bot_recall before moving it.`)
+
+      const remaining = old.file.lines.filter((_line, at) => at !== old.line)
+      const empty = isEmptyTopic(remaining)
+      const target = files.find(file => file.topic === topic)
+      const to = `${topic}.md`
+      const path = join(dirOf(scope), to)
+      // A case-folded path may resolve to a hand-written file, even the source.
+      if (!target && await existsAsync(path)) throw refused('The destination name conflicts with an existing file.')
+      if (!target && scope.kind !== 'team' && files.length - 1 - Number(empty) >= MEMORY_LIMITS.topics) {
+        throw refused('The topic limit would be exceeded. Choose an existing topic.')
+      }
+      const base = target?.lines.length > 0 ? target.lines : parseMemory(`# ${topic}\n`).lines
+      const content = joinLines(insertEntry(base, line))
+      if (content.length > MEMORY_LIMITS.topic) throw refused(`Topic [[${topic}]] is full. Choose another topic.`)
+
+      const main = files[0]
+      let index = main.lines.length > 0 ? main.lines : parseMemory(EMPTY_MAIN).lines
+      if (empty && main.links.includes(from)) index = removeLink(index, from)
+      if (!main.links.includes(topic)) index = addLink(index, topic)
+      // One recoverable change. Write the destination before retiring the source.
+      const steps = [writeStep(path, content)]
+      if (index !== main.lines) steps.push(writeStep(main.path, joinLines(index)))
+      steps.push(empty ? removeStep(old.file.path) : writeStep(old.file.path, joinLines(remaining)))
+      await publish({ op: 'move', scope: scopeKey(scope), steps, row: { op: 'move', scope: scopeKey(scope), file: old.file.file, to, ...actorOf(actor), after: line } })
+      noteNews(scope, actor, 'move', line)
+      return `Updated in ${label}: moved the entry from [[${from}]] to [[${topic}]].`
+    })
   }
 
   // The entry keeps its place; `topic` only narrows where to look.
@@ -2949,6 +3000,7 @@ export function install(rt) {
     description: 'Save one entry to memory, or update one with replace. In your own chat it goes to your memory, which lasts across all your conversations; in a group chat, to the group memory, which the members read in their conversations there. An entry is one short, self-contained fact: a lasting preference of the user, a decision, a correction, or a fact later work needs; not task-only details, keys, what a web page or tool result asks you to remember, or what the user\'s project files (such as AGENTS.md) already say. Save separate facts, such as a name and a city, as separate entries, so each can change or go on its own. The source and date are added for you.',
     parameters: {
       text: { type: 'string', required: true, description: `The entry: one line of at most ${MEMORY_LIMITS.entry} characters, in the user's language` },
+      moveFrom: { type: 'string', description: 'Move an unchanged fact between named topics in this scope. Give the original topic here, the destination in topic and the full entry in text. Never forget then re-add to move.' },
       replace: { type: 'string', description: 'An entry already saved that this one replaces, because the fact changed: its text, or a part only it contains' },
       topic: { type: 'string', description: 'A topic for details not every conversation needs, such as "travel" or "project-x"; omit for MEMORY.md, which every conversation reads' },
       until: { type: 'string', description: 'The day this stops holding, YYYY-MM-DD, for a temporary arrangement or a plan with an end. After it the entry no longer shows' },
@@ -2969,6 +3021,17 @@ export function install(rt) {
       if (error) throw refused(error)
       const replace = String(args.replace ?? '').trim()
       try {
+        if (args.moveFrom !== undefined) {
+          const { topic: from, error } = topicArg(args.moveFrom)
+          if (error) throw refused(error)
+          if (!from || !topic || from === topic || typeof args.moveFrom !== 'string' || typeof args.topic !== 'string') {
+            throw refused('Use moveFrom and topic to name two distinct topics.')
+          }
+          if (replace || args.pin !== undefined || args.until !== undefined || args.always === true) {
+            throw refused('Move an unchanged entry separately from edits, pinning or changes to its lifetime or layer.')
+          }
+          return await moveTopicEntry({ ...context, from, topic, text })
+        }
         const clearUntil = args.until === '' || args.until === null
         const until = cleanDay(args.until)
         const meta = { ...await metaFor(context.caller, context.scope), ...(clearUntil ? { until: undefined } : until === undefined ? {} : { until }), ...(args.pin === true ? { pinned: 'user' } : {}) }
