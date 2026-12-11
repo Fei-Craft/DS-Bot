@@ -427,7 +427,6 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
     let pEioCount = 0
     let dAppendEioCount = 0
     let readFaultActive = false
-    let readFaultTimer = null
     let readFaultHits = 0
     const deliveryOrder = []
 
@@ -474,8 +473,9 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
       ) {
         pEioCount += 1
         if (mode === 'd-cold-receipt-unreadable-timed') {
+          // Latch until a read consumes it: a timer raced the reader under load, so a slow
+          // machine either never injected the fault or kept injecting after the first read.
           readFaultActive = true
-          readFaultTimer = setTimeout(() => { readFaultActive = false }, 350)
         }
         throw Object.assign(new Error('R29 opening state.json EIO (P)'), { code: 'EIO' })
       }
@@ -503,6 +503,7 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
       host.rt.readSessionEvidence = async (targetSid, ...rest) => {
         if (readFaultActive && targetSid === coldWriterSid) {
           readFaultHits += 1
+          readFaultActive = false
           return { status: 'error', error: ioErr }
         }
         return realReadEvidence(targetSid, ...rest)
@@ -510,6 +511,7 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
       host.rt.queryDeliveryStatus = async (targetSid, ...rest) => {
         if (readFaultActive && targetSid === coldWriterSid) {
           readFaultHits += 1
+          readFaultActive = false
           throw ioErr
         }
         return realQueryStatus(targetSid, ...rest)
@@ -517,7 +519,6 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
     }
     syncBuiltinESMExports()
     t.after(() => {
-      if (readFaultTimer !== null) clearTimeout(readFaultTimer)
       releaseChiefB.resolve()
       releaseFinalizingB.resolve()
       host.rt.deliver = realDeliver
@@ -559,7 +560,7 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
       && deliveryOrder.includes('Q1')
       && deliveryOrder.includes('E')
       && deliveryOrder.includes('Q2')
-    ), 15000, `${mode}: automatic recovery did not complete (pEio=${pEioCount}, dEio=${dAppendEioCount}, readHits=${readFaultHits}, seen=${deliveryOrder.join(',')})`)
+    ), 15000, () => `${mode}: automatic recovery did not complete (pEio=${pEioCount}, dEio=${dAppendEioCount}, readHits=${readFaultHits}, readActive=${readFaultActive}, seen=${deliveryOrder.join(',')})`)
 
     for (const bot of [chief, writer, reviewer]) {
       const mSid = host.rt.roomOf(room.id).sessions[bot.id]
