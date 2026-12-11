@@ -533,7 +533,6 @@ export class CodexEngine {
               timedOut = true
               resolve()
             }, this.cancelAckTimeoutMs)
-            timer.unref?.()
           }),
         ])
       } finally {
@@ -726,7 +725,6 @@ export class CodexEngine {
       return
     }
     timer = setTimeout(() => settle('timeout'), this.cancelAckTimeoutMs)
-    timer.unref?.()
     thread.pendingInterrupt = { turnId, promise: barrier.promise, settle }
     return barrier.promise
   }
