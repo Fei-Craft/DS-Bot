@@ -1096,6 +1096,28 @@ export function createBrowserController({
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
+      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
+      // tab for that Bot, in its own strip, and the right panel switches to the browser.
+      browserOpenUrl: (botId, url) => {
+        const inst = ensureBrowsers()
+        if (!inst || typeof botId !== 'string' || botId === '') return false
+        // Callers may hold a Session id (a chat row) rather than the Bot id.
+        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
+        if (!target) return false
+        inst.ensureTabs(target.ownerId)
+        const tabId = inst.openTab(target.ownerId, url)
+        if (!tabId) return false
+        ui.set(state => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: 'browser',
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state),
+        }))
+        return true
+      },
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -1150,7 +1172,7 @@ export function createBrowserController({
       const snapshot = roster.getSnapshot()
       if (!snapshot.ready) return
       const on = snapshot.browser === true
-      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call })
+      if (on && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call })
       if (!on && stopReads) { stopReads(); stopReads = null }
       const retainIds = [...snapshot.bots.map(bot => bot.id), ...extraRetainIds()]
       void Promise.resolve(inst.retain(retainIds)).catch(() => {})
