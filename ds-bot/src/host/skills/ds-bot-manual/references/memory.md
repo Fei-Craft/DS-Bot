@@ -13,7 +13,7 @@ In **Settings → Bots**, select a Bot and open **Memory → Manage**. The user 
 
 Ordinary Bots manage their own memory and can read other public Bots' memory. A Main Bot can change another public Bot's memory when the user asks. Main Bots and group admins can write team memory. Private Bot memory is restricted to that Bot and the user. Group memory is restricted to members; group write rights are checked by the tools. Use their schemas and refusals, not a filesystem workaround.
 
-Memory has always-read entries and on-demand topics. Relevant entries can be recalled automatically using word matching. Team always-read memory should contain rules the user explicitly wants shared, not incidental project details. Ask before making a preference team-wide. The user can move entries between scopes in the memory panel. Within one scope, use `bot_remember` with `moveFrom`, `topic` and the exact `text` to move an unchanged entry between named topics. Never forget and re-add it. A full destination rejects the move so you can choose a different topic. To undo a move, swap the two topic names and move it back.
+Memory has always-read entries and on-demand topics. Relevant entries can be recalled automatically using word matching. Team always-read memory should contain rules the user explicitly wants shared, not incidental project details. Ask before making a preference team-wide. The user can move entries between scopes in the memory panel. Within one scope, use `bot_remember` with moveFrom, topic and the exact text to move an unchanged entry between named topics. Never forget and re-add it. A full destination rejects the move so you can choose a different topic. To undo a move, swap the two topic names and move it back.
 
 ## Maintenance and problems
 
