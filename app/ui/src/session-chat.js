@@ -191,10 +191,11 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
       // `ImageLightbox` on close/unmount; compact previews stay in the byte-budgeted LRU cache.
       const built = buildImageUrl(res.mime, res.data, { blob: !preview })
       if (!preview) return built.url
+      if (imageInflight.get(key) !== promise) return imageCache.peek(key) ?? built.url
       return imageCache.set(key, built)
     })
     .catch(() => null)
-    .finally(() => { if (preview) imageInflight.delete(key) })
+    .finally(() => { if (preview && imageInflight.get(key) === promise) imageInflight.delete(key) })
   if (preview) imageInflight.set(key, promise)
   return promise
 }
