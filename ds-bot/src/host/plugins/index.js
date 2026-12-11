@@ -542,9 +542,11 @@ export function install(rt) {
     const ownedTools = new Set()
     const disposers = []
     let promptDispose = null
+    let pluginDisposed = false
     const promptKey = slotOverride ?? descriptor.slot ?? descriptor.id
 
     const cleanup = async () => {
+      pluginDisposed = true
       if (promptDispose) {
         try { promptDispose() } catch { /* ignore */ }
         promptDispose = null
@@ -594,6 +596,108 @@ export function install(rt) {
       pluginDataDir(botId) {
         const safePlugin = descriptor.id.replace(/[^a-z0-9._-]/gi, '_')
         return botId ? join(rt.home, 'plugin-data', safePlugin, String(botId)) : join(rt.home, 'plugin-data', safePlugin)
+      },
+      resolveSessionContext(execOrSessionId) {
+        const sid = typeof execOrSessionId === 'string'
+          ? execOrSessionId
+          : (execOrSessionId?.agent?.session?.id ?? execOrSessionId?.session?.id ?? execOrSessionId?.agent?.id ?? null)
+        if (!sid) return { sessionId: null, botId: null, botName: null, roomId: null, roomName: null }
+        const taskOwner = rt.taskOwners?.get?.(sid)
+        const groupOwner = rt.groupOwners?.get?.(sid)
+        const rawRoomId = typeof groupOwner === 'string' ? groupOwner : (groupOwner?.roomId ?? taskOwner?.roomId ?? null)
+        const botId = rt.chatOwners?.get?.(sid) ?? rt.selfOf?.(sid) ?? taskOwner?.botId ?? null
+        const bot = botId ? rt.botOf?.(botId) : null
+        const room = rawRoomId ? rt.roomOf?.(rawRoomId) : null
+        return {
+          sessionId: sid,
+          botId: bot?.id ?? botId,
+          botName: bot?.name ?? null,
+          roomId: room?.id ?? rawRoomId,
+          roomName: room?.name ?? null,
+        }
+      },
+      async deliver(options = {}) {
+        if (stopped || pluginDisposed) {
+          throw Object.assign(new Error(`Plugin "${descriptor.id}" is no longer mounted.`), { code: 'bot/unavailable' })
+        }
+        if (isReadOnly()) throw Object.assign(new Error('Cannot deliver messages in read-only mode.'), { code: 'bot/read-only' })
+        const rawText = options?.text
+        if (typeof rawText !== 'string' || rawText.trim() === '') {
+          throw Object.assign(new Error('Plugin delivery requires a non-empty text message.'), { code: 'bot/invalid' })
+        }
+        const mode = options?.mode ?? 'queue'
+        if (mode !== 'queue' && mode !== 'steer') {
+          throw Object.assign(new Error('Plugin delivery mode must be "queue" or "steer".'), { code: 'bot/invalid' })
+        }
+        const silent = options?.silent === true
+        const botId = typeof options?.botId === 'string' && options.botId.trim() !== '' ? options.botId.trim() : undefined
+        const roomId = typeof options?.roomId === 'string' && options.roomId.trim() !== '' ? options.roomId.trim() : undefined
+        const sessionId = typeof options?.sessionId === 'string' && options.sessionId.trim() !== '' ? options.sessionId.trim() : undefined
+        if (botId !== undefined && roomId !== undefined) {
+          throw Object.assign(new Error('Specify either botId or roomId, not both.'), { code: 'bot/invalid' })
+        }
+        if (botId === undefined && roomId === undefined && sessionId === undefined) {
+          throw Object.assign(new Error('Plugin delivery requires a botId, roomId, or sessionId target.'), { code: 'bot/invalid' })
+        }
+        await rt.load?.()
+        const requestId = typeof options?.requestId === 'string' && options.requestId.trim() !== ''
+          ? options.requestId.trim()
+          : `plugin:${descriptor.id}:${randomUUID()}`
+        const pluginLabel = `Plugin: ${descriptor.name ?? descriptor.id}`
+        const deliverToBot = async (bot) => {
+          if (typeof rt.deliver === 'function') {
+            const delivered = await rt.deliver({
+              toId: bot.id,
+              fromName: pluginLabel,
+              role: silent ? 'note' : 'request',
+              text: rawText,
+              wake: !silent,
+              steer: mode === 'steer',
+              idempotencyKey: requestId,
+              recordExchange: false,
+            })
+            const exchangeId = typeof delivered === 'string'
+              ? delivered
+              : (typeof delivered?.exchangeId === 'string' ? delivered.exchangeId : null)
+            return { ok: true, targetKind: 'bot', botId: bot.id, silent, pluginId: descriptor.id, exchangeId }
+          }
+          if (silent || typeof rt.sendUser !== 'function') {
+            throw Object.assign(new Error('Bot delivery is unavailable.'), { code: 'bot/unavailable' })
+          }
+          const taggedText = `[${pluginLabel}]\n${rawText}`
+          const result = await rt.sendUser({ sessionId: bot.id, content: [{ type: 'text', text: taggedText }], mode, requestId })
+          const extra = result && typeof result === 'object' && !Array.isArray(result) ? result : {}
+          return { ok: true, targetKind: 'bot', botId: bot.id, silent: false, pluginId: descriptor.id, ...extra }
+        }
+        const deliverToRoom = async (room) => {
+          if (silent) {
+            throw Object.assign(new Error('Silent delivery is only supported for Bot targets.'), { code: 'bot/invalid' })
+          }
+          if (typeof rt.sendUser !== 'function') {
+            throw Object.assign(new Error('Session delivery is unavailable.'), { code: 'bot/unavailable' })
+          }
+          const taggedText = `[${pluginLabel}]\n${rawText}`
+          const result = await rt.sendUser({ sessionId: room.id, content: [{ type: 'text', text: taggedText }], mode, requestId })
+          const extra = result && typeof result === 'object' && !Array.isArray(result) ? result : {}
+          return { ok: true, targetKind: 'room', roomId: room.id, pluginId: descriptor.id, ...extra }
+        }
+        if (botId !== undefined) {
+          const bot = rt.botOf?.(botId)
+          if (!bot) throw Object.assign(new Error(`Unknown Bot "${botId}".`), { code: 'bot/not-found' })
+          return await deliverToBot(bot)
+        }
+        if (roomId !== undefined) {
+          const room = rt.roomOf?.(roomId)
+          if (!room) throw Object.assign(new Error(`Unknown group room "${roomId}".`), { code: 'bot/not-found' })
+          return await deliverToRoom(room)
+        }
+        // Validate sessionId strictly against team ownership (bot chat, group, or task) — never forward arbitrary sessions.
+        const resolved = host.resolveSessionContext(sessionId)
+        const directRoom = rt.roomOf?.(sessionId) ?? (resolved.roomId ? rt.roomOf?.(resolved.roomId) : undefined)
+        if (directRoom) return await deliverToRoom(directRoom)
+        const directBot = rt.botOf?.(sessionId) ?? (resolved.botId ? rt.botOf?.(resolved.botId) : undefined)
+        if (directBot) return await deliverToBot(directBot)
+        throw Object.assign(new Error(`Session "${sessionId}" is not owned by this Bot team.`), { code: 'bot/not-found' })
       },
     }
     const slotName = slotOverride ?? descriptor.slot

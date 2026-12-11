@@ -40,7 +40,7 @@ function referencedSecretNames(item) {
 
 // Connector ids are reserved: a capability named like one would collide with
 // its mcp__<id>__* tool prefix. The connectors module registers its ids here.
-export const CONNECTOR_IDS = new Set(['github', 'mail'])
+export const CONNECTOR_IDS = new Set(['github', 'mail', 'x'])
 export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
   const name = String(value ?? '').trim()
   if (name.length > 32 || !NAME.test(name) || name === 'github' || reserved.has(name)) {
@@ -690,10 +690,16 @@ export function install(rt) {
     if (item.transport === 'stdio') return { transport: 'stdio', serverName: item.name, command: item.command, args: resolveList(item.args, botId, item), env: resolveValues(item.env, botId, item), failOnStartupError: true }
     return { transport: 'streamable-http', serverName: item.name, url: resolveUrl(item.url, botId, item), headers: resolveValues(item.headers, botId, item), failOnStartupError: true }
   }
+  // Disposal can race the host unloading the agent scope this mount registered its
+  // tools into: calling the unregister after the fiber is gone throws INACTIVE_EFFECT.
+  // DSH ends the whole host process on an unhandled rejection, so one throwing
+  // unregister must neither escape nor keep the fiber disposal from running.
   const disposeMount = async mount => {
     if (mount) {
       mount.active = false
-      for (const unregister of mount.registrations) unregister()
+      for (const unregister of mount.registrations) {
+        try { unregister() } catch (error) { rt.warn('ds-bot: dropping the %s registration in %s failed: %s', mount.name ?? '?', mount.sessionId ?? '?', error?.message ?? error) }
+      }
     }
     if (mount?.fiber) await Promise.resolve().then(() => mount.fiber.dispose()).catch(() => {})
   }
@@ -729,7 +735,7 @@ export function install(rt) {
     await drop()
     if (stopped || agents.get(sessionId)?.deref() !== agent || mounts.get(agent) !== agentMounts || !desiredFor(agent, botOfSession(sessionId)).has(name)) return
     statusSet(bot.id, name, sessionId, { state: 'connecting' })
-    const mounted = { key, active: true, registrations: new Set() }
+    const mounted = { key, active: true, registrations: new Set(), name, sessionId }
     agentMounts.set(name, mounted)
     try {
       const register = create => {
@@ -1096,11 +1102,19 @@ export function install(rt) {
       reconcileOne(agent).then(() => true),
       new Promise(resolve => { timer = setTimeout(resolve, rt.capabilityEnsureTimeoutMs ?? ENSURE_TIMEOUT_MS, false) }),
     ]).finally(() => clearTimeout(timer))
-    return [...leaves].map(child => {
+    const summary = [...leaves].map(child => {
       const status = sessionStatuses.get(bot.id)?.get(child)?.get(sessionId)
       if (!status || status.state === 'connecting') return `${child}: error (${completed ? 'mount did not publish a status' : 'mount did not finish within the time limit'})`
       return `${child}: ${status.state}${status.error ? ` (${status.error})` : ''}`
     }).join('\n') || `${name}: ready (empty pack)`
+    if (typeof rt.codeModeDeltaFor === 'function') {
+      const prefixes = [...leaves].map(child => `mcp__${child}__`)
+      const allSchemas = agent.ctx?.tools?.schemas?.(agent) ?? []
+      const mountedSchemas = allSchemas.filter(schema => prefixes.some(prefix => schema.name.startsWith(prefix)))
+      const delta = rt.codeModeDeltaFor(sessionId, mountedSchemas)
+      if (delta) return `${summary}\n\n${delta}`
+    }
+    return summary
   }
   const dropPack = async (sessionId, name) => {
     await rt.load()
@@ -1187,5 +1201,6 @@ export function install(rt) {
     usePack,
     dropPack,
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
+    loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
   })
 }

@@ -7,6 +7,7 @@
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import { within } from './folders.js'
+import { toolSchemasByName, toolSchemasOf } from './tools.js'
 import { unquote } from './text.js'
 import { fileTargetsOf as targetsOf, patchParserAvailable } from './native-targets.js'
 
@@ -106,7 +107,16 @@ export function install(rt) {
     return (await covered(call, sessionId)) ? 'allowed-once' : next()
   }, { prepend: true })
 
-  const sectionFor = (sessionId) => {
+  const hasWorkingDirectoryTool = (agent) => {
+    if (agent === undefined) return true
+    const listed = toolSchemasOf(ctx, agent)
+    if (listed !== undefined) return listed.some(schema => schema.name === 'working_directory')
+    const probed = toolSchemasByName(ctx, agent, ['working_directory'])
+    if (probed !== undefined) return probed.length > 0
+    return true
+  }
+
+  const sectionFor = (sessionId, agent) => {
     const extras = extraDirsOfSession(sessionId)
     if (extras.length === 0) return ''
     const bot = sessionId === undefined ? undefined : rt.botOf(rt.selfOf(sessionId))
@@ -123,11 +133,12 @@ export function install(rt) {
       ].join('\n')
     }
     const fileTools = patchParserAvailable ? 'write, edit or apply_patch' : 'write or edit'
+    const workingDirHint = hasWorkingDirectoryTool(agent) ? ' working_directory can take this conversation into one of these folders.' : ''
     return [
       '## Your extra folders',
       `Besides your working folder, you also work in ${extras.length === 1 ? 'this folder' : 'these folders'}:`,
       ...extras.map(dir => `- ${dir}`),
-      `Use full paths for files there. When the sandbox denies a ${fileTools} there, retry that exact call once with sandbox_permissions "danger-full-access" and a justification: DS Bot approves it for these folders without asking the user. A shell command that changes files there asks the user, so change those files with the file tools. working_directory can take this conversation into one of these folders.`,
+      `Use full paths for files there. When the sandbox denies a ${fileTools} there, retry that exact call once with sandbox_permissions "danger-full-access" and a justification: DS Bot approves it for these folders without asking the user. A shell command that changes files there asks the user, so change those files with the file tools.${workingDirHint}`,
       ...(patchParserAvailable ? [] : ['This DSH version has no public patch parser, so apply_patch escalations still ask the user.']),
     ].join('\n')
   }
@@ -136,7 +147,7 @@ export function install(rt) {
     name: 'bot-extra-folders',
     order: 10315,
     interpolate: false,
-    text: context => sectionFor(context?.agent?.id),
+    text: context => sectionFor(context?.agent?.id, context?.agent),
   }), 'ds-bot: extra folders section')
 
   const normCase = path => (process.platform === 'win32' ? path.toLowerCase() : path)

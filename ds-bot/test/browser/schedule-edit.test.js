@@ -35,6 +35,12 @@ const { outputFiles } = await build({
         available: true, canPause: true, canEdit: !root.hasAttribute('data-no-edit'),
         tasks: [schedule, once, absolute, legacy, { ...legacy, id: 'masked', title: 'Masked reminder', canEdit: false }],
       }
+      if (root.hasAttribute('data-script-only')) {
+        view = {
+          ...view, available: false, scriptAvailable: true,
+          tasks: [{ ...schedule, id: 'script', title: 'Script check', mode: 'script', kind: 'every', everySeconds: 300, script: 'return null;' }],
+        }
+      }
       window.scheduleEdits = []
       window.scheduleCreate = []
       window.scheduleReads = 0
@@ -103,7 +109,7 @@ test('scheduled tasks can be edited without changing their target or deleting a 
     page.setDefaultTimeout(2500)
     await page.setContent(`<div class="bt-settings-page" id="root" ${attrs}></div>`)
     await page.addScriptTag({ content: outputFiles[0].text })
-    await page.getByText('Ops handoff', { exact: true }).waitFor()
+    await page.getByText(attrs.includes('data-script-only') ? 'Script check' : 'Ops handoff', { exact: true }).waitFor()
     return page
   }
   const row = (page, text) => page.locator('.bt-task').filter({ has: page.getByText(text, { exact: true }) })
@@ -331,6 +337,18 @@ test('scheduled tasks can be edited without changing their target or deleting a 
       await page.evaluate(() => window.setTaskEditBlocked(null, true))
       await form.waitFor({ state: 'detached' })
       assert.equal(await edit.count(), 0)
+    } finally { await page.close() }
+  })
+
+  await t.test('the script-only creation form keeps its default interval and script rows are not prompt-editable', async () => {
+    const page = await open('data-script-only')
+    try {
+      assert.equal(await row(page, 'Script check').getByRole('button', { name: 'Edit task' }).count(), 0)
+      await page.getByRole('button', { name: 'New task' }).click()
+      assert.equal(await page.getByRole('button', { name: 'Repeat', exact: true }).getAttribute('aria-pressed'), 'true')
+      assert.equal(await page.getByLabel('How many').inputValue(), '5')
+      assert.match(await page.getByRole('button', { name: 'Unit' }).innerText(), /minutes/)
+      assert.equal(await page.evaluate(() => window.scheduleEdits.length + window.scheduleCreate.length), 0)
     } finally { await page.close() }
   })
 
