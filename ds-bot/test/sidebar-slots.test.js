@@ -635,3 +635,56 @@ test('the rail draws the same rows and takes no drop', () => {
   assert.deepEqual(rows(render(true, slots)), ['chief', 'r1', 'writer'])
   assert.equal(groups(render(false, slots)), 1)
 })
+
+test('a top-level drag leaves every bucket order alone', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'A', items: ['writer', 'editor'] })).value
+  await call('set-flags', { id: 'writer', pinned: true })
+  await call('set-flags', { id: 'editor', pinned: true })
+  // 桶内顺序排一次：editor 在前，writer 在后。
+  assert.equal((await call('pin-order', { ids: ['editor', 'writer'], sectionId: sec.id })).ok, true)
+  const read = async () => {
+    const state = (await call('state', {})).value
+    return {
+      bucket: state.bots.filter(bot => bot.sectionId === sec.id && bot.pinned === true)
+        .sort((a, b) => a.pinOrder - b.pinOrder).map(bot => bot.id),
+      pins: state.bots.filter(bot => bot.pinned === true).map(bot => [bot.id, bot.pinOrder]),
+    }
+  }
+  const before = await read()
+  assert.deepEqual(before.bucket, ['editor', 'writer'])
+  // 顶层把分组拖到最前：只写 sidebarSlots，桶内顺序一个都不许动。
+  const moved = await call('sidebar-order', { keys: [`section:${sec.id}`, 'room:r1'] })
+  assert.equal(moved.ok, true)
+  assert.deepEqual(await read(), before)
+  const state = (await call('state', {})).value
+  assert.deepEqual(state.sidebarSlots, [`section:${sec.id}`, 'room:r1'])
+})
+
+test('a drag inside a bucket leaves the top-level column alone, and re-writing that column is a no-op', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+  const sec = (await call('section-save', { name: 'A', items: ['writer', 'editor'] })).value
+  await call('set-flags', { id: 'writer', pinned: true })
+  await call('set-flags', { id: 'editor', pinned: true })
+  await call('pin-order', { ids: ['editor', 'writer'], sectionId: sec.id })
+  const keys = ['room:r1', `section:${sec.id}`]
+  assert.equal((await call('sidebar-order', { keys })).ok, true)
+  const readSlots = async () => (await call('state', {})).value.sidebarSlots
+  const before = await readSlots()
+  assert.deepEqual(before, keys)
+  // 桶内把 writer 拖到 editor 前面：只写 pinOrder，顶层位置一个都不许动。
+  const moved = await call('pin-order', { moveId: 'writer', targetId: 'editor', position: 'before', sectionId: sec.id })
+  assert.equal(moved.ok, true)
+  assert.deepEqual(await readSlots(), before)
+  const state = (await call('state', {})).value
+  assert.equal(state.bots.find(bot => bot.id === 'writer').pinOrder, 0)
+  assert.equal(state.bots.find(bot => bot.id === 'editor').pinOrder, 1)
+  // 幂等：桶内被 pinOrder 重排过之后，再写一次同一条顶层序列不改任何东西。
+  assert.equal((await call('sidebar-order', { keys: before })).ok, true)
+  assert.deepEqual(await readSlots(), before)
+  const again = (await call('state', {})).value
+  assert.equal(again.bots.find(bot => bot.id === 'writer').pinOrder, 0)
+  assert.equal(again.bots.find(bot => bot.id === 'editor').pinOrder, 1)
+})

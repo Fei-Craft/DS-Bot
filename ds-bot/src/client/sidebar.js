@@ -5,7 +5,7 @@ import { FishLogo } from './dsh-primitives.js'
 import { inkFill } from './inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
-import { activityTime } from '../shared/conversation-order.js'
+import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { LIST_END, mainSlotKey, nodeOfKey, orderedTeamEntries, slotAtPoint } from './sidebar-order.js'
 import { dropIndicatorBoundary, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ResetIcon } from './icons.js'
@@ -15,14 +15,16 @@ export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
-import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle } from './frame-layout.js'
+import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
+import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
 
@@ -77,11 +79,23 @@ const doingLine = doing => h(Shimmer, null, `${workPhrase(doing)}…`)
 const previewLine = (className, content, time) => h('span', { className: `${className} bt-row-line` }, h('span', { className: 'bt-row-text' }, content), time ? h('span', { className: 'bt-row-time' }, time) : null)
 const withTime = (text, time) => (time ? `${text} · ${time}` : text)
 
+function dropHalf(event) {
+  const rect = event.currentTarget?.getBoundingClientRect?.()
+  if (!rect || rect.height <= 0 || typeof event.clientY !== 'number') return 'before'
+  return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+}
+
 const sameBotRow = (a, b) => a.bot === b.bot
   && a.wide === b.wide
   && a.marked === b.marked
   && a.actions === b.actions
+  && a.canDrag === b.canDrag
+  && a.dragging === b.dragging
+  && a.dropPos === b.dropPos
   && a.onDragStart === b.onDragStart
+  && a.onDragOverRow === b.onDragOverRow
+  && a.onDropRow === b.onDropRow
+  && a.onKeyDownRow === b.onKeyDownRow
   && a.useSessions === b.useSessions
   && a.useBotCompletions === b.useBotCompletions
   && a.useSessionStatus === b.useSessionStatus
@@ -97,7 +111,7 @@ const sameBotRow = (a, b) => a.bot === b.bot
   && a.roster.secretRequests?.[a.bot.id] === b.roster.secretRequests?.[b.bot.id]
   && a.roster.inbox === b.roster.inbox
 
-const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, onDragStart }) {
+const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
@@ -172,12 +186,19 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     h('span', { className: 'bt-tile-name' }, bot.name),
     bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
   }
+  const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
+  const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
     'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines].join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
-    draggable: wide && !tile && onDragStart ? true : undefined,
-    onDragStart: wide && !tile && onDragStart ? event => onDragStart(event, slotKey('bot', id)) : undefined,
+    'data-dragging': dragging ? 'true' : undefined,
+    'data-drop-pos': dropPos || undefined,
+    draggable: draggable ? true : undefined,
+    onDragStart: draggable ? event => onDragStart(event, id) : undefined,
+    onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
+    onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
+    onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
@@ -199,7 +220,13 @@ const sameRoomRow = (a, b) => a.room === b.room
   && a.wide === b.wide
   && a.marked === b.marked
   && a.actions === b.actions
+  && a.canDrag === b.canDrag
+  && a.dragging === b.dragging
+  && a.dropPos === b.dropPos
   && a.onDragStart === b.onDragStart
+  && a.onDragOverRow === b.onDragOverRow
+  && a.onDropRow === b.onDropRow
+  && a.onKeyDownRow === b.onKeyDownRow
   && a.useSessions === b.useSessions
   && a.useSessionStatus === b.useSessionStatus
   && a.useSessionRetainInfo === b.useSessionRetainInfo
@@ -207,7 +234,7 @@ const sameRoomRow = (a, b) => a.room === b.room
   && a.roster.byId === b.roster.byId
   && a.roster.inbox === b.roster.inbox
 
-const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, onDragStart }) {
+const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useSessionStatus, useSessionRetainInfo, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = room.id
   // The group's own Session is a chain of parts; the row shows the current one.
   const sessionId = room.sessionId ?? id
@@ -226,11 +253,18 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   if (room.hidden && !active) return null
   const pinned = room.pinned === true
   const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', waitLine ?? ''].filter(Boolean).join(', ')
+  const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
+  const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
     'data-room-id': id, title: wide ? undefined : room.name,
-    draggable: wide && onDragStart ? true : undefined,
-    onDragStart: wide && onDragStart ? event => onDragStart(event, slotKey('room', id)) : undefined,
+    'data-dragging': dragging ? 'true' : undefined,
+    'data-drop-pos': dropPos || undefined,
+    draggable: draggable ? true : undefined,
+    onDragStart: draggable ? event => onDragStart(event, id) : undefined,
+    onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
+    onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
+    onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id),
     onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY }) },
   },
@@ -297,7 +331,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
 
 // The DSH Agent row: a plain dsh Session list lives in the Bot workspace, so it
 // sits among the Bots with the harness's own whale mark.
-function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked, onDragStart }) {
+function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const info = useSessions(list => JSON.stringify(agent.sessions.map((id) => {
     const row = list.byId[id]
     return {
@@ -328,12 +362,20 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
   const preview = sessions[0] === undefined ? t('New session') : agentSessionTitle(sessions[0])
   const label = ['DSH Agent', running ? t('Working') : '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const open = active && wide
+  const pinned = agent.pinned === true
+  const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
+  const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow)
   return h('div', { className: 'bt-agent' },
     h('button', {
       type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
       'data-agent-id': agent.id, title: wide ? undefined : 'DSH Agent',
-      draggable: wide && onDragStart ? true : undefined,
-      onDragStart: wide && onDragStart ? event => onDragStart(event, slotKey('agent', agent.id)) : undefined,
+      'data-dragging': dragging ? 'true' : undefined,
+      'data-drop-pos': dropPos || undefined,
+      draggable: draggable ? true : undefined,
+      onDragStart: draggable ? event => onDragStart(event, agent.id) : undefined,
+      onDragOver: canDropPin ? event => onDragOverRow(event, agent.id) : undefined,
+      onDrop: canDropPin ? event => onDropRow(event, agent.id) : undefined,
+      onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, agent.id) : undefined,
       onClick: () => actions.openAgent(agent.id),
       onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
     },
@@ -355,12 +397,22 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         })))) : null)
 }
 
-function renderSidebarEntry(entry, rowProps, markedUnread, onDragStart) {
+function renderSidebarEntry(entry, rowProps, markedUnread, rowDrag) {
+  const id = entry.item.id
+  const dragProps = rowDrag ? {
+    canDrag: rowDrag.canDrag(entry),
+    dragging: rowDrag.dragId === id,
+    dropPos: rowDrag.dropRow?.id === id ? rowDrag.dropRow.pos : null,
+    onDragStart: rowDrag.onDragStart,
+    onDragOverRow: rowDrag.onDragOverRow,
+    onDropRow: rowDrag.onDropRow,
+    onKeyDownRow: rowDrag.onKeyDownRow,
+  } : null
   return entry.kind === 'bot'
-    ? h(BotRow, { key: entry.item.id, ...rowProps, bot: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
+    ? h(BotRow, { key: id, ...rowProps, ...dragProps, bot: entry.item, marked: markedUnread[id] === true })
     : entry.kind === 'room'
-      ? h(RoomRow, { key: entry.item.id, ...rowProps, room: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
-      : h(AgentRow, { key: entry.item.id, ...rowProps, agent: entry.item, marked: markedUnread[entry.item.id] === true, onDragStart })
+      ? h(RoomRow, { key: id, ...rowProps, ...dragProps, room: entry.item, marked: markedUnread[id] === true })
+      : h(AgentRow, { key: id, ...rowProps, ...dragProps, agent: entry.item, marked: markedUnread[id] === true })
 }
 
 const entrySessionIds = entry => (
@@ -383,12 +435,28 @@ function pileFaces(bots, roster, parsedStatuses) {
   }).sort((a, b) => a.rank - b.rank).slice(0, 3)
 }
 
-function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, onDragStart, onDragOver, onDrop }) {
+const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onKeyDownSec }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
   const head = useRef(null)
   const renameDone = useRef(false)
   const restoreHeadFocus = useRef(false)
+  // In live browser UI, lazily unmount collapsed section rows after the CSS grid-template-rows
+  // collapse finishes so collapsed sections hold zero mounted BotRows or LiveMark canvases.
+  const canLazyUnmount = typeof document !== 'undefined' && typeof requestAnimationFrame === 'function' && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
+  const [bodyMounted, setBodyMounted] = useState(!section.collapsed || !canLazyUnmount)
+  useEffect(() => {
+    if (!canLazyUnmount) return undefined
+    if (!section.collapsed) {
+      setBodyMounted(true)
+      return undefined
+    }
+    if (!bodyMounted) return undefined
+    const delay = reducedMotion() ? 0 : (SPRING_SLIDE.duration + 40)
+    const id = setTimeout(() => setBodyMounted(false), delay)
+    return () => clearTimeout(id)
+  }, [canLazyUnmount, section.collapsed, bodyMounted])
+  const shouldRenderBody = !canLazyUnmount || !section.collapsed || bodyMounted
   useLayoutEffect(() => {
     renameDone.current = false
     if (renaming) {
@@ -491,13 +559,16 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     if (!keep || value.trim() === '' || value.trim() === section.name) return
     void Promise.resolve(actions.saveSection({ id: section.id, name: value.trim() })).catch(error => actions.reportError(error, 'section-rename'))
   }
+  // 分组盒只在指针落进盒子里时接一个「收进来」的高亮；分组自己的插入线画在顶层那条
+  // 线上（data-drop-before/after），所以这里没有第二条线。
+  const boxDrop = dropTarget === section.id
+  const headDraggable = canDragSection && !renaming && Boolean(onDragStartSec)
   return h('div', {
     className: 'bt-sec',
     'data-sec-id': section.id,
     'data-collapsed': section.collapsed ? 'true' : 'false',
-    'data-drop': dropTarget === section.id ? 'true' : undefined,
-    onDragOver,
-    onDrop,
+    'data-dragging': dragging ? 'true' : undefined,
+    'data-drop': boxDrop ? 'true' : undefined,
   },
   renaming
     ? h('div', { className: 'bt-sec-edit' },
@@ -513,15 +584,17 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     : h('div', { className: 'bt-sec-head-wrap' },
         h('button', {
           ref: head, type: 'button', className: 'bt-sec-head', 'aria-expanded': !section.collapsed,
-          draggable: onDragStart ? true : undefined,
-          onDragStart: onDragStart ? event => onDragStart(event, slotKey('section', section.id)) : undefined,
+          draggable: headDraggable ? true : undefined,
+          onDragStart: headDraggable ? event => onDragStartSec(event, section.id) : undefined,
           onClick: toggle,
           onKeyDown: (event) => {
             if (event.key === 'F2') {
               event.preventDefault()
               event.stopPropagation()
               actions.beginSectionRename(section.id)
+              return
             }
+            if (headDraggable && onKeyDownSec) onKeyDownSec(event, section.id)
           },
           onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY) },
         },
@@ -559,10 +632,15 @@ function SectionBlock({ section, entries, rowProps, markedUnread, renaming, drop
     className: 'bt-sec-body',
     inert: section.collapsed ? true : undefined,
     'aria-hidden': section.collapsed ? true : undefined,
+    onTransitionEnd: (event) => {
+      if (section.collapsed && event.target === event.currentTarget && event.propertyName === 'grid-template-rows') {
+        setBodyMounted(false)
+      }
+    },
   },
     h('div', { className: 'bt-sec-body-in' },
-      entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))))
-}
+      shouldRenderBody ? entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag)) : null)))
+})
 
 // Layout Y of `row` inside `list`, walking through nested offsetParents such as
 // `.bt-sec-body-in` (`position: relative`) while ignoring active transforms.
@@ -708,6 +786,7 @@ function BootFailed({ actions }) {
 export function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props
   const listRef = useRef(null)
+  const onListScroll = useAutoHideScrollbar()
   const roster = useRoster(value => value)
   const markedUnread = useUi(value => value.unread)
   const leftDrawer = useUi(value => value.leftDrawer === true)
@@ -761,8 +840,8 @@ export function TeamSidebar(props) {
     () => order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
     [order, sectionSet],
   )
-  // The column in wide mode is one sequence of slots: the saved table when the team
-  // has one, otherwise today's order of ungrouped rows and then sections.
+  // 宽模式下这一列是一个槽位序列：有保存的表就按表排，没有就是今天「未分组在前、分组
+  // 垫底」的次序。分组里的行不占顶层槽位，桶内先后由 pinOrder 决定。
   const slots = useMemo(() => roster.sidebarSlots ?? [], [roster.sidebarSlots])
   const mixed = useMemo(() => mixSidebar(order, sections, slots), [order, sections, slots])
   const main = roster.byId[roster.mainBotId]
@@ -780,57 +859,203 @@ export function TeamSidebar(props) {
   useListGlide(listRef, wideContent, glideKey)
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
-  const [dragId, setDragId] = useState(null)
-  // Where a drop would land: the slot and which side of it the line is drawn on, or
-  // 'inside' for a section box, which takes the row in instead of reordering.
+  // ── 拖拽：一个控制器，按落点分派 ───────────────────────────────────────────
+  // 顶层顺序走 slots（mixSidebar 排出来的这一列），分组里的行不占顶层槽位，桶内先后
+  // 由 pinOrder 决定。同一次拖拽里两套落点互斥：顶层落点是 dropAt（我方口径），桶内
+  // 两行之间是 dropRow（dev 的 row-line 口径），谁接管事件谁把对方清空。
+  const [dragKey, setDragKey] = useState(null)
   const [dropAt, setDropAt] = useState(null)
-  const onDragStart = useCallback((event, key) => {
-    setDragId(key)
-    event.dataTransfer?.setData?.('text/plain', key)
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-  }, [])
-  // The column is one sequence now, so a drop is a place in that sequence rather than
-  // a section: `topKeys` is the table as a drop would leave it.
-  const mainKey = mainSlotKey(roster.mainBotId)
+  const [dropRow, setDropRow] = useState(null)
+  const dragLiveRef = useRef(null)
+  const live = useRef(null)
+  live.current = { order, sections, sectionSet, actions, readOnly: Boolean(roster.readOnly) }
   const topKeys = useMemo(
     () => mixed.map(node => slotKey(node.type === 'section' ? 'section' : node.kind, node.id)),
     [mixed],
   )
+  const topKeysRef = useRef(topKeys)
+  topKeysRef.current = topKeys
+  // 主 Bot 磁贴贴在列顶，它是「指针落在最上面」时插入线的锚点。
+  const mainKey = mainSlotKey(roster.mainBotId)
+  const clearDrag = useCallback(() => {
+    dragLiveRef.current = null
+    setDragKey(null)
+    setDropAt(null)
+    setDropRow(null)
+  }, [])
+  const beginDrag = useCallback((event, key) => {
+    const ctx = live.current
+    if (!ctx || ctx.readOnly) return
+    const slot = parseSlotKey(key)
+    if (slot === undefined) return
+    dragLiveRef.current = { key, kind: slot.kind, id: slot.id }
+    setDragKey(key)
+    setDropAt(null)
+    setDropRow(null)
+    event.dataTransfer?.setData?.('text/plain', key)
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  }, [])
+  // 行组件只认 id（dev 的行签名如此），slot key 由这里的种类查出；分组头直接给 key。
+  const onDragStartRow = useCallback((event, id) => {
+    const ctx = live.current
+    if (!ctx) return
+    const entry = ctx.order.find(item => item.item.id === id)
+    if (!entry) return
+    beginDrag(event, slotKey(entry.kind, id))
+  }, [beginDrag])
+  const onDragStartSec = useCallback((event, secId) => {
+    event.stopPropagation()
+    beginDrag(event, slotKey('section', secId))
+  }, [beginDrag])
   const fail = where => error => actions.reportError(error, where)
-  const saveSlots = (keys) => {
-    void Promise.resolve(actions.reorderSlots(keys)).catch(fail('sidebar'))
-  }
+  // 分组头的键盘调序：Alt+↑/↓ 只改分组之间的顺序，写入点仍是 reorderSections，
+  // 再由它把新顺序落回 sidebarSlots 里属于分组的那几格。
+  const onKeyDownSec = useCallback((event, secId) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    const ctx = live.current
+    if (!ctx || ctx.readOnly || ctx.sections.length < 2) return
+    const ids = ctx.sections.map(sec => sec.id)
+    const index = ids.indexOf(secId)
+    const targetIndex = event.key === 'ArrowUp' ? index - 1 : index + 1
+    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    const next = reorderIdList(ids, secId, ids[targetIndex], event.key === 'ArrowUp' ? 'before' : 'after')
+    if (!next) return
+    void Promise.resolve(ctx.actions.reorderSections(next)).catch(fail('section'))
+  }, [])
+  const saveSlots = keys => { void Promise.resolve(actions.reorderSlots(keys)).catch(fail('sidebar')) }
   // A saved column keeps dragged rows where they were let go, which is what was asked
   // for; this hands the order back to pinning and activity.
-  const restoreOrder = () => {
-    void Promise.resolve(actions.reorderSlots([])).catch(fail('sidebar'))
-  }
+  const restoreOrder = () => { void Promise.resolve(actions.reorderSlots([])).catch(fail('sidebar')) }
+  const ownerSectionOf = (entry, secSet) => (
+    entry.item.sectionId && secSet.has(entry.item.sectionId) ? entry.item.sectionId : null
+  )
+  const pinnedIdsIn = (list, secSet, secId, keepIds) => list
+    .filter(entry => entry.item.pinned === true && (!entry.item.hidden || keepIds?.has(entry.item.id)) && ownerSectionOf(entry, secSet) === secId)
+    .map(entry => entry.item.id)
+  const entryOfId = (list, id) => list.find(item => item.item.id === id)
   const joinSection = (id, secId) => {
+    const entry = entryOfId(order, id)
+    if (!entry || entry.item.sectionId === secId) return
     void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch(fail('section'))
     if (sections.find(sec => sec.id === secId)?.collapsed) {
       void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
     }
   }
-  // The slot a pointer names, from where it sits against the top-level nodes: above a
-  // node is the line above that node, either half of it splits at its middle, and past
-  // the last one is the end of the column. Reading the middle is what makes a row let
-  // go over the lower half of the row above it land, instead of doing nothing.
+  // 桶内的键盘调序：分组里的置顶行走 pin-order，未分组的行走顶层槽位——两边的顺序
+  // 来源不同，键盘改的必须是各自真正生效的那一份。
+  const onKeyDownRow = useCallback((event, id) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    const ctx = live.current
+    if (!ctx || ctx.readOnly) return
+    const entry = entryOfId(ctx.order, id)
+    if (!entry) return
+    const secId = ownerSectionOf(entry, ctx.sectionSet)
+    const up = event.key === 'ArrowUp'
+    if (secId !== null) {
+      if (entry.item.pinned !== true) return
+      const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([id]))
+      const index = ids.indexOf(id)
+      const targetIndex = up ? index - 1 : index + 1
+      if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return
+      event.preventDefault()
+      event.stopPropagation()
+      void Promise.resolve(ctx.actions.reorderPinned({ moveId: id, targetId: ids[targetIndex], position: up ? 'before' : 'after', sectionId: secId, baseOrder: ids }))
+        .catch(error => ctx.actions.reportError(error, 'pin-order'))
+      return
+    }
+    if (event.altKey === false) return
+    const key = slotKey(entry.kind, id)
+    const keys = topKeysRef.current
+    const index = keys.indexOf(key)
+    if (index < 0) return
+    const targetIndex = up ? index - 1 : index + 1
+    if (targetIndex < 0 || targetIndex >= keys.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    const next = [...keys]
+    next.splice(index, 1)
+    next.splice(targetIndex, 0, key)
+    void Promise.resolve(ctx.actions.reorderSlots(next)).catch(error => ctx.actions.reportError(error, 'sidebar'))
+  }, [])
+  // 桶内落点：拖的是置顶行、目标是同一个分组里的置顶行，才走 pin-order——这是
+  // 分组里画出来的次序唯一的写入点。其余落点一律返回，事件继续冒泡给顶层那条线。
+  const canPinDrop = (source, target, secSet) => {
+    if (!source || !target) return false
+    if (source.item.pinned !== true || target.item.pinned !== true) return false
+    if (source.item.id === target.item.id) return false
+    return ownerSectionOf(target, secSet) !== null
+  }
+  const onDragOverRow = useCallback((event, targetId) => {
+    const ctx = live.current
+    const active = dragLiveRef.current
+    if (!active || active.kind === 'section' || !ctx || ctx.readOnly) return
+    const source = entryOfId(ctx.order, active.id)
+    const target = entryOfId(ctx.order, targetId)
+    if (!canPinDrop(source, target, ctx.sectionSet)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    if (dropAt !== null) setDropAt(null)
+    const pos = dropHalf(event)
+    const secId = ownerSectionOf(target, ctx.sectionSet)
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([active.id, targetId]))
+    const next = reorderIdList(ids, active.id, targetId, pos)
+    setDropRow(next ? { id: targetId, pos } : null)
+  }, [dropAt])
+  const onDropRow = useCallback((event, targetId) => {
+    const ctx = live.current
+    const active = dragLiveRef.current
+    if (!active || active.kind === 'section' || !ctx || ctx.readOnly) return
+    const source = entryOfId(ctx.order, active.id)
+    const target = entryOfId(ctx.order, targetId)
+    if (!canPinDrop(source, target, ctx.sectionSet)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const pos = dropHalf(event)
+    const secId = ownerSectionOf(target, ctx.sectionSet)
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([active.id, targetId]))
+    const next = reorderIdList(ids, active.id, targetId, pos)
+    clearDrag()
+    if (!next) return
+    void Promise.resolve(ctx.actions.reorderPinned({ moveId: active.id, targetId, position: pos, sectionId: secId, baseOrder: ids }))
+      .catch(error => ctx.actions.reportError(error, 'pin-order'))
+  }, [clearDrag])
+  // 顶层落点：指针贴着这一列的顶层节点，落在哪个槽位上由 slotAtPoint 说了算。
+  const onDragOver = (event) => {
+    const active = dragLiveRef.current
+    if (!active) return
+    event.preventDefault()
+    if (dropRow !== null) setDropRow(null)
+    const at = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey)
+    const next = !at || at.side === 'inside' || at.key === LIST_END
+      ? at
+      : dropIndicatorBoundary(topKeys, active.key, at.key, at.side, mainKey)
+    if (!next) {
+      if (dropAt) setDropAt(null)
+      return
+    }
+    if (!dropAt || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
+  }
   const applyDrop = (event) => {
-    const key = dragId
-    const slot = parseSlotKey(key)
-    const at = slotAtPoint(listRef.current, event.target, event.clientY, key, mainKey)
-    setDragId(null)
-    setDropAt(null)
+    const active = dragLiveRef.current
+    if (!active) return
+    const slot = parseSlotKey(active.key)
+    const at = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey)
+    clearDrag()
     if (slot === undefined || at === null) return
     if (at.side === 'inside') {
       if (slot.kind === 'section' || slot.id === at.key) return
       joinSection(slot.id, at.key)
       return
     }
-    const keys = dropSlotKeys(topKeys, key, at.key === LIST_END ? null : at.key, at.side, mainKey)
+    const keys = dropSlotKeys(topKeys, active.key, at.key === LIST_END ? null : at.key, at.side, mainKey)
     // A row let go outside a group leaves it in the same write, so it keeps the place
     // it was dropped at instead of being drawn inside the group first.
-    const leaves = slot.kind !== 'section' && order.find(item => item.kind === slot.kind && item.item.id === slot.id)?.item.sectionId != null
+    const leaves = slot.kind !== 'section' && entryOfId(order, slot.id)?.item.sectionId != null
     if (keys.join('\n') === topKeys.join('\n') && !leaves) return
     if (leaves) {
       void Promise.resolve(actions.reorderSlots(keys, { id: slot.id, sectionId: null })).catch(fail('sidebar'))
@@ -838,27 +1063,10 @@ export function TeamSidebar(props) {
     }
     saveSlots(keys)
   }
-  // The line is drawn on the boundary the drop lands on, not on the half of the row the
-  // pointer sits on: a row dragged down goes under its target, so the line goes there.
-  // A section box keeps its whole-box highlight (a row drops in) and the end of the
-  // column keeps its own slot, which is already where the drop lands.
-  // One handler serves the column and the section boxes inside it: the box is inside the
-  // column, so the drop stops there and the column does not take the same pointer twice.
-  const onDragOver = (event) => {
-    if (dragId === null) return
-    event.preventDefault()
-    const at = slotAtPoint(listRef.current, event.target, event.clientY, dragId, mainKey)
-    const next = !at || at.side === 'inside' || at.key === LIST_END ? at : dropIndicatorBoundary(topKeys, dragId, at.key, at.side, mainKey)
-    if (!next) {
-      if (dropAt) setDropAt(null)
-      return
-    }
-    if (!dropAt || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
-  }
   const onDrop = (event) => {
     event.preventDefault()
     event.stopPropagation()
-    if (dragId === null) return
+    if (dragLiveRef.current === null) return
     applyDrop(event)
   }
   // The rows are memoized and do not take the drag state as a prop, so the line that
@@ -882,10 +1090,11 @@ export function TeamSidebar(props) {
     // A group is the drop target only when the pointer is inside its box; a section
     // dragged over another one is a place in the column, not a container.
     dropTarget: dropAt !== null && dropAt.side === 'inside' ? dropAt.key : null,
-    // A group on the rail is a folded strip, not a place in a column.
-    onDragStart: wideContent ? onDragStart : undefined,
-    onDragOver: wideContent ? onDragOver : undefined,
-    onDrop: wideContent ? onDrop : undefined,
+    dragging: dragKey !== null && dragLiveRef.current?.kind === 'section' && dragLiveRef.current.id === section.id,
+    canDragSection,
+    rowDrag,
+    onDragStartSec: wideContent ? onDragStartSec : undefined,
+    onKeyDownSec: wideContent ? onKeyDownSec : undefined,
   })
 
   // Our column pushes the conversation over by what it takes beyond the shell's
@@ -906,6 +1115,22 @@ export function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
   modeRef.current = mode
+  // The host can fold its own sidebar track after this commit has painted. Follow
+  // the rendered overlap instead of the collapsed-width snapshot (#936): adding the
+  // visible overlap to the inset already applied converges without overshooting.
+  const correctRoom = () => {
+    const m = modeRef.current
+    const state = slideRef.current
+    if (typeof document === 'undefined' || (m !== 'open' && m !== 'rail') || activeDrag.current || state?.springs?.isRunning()) return
+    const panel = document.querySelector?.('.bt-leftcol')
+    const column = document.querySelector?.('[data-bt-center]')
+    if (!panel || !column) return
+    const current = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0
+    const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current)
+    if (next - current < 0.5) return
+    if (state) state.finalMargin = next
+    chatRoom.setLeft(next)
+  }
   // One critically damped spring drives .bt-leftcol's transform, _centerCol's
   // left margin, and any open .bt-pane in the exact same animation frame commit.
   // Keeping all three on the same frame prevents the compositor thread from
@@ -995,6 +1220,7 @@ export function TeamSidebar(props) {
         // Keep the column parked off-screen until React unmounts it on hide.
         col.style.transform = modeRef.current === 'hidden' ? `translate3d(${-width}px,0,0)` : ''
       }
+      correctRoom()
       if (modeRef.current === 'hidden') setHeldMode(null)
     })
     slideRef.current = state
@@ -1010,6 +1236,7 @@ export function TeamSidebar(props) {
     }
     if (mode !== 'hidden') setHeldMode(mode)
     const docked = shown !== 'drawer'
+    chatRoom.setLeftInset(mode === 'hidden' ? 0 : pushed)
     if (activeDrag.current !== null) {
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed })
       state.docked = docked
@@ -1081,10 +1308,29 @@ export function TeamSidebar(props) {
     }
     state.springs.set({ slide: targetSlide, margin: targetMargin, pane: pushed }, curves, false)
   }, [mode, shown, ourWidth, pushed, targetMargin, targetSlide, collapsedWidth, frameSnap.viewport])
+  // Follow the host frame after a mode switch: the shell may fold its sidebar track
+  // after our first paint, and a panel settle can move the column again. Observing
+  // the real boxes keeps the conversation clear (#936).
+  useEffect(() => {
+    if (typeof document === 'undefined' || (mode !== 'open' && mode !== 'rail')) return
+    correctRoom()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(correctRoom) : null
+    if (observer) for (const el of document.querySelectorAll('.bt-leftcol,[data-bt-center]')) observer.observe(el)
+    // The host can fold its sidebar track after this paint; recheck once it settles.
+    const timer = setTimeout(correctRoom, 500)
+    return () => {
+      observer?.disconnect()
+      clearTimeout(timer)
+    }
+  }, [mode, shown, pushed, ourWidth, frameSnap.viewport])
+
   useEffect(() => () => {
     activeDrag.current?.cancel(false)
     slideRef.current?.stop(true)
-    if (typeof document !== 'undefined') chatRoom.setLeft(null)
+    if (typeof document !== 'undefined') {
+      chatRoom.setLeft(null)
+      chatRoom.setLeftInset(0)
+    }
   }, [])
 
   // The edge drag: live while the pointer moves, the column's new state on release.
@@ -1304,7 +1550,11 @@ export function TeamSidebar(props) {
       },
     }
   }, [actions])
-  const rowProps = { roster, actions: rowActions, useSessions, useUi, useBotCompletions: props.useBotCompletions ?? useFalse, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }
+  const useBotCompletions = props.useBotCompletions ?? useFalse
+  const rowProps = useMemo(
+    () => ({ roster, actions: rowActions, useSessions, useUi, useBotCompletions, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }),
+    [roster, rowActions, useSessions, useUi, useBotCompletions, props.useSessionStatus, props.useSessionRetainInfo, props.useActivity, props.useWork, wideContent],
+  )
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === ' ' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return
@@ -1366,6 +1616,19 @@ export function TeamSidebar(props) {
         h(AccountLauncher, { seat: false, roster, actions }),
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
+  // 一个控制器喂两套落点：dragId 给行控件比「是不是我在拖」，dropRow 画桶内那条线，
+  // 其余交给顶层槽位那条线。宽模式且可写时每一行都能拖——顶层次序永远可以调。
+  const entryDragId = dragKey === null ? null : parseSlotKey(dragKey)?.id ?? null
+  const rowDrag = useMemo(() => (wideContent && !roster.readOnly ? {
+    canDrag: () => true,
+    dragId: entryDragId,
+    dropRow,
+    onDragStart: onDragStartRow,
+    onDragOverRow,
+    onDropRow,
+    onKeyDownRow,
+  } : null), [wideContent, roster.readOnly, entryDragId, dropRow, onDragStartRow, onDragOverRow, onDropRow, onKeyDownRow])
+  const canDragSection = wideContent && !roster.readOnly && sections.length > 1
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
@@ -1373,8 +1636,11 @@ export function TeamSidebar(props) {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       // The rail draws one tile per row and has no column order to change, so nothing
       // there takes a drop: no line, no write, the pointer stays the pointer.
-      onDragEnd: wideContent ? () => { setDragId(null); setDropAt(null) } : undefined,
-      onDragLeave: wideContent ? (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropAt(null) } : undefined,
+      onScroll: onListScroll,
+      onDragEnd: wideContent ? clearDrag : undefined,
+      onDragLeave: wideContent ? (event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) { setDropAt(null); setDropRow(null) }
+      } : undefined,
       onDragOver: wideContent ? onDragOver : undefined,
       onDrop: wideContent ? onDrop : undefined,
     },
@@ -1383,12 +1649,12 @@ export function TeamSidebar(props) {
       wideContent
         ? mixed.map(node => (node.type === 'section'
           ? sectionBlock(node.section)
-          : renderSidebarEntry(node.entry, rowProps, markedUnread, onDragStart)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)),
-      wideContent ? null : sections.map(sectionBlock),
+          : renderSidebarEntry(node.entry, rowProps, markedUnread, rowDrag)))
+        // 窄栏按旧结构画：未分组条目平铺在上，分组在下面各画自己的头与成员。
+        : [...ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)), ...sections.map(sec => sectionBlock(sec))],
       // While something is dragged, the end of the column is a place to drop it: out
       // of every section, last in the list.
-      dragId !== null && wideContent
+      dragKey !== null && wideContent
         ? h('div', {
             className: 'bt-sec-ungrouped bt-slot-end',
             'data-dragging': 'true',
@@ -1466,7 +1732,7 @@ function UpdateButton({ useUpdate, actions }) {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
       'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? createPortal(h('div', { className: 'bt-update-pop', role: 'dialog', 'aria-label': update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, 'data-leaving': leaving || undefined },
+    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
       update?.available || phase !== 'idle' ? h(Fragment, null,
         h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('DS Bot {version}', { version: update.latest })),
         h('div', { className: 'bt-update-text' }, phase === 'installed'
@@ -1491,7 +1757,7 @@ function UpdateButton({ useUpdate, actions }) {
               : dshPhase === 'installed' ? null
                 : h('button', {
                   type: 'button', className: 'bt-update-go', disabled: dshPhase === 'installing', onClick: startDsh,
-                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null), document.body) : null)
+                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null) : null)
 }
 
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.
@@ -1648,7 +1914,7 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
     h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
       h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon))),
     open && box ? createPortal(h('div', { ref: menuRef, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
-      confirm !== null ? h('div', { className: 'bt-confirm', role: 'alertdialog', 'aria-label': confirmLabel },
+      confirm !== null ? h(Dialog, { variant: 'inline', role: 'alertdialog', label: confirmLabel, className: 'bt-confirm', dismiss: 'none' },
         h('p', { className: 'bt-confirm-text' }, confirmText),
         signOutError !== '' ? h('p', { className: 'bt-confirm-error', role: 'alert' }, signOutError) : null,
         h('div', { className: 'bt-confirm-row' },
@@ -1744,7 +2010,7 @@ function glideOnto(mark, from) {
   const inner = document.createElement('div')
   const copy = mark.cloneNode(true)
   copy.removeAttribute('data-live')
-  Object.assign(outer.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, zIndex: '2147483647', pointerEvents: 'none' })
+  Object.assign(outer.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, zIndex: String(LAYER.DRAG), pointerEvents: 'none' })
   Object.assign(inner.style, { width: '100%', height: '100%', transformOrigin: '0 0' })
   Object.assign(copy.style, { width: '100%', height: '100%' })
   copy.style.setProperty('--bt-ink-deepseek', getComputedStyle(mark).getPropertyValue('--bt-ink-deepseek'))
@@ -1923,7 +2189,7 @@ export const SIDEBAR_CSS = `
 .bt-update[data-phase=installing] .bt-cloud-arrow{animation:bt-cloud-drop 1.1s cubic-bezier(.45,0,.55,1) infinite}
 @keyframes bt-cloud-drop{0%{transform:translateY(-3px);opacity:0}35%{opacity:1}70%{transform:translateY(1px);opacity:1}100%{transform:translateY(2px);opacity:0}}
 .bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#E5484D;box-shadow:0 0 0 1.5px var(--bt-sidebar)}
-.bt-update-pop{position:fixed;z-index:60;width:280px;padding:14px 14px 12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-update-pop{position:fixed;z-index:var(--bt-z-popover);width:280px;padding:14px 14px 12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-update-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 @keyframes bt-update-pop{from{opacity:0;transform:scale(.96);filter:var(--bt-fx-blur-4,blur(4px))}}
 .bt-update-title{font-size:14px;line-height:20px;font-weight:600}
@@ -1971,10 +2237,17 @@ export const SIDEBAR_CSS = `
 .bt-sec-ungrouped{display:flex;flex-direction:column;gap:3px;border-radius:10px;transition:min-height .14s ease,background-color .14s ease,box-shadow .14s ease}
 .bt-sec-ungrouped[data-dragging=true]:empty{min-height:28px;margin-bottom:2px;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-sec-ungrouped[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
-/* Where a dragged row will land: a line above the row it goes in front of. */
+.bt-row,.bt-sec{position:relative}
+.bt-row[data-dragging=true],.bt-sec[data-dragging=true]{opacity:.42}
+.bt-row[data-drop-pos]::after,.bt-sec[data-drop-pos]::after{content:'';position:absolute;left:8px;right:8px;height:2px;border-radius:999px;background:var(--bt-accent);pointer-events:none;z-index:4}
+.bt-row[data-drop-pos=before]::after{top:-2px}
+.bt-row[data-drop-pos=after]::after{bottom:-2px}
+.bt-sec[data-drop-pos=before]::after{top:-4px}
+.bt-sec[data-drop-pos=after]::after{bottom:-2px}
+/* 我方言的顶层插入线：同一次拖拽里只设一套，与上面的 [data-drop-pos] 互斥。 */
 .bt-list [data-drop-before=true]{box-shadow:inset 0 2px 0 0 var(--bt-accent)}
 .bt-list [data-drop-after=true]{box-shadow:inset 0 -2px 0 0 var(--bt-accent)}
-.bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease}
+.bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease,opacity .12s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}
 .bt-sec-head{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px 0 6px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font-family:var(--bt-font);font-size:12px;line-height:16px;font-weight:600;cursor:pointer;width:100%;text-align:left;transition:background-color .12s ease,color .12s ease}
@@ -1989,7 +2262,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
 .bt-sec-count{font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;flex:none}
 .bt-sec-tail{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex:none;transition:padding-right ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
-.bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail{padding-right:48px}
+.bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-tail{padding-right:62px}
 .bt-sec-pile{display:inline-flex;align-items:center;animation:bt-sec-pile-in ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 @keyframes bt-sec-pile-in{from{opacity:0;transform:translateX(6px) scale(.82)}to{opacity:1;transform:none}}
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
@@ -2001,8 +2274,8 @@ export const SIDEBAR_CSS = `
 .bt-sec-status[data-kind=unread]{background:var(--bt-accent)}
 .bt-sec-acts{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-acts{opacity:1;pointer-events:auto}
-.bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
-.bt-sec-act::after{content:"";position:absolute;inset:-4px}
+.bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+.bt-sec-act::after{content:"";position:absolute;inset:0}
 .bt-sec-act:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-sec-act:active{transform:scale(.9)}
 .bt-sec-act:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}

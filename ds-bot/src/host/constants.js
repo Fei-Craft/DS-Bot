@@ -81,12 +81,12 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // served to one session can be shorter.
 export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
+  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview', 'inspect_live_preview',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.
@@ -109,7 +109,7 @@ export const INSTANT_WORK_TOOLS = new Set([
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview',
 ])
 
 // Pure silent/pass/stage-direction text produced on a Bot-triggered own-chat turn when
@@ -125,7 +125,7 @@ export const isSilentTurnText = text => {
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
   'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview',
 ])
 
 // Short wrap-up / acknowledgement / standby texts used to detect ACK-of-ACK ping-pong
@@ -174,7 +174,7 @@ export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'open_live_preview', 'inspect_live_preview',
 ]
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.
@@ -215,6 +215,37 @@ export const HISTORY_SCAN_PAGES = 10
 export const ASIDE_LIMIT = 'Answer cut off at the output limit.'
 
 export const STEER_CUT = 'ds-bot/steer'
+
+// How long a send waits for proof that its message is saved while the Bot is still
+// moving it: a step that claimed it but has not logged it yet (compaction, a part
+// switch deciding), or a part switch handing it to the next part. Past this the send
+// answers bot/unavailable with its requestId, so the same message can be retried.
+export const SEND_CONFIRM_WAIT_MS = 45_000
+// The same wait for a send from the phone. It stays below the phone link's 30 s call
+// timeout, so the phone gets the bot/unavailable answer with its requestId instead
+// of a timeout that keeps the call open on the computer.
+export const SEND_CONFIRM_REMOTE_WAIT_MS = 22_000
+// The same wait for IM redeliveries, which retry on their own and must not hold
+// up the rest of their chat.
+export const SEND_CONFIRM_CLAIM_WAIT_MS = 5_000
+
+// Fixed allowlist for diagnostic error labels emitted by send durability checks.
+// Unknown error codes or names from dependencies collapse to 'Error' so arbitrary
+// runtime strings are never written into diagnostics.
+const SAFE_SEND_CONFIRM_ERROR_CODES = new Set([
+  'EIO', 'ENOSPC', 'EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'ENOTDIR', 'EISDIR',
+  'EMFILE', 'ENFILE', 'EROFS', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_FS_FILE_TOO_LARGE',
+  'AbortError', 'TimeoutError', 'TypeError', 'RangeError', 'SyntaxError', 'Error', 'INACTIVE_EFFECT',
+  'bot/unavailable', 'bot/stale', 'bot/invalid', 'bot/refused',
+])
+export const safeSendConfirmErrorCode = (errorOrCode) => {
+  const raw = typeof errorOrCode === 'string'
+    ? errorOrCode
+    : (typeof errorOrCode?.code === 'string' && errorOrCode.code !== ''
+      ? errorOrCode.code
+      : typeof errorOrCode?.name === 'string' && errorOrCode.name !== '' ? errorOrCode.name : '')
+  return SAFE_SEND_CONFIRM_ERROR_CODES.has(raw) ? raw : 'Error'
+}
 
 // Inactive Bot, group, task, and DSH Agent Sessions unload from V8 memory after
 // this idle grace period and resume transparently from disk on next use.

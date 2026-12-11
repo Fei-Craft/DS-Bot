@@ -15,7 +15,7 @@ export function orderedTeamEntries(roster, updatedAtOf) {
     }
     const ids = Array.isArray(item.sessions) ? item.sessions : []
     return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0)
-  })
+  }, { sections: roster.sections })
 }
 
 // The empty space below the last row appends to the end of the column; it is also how a
