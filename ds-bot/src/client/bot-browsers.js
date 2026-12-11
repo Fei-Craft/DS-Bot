@@ -7,11 +7,11 @@
 // it, and the others stay at the same size (their layout, and so what a read sees,
 // stays the same) but hidden.
 
-import { READ_PAGE_SCRIPT } from './read-page.js'
 import { setEntry, sharedMap } from './shared-map.js'
 import { STORAGE } from './storage.js'
 
-export { READ_PAGE_SCRIPT }
+let readPageScriptPromise
+const loadReadPageScript = () => (readPageScriptPromise ??= import('./read-page.js').then(mod => mod.READ_PAGE_SCRIPT))
 
 const STORE_KEY = STORAGE.browsers
 // Each live guest is a renderer process; past this many across every Bot and tab,
@@ -694,7 +694,8 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       let timer
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The page took too long to read.')), READ_TIMEOUT_MS) })
       try {
-        return await Promise.race([entry.element.executeJavaScript(READ_PAGE_SCRIPT), timeout])
+        const script = await Promise.race([loadReadPageScript(), timeout])
+        return await Promise.race([entry.element.executeJavaScript(script), timeout])
       } finally {
         clearTimeout(timer)
       }
