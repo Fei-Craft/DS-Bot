@@ -735,7 +735,7 @@ test('P2-1: time-context.js scans eventsBackwards at most once on cold miss, ref
       },
     }
     installTimeContext(rt)
-    const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+    const preStep = ctx.listeners.get('agent/pre-step').find(fn => /lastClockAt/.test(String(fn)))
     const runStep = () => preStep(
       { agent: { id: 's1', session: {} }, signal: AbortSignal.timeout(5_000) },
       async () => ({ kind: 'enter', messages: [] }),
