@@ -1832,7 +1832,8 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.type === 'markdown').length, 1, 'classic DSH assistant reply renders MarkdownText directly without Bot Bubbles')
     assert.equal(all(tree, n => n.type === 'bubbles').length, 0, 'classic DSH assistant reply does not wrap prose in DS Bot Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst-actions').length, 1, 'classic DSH assistant reply renders subtle tail action bar')
-    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 1, 'classic DSH assistant timestamp is hover-scoped')
+    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 0, 'classic DSH assistant bubble drops the per-message clock')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble' && typeof n.props?.title === 'string').length, 1, 'classic DSH user bubble keeps exact time as title tooltip')
   } finally {
     classicInst.unmount()
   }
@@ -1845,6 +1846,7 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 1, 'Bot DM keeps DS Bot user bubble')
     assert.equal(all(tree, n => n.type === 'bubbles').length, 1, 'Bot DM keeps DS Bot assistant Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst').length, 0)
+    assert.equal(all(tree, n => n.props?.className === 'bt-group-time').length, 0, 'Bot DM speaker head drops the inline clock')
   } finally {
     botInst.unmount()
   }

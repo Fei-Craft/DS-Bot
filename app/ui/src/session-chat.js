@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, elapsedLabel, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -1110,11 +1110,10 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const pendingClaimed = row.pendingClaimed === true
   const steering = pendingSteering || (pendingClaimed && row.claimedFrom === 'next-step')
   const hasTime = Number.isFinite(row.time)
-  const sentAt = hasTime ? messageClock(row.time) : undefined
   const tooltipTime = hasTime ? row.time : (Number.isFinite(row.queuedAt) ? row.queuedAt : undefined)
   const timeTitle = tooltipTime !== undefined ? clockLabel(tooltipTime) : undefined
   const unreadLabel = pendingSteering ? t('Not read yet') : undefined
-  const metaText = unreadLabel ?? sentAt
+  const metaText = unreadLabel
   const pendingAttrs = {
     'data-steering': steering ? '' : undefined,
     'data-pending-steering': pendingSteering ? '' : undefined,
@@ -1148,14 +1147,14 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
         'data-pending-steering-label': '',
         title: timeTitle,
       }, unreadLabel) : null),
-    (row.text !== '' || sentAt) ? h('div', { className: 'dsb-dsh-user-actions' },
-      sentAt ? h('span', { className: 'dsb-dsh-msg-time', title: timeTitle }, sentAt) : null,
-      row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
+    row.text !== '' ? h('div', { className: 'dsb-dsh-user-actions' },
+      h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' })) : null)
   }
   const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   return h('div', {
     ref: container,
     className: 'bt-umsg',
+    title: timeTitle,
     ...pendingAttrs,
     ...anchor,
   },
@@ -1174,9 +1173,8 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
 })
 
 function SpeakerHead({ bot, time }) {
-  return h('div', { className: 'bt-group-name' },
-    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+  return h('div', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
 const INLINE_IMAGE_MIME_RE = /^image\/[a-z\d.+-]+$/i
@@ -1357,7 +1355,7 @@ const AssistantRow = memo(function AssistantRow({
           onSelect: onSelectFeedback,
           onRetract: onRetractFeedback,
         }) : null,
-        hasTime ? h('span', { className: 'dsb-dsh-msg-time dsb-dsh-asst-time', title: clockLabel(row.time) }, messageClock(row.time)) : null) : null) : null)
+        null) : null) : null)
   }
   return h(Fragment, null,
     showSpeaker && flat && bot ? h(SpeakerHead, { bot, time: row.time }) : null,
@@ -1392,7 +1390,7 @@ const AssistantRow = memo(function AssistantRow({
     imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
       imageNodes,
       !flat && !row.streaming && Number.isFinite(row.time)
-        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
+        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) })
         : null) : null)
 })
 
