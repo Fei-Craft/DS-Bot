@@ -153,7 +153,7 @@ export function SidebarRailPreview({ columnRef }) {
 }
 
 export const SIDEBAR_RAIL_PREVIEW_CSS = `
-.bt-rail-preview{position:fixed;z-index:70;pointer-events:none;box-sizing:border-box;max-height:calc(100dvh - ${EDGE * 2}px);overflow:hidden;padding:10px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-glass-shadow);font-family:var(--bt-font);animation:bt-rail-preview-in ${FADE_MS}ms ease-out}
+.bt-rail-preview{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;box-sizing:border-box;max-height:calc(100dvh - ${EDGE * 2}px);overflow:hidden;padding:10px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-glass-shadow);font-family:var(--bt-font);animation:bt-rail-preview-in ${FADE_MS}ms ease-out}
 .bt-rail-preview[data-leaving]{animation:bt-rail-preview-out ${FADE_MS}ms ease-in forwards}
 .bt-rail-preview-heading{display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px}
 .bt-rail-preview-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}

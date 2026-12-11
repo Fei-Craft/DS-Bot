@@ -12,6 +12,7 @@ const { outputFiles } = await build({
       import { createRoot } from 'react-dom/client'
       import { TeamSidebar, SIDEBAR_CSS } from './src/client/sidebar.js'
       import { SHELL_CSS, botOwnCss } from './src/client/styles.js'
+      import { LAYER_CSS } from './src/client/ui/layers.js'
       import { allThemes, themeCss } from './src/client/themes.js'
 
       const chief = { id: 'chief', name: 'Chief', role: 'Team lead' }
@@ -49,7 +50,7 @@ const { outputFiles } = await build({
         })
       }
       const sheet = document.createElement('style')
-      sheet.textContent = botOwnCss(SHELL_CSS) + SIDEBAR_CSS + themeCss(allThemes().deepseek)
+      sheet.textContent = botOwnCss(LAYER_CSS + SHELL_CSS) + SIDEBAR_CSS + themeCss(allThemes().deepseek)
       document.head.append(sheet)
       createRoot(document.getElementById('root')).render(h(Fixture))
     `,
@@ -101,6 +102,18 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     await card.getByText('Research').waitFor()
     assert.equal(await alpha.getAttribute('title'), '')
     assert.equal(await card.evaluate(node => getComputedStyle(node).pointerEvents), 'none')
+    // Keep the same stacking as the shared hover tip: over popovers, under modal dialogs.
+    const layers = await card.evaluate((node) => {
+      const root = getComputedStyle(document.documentElement)
+      return {
+        preview: Number(getComputedStyle(node).zIndex),
+        popover: Number(root.getPropertyValue('--bt-z-popover')),
+        palette: Number(root.getPropertyValue('--bt-z-palette')),
+        modal: Number(root.getPropertyValue('--bt-z-modal')),
+      }
+    })
+    assert.equal(layers.preview, layers.palette)
+    assert.ok(layers.popover < layers.preview && layers.preview < layers.modal)
     assert.equal(await card.evaluate(node => node.parentElement === document.body), true)
     const sameCard = await card.elementHandle()
 
