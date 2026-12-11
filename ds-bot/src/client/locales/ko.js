@@ -1,4 +1,4 @@
-﻿// Korean (ko) localization for DS Bot client and DSH settings namespaces.
+// Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
   'Starting': '시작 중',

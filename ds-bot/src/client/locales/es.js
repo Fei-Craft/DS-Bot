@@ -1,4 +1,4 @@
-﻿// Spanish (es) localization for DS Bot client and DSH settings namespaces.
+// Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
   'Starting': 'Iniciando',

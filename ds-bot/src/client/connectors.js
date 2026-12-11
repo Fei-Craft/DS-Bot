@@ -205,12 +205,12 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onDone }, t('Cancel'))))
   }
   return h('div', { className: 'bt-connector-form' },
-    h('input', { key: 'name', className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name'), value: name, spellCheck: false, disabled: locked, onChange: e => setName(e.target.value) }),
+    h('input', { key: 'name', className: 'bt-input', 'aria-label': t('Name'), placeholder: t('Name'), value: nameValue, spellCheck: false, disabled: locked, onChange: e => setName(e.target.value) }),
     isUrl
-      ? h('input', { key: 'url', className: 'bt-input', 'aria-label': t('Server address'), placeholder: 'https://…', value: target, spellCheck: false, disabled: locked, onChange: e => setTarget(e.target.value) })
+      ? h('input', { key: 'url', className: 'bt-input', 'aria-label': t('Server address'), placeholder: 'https://…', value: targetValue, spellCheck: false, disabled: locked, onChange: e => setTarget(e.target.value) })
       : [
-        h('input', { key: 'cmd', className: 'bt-input', 'aria-label': t('Command'), placeholder: t('Command, e.g. npx -y some-mcp'), value: target, spellCheck: false, disabled: locked, onChange: e => setTarget(e.target.value) }),
-        h('input', { key: 'args', className: 'bt-input', 'aria-label': t('Arguments (JSON array)'), placeholder: '["--port", "1933"]', value: argsText, spellCheck: false, disabled: locked, onChange: e => setArgsText(e.target.value) }),
+        h('input', { key: 'cmd', className: 'bt-input', 'aria-label': t('Command'), placeholder: t('Command, e.g. npx -y some-mcp'), value: targetValue, spellCheck: false, disabled: locked, onChange: e => setTarget(e.target.value) }),
+        h('input', { key: 'args', className: 'bt-input', 'aria-label': t('Arguments'), placeholder: '["--port", "1933"]', value: argsValue, spellCheck: false, disabled: locked, onChange: e => setArgsText(e.target.value) }),
       ],
     h('span', { className: 'bt-set-hint' }, t('Editing keeps this connector and its per-Bot access; only the name and address/command change.')),
     h('div', { className: 'bt-connector-form-row' },

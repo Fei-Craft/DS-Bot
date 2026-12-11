@@ -1,4 +1,4 @@
-﻿// French (fr) localization for DS Bot client and DSH settings namespaces.
+// French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
   'Starting': 'Démarrage',

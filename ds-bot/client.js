@@ -57007,10 +57007,10 @@ function EditPanel({ connector, actions, run: run2, onDone, disabled = false }) 
   return (0, import_react47.createElement)(
     "div",
     { className: "bt-connector-form" },
-    (0, import_react47.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: name, spellCheck: false, disabled: locked, onChange: (e) => setName(e.target.value) }),
-    isUrl ? (0, import_react47.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: target, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }) : [
-      (0, import_react47.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: target, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }),
-      (0, import_react47.createElement)("input", { key: "args", className: "bt-input", "aria-label": t("Arguments (JSON array)"), placeholder: '["--port", "1933"]', value: argsText, spellCheck: false, disabled: locked, onChange: (e) => setArgsText(e.target.value) })
+    (0, import_react47.createElement)("input", { key: "name", className: "bt-input", "aria-label": t("Name"), placeholder: t("Name"), value: nameValue, spellCheck: false, disabled: locked, onChange: (e) => setName(e.target.value) }),
+    isUrl ? (0, import_react47.createElement)("input", { key: "url", className: "bt-input", "aria-label": t("Server address"), placeholder: "https://…", value: targetValue, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }) : [
+      (0, import_react47.createElement)("input", { key: "cmd", className: "bt-input", "aria-label": t("Command"), placeholder: t("Command, e.g. npx -y some-mcp"), value: targetValue, spellCheck: false, disabled: locked, onChange: (e) => setTarget(e.target.value) }),
+      (0, import_react47.createElement)("input", { key: "args", className: "bt-input", "aria-label": t("Arguments"), placeholder: '["--port", "1933"]', value: argsValue, spellCheck: false, disabled: locked, onChange: (e) => setArgsText(e.target.value) })
     ],
     (0, import_react47.createElement)("span", { className: "bt-set-hint" }, t("Editing keeps this connector and its per-Bot access; only the name and address/command change.")),
     (0, import_react47.createElement)(

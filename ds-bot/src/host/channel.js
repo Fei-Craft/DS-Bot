@@ -731,19 +731,22 @@ export function install(rt) {
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
   // New connector endpoints register through the domain registry (ratchet: the
-  // inline switch above stays frozen; `connector-update` is write-gated and
-  // therefore deliberately absent from READS/BROWSER_ALLOWED).
+  // inline switch above stays frozen; the registry wrapper already wraps the
+  // handler result in ok(), so these handlers return the raw payload).
+  // `connector-update` is write-gated and therefore deliberately absent from
+  // READS/BROWSER_ALLOWED; `connector-detail` too — a browser-paired remote must
+  // never read a stdio command's plaintext headers/env.
   registerChannelRoutes('connectors', {
     'connector-update': {
       handler: async ({ body }) => {
         await rt.load()
-        return ok(await rt.connectorEndpoint('connector-update', body ?? {}))
+        return rt.connectorEndpoint('connector-update', body ?? {})
       },
     },
     'connector-detail': {
       handler: async ({ body }) => {
         await rt.load()
-        return ok(await rt.connectorEndpoint('connector-detail', body ?? {}))
+        return rt.connectorEndpoint('connector-detail', body ?? {})
       },
     },
   })

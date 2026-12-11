@@ -1506,26 +1506,44 @@ export function install(rt) {
       // An address change invalidates whatever the old upstream was trusted with:
       // an OAuth/token grant pinned to server-a must never be presented to server-b.
       const urlRewritten = custom.url !== undefined && custom.url !== entry.custom.url
-      if (transportChanged && urlRewritten) {
-        await endPending(entry.id)
-        for (const name of [tokenSecretOf(entry.id), refreshSecretOf(entry.id), clientSecretOf(entry.id)]) {
-          if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
-        }
-      }
       // Serialize against concurrent credential commits/refreshes, then remount
       // only this connector: a forced full sync would bounce every unrelated
       // server, and the gateway fingerprint for a proxied address never sees
       // `custom.url`, so a plain sync() would keep the stale mount alive.
-      await mutateConnector(entry.id, async () => {
-        await saveState(entry.id, {
-          custom,
-          ...(urlRewritten ? { account: undefined, oauth: undefined, client: undefined, connectedAt: undefined, tokenExpiresAt: undefined, credentialsTainted: undefined } : {}),
+      if (transportChanged && urlRewritten) {
+        // An address rewrite invalidates whatever the old upstream was trusted
+        // with: the pinned OAuth grant, its refresh chain, and (per the same
+        // contract as connector-disconnect) any key credential stored for the
+        // old address. `dropSecrets` runs after `loadSecrets` so a cold host
+        // still deletes what is on disk, all inside `updateCredentials` so an
+        // in-flight refresh of the old address cannot resurrect the tokens.
+        await updateCredentials(entry.id, async () => {
+          await rt.loadSecrets()
+          await endPending(entry.id)
+          await dropSecrets(entry.id)
+          taintedCredentials.delete(entry.id)
+          gateways.gw?.forget(entry.id)
+          await saveState(entry.id, {
+            custom,
+            account: undefined, oauth: undefined, client: undefined,
+            connectedAt: undefined, tokenExpiresAt: undefined, credentialsTainted: undefined,
+          })
         })
-      })
-      if (transportChanged) {
-        gateways.gw?.forget(entry.id)
-        if (hasCredential(entry.id)) await restartMount(entry.id)
-        else await unmount(entry.id, { invalidate: true })
+        await enqueue(async () => {
+          if (hasCredential(entry.id)) await restartMount(entry.id)
+          else await unmount(entry.id, { invalidate: true })
+        })
+      } else {
+        await mutateConnector(entry.id, async () => {
+          await saveState(entry.id, { custom })
+        })
+        if (transportChanged) {
+          gateways.gw?.forget(entry.id)
+          await enqueue(async () => {
+            if (hasCredential(entry.id)) await restartMount(entry.id)
+            else await unmount(entry.id, { invalidate: true })
+          })
+        }
       }
       return connectorsView()
     },

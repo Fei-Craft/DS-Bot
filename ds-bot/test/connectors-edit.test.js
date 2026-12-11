@@ -138,9 +138,6 @@ test('catalog connectors with accounts refuse edits; empty names are refused; no
   )
   // A one-time secret-ref handle pasted into an edited value is refused (the
   // client consumes handles; the host must never accept a second-layer one).
-  let debugCapture
-  try { await rt.connectorEndpoint('connector-update', { id, command: 'npx -y keep --key secret-ref:0123456789abcdef0123456789abcdef' }) } catch (e) { debugCapture = e }
-  console.log('[debug secret-ref]', debugCapture === undefined ? 'NO REJECTION' : debugCapture.message)
   await assert.rejects(
     () => rt.connectorEndpoint('connector-update', { id, command: 'npx -y keep --key secret-ref:0123456789abcdef0123456789abcdef' }),
     /secret-ref handles can only be consumed by Bot host tools/i,
@@ -152,4 +149,55 @@ test('catalog connectors with accounts refuse edits; empty names are refused; no
   const mountsBefore = rt.connectorsInternals.mounts.get(id)?.fp
   await rt.connectorEndpoint('connector-update', { id, name: 'Keep', command: 'npx -y keep' })
   assert.equal(rt.connectorsInternals.mounts.get(id)?.fp, mountsBefore)
+})
+
+test('connector-update/detail over the full /api/bot channel answer a single envelope (review round 2,缺陷①)', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+
+  await rt.connectorEndpoint('connector-add', { name: 'Chan', command: 'npx -y chan' })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Chan' && row.custom === true).id
+  // channelCall is the in-process entrance of POST /api/bot: whatever it returns
+  // is exactly what the desktop/web client unwraps — a second ok() here would
+  // break every prefill and save.
+  const detailAnswer = await rt.channelCall('connector-detail', { id }, undefined, true)
+  assert.equal(detailAnswer.ok, true)
+  assert.equal(detailAnswer.value.id, id)
+  assert.equal(detailAnswer.value.value, undefined, 'no double envelope')
+
+  const updateAnswer = await rt.channelCall('connector-update', { id, command: 'npx -y chan --v2' }, undefined, true)
+  assert.equal(updateAnswer.ok, true)
+  assert.equal(updateAnswer.value.value, undefined, 'no double envelope')
+  assert.equal(rt.state.connectors[id].custom.command, 'npx -y chan --v2')
+})
+
+test('an address rewrite drops on-disk credentials even on a cold host that never loaded secrets (review round 2,缺陷④)', async (t) => {
+  const home = teamHome()
+  // First runtime pins credentials for the connector, then is thrown away.
+  {
+    const ctx = fakeContext()
+    const rt = createRuntime(ctx, { home, github: false })
+    t.after(async () => { await ctx.dispose() })
+    await rt.load()
+    await rt.connectorEndpoint('connector-add', { name: 'Pinned', url: 'https://server-a.test/mcp', oauth: true })
+    const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Pinned' && row.custom === true).id
+    await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${id.toUpperCase()}_TOKEN`, value: 'AT-COLD', scope: [] })
+    rt.state.connectors[id] = { ...rt.state.connectors[id], oauth: true, account: 'qa@old' }
+    await rt.save()
+  }
+  // Second runtime over the same home, secrets never loaded: the rewrite must
+  // still find and delete the on-disk token (dropSecrets runs after loadSecrets).
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+  const id = (await rt.connectorsView()).connectors.find(row => row.custom === true).id
+  await rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' })
+  await rt.loadSecrets()
+  assert.equal(rt.secretValue(`CONNECTOR_${id.toUpperCase()}_TOKEN`), undefined, 'the on-disk token of the old address must be deleted')
+  assert.equal(rt.state.connectors[id].oauth, undefined)
+  assert.equal(rt.state.connectors[id].account, undefined)
 })

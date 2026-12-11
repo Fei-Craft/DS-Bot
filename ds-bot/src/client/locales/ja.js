@@ -1,4 +1,4 @@
-﻿// Japanese (ja) localization for DS Bot client and DSH settings namespaces.
+// Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
   'Starting': '開始中',

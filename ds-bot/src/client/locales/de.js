@@ -1,4 +1,4 @@
-﻿// German (de) localization for DS Bot client and DSH settings namespaces.
+// German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
   'Starting': 'Wird gestartet',
