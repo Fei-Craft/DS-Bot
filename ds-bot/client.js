@@ -83592,7 +83592,7 @@ function createPagedScrollEngine(overrides = {}) {
           return { action: "absorb", dir: 0, progress: 0, preventDefault: false, detent: IDLE_DETENT };
         }
       }
-    } else if (chargeDir !== dir && lastScrolledDir === dir && now3 - lastScrolledAt < config.edgeSettleMs) {
+    } else if (chargeDir !== dir && (lastScrolledDir === dir && now3 - lastScrolledAt < config.edgeSettleMs || dt2 >= config.gestureGapMs)) {
       inertiaLockDir = dir;
       inertiaStartedAt = now3;
       inertiaMinDelta = absDelta;
