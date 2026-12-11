@@ -9,9 +9,12 @@ import { SERIF_REPLIES } from './themes.js'
 const SHELL_FRAME = ':is([class*="_frame"],.dshDesktopFrame)'
 const DESKTOP_SIDEBAR_ANCHOR = ':is([data-pane="sidebar"],[class*="_sidebarCol"])'
 const SHELL_SIDEBAR = `:has(>[class*="_sidebarCol"],>.dshDesktopSidebarSurface ${DESKTOP_SIDEBAR_ANCHOR})`
+const SHELL_SIDEBAR_TRACK = ':is([class*="_sidebarCol"],.dshDesktopSidebarSurface)'
 const SHELL_CENTER = ':is([class*="_centerCol"],.dshDesktopConversationSurface)'
 const COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-collapsed]`
 const COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`
+const COLLAPSED_OPEN_RIGHT_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed]:not([data-rightbar-collapsed]):not([data-sidebar-drawer])`
+const COLLAPSED_OPEN_RIGHT_BOT_SHELL = `${COLLAPSED_OPEN_RIGHT_SHELL}${SHELL_SIDEBAR}:has(>${SHELL_CENTER} .bt-head)`
 
 // Maps DSH's private `--dsh-*` tokens onto DS Bot's `--bt-*` contract at the exact
 // DOM element level where DSH declares each token (CSS custom properties resolve var()
@@ -23,18 +26,24 @@ html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(
 [class*="_composerStack"]{--bt-composer-gap:var(--dsh-composer-stack-gap,8px)}
 [data-chat-flow],[data-chat-flow]>*,[data-chat-group-key]{--bt-flow-gap:var(--dsh-chat-flow-gap,12px)}
 @media (prefers-reduced-motion:reduce){[class*="_centerCol"]{transition:none}}
-/* Leave width to the host while its right column is open. In a zero-width
+/* Leave grid-template-columns to the host while its right column is open,
+   hiding the collapsed left track and spanning the center across 1/3 so the
+   rail never bleeds behind a translucent Bot sidebar. In a zero-width
    desktop track, remove the border and the inner macOS rail's fixed width. */
 @media (min-width:${DSH_NARROW}px){
 ${COLLAPSED_SHELL}${SHELL_SIDEBAR}{grid-template-columns:0px minmax(0,1fr) 0px!important}
 ${COLLAPSED_SHELL}${SHELL_SIDEBAR}>.dshDesktopSidebarSurface{border-right-width:0}
 ${COLLAPSED_SHELL}${SHELL_SIDEBAR}>.dshDesktopSidebarSurface>${DESKTOP_SIDEBAR_ANCHOR}{width:0!important;margin:0!important}
+${COLLAPSED_OPEN_RIGHT_SHELL}${SHELL_SIDEBAR}>${SHELL_SIDEBAR_TRACK}{grid-column:1;grid-row:1;width:0;border-right-width:0;background:transparent;visibility:hidden;pointer-events:none;overflow:hidden}
+${COLLAPSED_OPEN_RIGHT_SHELL}${SHELL_SIDEBAR}>${SHELL_CENTER}{grid-column:1/3;grid-row:1;width:auto}
 }
 @media (max-width:${DSH_NARROW - 1}px){
 ${COLLAPSED_BOT_SHELL}{grid-template-columns:0px minmax(0,1fr) 0px!important}
 ${COLLAPSED_BOT_SHELL}>${SHELL_CENTER}{grid-column:2!important;width:auto!important}
 ${COLLAPSED_BOT_SHELL}>.dshDesktopSidebarSurface{border-right-width:0}
 ${COLLAPSED_BOT_SHELL}>.dshDesktopSidebarSurface>${DESKTOP_SIDEBAR_ANCHOR}{width:0!important;margin:0!important}
+${COLLAPSED_OPEN_RIGHT_BOT_SHELL}>${SHELL_SIDEBAR_TRACK}{grid-column:1;grid-row:1;width:0;border-right-width:0;background:transparent;visibility:hidden;pointer-events:none;overflow:hidden}
+${COLLAPSED_OPEN_RIGHT_BOT_SHELL}>${SHELL_CENTER}{grid-column:1/3;grid-row:1;width:auto}
 }
 html[data-bt-collapsing] ${SHELL_FRAME}${SHELL_SIDEBAR}{transition:none!important}
 [data-shell-bottom]{padding-left:var(--bt-left-inset,0px)}
