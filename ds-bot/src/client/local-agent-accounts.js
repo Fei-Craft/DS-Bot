@@ -4,9 +4,11 @@
 // no token or raw callback ever reaches this page.
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { AgentLogo, shortVersion } from './agent-cards.js'
-import { TrashIcon } from './icons.js'
+import { ArrowUpRightIcon, CheckIcon, CopyIcon, TrashIcon } from './icons.js'
 import { call } from './api.js'
+import { writeClipboard } from './dsh-primitives.js'
 import { t } from './i18n.js'
+import { MiddleEllipsis } from './ui/controls.js'
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
@@ -188,6 +190,52 @@ const hintOf = (challenge) => {
   }
 }
 
+// Copies the full original sign-in link through the shared clipboard primitive, which carries
+// the navigator.clipboard path plus the off-HTTPS execCommand fallback, resolving a plain
+// boolean either way. In the bare test harness the primitives module is not real, so the copy
+// falls back to the same navigator.clipboard contract directly instead of throwing.
+const copyText = (text) => {
+  if (typeof writeClipboard === 'function') return Promise.resolve(writeClipboard(text)).then(ok => ok !== false, () => false)
+  try {
+    const writing = navigator?.clipboard?.writeText?.(text)
+    if (writing === undefined) return Promise.resolve(false)
+    return Promise.resolve(writing).then(() => true, () => false)
+  } catch {
+    return Promise.resolve(false)
+  }
+}
+
+// One copy action for the login panel: copies the exact original text, shows a check with
+// "Copied" for a moment, and says so when the clipboard refuses. The label switches back
+// after a short delay; the timer is dropped when the panel unmounts. In compact form only the
+// icon shows until the copy answers.
+function CopyButton({ text, label, className, compact = false }) {
+  const [state, setState] = useState('idle')
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const copy = () => {
+    void copyText(text).then((ok) => {
+      setState(ok ? 'copied' : 'failed')
+      clearTimeout(timer.current)
+      timer.current = setTimeout(() => setState('idle'), ok ? 1800 : 2400)
+    })
+  }
+  const shown = state === 'copied' ? t('Copied') : state === 'failed' ? t('Copy failed') : label
+  const cls = `${className} bt-la-copybtn`
+  return h('button', {
+    type: 'button',
+    className: state === 'failed' ? `${cls} bt-danger` : cls,
+    'data-copied': state === 'copied' ? '' : undefined,
+    'aria-label': shown,
+    title: shown,
+    onClick: copy,
+  },
+  h(state === 'copied' ? CheckIcon : CopyIcon),
+  compact
+    ? (state === 'idle' ? null : h('span', null, shown))
+    : h('span', null, shown))
+}
+
 // The CLI's own sign-in, shown under the account's row. The host owns the process: closing the
 // panel waits for the host to confirm the stop, so nothing is left running in the background.
 function LoginPanel({ account, replacing = false, onClose, onDone }) {
@@ -331,13 +379,19 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       h('div', { key: 'hint', className: 'bt-la-login-line' }, hint),
       url === null
         ? h('div', { key: 'bad', className: 'bt-error', role: 'alert' }, t('The sign-in link was not recognized.'))
-        : h('div', { key: 'link', className: 'bt-la-login-link' },
-          h('a', { className: 'bt-soft bt-soft-sm', href: url, target: '_blank', rel: 'noopener noreferrer' }, t('Open sign-in page')),
-          h('span', { className: 'bt-la-path', title: url }, url)),
+        : [
+          h('div', { key: 'link', className: 'bt-la-login-link' },
+            h('a', { className: 'bt-send bt-la-open', href: url, target: '_blank', rel: 'noopener noreferrer' },
+              h(ArrowUpRightIcon), h('span', null, t('Open sign-in page'))),
+            h(CopyButton, { text: url, label: t('Copy link'), className: 'bt-soft bt-soft-sm bt-la-copylink' })),
+          h('div', { key: 'slot', className: 'bt-la-linkslot' },
+            h(MiddleEllipsis, { text: url, className: 'bt-la-path', title: url })),
+        ],
       challenge.userCode
         ? h('div', { key: 'code', className: 'bt-la-login-code' },
           h('span', { className: 'bt-note' }, t('Your code')),
-          h('code', { className: 'bt-la-usercode' }, String(challenge.userCode)))
+          h('code', { className: 'bt-la-usercode' }, String(challenge.userCode)),
+          h(CopyButton, { text: String(challenge.userCode), label: t('Copy code'), className: 'bt-la-mini', compact: true }))
         : null,
       challenge.acceptsCode === true
         ? h('div', { key: 'paste', className: 'bt-la-login-paste' },
@@ -350,15 +404,24 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
             spellCheck: false,
             autoComplete: 'off',
             onChange: event => setCode(event.target.value),
-            onKeyDown: (event) => { if (event.key === 'Enter') { event.preventDefault(); submit() } },
+            onKeyDown: (event) => {
+              if (event.key !== 'Enter' || event.nativeEvent?.isComposing || event.keyCode === 229) return
+              event.preventDefault()
+              submit()
+            },
           }),
-          h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: submitting || code.trim() === '', onClick: submit }, t('Submit code')))
+          h('button', { type: 'button', className: 'bt-send bt-la-submit', disabled: submitting || code.trim() === '', onClick: submit }, t('Submit code')))
         : null,
       error !== '' ? h('div', { key: 'error', className: 'bt-error', role: 'alert' }, error) : null,
-      h('div', { key: 'wait', className: 'bt-note', role: 'status' },
-        expiresAt === null ? t('Waiting for sign-in…') : `${t('Waiting for sign-in…')} ${t('Expires in {time}', { time: clock(expiresAt - now) })}`),
     ]
   }
+
+  // The bottom bar holds the live wait state and the way out on one line, so the panel
+  // reads as one compact card instead of loose pieces floating in empty space.
+  const waitNote = expiresAt === null
+    ? t('Waiting for sign-in…')
+    : `${t('Waiting for sign-in…')} ${t('Expires in {time}', { time: clock(expiresAt - now) })}`
+  const signing = !retry && shown !== 'done' && challenge !== null
 
   return h('div', {
     ref: panel,
@@ -374,14 +437,21 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     : null,
   body,
   cancelError !== '' ? h('div', { className: 'bt-error', role: 'alert' }, cancelError) : null,
-  h('div', { className: 'bt-set-actions bt-set-form-foot' },
+  h('div', { className: 'bt-la-login-foot' },
+    signing
+      ? h('span', { className: 'bt-la-wait', role: 'status' }, h('i', { className: 'bt-la-pulse', 'aria-hidden': true }), h('span', null, waitNote))
+      : h('span', null),
     // Until the host confirms the stop, the only way out is to retry the stop.
     cancelError !== ''
       ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: cancelling, onClick: cancel }, t('Try again'))
-      : [
-        retry ? h('button', { key: 'again', type: 'button', className: 'bt-send bt-soft-sm', disabled: cancelling, onClick: begin }, t('Try again')) : null,
-        h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', disabled: cancelling, onClick: shown === 'done' ? onClose : cancel }, retry || shown === 'done' ? t('Close') : t('Cancel')),
-      ]))
+      : h('span', { className: 'bt-la-foot-actions' },
+        retry ? h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: cancelling, onClick: begin }, t('Try again')) : null,
+        h('button', {
+          type: 'button',
+          className: signing ? 'bt-la-ghost' : 'bt-soft bt-soft-sm',
+          disabled: cancelling,
+          onClick: shown === 'done' ? onClose : cancel,
+        }, retry || shown === 'done' ? t('Close') : t('Cancel')))))
 }
 
 const usesOf = (refs) => {

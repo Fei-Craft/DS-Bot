@@ -1028,16 +1028,48 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-set-field>.bt-sel{width:100%;height:36px;background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
 .bt-la-sub{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-set-card .bt-la-login{display:flex;flex-direction:column;gap:10px;padding:12px 16px 14px;border-top:.5px solid var(--bt-line);background:var(--bt-hover)}
+.bt-set-card .bt-la-login{display:flex;flex-direction:column;gap:10px;padding:12px 16px 10px;border-top:.5px solid var(--bt-line);background:var(--bt-hover)}
 .bt-la-login>.bt-error{padding:0}
 .bt-la-login:focus{outline:none}
 .bt-la-login-line{font-size:13px;line-height:18px;color:var(--bt-ink)}
-.bt-la-login-link{display:flex;align-items:center;gap:10px;min-width:0}
-.bt-la-login-link>.bt-la-path{flex:1;min-width:0}
-.bt-la-login-code{display:flex;align-items:baseline;gap:10px}
+/* Sign-in link: the primary open action, a copy of the exact original URL, and a quiet
+   single-line slot that keeps the whole link selectable without shouting it. */
+.bt-la-login-link{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bt-la-open{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:999px;font-size:13px;font-weight:500}
+.bt-la-open svg{width:14px;height:14px}
+.bt-la-copylink{display:inline-flex;align-items:center;gap:5px;height:32px}
+.bt-la-copylink svg{width:13px;height:13px;color:var(--bt-ink-2)}
+.bt-la-copylink[data-copied] svg{color:var(--bt-green)}
+.bt-la-copybtn{transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-la-copybtn.bt-danger{color:var(--bt-danger)}
+.bt-la-copybtn.bt-danger svg{color:var(--bt-danger)}
+.bt-la-linkslot{display:flex;align-items:center;min-width:0;height:30px;padding:0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main);user-select:text;overflow:hidden}
+.bt-la-linkslot>.bt-la-path{flex:1;min-width:0;user-select:text}
+.bt-la-login-code{display:flex;align-items:center;gap:8px}
 .bt-la-usercode{font-family:var(--bt-mono);font-size:18px;line-height:24px;letter-spacing:.12em;color:var(--bt-ink);user-select:all}
+.bt-la-mini{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;cursor:pointer}
+.bt-la-mini svg{width:12px;height:12px;color:var(--bt-ink-2)}
+.bt-la-mini:hover{background:var(--bt-active)}
+.bt-la-mini:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-la-mini[data-copied] svg{color:var(--bt-green)}
+/* Authorization-code row: input and submit share one height so the pair reads as one field. */
 .bt-la-login-paste{display:flex;align-items:center;gap:8px}
-.bt-la-login-paste>.bt-input{flex:1;min-width:0}
+.bt-la-login-paste>.bt-input{flex:1;min-width:0;height:32px}
+.bt-la-submit{display:inline-flex;align-items:center;height:32px;padding:0 14px;border-radius:8px;font-size:13px;font-weight:500}
+/* Bottom bar: the live wait state and the way out share one line, no dead space. */
+.bt-la-login-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;padding-top:8px;border-top:.5px solid var(--bt-line)}
+.bt-la-login-foot:empty{display:none}
+.bt-la-wait{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-la-wait>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-la-pulse{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-accent);animation:bt-la-pulse 1.4s ease-in-out infinite}
+@keyframes bt-la-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+[data-bt-effects=off] .bt-la-pulse,[data-bt-effects=reduced] .bt-la-pulse{animation:none}
+@media (prefers-reduced-motion:reduce){.bt-la-pulse{animation:none}}
+.bt-la-foot-actions{display:inline-flex;align-items:center;gap:8px}
+.bt-la-ghost{flex:none;display:inline-flex;align-items:center;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-la-ghost:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-la-ghost:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-la-ghost:disabled{opacity:.5;cursor:default}
 .bt-set-form-foot{justify-content:flex-end}
 @media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}}
 
