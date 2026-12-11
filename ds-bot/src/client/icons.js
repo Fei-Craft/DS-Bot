@@ -166,6 +166,8 @@ export const ResetIcon = lineIcon(['M4 8.2A6.2 6.2 0 1 1 5.4 14.3', 'M3.6 4.4v3.
 export const LockIcon = lineIcon(['M6.5 9V7a3.5 3.5 0 0 1 7 0v2', 'M4.5 9h11a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z'])
 export const WarnIcon = lineIcon(['M10 3.5l7 12.5H3z', 'M10 8.5v3.5', 'M10 14.2h.01'])
 export const BoltIcon = lineIcon(['M11 2.75L4.75 11H10l-1 6.25L15.25 9H10l1-6.25z'])
+// Concentric signal arcs around a live center dot: persistent watches & event streams.
+export const WatchIcon = lineIcon(['M10 10h.01', 'M7.2 7.2a4 4 0 0 0 0 5.6', 'M12.8 7.2a4 4 0 0 1 0 5.6', 'M4.7 4.7a7.5 7.5 0 0 0 0 10.6', 'M15.3 4.7a7.5 7.5 0 0 1 0 10.6'])
 export const SETTINGS_ICONS = { guide: CompassIcon, general: GearIcon, appearance: PaletteIcon, bots: PeopleIcon, groups: ChatsIcon, im: SendIcon, usage: GaugeIcon }
 export function OverviewIcon() {
   return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },

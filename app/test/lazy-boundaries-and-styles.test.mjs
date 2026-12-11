@@ -665,6 +665,7 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
               export const ConnectorsPage = ok('connectors')
               export const CreateBot = ok('create-bot')
               export const DeepSeekServicesPage = ok('services')
+              export const EventsPage = ok('events')
               export const FeedbackPage = ok('feedback')
               export const GroupSettingsForm = ok('group-settings')
               export const ImPage = ok('im')

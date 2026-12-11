@@ -57,6 +57,8 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/enter-key.js',
   'ds-bot/src/client/error-boundary.js',
   'ds-bot/src/client/error-toast.js',
+  'ds-bot/src/client/event-message.js',
+  'ds-bot/src/client/events-page.js',
   'ds-bot/src/client/exchange.js',
   'ds-bot/src/client/feedback.js',
   'ds-bot/src/client/file-save.js',

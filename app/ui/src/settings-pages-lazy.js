@@ -181,6 +181,11 @@ export const SchedulesPage = lazyPage(
   'SchedulesPage',
   { chunkPattern: /\/schedules(?:-[^/?#]+)?\.js(?:$|[?#])/i },
 )
+export const EventsPage = lazyPage(
+  () => import('../../../ds-bot/src/client/events-page.js'),
+  'EventsPage',
+  { chunkPattern: /\/events-page(?:-[^/?#]+)?\.js(?:$|[?#])/i, styles: [['events', 'EVENTS_CSS']] },
+)
 export const SecretsPage = lazyPage(
   () => import('../../../ds-bot/src/client/secret-card.js'),
   'SecretsPage',

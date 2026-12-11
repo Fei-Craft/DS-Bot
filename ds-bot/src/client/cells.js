@@ -7,6 +7,7 @@ import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
+import { EventMessageRow, parseEventTrigger } from './event-message.js'
 import { SideAppCard } from './side-app-card.js'
 import { goalEventText } from './goal-model.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
@@ -1477,6 +1478,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
     }
     case 'event': {
+      if (row.role === 'event') return h(EventMessageRow, { key, event: parseEventTrigger(row, row.content ?? row.text), time: row.time, actions })
       if (row.role === 'report') return h(MemoGroupEvent, { key, prefix: t('Replies from'), room: roster?.roomsById?.[row.roomId], name: t('a group chat'), roster, actions, locale })
       const other = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), 'gray')
       const prefix = {
@@ -1711,6 +1713,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'secret' || deferred) return null
       // A non-waking profile notice still appears as a chat event.
       if (source.role === 'update') return h(ProfileUpdateCell, { node })
+      if (source.role === 'event') return h(EventMessageRow, { event: parseEventTrigger(source, data.content), time: data.time, actions })
       if (source.role === 'note' || source.role === 'cancelled' || source.silent === true) return null
       if (source.role === 'post') {
         // A post logged into a running round already shows there, not again as a trigger.
@@ -1778,6 +1781,9 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
         onOpen: bot => actions.openExchange(selfId, bot.id),
         whole: true,
       })
+    }
+    if (source.kind === 'event') {
+      return h(EventMessageRow, { event: parseEventTrigger(source, data.content), time: data.time, actions })
     }
     if (source.kind === 'schedule') {
       // An administrative [SCHEDULE CHANGE] sync is not a delivery of the task: the
