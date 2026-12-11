@@ -2413,6 +2413,7 @@ export function install(rt) {
     let sawRelaySucceeded = false
     let sawAsyncRelayResult = false
     let asyncRelayAnchor
+    let asyncRelayFrom
     let sawPlainAssistantText = false
     const resetTurn = () => {
       turnUsers = []
@@ -2421,13 +2422,20 @@ export function install(rt) {
       sawRelaySucceeded = false
       sawAsyncRelayResult = false
       asyncRelayAnchor = undefined
+      asyncRelayFrom = undefined
       sawPlainAssistantText = false
     }
     const pushTurnUsers = (asyncRelayed) => {
       for (const item of turnUsers) {
         unhandled.push({
           ...item,
-          ...(asyncRelayed ? { asyncRelay: true, ...(typeof asyncRelayAnchor === 'string' && asyncRelayAnchor !== '' ? { relayAnchor: asyncRelayAnchor } : {}) } : {}),
+          ...(asyncRelayed
+            ? {
+                asyncRelay: true,
+                ...(typeof asyncRelayAnchor === 'string' && asyncRelayAnchor !== '' ? { relayAnchor: asyncRelayAnchor } : {}),
+                ...(Number.isInteger(asyncRelayFrom) ? { relayFrom: asyncRelayFrom } : {}),
+              }
+            : {}),
         })
       }
     }
@@ -2485,6 +2493,7 @@ export function install(rt) {
             if (Number.isInteger(parsed?.from) && typeof parsed?.anchor === 'string' && parsed.anchor !== '') {
               sawAsyncRelayResult = true
               asyncRelayAnchor = parsed.anchor
+              asyncRelayFrom = parsed.from
             }
           } catch {}
         }
@@ -2548,10 +2557,14 @@ export function install(rt) {
     }
     return undefined
   }
-  const isAsyncRelayCoveredByCompletedRound = (records, { rpcId, inboxId, relayAnchor } = {}) => {
+  const isAsyncRelayCoveredByCompletedRound = (records, { rpcId, inboxId, relayAnchor, relayFrom, eventSeq, eventSession, legacyOnly = false } = {}) => {
     if (!Array.isArray(records) || records.length === 0) return false
-    const identityKeys = roomIdentityKeysOf({ inboxId, rpcId })
+    const normRpc = typeof rpcId === 'string' ? rpcId.trim() : ''
+    const normInbox = typeof inboxId === 'string' ? inboxId.trim() : ''
+    const normAnchor = typeof relayAnchor === 'string' ? relayAnchor.trim() : ''
+    const identityKeys = roomIdentityKeysOf({ inboxId: normInbox, rpcId: normRpc })
     const completedRounds = []
+    const anchorFroms = []
     let sessionSeq
     for (const rec of records) {
       if (rec === null || typeof rec !== 'object') continue
@@ -2559,27 +2572,138 @@ export function install(rt) {
         completedRounds.push(rec)
         continue
       }
+      if (rec.event === 'anchor' && normAnchor !== '' && rec.id === normAnchor && Number.isInteger(rec.from)) {
+        anchorFroms.push(rec.from)
+        continue
+      }
       if (
         sessionSeq === undefined
         && rec.event === undefined
         && rec.session === true
         && Number.isInteger(rec.seq)
-        && ((rpcId !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === rpcId)
-          || (inboxId !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === inboxId))
+        && ((normRpc !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === normRpc)
+          || (normInbox !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === normInbox)
+          || (Number.isInteger(eventSeq) && rec.eventSeq === eventSeq && typeof eventSession === 'string' && eventSession !== '' && rec.eventSession === eventSession))
       ) {
         sessionSeq = rec.seq
       }
     }
     if (completedRounds.length === 0) return false
+    const coversLegacySeq = (roundRec, seq) => (
+      Number.isInteger(seq) && ((seq >= roundRec.from && seq <= roundRec.to) || seq === roundRec.from)
+    )
     return completedRounds.some((roundRec) => {
       if (Array.isArray(roundRec.userIdentities)) {
+        if (legacyOnly) return false
         return identityKeys.some(key => roundRec.userIdentities.includes(key))
       }
       if (typeof roundRec.anchor === 'string' && roundRec.anchor !== '') {
-        return typeof relayAnchor === 'string' && relayAnchor !== '' && roundRec.anchor === relayAnchor
+        if (legacyOnly) return false
+        return normAnchor !== '' && roundRec.anchor === normAnchor
       }
-      return Number.isInteger(sessionSeq) && sessionSeq >= roundRec.from && sessionSeq <= roundRec.to
+      return coversLegacySeq(roundRec, sessionSeq)
+        || anchorFroms.some(from => coversLegacySeq(roundRec, from))
+        || coversLegacySeq(roundRec, relayFrom)
     })
+  }
+  const summarizeRoomLedgerHistory = (room, records) => {
+    const list = Array.isArray(records) ? records : []
+    const fallbackLines = list.length === 0 && Array.isArray(room?.log) ? room.log : []
+    const lines = list.length > 0 ? list : fallbackLines
+    let minSeq
+    let maxBotReplySeq
+    let hasLifecycleEvents = false
+    let hasLegacyRound = false
+    for (const rec of list) {
+      if (rec === null || typeof rec !== 'object') continue
+      if (
+        rec.event === 'round'
+        || rec.event === 'anchor'
+        || rec.event === 'dispatched'
+        || rec.event === 'supersede'
+        || rec.dispatch === 'pending'
+      ) {
+        hasLifecycleEvents = true
+      }
+      if (
+        rec.event === 'round'
+        && Number.isInteger(rec.from)
+        && Number.isInteger(rec.to)
+        && !Array.isArray(rec.userIdentities)
+        && !(typeof rec.anchor === 'string' && rec.anchor !== '')
+      ) {
+        hasLegacyRound = true
+      }
+    }
+    for (const rec of lines) {
+      if (rec === null || typeof rec !== 'object' || rec.event !== undefined) continue
+      if (Number.isInteger(rec.seq)) {
+        if (minSeq === undefined || rec.seq < minSeq) minSeq = rec.seq
+        if (typeof rec.botId === 'string' && rec.botId !== '' && (maxBotReplySeq === undefined || rec.seq > maxBotReplySeq)) {
+          maxBotReplySeq = rec.seq
+        }
+      }
+    }
+    return { minSeq, maxBotReplySeq, hasLifecycleEvents, hasLegacyRound }
+  }
+  const isHistoricalAsyncRelaySettledInTruncatedLedger = (room, records, summary, { rpcId, inboxId, relayFrom, eventSeq, eventSession } = {}) => {
+    if (!Number.isInteger(relayFrom)) return false
+    const { minSeq, maxBotReplySeq, hasLifecycleEvents } = summary ?? summarizeRoomLedgerHistory(room, records)
+    const normRpc = typeof rpcId === 'string' ? rpcId.trim() : ''
+    const normInbox = typeof inboxId === 'string' ? inboxId.trim() : ''
+    if (minSeq !== undefined && minSeq > 1 && relayFrom < minSeq) {
+      const hasMatchingRecord = Array.isArray(records) && records.some(rec => (
+        rec !== null
+        && typeof rec === 'object'
+        && rec.event === undefined
+        && ((normRpc !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === normRpc)
+          || (normInbox !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === normInbox)
+          || (Number.isInteger(eventSeq) && rec.eventSeq === eventSeq && typeof eventSession === 'string' && eventSession !== '' && rec.eventSession === eventSession))
+      ))
+      if (!hasMatchingRecord) return true
+    }
+    if (!hasLifecycleEvents && Number.isInteger(room?.seq) && room.seq >= relayFrom) {
+      const seenValues = Object.values(room?.seen ?? {})
+      const anyMemberSeenPast = seenValues.some(seq => Number.isInteger(seq) && seq >= relayFrom)
+      const hasBotReplyPast = maxBotReplySeq !== undefined && maxBotReplySeq > relayFrom
+      if (anyMemberSeenPast || hasBotReplyPast) return true
+    }
+    return false
+  }
+  const computeLegacySettledEventFloor = (turns, room, records, summary, roomSid) => {
+    const info = summary ?? summarizeRoomLedgerHistory(room, records)
+    let maxSettledSeq
+    let maxSettledIndex = -1
+    if (!info.hasLegacyRound && info.hasLifecycleEvents && !(info.minSeq !== undefined && info.minSeq > 1)) {
+      return { maxSettledSeq, maxSettledIndex }
+    }
+    for (let i = 0; i < turns.length; i += 1) {
+      const turn = turns[i]
+      if (turn?.asyncRelay !== true) continue
+      const query = {
+        rpcId: turn.rpcId,
+        inboxId: turn.inboxId,
+        relayAnchor: turn.relayAnchor,
+        relayFrom: turn.relayFrom,
+        eventSeq: turn.ev?.seq,
+        eventSession: roomSid,
+      }
+      const settledLegacy = (info.hasLegacyRound && isAsyncRelayCoveredByCompletedRound(records, { ...query, legacyOnly: true }))
+        || isHistoricalAsyncRelaySettledInTruncatedLedger(room, records, info, query)
+      if (!settledLegacy) continue
+      maxSettledIndex = i
+      if (Number.isInteger(turn.ev?.seq) && (maxSettledSeq === undefined || turn.ev.seq > maxSettledSeq)) {
+        maxSettledSeq = turn.ev.seq
+      }
+    }
+    return { maxSettledSeq, maxSettledIndex }
+  }
+  const isBeforeLegacySettledFloor = (turn, index, floor) => {
+    if (floor === undefined) return false
+    if (Number.isInteger(floor.maxSettledSeq) && Number.isInteger(turn?.ev?.seq)) {
+      return turn.ev.seq < floor.maxSettledSeq
+    }
+    return floor.maxSettledIndex >= 0 && index < floor.maxSettledIndex
   }
   // Reconstructs durable `dispatch: 'pending'` ledger handovers from persisted room session
   // events when a native room turn lacks a non-session ledger dispatch row — whether the turn
@@ -2631,12 +2755,14 @@ export function install(rt) {
     if (!includeAsyncRelayed) {
       const running = runningRound(room.id)
       const records = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book) ? [] : (rt.ledger?.records?.(book) ?? [])
+      const historySummary = summarizeRoomLedgerHistory(room, records)
       const asyncCandidates = collectUnhandledNativeRoomTurns(events, { includeOpenTurn: false, includeAsyncRelayed: true })
         .filter(item => item.asyncRelay === true)
-      for (const { ev, rpcId, inboxId, relayAnchor } of asyncCandidates) {
+      for (const { ev, rpcId, inboxId, relayAnchor, relayFrom } of asyncCandidates) {
         const identity = { inboxId: inboxId || undefined, rpcId }
         if (hasExistingLedgerDispatch(rpcId, inboxId, { persistedOnly: true })) continue
-        if (isAsyncRelayCoveredByCompletedRound(records, { rpcId, inboxId, relayAnchor })) continue
+        const query = { rpcId, inboxId, relayAnchor, relayFrom, eventSeq: ev?.seq, eventSession: roomSid }
+        if (isAsyncRelayCoveredByCompletedRound(records, query) || isHistoricalAsyncRelaySettledInTruncatedLedger(room, records, historySummary, query)) continue
         if (isRoomIdentityCancelled(room, identity)) continue
         const ownedByRunning = running !== undefined && (
           running.userIdentities instanceof Set
@@ -2659,10 +2785,21 @@ export function install(rt) {
     let hadFailure = false
     let hadConcurrentInFlight = false
     const refsByIdentity = collectRoomSessionReferences(events)
-    for (const { ev, rpcId, inboxId, asyncRelay, relayAnchor } of orphaned) {
+    const initialRecords = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book) ? [] : (rt.ledger?.records?.(book) ?? [])
+    const initialHistorySummary = summarizeRoomLedgerHistory(room, initialRecords)
+    const legacyFloor = computeLegacySettledEventFloor(orphaned, room, initialRecords, initialHistorySummary, roomSid)
+    for (let idx = 0; idx < orphaned.length; idx += 1) {
+      const turn = orphaned[idx]
+      const { ev, rpcId, inboxId, asyncRelay, relayAnchor, relayFrom } = turn
       const identity = { inboxId: inboxId || undefined, rpcId }
       if (hasExistingLedgerDispatch(rpcId, inboxId, { persistedOnly: true })) continue
-      if (asyncRelay === true && isAsyncRelayCoveredByCompletedRound(rt.ledger?.records?.(book) ?? [], { rpcId, inboxId, relayAnchor })) continue
+      const currentRecords = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book) ? [] : (rt.ledger?.records?.(book) ?? [])
+      if (asyncRelay === true) {
+        const query = { rpcId, inboxId, relayAnchor, relayFrom, eventSeq: ev?.seq, eventSession: roomSid }
+        if (isAsyncRelayCoveredByCompletedRound(currentRecords, query) || isHistoricalAsyncRelaySettledInTruncatedLedger(room, currentRecords, initialHistorySummary, query)) continue
+      } else if (isBeforeLegacySettledFloor(turn, idx, legacyFloor)) {
+        continue
+      }
       if (isRoomIdentityCancelled(room, identity)) continue
       const keys = roomIdentityKeysOf(identity)
       if (
@@ -2717,12 +2854,14 @@ export function install(rt) {
         const text = textOf(ev.data?.content)
         const via = viaOf(ev.data?.source)
         const content = Array.isArray(ev.data?.content) ? ev.data.content : []
+        const images = content.filter(block => block?.type === 'image' && block.attachment !== undefined && block.offloaded !== true).map(block => block.attachment)
         const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
         const references = refsOfIdentity(refsByIdentity, identity)
         const originTime = Number.isFinite(ev?.time) && ev.time > 0 ? ev.time : undefined
         const rec = appendLine(room, {
           who: 'User',
           text,
+          ...(images.length > 0 ? { images } : {}),
           ...(files.length > 0 ? { files } : {}),
           ...(references !== undefined ? { hasReferences: true } : {}),
           ...(via ? { via } : {}),
@@ -6909,20 +7048,27 @@ export function install(rt) {
         ? []
         : (rt.ledger?.records?.(book) ?? [])
       const running = runningRound(room.id)
+      const roomSid = rt.sessionOfRoom(room)
+      const historySummary = summarizeRoomLedgerHistory(room, records)
       const unhandled = collectUnhandledNativeRoomTurns(events, { includeOpenTurn: false, includeAsyncRelayed: true })
-      for (const turn of unhandled) {
+      const legacyFloor = computeLegacySettledEventFloor(unhandled, room, records, historySummary, roomSid)
+      for (let idx = 0; idx < unhandled.length; idx += 1) {
+        const turn = unhandled[idx]
         const keys = roomIdentityKeysOf({ inboxId: turn.inboxId, rpcId: turn.rpcId })
         if (keys.length === 0) continue
         if (keys.some(k => incomingKeys.has(k))) continue
         if (isRoomIdentityCancelled(room, { inboxId: turn.inboxId, rpcId: turn.rpcId })) continue
         if (turn.asyncRelay === true) {
-          if (isAsyncRelayCoveredByCompletedRound(records, { rpcId: turn.rpcId, inboxId: turn.inboxId, relayAnchor: turn.relayAnchor })) continue
+          const query = { rpcId: turn.rpcId, inboxId: turn.inboxId, relayAnchor: turn.relayAnchor, relayFrom: turn.relayFrom, eventSeq: turn.ev?.seq, eventSession: roomSid }
+          if (isAsyncRelayCoveredByCompletedRound(records, query) || isHistoricalAsyncRelaySettledInTruncatedLedger(room, records, historySummary, query)) continue
           const ownedByRunning = running !== undefined && (
             running.userIdentities instanceof Set
               ? keys.some(key => running.userIdentities.has(key))
               : (typeof turn.relayAnchor === 'string' && turn.relayAnchor !== '' && running.anchor === turn.relayAnchor)
           )
           if (ownedByRunning) continue
+        } else if (isBeforeLegacySettledFloor(turn, idx, legacyFloor)) {
+          continue
         }
         const hasPersistedLedgerRow = records.some(rec => (
           rec !== null
@@ -9761,9 +9907,19 @@ export function install(rt) {
         if (Number.isInteger(matchedSeq)) collectSeq(matchedSeq, { inboxId, rpcId })
         else if (!isAsyncRelayCoveredByCompletedRound(records, { rpcId, inboxId })) collectIdentityCancel({ inboxId, rpcId })
       }
+      const roomSid = rt.sessionOfRoom(room)
+      const historySummary = summarizeRoomLedgerHistory(room, records)
       const unhandled = collectUnhandledNativeRoomTurns(sessionEvents, { includeOpenTurn: true, includeAsyncRelayed: true })
-      for (const { rpcId, inboxId, asyncRelay, relayAnchor } of unhandled) {
-        if (asyncRelay === true && isAsyncRelayCoveredByCompletedRound(records, { rpcId, inboxId, relayAnchor })) continue
+      const legacyFloor = computeLegacySettledEventFloor(unhandled, room, records, historySummary, roomSid)
+      for (let idx = 0; idx < unhandled.length; idx += 1) {
+        const turn = unhandled[idx]
+        const { ev, rpcId, inboxId, asyncRelay, relayAnchor, relayFrom } = turn
+        if (asyncRelay === true) {
+          const query = { rpcId, inboxId, relayAnchor, relayFrom, eventSeq: ev?.seq, eventSession: roomSid }
+          if (isAsyncRelayCoveredByCompletedRound(records, query) || isHistoricalAsyncRelaySettledInTruncatedLedger(room, records, historySummary, query)) continue
+        } else if (isBeforeLegacySettledFloor(turn, idx, legacyFloor)) {
+          continue
+        }
         const hasRow = records.some(rec => (
           rec !== null
           && typeof rec === 'object'
@@ -10513,6 +10669,21 @@ export function install(rt) {
       if (typeof rt.ledger.isPersisted === 'function' && rt.ledger.isPersisted(book, record) !== true) continue
       if (hasInFlightRoomDrainSeq(room.id, record.seq)) continue
       const isColdReconstructedHead = Number.isFinite(record.originTime)
+      if (
+        isColdReconstructedHead
+        && isAsyncRelayCoveredByCompletedRound(records, {
+          rpcId: record.rpcId,
+          inboxId: record.messageId,
+          eventSeq: record.eventSeq,
+          eventSession: record.eventSession,
+          legacyOnly: true,
+        })
+      ) {
+        if (!includeActiveSlots && rt.readOnly?.() === undefined) {
+          markRoomLedgerDispatched(room, record.seq, { all: true, skipped: 'legacy-round-completed' })
+        }
+        continue
+      }
       if (!includeInFlight && recovering?.has(record.seq) === true) continue
       if (!(includeActiveSlots && isColdReconstructedHead) && queuedSeqs.has(record.seq)) continue
       const references = typeof resolveReferences === 'function' ? resolveReferences(record) : undefined
@@ -10985,7 +11156,9 @@ export function install(rt) {
       // Messages carrying session references require their own isolated round — and a running
       // round that already carries session references must never admit unrelated messages, or
       // their speakers would receive the first message's exclusive reference snapshot.
-      batch = canRoundAdmitNewUserLine(running) ? pending.filter(item => !postHasReferences(item)) : []
+      batch = canRoundAdmitNewUserLine(running)
+        ? pending.filter(item => !postHasReferences(item) && !(Array.isArray(item.record?.images) && item.record.images.length > 0))
+        : []
       if (batch.length > 1 && Number.isFinite(batch[0]?.record?.originTime)) {
         batch = [batch[0]]
       }
@@ -11157,6 +11330,7 @@ export function install(rt) {
         logged: record.seq,
         text: record.text ?? '',
         ...(record.via ? { via: record.via } : {}),
+        ...(record.images !== undefined ? { images: record.images } : {}),
         ...(record.files !== undefined ? { files: record.files } : {}),
         ...(references !== undefined ? { references } : {}),
         ...(typeof record.rpcId === 'string' && record.rpcId !== '' ? { rpcId: record.rpcId } : {}),
@@ -11274,6 +11448,8 @@ export function install(rt) {
     const rec = appendLine(room, {
       who: 'User',
       text: post.text ?? '',
+      ...(Array.isArray(post.images) && post.images.length > 0 ? { images: post.images } : {}),
+      ...(Array.isArray(post.files) && post.files.length > 0 ? { files: post.files } : {}),
       ...(post.via ? { via: post.via } : {}),
       ...(rpcId !== undefined ? { rpcId } : {}),
       ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}),
