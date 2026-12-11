@@ -91,11 +91,9 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     ? t('The preset list could not be loaded.')
     : pickedPreset === undefined && inheritedPreset.pending
       ? t('Loading…')
-      : agentPreset
-        ? t('The Bot runs on the {name} agent preset.', { name: presetState(agentPreset, presets, dsBotDefault).name })
-        : (defaultInfo.fallback || defaultInfo.error)
-          ? defaultInfo.description
-          : t('The Bot runs on the default agent preset.')
+      : !agentPreset && (defaultInfo.fallback || defaultInfo.error)
+        ? defaultInfo.description
+        : null
   const worn = local && chosen !== '' && !ownLook ? agentAvatar(routeOf(chosen))?.image : undefined
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look
   const card = h('div', { className: 'bt-create-card' },
@@ -142,15 +140,13 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     !local || chosen !== '' ? h('div', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
       h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
-      h('span', { className: 'bt-note' }, chosen
-        ? t('The Bot runs on this model. You can change it later in its details.')
-        : modelsFor(roster.models).length > 0
-          ? t('Pick a model here, or the Bot asks for one in its chat.')
-          : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.'))) : null,
+      !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
+        ? t('Pick a model here, or the Bot asks for one in its chat.')
+        : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
     !local ? h('div', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Agent preset')),
       h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-      h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote)) : null,
+      createPresetNote ? h('span', { className: createPresetError ? 'bt-note bt-danger' : 'bt-note', role: createPresetError ? 'alert' : undefined }, createPresetNote) : null) : null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
       h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),

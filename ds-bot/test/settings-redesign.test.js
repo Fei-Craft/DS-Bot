@@ -369,8 +369,8 @@ test('Create Bot shows the host default when the inherited preset is unavailable
     const standard = { id: 'standard', name: 'Standard' }
     const saves = []
     for (const [presets, effective, note] of [
-      [[standard], { ...standard, usable: true }, 'The Bot runs on the default agent preset.'],
-      [[standard, { id: 'research', name: 'Research', broken: 'replaces the Bot prompt' }], { ...standard, usable: true }, 'The Bot runs on the default agent preset.'],
+      [[standard], { ...standard, usable: true }, null],
+      [[standard, { id: 'research', name: 'Research', broken: 'replaces the Bot prompt' }], { ...standard, usable: true }, null],
       [[], { ...standard, usable: false, problem: 'No usable default preset' }, 'No usable default preset'],
     ]) {
       const actions = {
@@ -387,8 +387,12 @@ test('Create Bot shows the host default when the inherited preset is unavailable
       const field = presetField(tree)
       assert.ok(findAll(field, n => n.type === 'button' && n.props['aria-label'] === 'Agent preset: DS Bot default (Standard)').length)
       const hint = findAll(field, n => n.props?.className?.startsWith('bt-note'))[0]
-      assert.equal(textOf(hint), note)
-      assert.equal(hint.props.role, effective.usable ? undefined : 'alert')
+      if (note === null) {
+        assert.equal(hint, undefined)
+      } else {
+        assert.equal(textOf(hint), note)
+        assert.equal(hint.props.role, 'alert')
+      }
       findAll(tree, n => n.type === 'button' && textOf(n) === 'Create')[0].props.onClick()
       assert.equal(Object.hasOwn(saves.at(-1), 'agentPreset'), false)
       harness.unmount()

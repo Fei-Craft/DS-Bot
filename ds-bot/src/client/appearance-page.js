@@ -789,7 +789,6 @@ function PlainChoice({ label, value, options, pick, disabled = false }) {
 export function ChatBackgroundSection({ owner, ownerKind, actions, run, Section, Row = PlainRow, Choice = PlainChoice, disabled = false }) {
   const save = background => run(actions.setChatBackground({ [ownerKind === 'room' ? 'roomId' : 'botId']: owner.id, background }))
   return h(Section, { title: t('Chat background') },
-    h('div', { className: 'bt-look-note' }, owner.background ? t('While this chat is open, its background takes the place of the team background.') : t('This chat uses the team background.')),
     h(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run, Row, Choice }))
 }
 

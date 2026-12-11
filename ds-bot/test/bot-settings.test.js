@@ -286,7 +286,7 @@ test('a read-only roster disables the connector switches', () => {
   assert.equal(calls.length, 0)
 })
 
-test('local CLI Bots disable MCP connector switches with a note while keeping Mailbox interactive (#3087)', () => {
+test('local CLI Bots hide inapplicable MCP connectors without a note while keeping Mailbox and bridged connectors interactive', () => {
   const calls = []
   const actions = { connectorSet: (id, patch) => { calls.push([id, patch]); return 'sent' } }
   const connectors = {
@@ -312,18 +312,23 @@ test('local CLI Bots disable MCP connector switches with a note while keeping Ma
     const rows = rendered.filter(node => node.type?.name === 'SwitchRow')
     assert.deepEqual(
       rows.map(row => [row.props.label, row.props.on, row.props.disabled]),
-      [['Mailbox', true, false], ['GitHub', false, true], ['Notion', false, true]],
+      [['Mailbox', true, false]],
     )
-    const note = rendered.find(node => node.props?.className === 'bt-set-hint')
-    assert.equal(note?.props?.children?.[0], 'MCP connectors do not reach local agents. Local agents use their own integrations.')
-    // Disabled MCP switches never write offFor.
-    rows[1].props.onChange(true)
-    rows[2].props.onChange(true)
-    assert.equal(calls.length, 0)
+    assert.equal(rendered.some(node => node.props?.className === 'bt-set-hint'), false)
     // Mailbox is bridged via rt.teamTools and stays interactive.
     rows[0].props.onChange(false)
     assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['mail', { offFor: ['other', 'b'] }]])
   }
+
+  // When only unbridged MCP connectors exist and no Mailbox/bridged connectors are configured,
+  // BotConnectors renders nothing (no empty Connectors card or stray note).
+  const mcpOnlyCard = named(walk(BotSettingsForm({
+    bot: { ...bot, model: 'local-codex-cli/default', engine: 'local-codex-cli' },
+    roster: { ...baseRoster, connectors: { connectors: connectors.connectors, mail: { accounts: [] } } },
+    actions,
+    run: value => value,
+  })), 'BotConnectors')
+  assert.equal(mcpOnlyCard.type(mcpOnlyCard.props), null)
 
   // When only Mailbox is connected, no MCP warning note is shown.
   const mailOnlyCard = named(walk(BotSettingsForm({
@@ -476,4 +481,26 @@ test('deleting a Bot lists the groups it leaves without an admin', () => {
   assert.equal(JSON.stringify(deleteConsequences(bot, { rooms })), JSON.stringify(['Research, Design will have no admin.']))
   assert.equal(JSON.stringify(deleteConsequences(bot, { rooms: rooms.slice(1, 3) })), JSON.stringify([]))
   assert.equal(JSON.stringify(deleteConsequences(bot, {})), JSON.stringify([]))
+})
+
+test('BotSettingsForm omits redundant default hints on Label, Instructions, Pin, and resting Delete Bot', () => {
+  const roster = { mainBotIds: ['other'], mainBotId: 'other', rooms: [], models: [], memory: false }
+  const tree = walk(BotSettingsForm({ bot, roster, actions: { updateBot: () => {} }, run: fn => fn }))
+  const hints = tree.flatMap(node => {
+    const out = []
+    if (typeof node.props?.hint === 'string') out.push(node.props.hint)
+    if (node.props?.className === 'bt-set-hint') {
+      const text = (Array.isArray(node.props.children) ? node.props.children : [node.props.children]).filter(c => typeof c === 'string').join('')
+      if (text) out.push(text)
+    }
+    return out
+  })
+  for (const removed of [
+    'Optional. Shown under the name.',
+    "Its job on the team. Part of the Bot's system prompt.",
+    'Kept above the other chats.',
+    'Removes the Bot from the team.',
+  ]) {
+    assert.equal(hints.includes(removed), false, `should omit redundant hint: ${removed}`)
+  }
 })

@@ -554,7 +554,6 @@ var init_zh = __esm({
       "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "下一轮开始前，它的私聊和 {count} 个群聊都会开新的一段并做好交接。",
       "Earlier messages stay readable. Its memory and instructions stay the same.": "之前的内容还能查看，记忆和指令不变。",
       "Its shared MCP servers and skills do not reach a local agent.": "挂给它的共享 MCP 和技能到不了本地 Agent。",
-      "MCP connectors do not reach local agents. Local agents use their own integrations.": "MCP 连接器到不了本地 Agent，本地 Agent 使用自己的集成。",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} 还没登录。先登录，否则它的回复会失败。",
       "The privacy rules of a private Bot do not cover the tools of a local agent.": "私有 Bot 的隐私规则管不到本地 Agent 自己的工具。",
       "Change and start a new part": "更换并开新的一段",
@@ -962,21 +961,16 @@ var init_zh = __esm({
       "DS Bot needs the Bot's own prompt, which this preset replaces": "这个预设会覆盖 Bot 的身份和指令，无法用于 Bot。",
       "DS Bot could not verify that it keeps the Bot's own prompt": "无法确认这个预设是否保留 Bot 的身份和指令，请选择其他预设。",
       "Applies from the next conversation segment.": "从下一段对话开始生效。",
-      "The Bot runs on the default agent preset.": "Bot 会使用默认 Agent 预设。",
-      "The Bot runs on the {name} agent preset.": "Bot 会使用 {name} Agent 预设。",
       Profile: "资料",
       Label: "标签",
       "Add a label": "添加标签",
-      "Optional. Shown under the name.": "可选，显示在名字下方。",
       "Research, admin…": "研究、行政…",
       "What this Bot does": "这个 Bot 做什么",
-      "Its job on the team. Part of the Bot's system prompt.": "它在团队里的分工，会写进 Bot 的系统提示词。",
       "A copy with the same job and model, and fresh memory.": "复制分工和模型，记忆从零开始。",
       "Delete {name}?": "删除 {name}？",
       "Delete Bot": "删除 Bot",
       "Click again to delete. Its chats are archived.": "再点一次删除，它的对话会归档。",
       "{names} will have no admin.": "{names} 将没有管理员。",
-      "Removes the Bot from the team.": "把这个 Bot 从团队里移除。",
       "Pick a model and {name} can start.": "选好模型，{name} 就能开始工作。",
       "Permissions": "权限",
       "Read only": "仅可查看",
@@ -988,7 +982,6 @@ var init_zh = __esm({
       Change: "更换",
       "Can create and change Bots, and runs every group chat.": "可以创建和修改 Bot，并管理所有群聊。",
       Sidebar: "侧栏",
-      "Kept above the other chats.": "排在其他对话上面。",
       "Search still finds it.": "仍然可以搜索到。",
       Manage: "管理",
       // Avatar library
@@ -1008,7 +1001,6 @@ var init_zh = __esm({
       "Showing {shown} of {total} photos": "显示 {shown} / {total} 张照片",
       // Group chat settings
       "Leave it empty to name the group after its members.": "留空就按成员命名。",
-      "Every member reads it before speaking in this group.": "每位成员在这个群里发言前都会读到。",
       "Add a Bot first: a group chat needs at least two.": "请先添加一个 Bot：群聊至少要两个。",
       "Click again to delete. Its history is archived.": "再点一次删除，聊天记录会归档。",
       "Removes the group chat. Its members stay on the team.": "删除这个群聊，成员仍留在团队里。",
@@ -1021,7 +1013,6 @@ var init_zh = __esm({
       "Replace photo": "更换照片",
       "Upload photo": "上传照片",
       "A Bot named {name} already exists": "已经有叫 {name} 的 Bot 了",
-      "The Bot runs on this model. You can change it later in its details.": "Bot 会使用这个模型。以后可以在详情里修改。",
       "Pick a model here, or the Bot asks for one in its chat.": "在这里选一个模型，或者之后由 Bot 在聊天里问你。",
       "Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.": "请先在 DeepSeek Harness 里添加服务商和模型，或者稍后在 Bot 的对话里选择。",
       "Creating…": "创建中…",
@@ -1355,7 +1346,6 @@ var init_zh = __esm({
       "Mute notifications": "静音通知",
       "Unmute notifications": "取消静音",
       Notifications: "通知",
-      "Tell me when a Bot answers while I am looking elsewhere.": "Bot 在你没看着时回复，提醒我。",
       "System notifications are turned off for DS Bot. Unread marks still show them.": "DS Bot 的系统通知已被关闭，仍会用未读标记提示。",
       "Rename Bot": "重命名 Bot",
       "Group settings": "群设置",
@@ -2522,7 +2512,6 @@ var init_zh = __esm({
       "Could not change: {error}": "更换失败：{error}",
       "Changed {count} of {total} Bots.": "已更换 {count} / {total} 个 Bot。",
       "Select {name}": "选择 {name}",
-      "Change it in the Bot's settings.": "在 Bot 自己的设置里更换。",
       "Already on this model: {count}": "已在使用此模型：{count} 个",
       "Skipped: {count}": "已跳过：{count} 个",
       "Failed: {count}": "失败：{count} 个",
@@ -2881,8 +2870,6 @@ var init_zh = __esm({
       "Web search API": "网页搜索 API",
       "Edit in config file": "在配置文件中编辑",
       "Chat background": "聊天背景",
-      "While this chat is open, its background takes the place of the team background.": "打开这个聊天时，它的背景代替团队背景。",
-      "This chat uses the team background.": "这个聊天用团队背景。",
       "Dark": "深色",
       "Gradient": "渐变",
       "Picture": "图片",
@@ -4399,8 +4386,6 @@ var init_ja = __esm({
       "DS Bot needs the Bot's own prompt, which this preset replaces": "このプリセットは DS Bot に必要な Bot 固有のプロンプトを置き換えます。",
       "DS Bot could not verify that it keeps the Bot's own prompt": "Bot 固有のプロンプトが維持されることを確認できませんでした。",
       "Applies from the next conversation segment.": "次の会話セグメントから適用されます。",
-      "The Bot runs on the default agent preset.": "Bot はデフォルトの Agent プリセットで動作します。",
-      "The Bot runs on the {name} agent preset.": "Bot は {name} Agent プリセットで動作します。",
       "Direct value": "直接入力",
       "1Password": "1Password",
       "Secret source": "シークレットの取得元",
@@ -4836,7 +4821,6 @@ var init_ja = __esm({
       "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "次のターンの前に、個別チャットと {count} 件のグループチャットでそれぞれ引き継ぎを行って新しいパートを開始します。",
       "Earlier messages stay readable. Its memory and instructions stay the same.": "以前のメッセージは引き続き閲覧でき、メモリや指示もそのまま維持されます。",
       "Its shared MCP servers and skills do not reach a local agent.": "共有 MCP サーバーやスキルはローカルエージェントには適用されません。",
-      "MCP connectors do not reach local agents. Local agents use their own integrations.": "MCP コネクタはローカルエージェントには適用されません。ローカルエージェントは独自の連携を使用します。",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} にサインインしていません。先にサインインしないと応答に失敗します。",
       "The privacy rules of a private Bot do not cover the tools of a local agent.": "プライベート Bot のプライバシー規則は、ローカルエージェント独自のツールには適用されません。",
       "Change and start a new part": "変更して新しいパートを開始",
@@ -5213,16 +5197,13 @@ var init_ja = __esm({
       "Profile": "プロフィール",
       "Label": "ラベル",
       "Add a label": "ラベルを追加",
-      "Optional. Shown under the name.": "任意。名前の下に表示されます。",
       "Research, admin…": "リサーチ、管理…",
       "What this Bot does": "この Bot の役割",
-      "Its job on the team. Part of the Bot's system prompt.": "チーム内での役割です。Bot のシステムプロンプトに組み込まれます。",
       "A copy with the same job and model, and fresh memory.": "役割とモデルを引き継ぎ、メモリを初期化したコピーを作成します。",
       "Delete {name}?": "{name} を削除しますか？",
       "Delete Bot": "Bot を削除",
       "Click again to delete. Its chats are archived.": "もう一度クリックすると削除します。チャット履歴はアーカイブされます。",
       "{names} will have no admin.": "{names} の管理者がいなくなります。",
-      "Removes the Bot from the team.": "この Bot をチームから削除します。",
       "Pick a model and {name} can start.": "モデルを選択すると {name} が稼働できるようになります。",
       "Permissions": "権限",
       "Read only": "読み取り専用",
@@ -5234,7 +5215,6 @@ var init_ja = __esm({
       "Change": "変更",
       "Can create and change Bots, and runs every group chat.": "Bot の作成・変更ができ、すべてのグループチャットを管理します。",
       "Sidebar": "サイドバー",
-      "Kept above the other chats.": "他のチャットより上に固定されます。",
       "Search still finds it.": "非表示にしても検索からは見つけられます。",
       "Manage": "管理",
       "Library": "ライブラリ",
@@ -5252,7 +5232,6 @@ var init_ja = __esm({
       "Show more photos": "さらに写真を表示",
       "Showing {shown} of {total} photos": "{total} 枚中 {shown} 枚を表示中",
       "Leave it empty to name the group after its members.": "空欄にするとメンバー名がグループ名になります。",
-      "Every member reads it before speaking in this group.": "このグループで発言する前にメンバー全員が読みます。",
       "Add a Bot first: a group chat needs at least two.": "先に Bot を追加してください。グループチャットには最低 2 つの Bot が必要です。",
       "Click again to delete. Its history is archived.": "もう一度クリックすると削除します。履歴はアーカイブされます。",
       "Removes the group chat. Its members stay on the team.": "グループチャットを削除します。メンバーはチームに残ります。",
@@ -5264,7 +5243,6 @@ var init_ja = __esm({
       "Replace photo": "写真を変更",
       "Upload photo": "写真をアップロード",
       "A Bot named {name} already exists": "{name} という名前の Bot はすでに存在します",
-      "The Bot runs on this model. You can change it later in its details.": "Bot はこのモデルで動作します。後から詳細画面で変更できます。",
       "Pick a model here, or the Bot asks for one in its chat.": "ここでモデルを選択するか、後でチャット内で Bot が尋ねます。",
       "Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.": "先に DeepSeek Harness でプロバイダーとモデルを追加するか、後で Bot のチャット内で選択してください。",
       "Creating…": "作成中…",
@@ -5417,7 +5395,6 @@ var init_ja = __esm({
       "Mute notifications": "通知をミュート",
       "Unmute notifications": "通知のミュートを解除",
       "Notifications": "通知",
-      "Tell me when a Bot answers while I am looking elsewhere.": "別の場所を見ている間に Bot が返信したら知らせる。",
       "System notifications are turned off for DS Bot. Unread marks still show them.": "DS Bot のシステム通知はオフになっています。未読の印は表示されます。",
       "Rename Bot": "Bot の名前を変更",
       "Group settings": "グループ設定",
@@ -6840,7 +6817,6 @@ var init_ja = __esm({
       "Could not change: {error}": "変更できませんでした: {error}",
       "Changed {count} of {total} Bots.": "{total} 件中 {count} 件の Bot を変更しました。",
       "Select {name}": "{name} を選択",
-      "Change it in the Bot's settings.": "Bot の設定で変更してください。",
       "Already on this model: {count}": "すでにこのモデル: {count} 件",
       "Skipped: {count}": "スキップ: {count} 件",
       "Failed: {count}": "失敗: {count} 件",
@@ -7249,8 +7225,6 @@ var init_ja = __esm({
       "Web search API": "Web 検索 API",
       "Edit in config file": "設定ファイルで編集",
       "Chat background": "チャットの背景",
-      "While this chat is open, its background takes the place of the team background.": "このチャットを開いている間は、チームの背景の代わりにこの背景を使います。",
-      "This chat uses the team background.": "このチャットはチームの背景を使います。",
       "Dark": "ダーク",
       "Gradient": "グラデーション",
       "Picture": "画像",
@@ -8981,8 +8955,6 @@ var init_ko = __esm({
       "DS Bot needs the Bot's own prompt, which this preset replaces": "이 프리셋은 DS Bot에 필요한 Bot 고유의 프롬프트를 대체합니다.",
       "DS Bot could not verify that it keeps the Bot's own prompt": "Bot 고유의 프롬프트가 유지되는지 확인할 수 없습니다.",
       "Applies from the next conversation segment.": "다음 대화 구간부터 적용됩니다.",
-      "The Bot runs on the default agent preset.": "Bot은 기본 Agent 프리셋으로 실행됩니다.",
-      "The Bot runs on the {name} agent preset.": "Bot은 {name} Agent 프리셋으로 실행됩니다.",
       "Direct value": "직접 입력",
       "1Password": "1Password",
       "Secret source": "시크릿 출처",
@@ -9422,7 +9394,6 @@ var init_ko = __esm({
       "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "다음 차례 전에 개인 대화와 그룹 채팅 {count}개가 각각 인수인계와 함께 새 구간으로 시작됩니다.",
       "Earlier messages stay readable. Its memory and instructions stay the same.": "이전 메시지는 계속 읽을 수 있으며, 메모리와 지침은 그대로 유지됩니다.",
       "Its shared MCP servers and skills do not reach a local agent.": "공유된 MCP 서버와 스킬은 로컬 Agent에 전달되지 않습니다.",
-      "MCP connectors do not reach local agents. Local agents use their own integrations.": "MCP 커넥터는 로컬 Agent에 전달되지 않습니다. 로컬 Agent는 자체 연동을 사용합니다.",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent}에 로그인되어 있지 않습니다. 먼저 로그인하지 않으면 응답에 실패합니다.",
       "The privacy rules of a private Bot do not cover the tools of a local agent.": "비공개 Bot의 개인정보 보호 규칙은 로컬 Agent의 자체 도구에는 적용되지 않습니다.",
       "Change and start a new part": "변경 후 새 구간 시작",
@@ -9806,16 +9777,13 @@ var init_ko = __esm({
       Profile: "프로필",
       Label: "라벨",
       "Add a label": "라벨 추가",
-      "Optional. Shown under the name.": "선택사항. 이름 아래에 표시됩니다.",
       "Research, admin…": "리서치, 관리…",
       "What this Bot does": "이 Bot의 역할",
-      "Its job on the team. Part of the Bot's system prompt.": "팀에서의 역할입니다. Bot의 시스템 프롬프트에 포함됩니다.",
       "A copy with the same job and model, and fresh memory.": "동일한 역할과 모델을 가지며 메모리는 초기화된 사본을 만듭니다.",
       "Delete {name}?": "{name}을(를) 삭제하시겠습니까?",
       "Delete Bot": "Bot 삭제",
       "Click again to delete. Its chats are archived.": "삭제하려면 한 번 더 클릭하세요. 대화 내역은 보관됩니다.",
       "{names} will have no admin.": "{names}에 관리자가 없어집니다.",
-      "Removes the Bot from the team.": "이 Bot을 팀에서 제거합니다.",
       "Pick a model and {name} can start.": "모델을 선택하면 {name}이(가) 작업을 시작할 수 있습니다.",
       "Permissions": "권한",
       "Read only": "읽기 전용",
@@ -9827,7 +9795,6 @@ var init_ko = __esm({
       Change: "변경",
       "Can create and change Bots, and runs every group chat.": "Bot을 생성·수정하고 모든 그룹 채팅을 관리할 수 있습니다.",
       Sidebar: "사이드바",
-      "Kept above the other chats.": "다른 대화 위에 고정됩니다.",
       "Search still finds it.": "검색을 통해 계속 찾을 수 있습니다.",
       Manage: "관리",
       // Avatar library
@@ -9847,7 +9814,6 @@ var init_ko = __esm({
       "Showing {shown} of {total} photos": "사진 {total}장 중 {shown}장 표시 중",
       // Group chat settings
       "Leave it empty to name the group after its members.": "비워 두면 멤버 이름으로 그룹 이름이 지정됩니다.",
-      "Every member reads it before speaking in this group.": "이 그룹에서 발언하기 전에 모든 멤버가 읽습니다.",
       "Add a Bot first: a group chat needs at least two.": "먼저 Bot을 추가하세요. 그룹 채팅에는 최소 2개의 Bot이 필요합니다.",
       "Click again to delete. Its history is archived.": "삭제하려면 한 번 더 클릭하세요. 대화 기록은 보관됩니다.",
       "Removes the group chat. Its members stay on the team.": "그룹 채팅을 삭제합니다. 멤버들은 팀에 그대로 남습니다.",
@@ -9860,7 +9826,6 @@ var init_ko = __esm({
       "Replace photo": "사진 교체",
       "Upload photo": "사진 업로드",
       "A Bot named {name} already exists": "이름이 {name}인 Bot이 이미 있습니다",
-      "The Bot runs on this model. You can change it later in its details.": "Bot이 이 모델을 사용합니다. 나중에 상세 정보에서 변경할 수 있습니다.",
       "Pick a model here, or the Bot asks for one in its chat.": "여기서 모델을 선택하거나 나중에 대화창에서 선택할 수 있습니다.",
       "Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.": "먼저 DeepSeek Harness에서 제공자와 모델을 추가하거나, 나중에 Bot의 대화창에서 선택하세요.",
       "Creating…": "생성 중…",
@@ -10021,7 +9986,6 @@ var init_ko = __esm({
       "Mute notifications": "알림 끄기",
       "Unmute notifications": "알림 켜기",
       Notifications: "알림",
-      "Tell me when a Bot answers while I am looking elsewhere.": "다른 곳을 보고 있을 때 Bot이 답하면 알려 주세요.",
       "System notifications are turned off for DS Bot. Unread marks still show them.": "DS Bot의 시스템 알림이 꺼져 있습니다. 읽지 않음 표시는 계속 보입니다.",
       "Rename Bot": "Bot 이름 변경",
       "Group settings": "그룹 설정",
@@ -11466,7 +11430,6 @@ var init_ko = __esm({
       "Could not change: {error}": "변경하지 못했습니다: {error}",
       "Changed {count} of {total} Bots.": "Bot {total}개 중 {count}개를 변경했습니다.",
       "Select {name}": "{name} 선택",
-      "Change it in the Bot's settings.": "Bot 설정에서 변경하세요.",
       "Already on this model: {count}": "이미 이 모델: {count}개",
       "Skipped: {count}": "건너뜀: {count}개",
       "Failed: {count}": "실패: {count}개",
@@ -11875,8 +11838,6 @@ var init_ko = __esm({
       "Web search API": "웹 검색 API",
       "Edit in config file": "설정 파일에서 편집",
       "Chat background": "채팅 배경",
-      "While this chat is open, its background takes the place of the team background.": "이 채팅을 여는 동안 팀 배경 대신 이 배경을 씁니다.",
-      "This chat uses the team background.": "이 채팅은 팀 배경을 씁니다.",
       "Dark": "어둡게",
       "Gradient": "그라데이션",
       "Picture": "사진",
@@ -13608,8 +13569,6 @@ var init_es = __esm({
       "DS Bot needs the Bot's own prompt, which this preset replaces": "Este preajuste sustituye el prompt propio del Bot que DS Bot necesita.",
       "DS Bot could not verify that it keeps the Bot's own prompt": "DS Bot no pudo verificar que se conserve el prompt propio del Bot.",
       "Applies from the next conversation segment.": "Se aplica a partir del siguiente segmento de conversación.",
-      "The Bot runs on the default agent preset.": "El Bot usa el preajuste predeterminado de Agent.",
-      "The Bot runs on the {name} agent preset.": "El Bot usa el preajuste de Agent {name}.",
       "Direct value": "Valor directo",
       "1Password": "1Password",
       "Secret source": "Origen del secreto",
@@ -14049,7 +14008,6 @@ var init_es = __esm({
       "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "Su propio chat y {count} chats grupales iniciarán cada uno una nueva sección con traspaso antes del siguiente turno.",
       "Earlier messages stay readable. Its memory and instructions stay the same.": "Los mensajes anteriores seguirán siendo legibles. Su memoria e instrucciones no cambiarán.",
       "Its shared MCP servers and skills do not reach a local agent.": "Sus servidores MCP y habilidades compartidas no llegan a un agente local.",
-      "MCP connectors do not reach local agents. Local agents use their own integrations.": "Los conectores MCP no llegan a los agentes locales. Los agentes locales usan sus propias integraciones.",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} no ha iniciado sesión. Inicia sesión primero o sus turnos fallarán.",
       "The privacy rules of a private Bot do not cover the tools of a local agent.": "Las reglas de privacidad de un Bot privado no cubren las herramientas de un agente local.",
       "Change and start a new part": "Cambiar e iniciar nueva sección",
@@ -14433,16 +14391,13 @@ var init_es = __esm({
       Profile: "Perfil",
       Label: "Etiqueta",
       "Add a label": "Añadir etiqueta",
-      "Optional. Shown under the name.": "Opcional. Se muestra debajo del nombre.",
       "Research, admin…": "Investigación, administración…",
       "What this Bot does": "Qué hace este Bot",
-      "Its job on the team. Part of the Bot's system prompt.": "Su función en el equipo. Forma parte del prompt de sistema del Bot.",
       "A copy with the same job and model, and fresh memory.": "Una copia con la misma función y modelo, y la memoria limpia.",
       "Delete {name}?": "¿Eliminar a {name}?",
       "Delete Bot": "Eliminar Bot",
       "Click again to delete. Its chats are archived.": "Haz clic de nuevo para eliminar. Sus chats se archivarán.",
       "{names} will have no admin.": "Sin administrador: {names}.",
-      "Removes the Bot from the team.": "Elimina al Bot del equipo.",
       "Pick a model and {name} can start.": "Elige un modelo y {name} podrá empezar.",
       "Permissions": "Permisos",
       "Read only": "Solo lectura",
@@ -14454,7 +14409,6 @@ var init_es = __esm({
       Change: "Cambiar",
       "Can create and change Bots, and runs every group chat.": "Puede crear y modificar Bots, y gestiona todos los chats grupales.",
       Sidebar: "Barra lateral",
-      "Kept above the other chats.": "Se mantiene por encima de los demás chats.",
       "Search still finds it.": "Aún aparece en la búsqueda.",
       Manage: "Gestionar",
       // Avatar library
@@ -14474,7 +14428,6 @@ var init_es = __esm({
       "Showing {shown} of {total} photos": "Mostrando {shown} de {total} fotos",
       // Group chat settings
       "Leave it empty to name the group after its members.": "Déjalo vacío para nombrar el grupo según sus miembros.",
-      "Every member reads it before speaking in this group.": "Cada miembro lo lee antes de hablar en este grupo.",
       "Add a Bot first: a group chat needs at least two.": "Añade primero un Bot: un chat grupal necesita al menos dos.",
       "Click again to delete. Its history is archived.": "Haz clic de nuevo para eliminar. Su historial se archivará.",
       "Removes the group chat. Its members stay on the team.": "Elimina el chat grupal. Sus miembros permanecen en el equipo.",
@@ -14487,7 +14440,6 @@ var init_es = __esm({
       "Replace photo": "Reemplazar foto",
       "Upload photo": "Subir foto",
       "A Bot named {name} already exists": "Ya existe un Bot llamado {name}",
-      "The Bot runs on this model. You can change it later in its details.": "El Bot se ejecuta con este modelo. Puedes cambiarlo más tarde en sus detalles.",
       "Pick a model here, or the Bot asks for one in its chat.": "Elige un modelo aquí o el Bot te pedirá uno en su chat.",
       "Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.": "Añade primero un proveedor y un modelo en DeepSeek Harness, o elige uno más tarde en el chat del Bot.",
       "Creating…": "Creando…",
@@ -14648,7 +14600,6 @@ var init_es = __esm({
       "Mute notifications": "Silenciar notificaciones",
       "Unmute notifications": "Reactivar notificaciones",
       Notifications: "Notificaciones",
-      "Tell me when a Bot answers while I am looking elsewhere.": "Avísame cuando un Bot responda mientras miro otra cosa.",
       "System notifications are turned off for DS Bot. Unread marks still show them.": "Las notificaciones del sistema están desactivadas para DS Bot. Las marcas de no leído siguen apareciendo.",
       "Rename Bot": "Renombrar Bot",
       "Group settings": "Ajustes del grupo",
@@ -16093,7 +16044,6 @@ var init_es = __esm({
       "Could not change: {error}": "No se pudo cambiar: {error}",
       "Changed {count} of {total} Bots.": "Se cambiaron {count} de {total} Bots.",
       "Select {name}": "Seleccionar {name}",
-      "Change it in the Bot's settings.": "Cámbialo en los ajustes del Bot.",
       "Already on this model: {count}": "Ya usan este modelo: {count}",
       "Skipped: {count}": "Omitidos: {count}",
       "Failed: {count}": "Fallaron: {count}",
@@ -16502,8 +16452,6 @@ var init_es = __esm({
       "Web search API": "API de búsqueda web",
       "Edit in config file": "Editar en el archivo de configuración",
       "Chat background": "Fondo del chat",
-      "While this chat is open, its background takes the place of the team background.": "Mientras este chat está abierto, su fondo sustituye al fondo del equipo.",
-      "This chat uses the team background.": "Este chat usa el fondo del equipo.",
       "Dark": "Oscuro",
       "Gradient": "Degradado",
       "Picture": "Imagen",
@@ -18235,8 +18183,6 @@ var init_fr = __esm({
       "DS Bot needs the Bot's own prompt, which this preset replaces": "Ce préréglage remplace le prompt propre au Bot dont DS Bot a besoin.",
       "DS Bot could not verify that it keeps the Bot's own prompt": "DS Bot n’a pas pu vérifier que le prompt propre au Bot est conservé.",
       "Applies from the next conversation segment.": "S’applique à partir du prochain segment de conversation.",
-      "The Bot runs on the default agent preset.": "Le Bot utilise le préréglage Agent par défaut.",
-      "The Bot runs on the {name} agent preset.": "Le Bot utilise le préréglage Agent {name}.",
       "Direct value": "Valeur directe",
       "1Password": "1Password",
       "Secret source": "Source du secret",
@@ -18672,7 +18618,6 @@ var init_fr = __esm({
       "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "Sa discussion privée et {count} discussions de groupe ouvriront chacune une nouvelle partie avec passation avant le prochain tour.",
       "Earlier messages stay readable. Its memory and instructions stay the same.": "Les messages précédents restent lisibles. Sa mémoire et ses instructions restent inchangées.",
       "Its shared MCP servers and skills do not reach a local agent.": "Ses serveurs MCP et compétences partagés ne sont pas transmis à un agent local.",
-      "MCP connectors do not reach local agents. Local agents use their own integrations.": "Les connecteurs MCP ne sont pas transmis aux agents locaux. Les agents locaux utilisent leurs propres intégrations.",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} n’est pas connecté. Connectez-vous d’abord, sinon ses réponses échoueront.",
       "The privacy rules of a private Bot do not cover the tools of a local agent.": "Les règles de confidentialité d’un Bot privé ne couvrent pas les outils d’un agent local.",
       "Change and start a new part": "Modifier et démarrer une nouvelle partie",
@@ -19049,16 +18994,13 @@ var init_fr = __esm({
       "Profile": "Profil",
       "Label": "Étiquette",
       "Add a label": "Ajouter une étiquette",
-      "Optional. Shown under the name.": "Facultatif. Affiché sous le nom.",
       "Research, admin…": "Recherche, administration…",
       "What this Bot does": "Rôle de ce Bot",
-      "Its job on the team. Part of the Bot's system prompt.": "Son rôle dans l’équipe. Fait partie de l’invite système du Bot.",
       "A copy with the same job and model, and fresh memory.": "Crée une copie avec le même rôle et le même modèle, mais une mémoire vierge.",
       "Delete {name}?": "Supprimer {name} ?",
       "Delete Bot": "Supprimer le Bot",
       "Click again to delete. Its chats are archived.": "Cliquez à nouveau pour supprimer. Ses discussions seront archivées.",
       "{names} will have no admin.": "Sans admin ensuite : {names}.",
-      "Removes the Bot from the team.": "Retire le Bot de l’équipe.",
       "Pick a model and {name} can start.": "Choisissez un modèle pour que {name} puisse commencer.",
       "Permissions": "Autorisations",
       "Read only": "Lecture seule",
@@ -19070,7 +19012,6 @@ var init_fr = __esm({
       "Change": "Modifier",
       "Can create and change Bots, and runs every group chat.": "Peut créer et modifier des Bots, et gère toutes les discussions de groupe.",
       "Sidebar": "Barre latérale",
-      "Kept above the other chats.": "Affiché au-dessus des autres discussions.",
       "Search still finds it.": "Reste trouvable via la recherche.",
       "Manage": "Gérer",
       "Library": "Bibliothèque",
@@ -19088,7 +19029,6 @@ var init_fr = __esm({
       "Show more photos": "Afficher plus de photos",
       "Showing {shown} of {total} photos": "Affichage de {shown} sur {total} photos",
       "Leave it empty to name the group after its members.": "Laissez vide pour nommer le groupe d’après ses membres.",
-      "Every member reads it before speaking in this group.": "Chaque membre la lit avant de prendre la parole dans ce groupe.",
       "Add a Bot first: a group chat needs at least two.": "Ajoutez d’abord un Bot : une discussion de groupe en nécessite au moins deux.",
       "Click again to delete. Its history is archived.": "Cliquez à nouveau pour supprimer. Son historique sera archivé.",
       "Removes the group chat. Its members stay on the team.": "Supprime la discussion de groupe. Ses membres restent dans l’équipe.",
@@ -19100,7 +19040,6 @@ var init_fr = __esm({
       "Replace photo": "Remplacer la photo",
       "Upload photo": "Téléverser une photo",
       "A Bot named {name} already exists": "Un Bot nommé {name} existe déjà",
-      "The Bot runs on this model. You can change it later in its details.": "Le Bot fonctionne avec ce modèle. Vous pourrez le modifier plus tard dans ses détails.",
       "Pick a model here, or the Bot asks for one in its chat.": "Choisissez un modèle ici, ou le Bot vous en demandera un dans sa discussion.",
       "Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.": "Ajoutez d’abord un fournisseur et un modèle dans DeepSeek Harness, ou choisissez-en un plus tard dans la discussion du Bot.",
       "Creating…": "Création…",
@@ -19253,7 +19192,6 @@ var init_fr = __esm({
       "Mute notifications": "Mettre les notifications en sourdine",
       "Unmute notifications": "Réactiver les notifications",
       "Notifications": "Notifications",
-      "Tell me when a Bot answers while I am looking elsewhere.": "Prévenez-moi quand un Bot répond pendant que je regarde ailleurs.",
       "System notifications are turned off for DS Bot. Unread marks still show them.": "Les notifications système sont désactivées pour DS Bot. Les marques de non-lu restent visibles.",
       "Rename Bot": "Renommer le Bot",
       "Group settings": "Paramètres du groupe",
@@ -20676,7 +20614,6 @@ var init_fr = __esm({
       "Could not change: {error}": "Modification impossible : {error}",
       "Changed {count} of {total} Bots.": "{count} Bots sur {total} modifiés.",
       "Select {name}": "Sélectionner {name}",
-      "Change it in the Bot's settings.": "Modifiez-le dans les réglages du Bot.",
       "Already on this model: {count}": "Utilisent déjà ce modèle : {count}",
       "Skipped: {count}": "Ignorés : {count}",
       "Failed: {count}": "En échec : {count}",
@@ -21085,8 +21022,6 @@ var init_fr = __esm({
       "Web search API": "API de recherche web",
       "Edit in config file": "Modifier dans le fichier de configuration",
       "Chat background": "Fond de la discussion",
-      "While this chat is open, its background takes the place of the team background.": "Tant que cette discussion est ouverte, son fond remplace celui de l'équipe.",
-      "This chat uses the team background.": "Cette discussion utilise le fond de l'équipe.",
       "Dark": "Sombre",
       "Gradient": "Dégradé",
       "Picture": "Image",
@@ -22817,8 +22752,6 @@ var init_de = __esm({
       "DS Bot needs the Bot's own prompt, which this preset replaces": "Diese Voreinstellung ersetzt den eigenen Prompt des Bots, den DS Bot benötigt.",
       "DS Bot could not verify that it keeps the Bot's own prompt": "DS Bot konnte nicht prüfen, ob der eigene Prompt des Bots erhalten bleibt.",
       "Applies from the next conversation segment.": "Gilt ab dem nächsten Gesprächsabschnitt.",
-      "The Bot runs on the default agent preset.": "Der Bot verwendet die Standardvoreinstellung für Agents.",
-      "The Bot runs on the {name} agent preset.": "Der Bot verwendet die Agent-Voreinstellung {name}.",
       "Direct value": "Direkter Wert",
       "1Password": "1Password",
       "Secret source": "Geheimnisquelle",
@@ -23258,7 +23191,6 @@ var init_de = __esm({
       "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "Vor der nächsten Antwort beginnen sein Einzelchat und {count} Gruppenchats jeweils einen neuen Abschnitt mit Übergabe.",
       "Earlier messages stay readable. Its memory and instructions stay the same.": "Frühere Nachrichten bleiben lesbar. Gedächtnis und Anweisungen bleiben unverändert.",
       "Its shared MCP servers and skills do not reach a local agent.": "Zugewiesene MCP-Server und Skills werden nicht an einen lokalen Agenten weitergegeben.",
-      "MCP connectors do not reach local agents. Local agents use their own integrations.": "MCP-Konnektoren werden nicht an lokale Agenten weitergegeben. Lokale Agenten nutzen ihre eigenen Integrationen.",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} ist nicht angemeldet. Melde dich zuerst an, sonst schlagen Antworten fehl.",
       "The privacy rules of a private Bot do not cover the tools of a local agent.": "Die Datenschutzregeln eines privaten Bots gelten nicht für die eigenen Werkzeuge eines lokalen Agenten.",
       "Change and start a new part": "Ändern und neuen Abschnitt starten",
@@ -23642,16 +23574,13 @@ var init_de = __esm({
       Profile: "Profil",
       Label: "Kurzbeschreibung",
       "Add a label": "Kurzbeschreibung hinzufügen",
-      "Optional. Shown under the name.": "Optional. Wird unter dem Namen angezeigt.",
       "Research, admin…": "Recherche, Organisation…",
       "What this Bot does": "Aufgabe dieses Bots",
-      "Its job on the team. Part of the Bot's system prompt.": "Seine Rolle im Team. Wird Teil des System-Prompts des Bots.",
       "A copy with the same job and model, and fresh memory.": "Eine Kopie mit derselben Aufgabe und demselben Modell, aber leerem Gedächtnis.",
       "Delete {name}?": "{name} löschen?",
       "Delete Bot": "Bot löschen",
       "Click again to delete. Its chats are archived.": "Zum Löschen erneut klicken. Seine Chats werden archiviert.",
       "{names} will have no admin.": "Danach ohne Admin: {names}.",
-      "Removes the Bot from the team.": "Entfernt den Bot aus dem Team.",
       "Pick a model and {name} can start.": "Wähle ein Modell, damit {name} starten kann.",
       "Permissions": "Berechtigungen",
       "Read only": "Nur lesen",
@@ -23663,7 +23592,6 @@ var init_de = __esm({
       Change: "Ändern",
       "Can create and change Bots, and runs every group chat.": "Kann Bots erstellen und ändern sowie alle Gruppenchats verwalten.",
       Sidebar: "Seitenleiste",
-      "Kept above the other chats.": "Bleibt über den anderen Chats angeheftet.",
       "Search still finds it.": "Über die Suche weiterhin auffindbar.",
       Manage: "Verwalten",
       // Avatar library
@@ -23683,7 +23611,6 @@ var init_de = __esm({
       "Showing {shown} of {total} photos": "{shown} von {total} Fotos angezeigt",
       // Group chat settings
       "Leave it empty to name the group after its members.": "Leer lassen, um die Gruppe nach ihren Mitgliedern zu benennen.",
-      "Every member reads it before speaking in this group.": "Jedes Mitglied liest dies, bevor es in dieser Gruppe antwortet.",
       "Add a Bot first: a group chat needs at least two.": "Füge zuerst einen Bot hinzu: Ein Gruppenchat benötigt mindestens zwei Bots.",
       "Click again to delete. Its history is archived.": "Zum Löschen erneut klicken. Der Chatverlauf wird archiviert.",
       "Removes the group chat. Its members stay on the team.": "Entfernt den Gruppenchat. Die Mitglieder bleiben im Team.",
@@ -23696,7 +23623,6 @@ var init_de = __esm({
       "Replace photo": "Foto ersetzen",
       "Upload photo": "Foto hochladen",
       "A Bot named {name} already exists": "Ein Bot namens {name} existiert bereits",
-      "The Bot runs on this model. You can change it later in its details.": "Der Bot nutzt dieses Modell. Du kannst es später in seinen Details ändern.",
       "Pick a model here, or the Bot asks for one in its chat.": "Wähle hier ein Modell aus, oder der Bot fragt später im Chat danach.",
       "Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.": "Füge zuerst in DeepSeek Harness einen Anbieter und ein Modell hinzu oder wähle später eines im Chat des Bots aus.",
       "Creating…": "Wird erstellt…",
@@ -23857,7 +23783,6 @@ var init_de = __esm({
       "Mute notifications": "Benachrichtigungen stummschalten",
       "Unmute notifications": "Benachrichtigungen wieder einschalten",
       Notifications: "Benachrichtigungen",
-      "Tell me when a Bot answers while I am looking elsewhere.": "Sag mir Bescheid, wenn ein Bot antwortet, während ich woanders hinsehe.",
       "System notifications are turned off for DS Bot. Unread marks still show them.": "Systembenachrichtigungen sind für DS Bot ausgeschaltet. Ungelesen-Markierungen bleiben sichtbar.",
       "Rename Bot": "Bot umbenennen",
       "Group settings": "Gruppeneinstellungen",
@@ -25302,7 +25227,6 @@ var init_de = __esm({
       "Could not change: {error}": "Änderung fehlgeschlagen: {error}",
       "Changed {count} of {total} Bots.": "{count} von {total} Bots geändert.",
       "Select {name}": "{name} auswählen",
-      "Change it in the Bot's settings.": "Ändere es in den Einstellungen des Bots.",
       "Already on this model: {count}": "Nutzen dieses Modell bereits: {count}",
       "Skipped: {count}": "Übersprungen: {count}",
       "Failed: {count}": "Fehlgeschlagen: {count}",
@@ -25711,8 +25635,6 @@ var init_de = __esm({
       "Web search API": "Websuche-API",
       "Edit in config file": "In Konfigurationsdatei bearbeiten",
       "Chat background": "Chat-Hintergrund",
-      "While this chat is open, its background takes the place of the team background.": "Solange dieser Chat offen ist, ersetzt sein Hintergrund den des Teams.",
-      "This chat uses the team background.": "Dieser Chat nutzt den Hintergrund des Teams.",
       "Dark": "Dunkel",
       "Gradient": "Verlauf",
       "Picture": "Bild",
@@ -73263,7 +73185,6 @@ function ChatBackgroundSection({ owner, ownerKind, actions, run: run2, Section: 
   return (0, import_react51.createElement)(
     Section2,
     { title: t("Chat background") },
-    (0, import_react51.createElement)("div", { className: "bt-look-note" }, owner.background ? t("While this chat is open, its background takes the place of the team background.") : t("This chat uses the team background.")),
     (0, import_react51.createElement)(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run: run2, Row: Row4, Choice: Choice3 })
   );
 }
@@ -73409,30 +73330,24 @@ function BotConnectors({ bot, roster, actions, run: run2, Card, disabled = false
   if (list.length === 0 && !mailOn) return null;
   const local = isLocalAgentBot(bot);
   const mailRow = mailOn ? [{ id: "mail", name: t("Mailbox"), offFor: data.mail?.offFor ?? [] }] : [];
-  const switchFor = (connector, { blocked = false } = {}) => {
-    const off = blocked || (connector.offFor ?? []).includes(bot.id);
-    const rowDisabled = disabled || blocked;
+  const switchFor = (connector) => {
+    const off = (connector.offFor ?? []).includes(bot.id);
     return (0, import_react53.createElement)(SwitchRow, {
       key: connector.id,
       label: connector.name,
       on: !off,
-      disabled: rowDisabled,
+      disabled,
       onChange: (checked) => {
-        if (rowDisabled) return;
+        if (disabled) return;
         const next = checked ? (connector.offFor ?? []).filter((id) => id !== bot.id) : [...connector.offFor ?? [], bot.id];
         void run2(actions.connectorSet(connector.id, { offFor: next }));
       }
     });
   };
   const bridged = list.filter((c) => c.bridged === true || c.id === "x");
-  const mcpOnly = list.filter((c) => c.bridged !== true && c.id !== "x");
-  const localNote = local && mcpOnly.length > 0 ? t("MCP connectors do not reach local agents. Local agents use their own integrations.") : null;
-  const note = localNote ? Card ? (0, import_react53.createElement)("div", { key: "local-note", className: "bt-set-row" }, (0, import_react53.createElement)("span", { className: "bt-set-hint" }, localNote)) : (0, import_react53.createElement)("div", { key: "local-note", className: "bt-note" }, localNote) : null;
-  const content = local ? [
-    ...[...mailRow, ...bridged].map((connector) => switchFor(connector)),
-    ...note ? [note] : [],
-    ...mcpOnly.map((connector) => switchFor(connector, { blocked: true }))
-  ] : [...list, ...mailRow].map((connector) => switchFor(connector));
+  const visible = local ? [...mailRow, ...bridged] : [...list, ...mailRow];
+  if (visible.length === 0) return null;
+  const content = visible.map((connector) => switchFor(connector));
   if (Card) return (0, import_react53.createElement)(Card, { title: t("Connectors") }, content);
   return (0, import_react53.createElement)(
     "div",
@@ -73757,7 +73672,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       SettingCard,
       { title: t("Profile") },
       (0, import_react54.createElement)(Row, { label: t("Name") }, (0, import_react54.createElement)(InlineText, { label: t("Name"), value: bot.name, placeholder: "Bob", required: true, maxLength: 40, disabled: readOnly, onSave: (name) => save({ name }) })),
-      (0, import_react54.createElement)(Row, { label: t("Label"), hint: t("Optional. Shown under the name.") }, (0, import_react54.createElement)(InlineText, { label: t("Label"), value: bot.role, placeholder: t("Research, admin…"), maxLength: 24, disabled: readOnly, onSave: (role) => save({ role }) }))
+      (0, import_react54.createElement)(Row, { label: t("Label") }, (0, import_react54.createElement)(InlineText, { label: t("Label"), value: bot.role, placeholder: t("Research, admin…"), maxLength: 24, disabled: readOnly, onSave: (role) => save({ role }) }))
     ),
     (0, import_react54.createElement)(RunModeCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly, hint: modelNote, drawer }),
     !botEngineOf(bot) ? (0, import_react54.createElement)(
@@ -73837,7 +73752,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       { title: t("Instructions") },
       (0, import_react54.createElement)(
         Row,
-        { label: t("What this Bot does"), hint: t("Its job on the team. Part of the Bot's system prompt."), stack: true },
+        { label: t("What this Bot does"), stack: true },
         (0, import_react54.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
@@ -73871,7 +73786,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     isTile ? null : (0, import_react54.createElement)(
       SettingCard,
       { title: t("Sidebar") },
-      (0, import_react54.createElement)(SwitchRow, { label: t("Pin"), hint: t("Kept above the other chats."), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned })) }),
+      (0, import_react54.createElement)(SwitchRow, { label: t("Pin"), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned })) }),
       isMainBot2 ? null : (0, import_react54.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: bot.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(bot.id, { hidden })) })
     ),
     (0, import_react54.createElement)(
@@ -73890,7 +73805,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
           "span",
           { className: "bt-set-copy" },
           (0, import_react54.createElement)("span", { className: "bt-bs-label" }, confirming ? t("Delete {name}?", { name: bot.name }) : t("Delete Bot")),
-          (0, import_react54.createElement)("span", { className: "bt-set-hint" }, confirming ? [t("Click again to delete. Its chats are archived."), ...deleteConsequences(bot, roster)].join(" ") : t("Removes the Bot from the team."))
+          confirming ? (0, import_react54.createElement)("span", { className: "bt-set-hint" }, [t("Click again to delete. Its chats are archived."), ...deleteConsequences(bot, roster)].join(" ")) : null
         ),
         (0, import_react54.createElement)("span", { className: "bt-chevron" }, (0, import_react54.createElement)(ChevronRightIcon))
       )
@@ -83303,8 +83218,7 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
             local ? (0, import_react68.createElement)("span", { className: "bt-tag bt-bm-agent" }, (0, import_react68.createElement)(AgentBadge, { engine: routeOf(modelRefOf(bot)), size: 13 }), t("Local agent")) : null,
             entry === void 0 ? null : (0, import_react68.createElement)("span", { className: "bt-bm-out", "data-state": entry.status }, resultLine(entry))
           ),
-          (0, import_react68.createElement)("span", { className: "bt-set-hint bt-bm-model" }, modelLine(bot, roster)),
-          local ? (0, import_react68.createElement)("span", { className: "bt-set-hint" }, t("Change it in the Bot's settings.")) : null
+          (0, import_react68.createElement)("span", { className: "bt-set-hint bt-bm-model" }, modelLine(bot, roster))
         )
       );
     })
@@ -89058,7 +88972,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   };
   const defaultInfo = defaultPreset(presets, dsBotDefault);
   const createPresetError = Boolean(presetError) || agentPreset === null && defaultInfo.error;
-  const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : agentPreset ? t("The Bot runs on the {name} agent preset.", { name: presetState(agentPreset, presets, dsBotDefault).name }) : defaultInfo.fallback || defaultInfo.error ? defaultInfo.description : t("The Bot runs on the default agent preset.");
+  const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
   const card = (0, import_react81.createElement)(
@@ -89169,14 +89083,14 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           setEffort(void 0);
         }
       }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
-      (0, import_react81.createElement)("span", { className: "bt-note" }, chosen ? t("The Bot runs on this model. You can change it later in its details.") : modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later."))
+      !chosen ? (0, import_react81.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
     ) : null,
     !local ? (0, import_react81.createElement)(
       "div",
       { className: "bt-field" },
       (0, import_react81.createElement)("span", { className: "bt-field-label" }, t("Agent preset")),
       (0, import_react81.createElement)(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),
-      (0, import_react81.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote)
+      createPresetNote ? (0, import_react81.createElement)("span", { className: createPresetError ? "bt-note bt-danger" : "bt-note", role: createPresetError ? "alert" : void 0 }, createPresetNote) : null
     ) : null,
     error ? (0, import_react81.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react81.createElement)(
@@ -89531,7 +89445,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
       ),
       (0, import_react83.createElement)(
         Row,
-        { label: t("Notice"), hint: t("Every member reads it before speaking in this group."), stack: true },
+        { label: t("Notice"), stack: true },
         (0, import_react83.createElement)(InlineText, { label: t("Group notice"), value: room2.notice, multiline: true, maxLength: 2e3, disabled: readOnly, placeholder: t("Shared instructions every member reads before speaking…"), onSave: (notice) => update({ notice }) })
       )
     ),
@@ -89615,7 +89529,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
     (0, import_react83.createElement)(
       SettingCard,
       { title: t("Sidebar") },
-      (0, import_react83.createElement)(SwitchRow, { label: t("Pin"), hint: t("Kept above the other chats."), on: room2.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(room2.id, { pinned })) }),
+      (0, import_react83.createElement)(SwitchRow, { label: t("Pin"), on: room2.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(room2.id, { pinned })) }),
       (0, import_react83.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: room2.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(room2.id, { hidden })) })
     ),
     (0, import_react83.createElement)(
@@ -106334,7 +106248,6 @@ function NotificationsRow() {
       "div",
       { className: "bt-set-copy" },
       (0, import_react108.createElement)("span", null, t("Notifications")),
-      (0, import_react108.createElement)("span", { className: "bt-set-hint" }, t("Tell me when a Bot answers while I am looking elsewhere.")),
       denied ? (0, import_react108.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, t("System notifications are turned off for DS Bot. Unread marks still show them.")) : null
     ),
     (0, import_react108.createElement)("div", { className: "bt-set-control" }, (0, import_react108.createElement)(Switch, {
