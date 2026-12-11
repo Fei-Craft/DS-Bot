@@ -11,7 +11,7 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -166,34 +166,91 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
   })
 }
 
-export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version } = {}) {
+// Stages exactly one named Antigravity account's credential for a single `agy usage`
+// probe. Verified against agy 1.5.x: `usage` accepts no `--gemini-dir`, but with
+// AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 it reads `<HOME>/.gemini/antigravity-cli/
+// antigravity-oauth-token`, so a throwaway HOME carrying only a copy of this profile's
+// token isolates the probe completely — the OS keychain and the global account can
+// never leak in, and the real profile directory is only ever read, never written
+// (no symlink back: a concurrent `agy acp` session rotating its token must never race
+// the probe's copy, and the copy must never write into the profile).
+// Returns the token file to copy, or undefined when the profile carries no readable
+// credential — in which case the CLI is never even spawned.
+const ANTIGRAVITY_TOKEN_CANDIDATES = ['antigravity-oauth-token', 'acp_token.json']
+const ANTIGRAVITY_TOKEN_MAX_BYTES = 64 * 1024
+
+function stagedAntigravityToken(profileDir) {
+  if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
+  const appDir = join(profileDir, 'antigravity-acp')
+  for (const name of ANTIGRAVITY_TOKEN_CANDIDATES) {
+    const file = join(appDir, name)
+    const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (stat === undefined) continue
+    if (!stat.isFile() || stat.size === 0 || stat.size > ANTIGRAVITY_TOKEN_MAX_BYTES) return undefined
+    return file
+  }
+  return undefined
+}
+
+export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version, profileDir } = {}) {
   if (latchedUnsupportedAgy.has(path)) {
     return { status: 'unsupported', unsupportedReason: 'version' }
   }
-  const agyEnv = probeEnv({ ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' })
-  const semver = extractSemver(version)
-  const useSubcommand = semver !== '' && satisfies(semver, `>=${AGY_USAGE_SUBCOMMAND_MIN}`)
-  const launch = launchOf(path, useSubcommand ? ['usage', '--json'] : ['-p', '/usage', '--output-format', 'json'])
-  const result = await runProbeCommand(launch.file, launch.args, {
-    signal, timeoutMs, env: agyEnv, spawnOptions: launch.options,
-  })
-  if (!result.ok) {
-    if (result.timedOut) return { status: 'error', error: 'timeout' }
-    // Never fall back from an unknown `usage` subcommand to `-p /usage` (could bill a prompt turn).
-    if (useSubcommand && looksLikeUnknownCommand(result.stderr)) {
+  let tmpHome
+  const overrides = {}
+  if (profileDir !== undefined) {
+    const tokenFile = stagedAntigravityToken(profileDir)
+    if (tokenFile === undefined) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+    try {
+      tmpHome = mkdtempSync(join(tmpdir(), 'dsb-agy-quota-'))
+      chmodSync(tmpHome, 0o700)
+      const stagedDir = join(tmpHome, '.gemini', 'antigravity-cli')
+      mkdirSync(stagedDir, { recursive: true })
+      chmodSync(join(tmpHome, '.gemini'), 0o700)
+      chmodSync(stagedDir, 0o700)
+      copyFileSync(tokenFile, join(stagedDir, 'antigravity-oauth-token'))
+      chmodSync(join(stagedDir, 'antigravity-oauth-token'), 0o600)
+    } catch {
+      if (tmpHome !== undefined) rmSync(tmpHome, { recursive: true, force: true })
+      return { status: 'error', error: 'probe-failed' }
+    }
+    // agy resolves its home through Go's os.UserHomeDir(): $HOME on POSIX,
+    // %USERPROFILE% on Windows. Overriding it here (case-insensitive collision keys
+    // are cleaned by cleanEnv) pins every credential lookup to the staged copy —
+    // with file token storage forced, the CLI never falls back to the OS keychain.
+    if (process.platform === 'win32') overrides.USERPROFILE = tmpHome
+    else overrides.HOME = tmpHome
+  }
+  const agyEnv = probeEnv({ ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...overrides })
+  try {
+    const semver = extractSemver(version)
+    const useSubcommand = semver !== '' && satisfies(semver, `>=${AGY_USAGE_SUBCOMMAND_MIN}`)
+    const launch = launchOf(path, useSubcommand ? ['usage', '--json'] : ['-p', '/usage', '--output-format', 'json'])
+    const result = await runProbeCommand(launch.file, launch.args, {
+      signal, timeoutMs, env: agyEnv, spawnOptions: launch.options,
+    })
+    if (!result.ok) {
+      if (result.timedOut) return { status: 'error', error: 'timeout' }
+      // Never fall back from an unknown `usage` subcommand to `-p /usage` (could bill a prompt turn).
+      if (useSubcommand && looksLikeUnknownCommand(result.stderr)) {
+        latchedUnsupportedAgy.add(path)
+        return { status: 'unsupported', unsupportedReason: 'version' }
+      }
+      if (looksLikeSignInError(result.stderr)) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+      if (looksLikeRateLimitError(result.stderr)) return { status: 'error', error: 'rate-limited' }
+      return { status: 'error', error: 'probe-failed' }
+    }
+    const parsed = parseAntigravityQuotaOutput(result.stdout)
+    if (parsed.sawModelTurn) {
       latchedUnsupportedAgy.add(path)
       return { status: 'unsupported', unsupportedReason: 'version' }
     }
-    if (looksLikeSignInError(result.stderr)) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
-    if (looksLikeRateLimitError(result.stderr)) return { status: 'error', error: 'rate-limited' }
-    return { status: 'error', error: 'probe-failed' }
+    return parsed
+  } finally {
+    // The staged token copy is a credential: it leaves the filesystem no matter how
+    // the probe ended — success, error, timeout or abort.
+    if (tmpHome !== undefined) rmSync(tmpHome, { recursive: true, force: true })
   }
-  const parsed = parseAntigravityQuotaOutput(result.stdout)
-  if (parsed.sawModelTurn) {
-    latchedUnsupportedAgy.add(path)
-    return { status: 'unsupported', unsupportedReason: 'version' }
-  }
-  return parsed
 }
 
 // ---------------------------------------------------------------------------

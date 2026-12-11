@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -444,4 +444,156 @@ test('probeGrokQuota with socketDir rejecting flag does not permanently latch th
   const globalResult = await probeGrokQuota(cli.path)
   assert.equal(globalResult.status, 'ok')
   assert.equal(globalResult.groups[0].windows[0].remainingFraction, 0.9)
+})
+
+// ---------------------------------------------------------------------------
+// Antigravity named-profile probes: the token of exactly one account is copied
+// into a throwaway staged HOME so `agy usage` reads it and nothing else — never
+// the global Keychain account, never another profile, and the real profile
+// directory is only ever read, never written.
+
+const AGY_PROFILE_OK = {
+  status: 'SUCCESS',
+  command: { name: 'usage', data: { groups: [{ name: 'Gemini', buckets: [{ window: '5h', remaining_fraction: 0.8 }] }] } },
+}
+const AGY_PROFILE_TOKEN = JSON.stringify({
+  token: { access_token: 'at-profile', refresh_token: 'rt-profile', token_type: 'Bearer' },
+  auth_method: 'oauth-personal',
+  id_token_email: 'profile@example.invalid',
+})
+
+function agyProfileDir(t, { token = AGY_PROFILE_TOKEN, tokenName = 'antigravity-oauth-token' } = {}) {
+  const profileDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-prof-'))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true }))
+  if (token !== null) {
+    mkdirSync(join(profileDir, 'antigravity-acp'), { recursive: true })
+    writeFileSync(join(profileDir, 'antigravity-acp', tokenName), token)
+  }
+  return profileDir
+}
+
+// An `agy` double that reports everything the staged environment must prove:
+// the forced file-storage flags, an isolated HOME that is NOT the host home,
+// and the staged token copy the CLI would read under it.
+function capturingAgy(t, body = `console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`) {
+  const cli = fakeCli(t, 'agy-prof', 'PLACEHOLDER')
+  const capture = join(cli.dir, 'capture.json')
+  writeFileSync(cli.path, `#!/usr/bin/env node
+import { writeFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const home = process.env.HOME ?? process.env.USERPROFILE ?? ''
+const report = {
+  argv: process.argv.slice(2),
+  force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
+  autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null,
+  home,
+  hostHome: ${JSON.stringify(process.env.HOME ?? '')},
+  token: null,
+}
+try { report.token = readFileSync(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8') } catch {}
+writeFileSync(${JSON.stringify(capture)}, JSON.stringify(report))
+${body}
+`, { mode: 0o755 })
+  if (process.platform === 'win32') {
+    writeFileSync(`${cli.path}.cmd`, `@ECHO off\r\n"${process.execPath}" "${cli.path}" %*\r\n`)
+  }
+  return { ...cli, capture }
+}
+
+const readCapture = cli => JSON.parse(readFileSync(cli.capture, 'utf8'))
+
+function assertStagedIsolation(t, capture, profileDir) {
+  assert.equal(capture.force, '1', 'the probe must force file token storage so agy never falls back to the OS keychain')
+  assert.equal(capture.autoUpdate, 'true')
+  assert.ok(capture.home !== '', 'the child must see a staged HOME/USERPROFILE')
+  assert.notEqual(capture.home, capture.hostHome, 'the staged HOME must never be the host home')
+  assert.notEqual(capture.home, profileDir, 'the staged HOME is a throwaway copy, not the profile directory itself')
+  assert.equal(capture.token, AGY_PROFILE_TOKEN, 'the staged copy carries exactly this profile’s token bytes')
+  const homeStat = lstatSync(capture.home, { throwIfNoEntry: false })
+  assert.equal(homeStat, undefined, 'the staged HOME and the copied credentials must be removed after the probe')
+}
+
+test('Antigravity profile probe stages an isolated HOME with only that account’s token copy', async t => {
+  const profileDir = agyProfileDir(t)
+  const before = readFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), 'utf8')
+  const cli = capturingAgy(t)
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'ok')
+  assert.equal(view.groups[0].windows[0].remainingFraction, 0.8)
+  const capture = readCapture(cli)
+  assert.deepEqual(capture.argv, ['usage', '--json'])
+  assertStagedIsolation(t, capture, profileDir)
+  assert.equal(readFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), 'utf8'), before, 'the real profile token must never be modified')
+})
+
+test('Antigravity profile probe falls back to the legacy acp_token.json credential file', async t => {
+  const profileDir = agyProfileDir(t, { tokenName: 'acp_token.json' })
+  const cli = capturingAgy(t)
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'ok')
+  assert.equal(readCapture(cli).token, AGY_PROFILE_TOKEN)
+})
+
+test('Antigravity profile probe without a readable credential never spawns the CLI', async t => {
+  const cli = capturingAgy(t)
+  for (const [name, make] of [
+    ['missing', dir => dir],
+    ['a symlink', (dir) => {
+      const victim = join(dir, 'victim')
+      writeFileSync(victim, AGY_PROFILE_TOKEN)
+      rmSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      symlinkSync(victim, join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      return dir
+    }],
+    ['a directory', (dir) => {
+      rmSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      mkdirSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'))
+      return dir
+    }],
+    ['an oversized token', (dir) => {
+      writeFileSync(join(dir, 'antigravity-acp', 'antigravity-oauth-token'), 'x'.repeat(64 * 1024 + 1))
+      return dir
+    }],
+  ]) {
+    const profileDir = agyProfileDir(t, name === 'missing' ? { token: null } : {})
+    make(profileDir)
+    rmSync(cli.capture, { force: true })
+    const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+    assert.deepEqual(view, { status: 'unsupported', unsupportedReason: 'not-signed-in' }, `${name} credential must not be probed`)
+    assert.equal(existsSync(cli.capture), false, `${name} credential must never spawn the CLI`)
+  }
+})
+
+test('Antigravity profile probe cleans the staged HOME on CLI failure and on abort', async t => {
+  const failing = capturingAgy(t, `console.error('boom'); process.exit(1)`)
+  const profileDir = agyProfileDir(t)
+  const view = await probeAntigravityQuota(failing.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'error')
+  const failedCapture = readCapture(failing)
+  assert.equal(lstatSync(failedCapture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after a CLI failure')
+  assert.equal(readFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), 'utf8'), AGY_PROFILE_TOKEN)
+
+  const hanging = capturingAgy(t, 'setInterval(() => {}, 1000)')
+  const controller = new AbortController()
+  const probe = probeAntigravityQuota(hanging.path, { profileDir, version: 'agy 1.5.22', signal: controller.signal })
+  // Let the child write its capture (and thereby create its staged HOME) before aborting.
+  for (let i = 0; i < 100 && !existsSync(hanging.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.ok(existsSync(hanging.capture), 'the hanging probe should have started and captured its staged HOME')
+  controller.abort()
+  const abortedView = await probe
+  assert.notEqual(abortedView.status, 'ok', 'an aborted probe must not report quota data')
+  const abortedCapture = readCapture(hanging)
+  await t.waitFor(() => {
+    assert.equal(lstatSync(abortedCapture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after an abort')
+  }, { timeout: 5_000 })
+})
+
+test('Antigravity profile probe times out and still cleans the staged HOME', async t => {
+  const hanging = capturingAgy(t, `process.on('SIGTERM', () => {})
+setInterval(() => {}, 1000)`)
+  const profileDir = agyProfileDir(t)
+  const view = await probeAntigravityQuota(hanging.path, { profileDir, version: 'agy 1.5.22', timeoutMs: 2000 })
+  assert.deepEqual(view, { status: 'error', error: 'timeout' })
+  const capture = readCapture(hanging)
+  assert.equal(lstatSync(capture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after a timeout')
 })

@@ -178,7 +178,13 @@ test('profile route parsing, validation, env isolation, and sign-in hints', asyn
   const agySpec = engineOf('local-antigravity@work', [], [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work', configDir: agyDir }], { home })
   assert.deepEqual(agySpec.args, ['acp', '--gemini-dir', agyDir, '--app-data-dir', 'antigravity-acp'])
   assert.equal(agySpec.modelsArgs, undefined, 'Antigravity profile omits global agy models probe')
-  assert.equal(agySpec.quota, undefined)
+  // The profile keeps the quota probe: unlike `agy models`, `agy usage` is probed in an
+  // isolated staged HOME so it reads exactly this account's copied token. Dropping
+  // spec.quota here was what hid every named Antigravity account from the settings page.
+  assert.equal(typeof agySpec.quota?.probe, 'function', 'Antigravity profile keeps its quota probe')
+  assert.equal(agySpec.quota.minVersion, '1.5.20')
+  assert.equal(agySpec.profile, true)
+  assert.equal(agySpec.profileDir, agyDir)
   assert.equal(agySpec.signedIn.antigravityProfileDir, agyDir)
   assert.equal(signInFor(agySpec, '/usr/bin/agy'), undefined)
   assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false)
