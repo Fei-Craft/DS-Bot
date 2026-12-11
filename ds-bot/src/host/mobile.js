@@ -579,10 +579,16 @@ export function install(rt) {
     if (event.type !== 'assistant/message') return
     const botId = rt.chatOwners.get(id)
     if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
-    const text = textOf(event.data?.message?.content)
     const liveEntry = rt.live?.get(id)
     const info = liveEntry?.info
-    if (shouldHideSilentText(text, info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true)) return
+    const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
+    const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const text = content
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .filter(part => part.trim() !== '' && !shouldHideSilentText(part, botTriggered))
+      .join('\n')
+      .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
     if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
   })

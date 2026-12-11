@@ -20,7 +20,7 @@ const EMPTY_ARRAY = Object.freeze([])
 const PASS_RE = /^[[【]\s*pass\s*[\]】]$/i
 const PASS_STREAM_RE = /^[[【]\s*(?:p(?:a(?:s(?:s\s*[\]】]?)?)?)?)?$/i
 const SILENT_RE = /^(?:[[【(（]\s*(?:pass|silent|silence|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完|完毕|无回复|无需回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)$/i
-const BOT_ROLES = new Set(['reply', 'report', 'task-report', 'ask_back', 'answer', 'continue', 'request'])
+const BOT_ROLES = new Set(['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'])
 const isHiddenSilent = (text, botTriggered) => {
   const s = text.trim()
   return PASS_RE.test(s) || (botTriggered && SILENT_RE.test(s))
@@ -483,18 +483,19 @@ function bareHandoffStateOf(events) {
     } else if (event?.type === 'user/message') {
       const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
       const source = event.data?.source
-      const isHumanOrSched = source?.kind === 'user' || source?.kind === 'user-question-reply' || source?.kind === 'schedule'
-      const isBotSilent = source?.kind === 'bot' && source.audience !== 'user' && (BOT_ROLES.has(source.role) || source.silent === true)
       if (!Number.isInteger(turn)) {
         if (isBareHandoffSource(source)) {
           if (!pendingOverride) pendingBare = true
         } else if (isRealTurnOverrideSource(source)) {
           pendingOverride = true
           pendingBare = false
+          if (source.kind === 'bot' && source.audience !== 'user' && BOT_ROLES.has(source.role)) {
+            if (!pendingNonBot) pendingBot = true
+          } else {
+            pendingNonBot = true
+            pendingBot = false
+          }
         }
-        if (isHumanOrSched) { pendingNonBot = true; pendingBot = false }
-        else if (isBotSilent) { if (!pendingNonBot) pendingBot = true }
-        else if (source?.kind === 'bot' && !pendingBot) pendingNonBot = true
         continue
       }
       if (isBareHandoffSource(source)) {
@@ -502,10 +503,13 @@ function bareHandoffStateOf(events) {
       } else if (isRealTurnOverrideSource(source)) {
         overridden.add(turn)
         bare.delete(turn)
+        if (source.kind === 'bot' && source.audience !== 'user' && BOT_ROLES.has(source.role)) {
+          if (!nonBotTurns.has(turn)) botTurns.add(turn)
+        } else {
+          nonBotTurns.add(turn)
+          botTurns.delete(turn)
+        }
       }
-      if (isHumanOrSched) { nonBotTurns.add(turn); botTurns.delete(turn) }
-      else if (isBotSilent) { if (!nonBotTurns.has(turn)) botTurns.add(turn) }
-      else if (source?.kind === 'bot' && !botTurns.has(turn)) nonBotTurns.add(turn)
     }
   }
   return { bare, botTurns, openTurn: currentTurn }
@@ -1307,9 +1311,11 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     .filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => stripToolCallTags(block.text))
     .filter(text => text.trim() !== '')
+  const lastBlock = writing[writing.length - 1]
+  const tailTextOpen = lastBlock?.type === 'text' && typeof lastBlock.text === 'string' && stripToolCallTags(lastBlock.text).trim() !== ''
   const texts = classic ? rawTexts : rawTexts.filter((text, i) => {
     const s = text.trim()
-    if (PASS_RE.test(s) || (i === rawTexts.length - 1 && PASS_STREAM_RE.test(s))) return false
+    if (PASS_RE.test(s) || (tailTextOpen && i === rawTexts.length - 1 && PASS_STREAM_RE.test(s))) return false
     return !(committed.botTurns?.has(effectiveWritingTurn) && SILENT_RE.test(s))
   })
   let reasoning = liveReasoning

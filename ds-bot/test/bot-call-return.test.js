@@ -1544,13 +1544,35 @@ test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; b
     rt.assistantMentionRefs = origMentionRefs
   }
 
-  // `answer` / `continue` / `request` pure Bot-triggered turns (no human input)
-  // with bare silent words close out hidden.
-  for (const [turn, role] of [[14, 'answer'], [15, 'continue']]) {
+  // `answer` / `request` pure Bot-triggered turns (no human input) with bare
+  // silent words close out hidden; user-triggered `continue` (`resumeBot`) is
+  // a user resumption, NOT a Bot relay, so it never enters `exchangeTurns` and
+  // keeps bare `pass` visible while still stripping `[PASS]`.
+  for (const [turn, role] of [[14, 'answer'], [15, 'request']]) {
     emit('a', 'turn/start', { turn })
-    emit('a', 'user/message', { content: textBlock('[Work continued]'), source: { kind: SOURCE_KIND, role, senderSessionId: 'b', exchangeId: `x${turn}` } })
+    emit('a', 'user/message', { content: textBlock('[Work answered]'), source: { kind: SOURCE_KIND, role, senderSessionId: 'b', exchangeId: `x${turn}` } })
     emit('a', 'assistant/message', assistantText('（收工。）'))
     emit('a', 'turn/end', { turn, reason: { kind: 'completed' } })
     assert.equal((rt.state.exchangeTurns.a ?? []).includes(turn), true, `${role} silent turn ${turn} hidden`)
   }
+
+  emit('a', 'turn/start', { turn: 17 })
+  emit('a', 'user/message', { content: textBlock('Your last turn failed and the user has fixed it.'), source: { kind: SOURCE_KIND, role: 'continue' } })
+  emit('a', 'assistant/message', assistantText('pass'))
+  emit('a', 'turn/end', { turn: 17, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(17), false, 'continue turn must never be hidden in exchangeTurns')
+  const contItems = rt.displayItems('a', [
+    { type: 'turn/start', seq: 9400, time: 9400, data: { turn: 17 } },
+    { type: 'user/message', seq: 9401, time: 9401, data: { turn: 17, content: textBlock('continue'), source: { kind: SOURCE_KIND, role: 'continue' } } },
+    { type: 'assistant/message', seq: 9402, time: 9402, data: { turn: 17, step: 1, message: { content: textBlock('pass') } } },
+    { type: 'assistant/message', seq: 9403, time: 9403, data: { turn: 17, step: 2, message: { content: textBlock('[PASS]') } } },
+  ])
+  assert.deepEqual(contItems.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
+
+  // Classic DSH Agent sessions (`state.agents` / `options.classic`) keep `[PASS]` verbatim.
+  rt.state.agents = [{ id: 'classic-agent', sessions: ['classic-s1'] }]
+  const classicItems = rt.displayItems('classic-s1', [
+    { type: 'assistant/message', seq: 9501, time: 9501, data: { turn: 1, step: 1, message: { content: textBlock('[PASS]') } } },
+  ])
+  assert.deepEqual(classicItems.filter(item => item.kind === 'bot').map(item => item.text), ['[PASS]'])
 })

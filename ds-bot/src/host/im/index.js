@@ -4553,14 +4553,15 @@ export function install(rt) {
       return
     }
     const origin = originOf(session.id)
-    const liveInfo = rt.live?.get(session.id)?.info
+    const liveEntry = rt.live?.get(session.id)
+    const liveInfo = liveEntry?.info
     // The audience filter is a QQ-only quota adaptation: bots messaging each
     // other stay off the limited passive-reply budget. Other platforms keep
     // their exact source-kind classification and rendering behavior.
     const qqOrigin = origin?.conn?.platform === 'qq'
-    const silentBotTurn = qqOrigin
+    const silentBotTurn = liveEntry?.userInput !== true && (qqOrigin
       ? liveInfo?.kind === SOURCE_KIND && liveInfo.audience !== 'user'
-      : liveInfo?.kind === SOURCE_KIND
+      : liveInfo?.kind === SOURCE_KIND)
     const displayItems = rt.displayItems(session.id, [event])
     const outboundItems = qqOrigin ? [] : displayItems
     if (qqOrigin) {

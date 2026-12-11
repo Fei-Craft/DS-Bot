@@ -2461,43 +2461,64 @@ test('non-QQ platforms keep filtering bot-triggered silent text regardless of th
     await pairedConn(s)
     await dm(s, 'u1', 'status')
     const requestId = s.prompts.at(-1).requestId
+    // Turn 1 binds IM origin cleanly and closes.
     s.emitEvent('a', 'turn/start', { turn: 1 })
-    s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
     s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'status' }] })
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    // Turn 2 is a pure Bot-triggered turn with `audience: 'user'`: non-QQ platforms
+    // must still drop BOTH `[PASS]` and bare `pass` regardless of the audience hint.
+    s.emitEvent('a', 'turn/start', { turn: 2 })
+    s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
     s.emitEvent('a', 'assistant/message', {
-      turn: 1,
-      message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'Here is your report' }] },
+      turn: 2,
+      message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }, { type: 'text', text: 'Here is your report' }] },
+    })
+    s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+    // Turn 3 is a mixed Bot + human-steered turn: human steer keeps bare `pass`
+    // while still stripping `[PASS]`.
+    await dm(s, 'u1', 'did tests pass?')
+    const steerId = s.prompts.at(-1).requestId
+    s.emitEvent('a', 'turn/start', { turn: 3 })
+    s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] })
+    s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: steerId }, content: [{ type: 'text', text: 'did tests pass?' }] })
+    s.emitEvent('a', 'assistant/message', {
+      turn: 3,
+      message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }] },
     })
     await s.rt.imWhenIdle()
-    assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Here is your report']], `${platform} must drop silent text from a bot-triggered turn`)
+    assert.deepEqual(
+      s.fake.sent.map(entry => [entry.chat.key, entry.text]),
+      [['dm-u1', 'Here is your report'], ['dm-u1', 'pass']],
+      `${platform} must drop silent text on pure bot turns and keep bare pass on human-steered turns`,
+    )
     await s.close()
   }
 
-  // And on QQ the same input keeps the audience-relaxed behavior.
+  // And on QQ the same pure bot turn keeps the audience-relaxed bare `pass` while stripping `[PASS]`.
   const s = await start({ platform: 'qq' })
   t.after(s.stop)
   await pairedConn(s)
   await dm(s, 'u1', 'status')
   const requestId = s.prompts.at(-1).requestId
   s.emitEvent('a', 'turn/start', { turn: 1 })
-  s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
   s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'status' }] })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
   s.emitEvent('a', 'assistant/message', {
-    turn: 1,
+    turn: 2,
     message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'Here is your report' }] },
   })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   await s.rt.imWhenIdle()
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Here is your report']], 'QQ still strips the [PASS] sentinel, keeping user-audience prose')
 
   // The QQ audience relaxation itself survives for the wider silent vocabulary:
-  // a bare `pass` block on the same user-audience turn is kept as prose.
-  await dm(s, 'u1', 'status again')
-  const requestId2 = s.prompts.at(-1).requestId
-  s.emitEvent('a', 'turn/start', { turn: 2 })
+  // a bare `pass` block on the same pure user-audience turn is kept as prose.
+  s.emitEvent('a', 'turn/start', { turn: 3 })
   s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
-  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: requestId2 }, content: [{ type: 'text', text: 'status again' }] })
   s.emitEvent('a', 'assistant/message', {
-    turn: 2,
+    turn: 3,
     message: { content: [{ type: 'text', text: 'pass' }, { type: 'text', text: 'Second report' }] },
   })
   await s.rt.imWhenIdle()

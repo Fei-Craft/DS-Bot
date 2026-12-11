@@ -3401,7 +3401,7 @@ export function install(rt) {
         // stripped per-block by host projections and the desktop renderer.
         const silentReply = replyText()
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
-          && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'continue', 'request'].includes(info.role)
+          && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'].includes(info.role)
         if (!retry && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)
           && botTriggeredRole && !userInput
           && failure === undefined && (reason?.kind === 'completed' || reason?.kind === 'yielded')
