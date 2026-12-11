@@ -884,9 +884,13 @@ test('F10 + State Hygiene + Weixin: deleteBot/startup prune requests & pair ledg
 
   // P2-1: displayItems with seedTurn (historical mid-turn slice whose assistant/message omits event.data.turn)
   // must NOT be misclassified as live Bot-triggered turn when live.turn !== seedTurn!
+  // The bracket `[PASS]` sentinel is the exception: it is internal protocol text
+  // stripped on every own-chat projection, historical slices included.
   host.rt.live.set('dm-a', { turn: 30, info: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b' } })
   const histItems = host.rt.displayItems('dm-a', [{ type: 'assistant/message', seq: 5, time: 1, data: assistantText('[PASS]') }], undefined, 1)
-  assert.equal(histItems.length, 1, 'historical mid-turn slice with seedTurn !== live.turn must not be suppressed by live Bot turn')
+  assert.equal(histItems.filter(item => item.kind === 'bot').length, 0, 'historical [PASS] sentinel slice is stripped on every projection')
+  const histWord = host.rt.displayItems('dm-a', [{ type: 'assistant/message', seq: 6, time: 2, data: assistantText('（收工。）') }], undefined, 1)
+  assert.equal(histWord.length, 1, 'historical mid-turn slice with seedTurn !== live.turn must not be suppressed by live Bot turn')
   host.rt.live.delete('dm-a')
 
   // 3) weixin.js: repeated consecutive identical transient poll failures coalesce and log recovery count.

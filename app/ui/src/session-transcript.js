@@ -15,56 +15,39 @@ const HIDDEN_BOT_ROLES = new Set(['kickoff', 'room', 'goal', 'task-handoff', 'ha
 const INTERRUPTED_ERROR = Object.freeze({ name: 'Interrupted', code: 'interrupted' })
 const EMPTY_ARRAY = Object.freeze([])
 
-// Internal silent-protocol rendering guards for non-Classic Bot chats. Kept local
-// (the app UI must not import ds-bot host modules) and mirrored exactly from
-// ds-bot/src/host/constants.js: the bracket `[PASS]`/`【PASS】` sentinel is dropped
-// on every Bot-chat turn, while the wider silent vocabulary only drops when the
-// turn was Bot-triggered. Classic Agent mode has no such protocol and is untouched.
-const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
-const SILENT_TURN_TEXT = /^\s*(?:[[【(（]\s*(?:pass|silent|silence|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完|完毕|无回复|无需回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)\s*$/i
-const BOT_SILENT_ROLES = new Set(['reply', 'report', 'task-report', 'ask_back', 'answer', 'continue', 'request'])
+// Internal silent-protocol guards for non-Classic Bot chats, mirrored from
+// ds-bot/src/host/constants.js (kept local: the app UI must not import host
+// modules): the bracket `[PASS]`/`【PASS】` sentinel drops on every Bot turn,
+// wider silent words only on Bot-triggered turns. Classic keeps everything.
+const PASS_RE = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
+const SILENT_RE = /^\s*(?:[[【(（]\s*(?:pass|silent|silence|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完|完毕|无回复|无需回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)\s*$/i
+const BOT_ROLES = new Set(['reply', 'report', 'task-report', 'ask_back', 'answer', 'continue', 'request'])
+const isPassBlock = text => typeof text === 'string' && PASS_RE.test(text.trim())
+const isBotTriggeredSource = s => s?.kind === 'bot' && s.audience !== 'user' && (BOT_ROLES.has(s.role) || s.silent === true)
 
-const isPassSentinelBlock = text => typeof text === 'string' && PASS_SENTINEL_TEXT.test(text.trim())
-
-// A streaming prefix of the sentinel (`[`, `[P`, …, `[PASS]`) with nothing else
-// committed yet: holding the bubble back avoids flashing `[PASS]` mid-turn, and
-// any deviation (`[1]`, `[提示]`) renders normally again.
-const isPassSentinelStreamPrefix = (texts, hasOtherBlocks) => {
-  if (hasOtherBlocks || texts.length !== 1) return false
+// A lone streaming prefix of the sentinel (`[`, `[P`, …, `[PASS]`): hold the
+// bubble back; any deviation (`[1]`, `[提示]`) renders normally again.
+const isStreamPassPrefix = (texts, hasOther) => {
+  if (hasOther || texts.length !== 1) return false
   const text = texts[0].trim()
-  if (text === '') return false
-  const head = text[0]
-  if (head !== '[' && head !== '【') return false
-  const body = text.slice(1).trim()
-  if (head === '[' && body.endsWith(']')) return /^[pP][aA][sS]{0,2}$/.test(body.slice(0, -1).trim())
-  if (head === '【' && body.endsWith('】')) return body.slice(0, -1).trim().toLowerCase() === 'pass'
-  return 'pass'.startsWith(body.toLowerCase())
+  if (text[0] !== '[' && text[0] !== '【') return false
+  const body = text.slice(1).trim().replace(/[\]】]\s*$/, '').toLowerCase()
+  return body === '' || 'pass'.startsWith(body)
 }
 
-// Which source kind started this turn, from its `user/message` events: `'bot'` for
-// Bot-triggered sources, `'user'` for human/schedule answers, else undefined.
-function turnSourceKinds(events) {
+// First-source kind per turn from `user/message` events: 'bot' | 'user' | undefined.
+function turnKinds(events) {
   const kinds = new Map()
-  let currentTurn
-  const note = (turn, kind) => {
-    if (!Number.isInteger(turn) || kinds.has(turn)) return
-    kinds.set(turn, kind)
-  }
+  let current
   for (const event of Array.isArray(events) ? events : []) {
-    if (event?.type === 'turn/start') {
-      currentTurn = Number.isInteger(event.data?.turn) ? event.data.turn : undefined
-      continue
-    }
+    if (event?.type === 'turn/start') { current = Number.isInteger(event.data?.turn) ? event.data.turn : undefined; continue }
     if (event?.type !== 'user/message') continue
-    const turn = Number.isInteger(event.data?.turn) ? event.data.turn : currentTurn
+    const turn = Number.isInteger(event.data?.turn) ? event.data.turn : current
+    if (!Number.isInteger(turn) || kinds.has(turn)) continue
     const source = event.data?.source
     if (!source || typeof source !== 'object') continue
-    if (source.kind === 'user' || source.kind === 'schedule') note(turn, 'user')
-    else if (source.kind === 'bot') {
-      const botTriggered = source.audience !== 'user'
-        && (BOT_SILENT_ROLES.has(source.role) || source.silent === true)
-      note(turn, botTriggered ? 'bot' : 'other')
-    }
+    if (source.kind === 'user' || source.kind === 'schedule') kinds.set(turn, 'user')
+    else if (source.kind === 'bot') kinds.set(turn, isBotTriggeredSource(source) ? 'bot' : 'other')
   }
   return kinds
 }
@@ -415,7 +398,8 @@ export function extractTurnFacts(events, { roster, sessionId, classic = false } 
   const closingReplies = new Map()
   const userMessages = []
   const bareHandoffTurns = cachedBareHandoffState(events).bare
-  const sourceKinds = classic ? new Map() : turnSourceKinds(events)
+  let kindsCache
+  const kinds = () => (kindsCache ??= classic ? new Map() : turnKinds(events))
   const hidden = turn => (roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
     || (Number.isInteger(turn) && bareHandoffTurns.has(turn))
   let openTurn
@@ -448,14 +432,14 @@ export function extractTurnFacts(events, { roster, sessionId, classic = false } 
     } else if (event.type === 'assistant/message') {
       if (!Number.isInteger(turn) || hidden(turn)) continue
       const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
-      // The `[PASS]` sentinel (and, on Bot-triggered turns, the wider silent
-      // vocabulary) never counts as a closing reply in Bot chats.
-      const botTriggered = sourceKinds.get(turn) === 'bot'
+      // The `[PASS]` sentinel (and wider silent words on Bot turns) never counts
+      // as a closing reply in Bot chats.
+      const botTriggered = kinds().get(turn) === 'bot'
       const text = content
         .filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
         .map(block => stripToolCallTags(block.text))
         .filter(part => part.trim() !== '')
-        .filter(part => !isPassSentinelBlock(part) && !(botTriggered && SILENT_TURN_TEXT.test(part.trim())))
+        .filter(part => !isPassBlock(part) && !(botTriggered && SILENT_RE.test(part.trim())))
         .join('\n\n')
       if (text !== '') lastAssistantText.set(turn, text)
     } else if (event.type === 'turn/end') {
@@ -657,20 +641,23 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   }
   const bareHandoffTurns = bareHandoffState.bare
   const hidden = turn => hiddenTurn(roster, sessionId, turn) || (Number.isInteger(turn) && bareHandoffTurns.has(turn))
-  // Bot-chat silent-protocol filtering (see the guards at the top of this file):
-  // stripped `[PASS]` blocks never render, on any turn; wider silent words only
-  // strip on Bot-triggered turns. Classic mode renders everything verbatim.
-  const sourceKinds = classic ? new Map() : turnSourceKinds(events)
-  const liveInfo = !classic && sessionId ? roster?.live?.[sessionId]?.info : undefined
-  const liveBotTriggered = liveInfo?.kind === 'bot' && liveInfo.audience !== 'user'
-    && (BOT_SILENT_ROLES.has(liveInfo.role) || liveInfo.silent === true)
-  const turnBotTriggered = turn => sourceKinds.get(turn) === 'bot'
-    || (sourceKinds.get(turn) === undefined && liveBotTriggered
+  // Non-Classic silent filtering (top of file): sentinel blocks never render;
+  // wider silent words only on Bot-triggered turns. Source scan is lazy — pure
+  // sentinel/video-free turns never pay for it.
+  let kindsCache
+  const kinds = () => (kindsCache ??= classic ? new Map() : turnKinds(events))
+  const turnBotTriggered = turn => kinds().get(turn) === 'bot'
+    || (kinds().get(turn) === undefined && isBotTriggeredSource(roster?.live?.[sessionId]?.info)
       && (roster?.live?.[sessionId]?.turn === undefined || roster.live[sessionId].turn === turn))
-  const stripSilentTexts = (turn, texts) => (classic
-    ? texts
-    : texts.filter(text => !isPassSentinelBlock(text)
-      && !(turnBotTriggered(turn) && SILENT_TURN_TEXT.test(text.trim()))))
+  const stripSilentTexts = (turn, texts) => {
+    if (classic) return texts
+    let botTrig
+    return texts.filter(text => {
+      if (isPassBlock(text)) return false
+      if (botTrig === undefined) botTrig = turnBotTriggered(turn)
+      return !(botTrig && SILENT_RE.test(text.trim()))
+    })
+  }
 
   const settleOpenRetries = ({ turn, step, nextState }) => {
     for (const row of retriesById.values()) {
@@ -1343,13 +1330,13 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     .filter(block => block?.type === 'text' && typeof block.text === 'string')
     .map(block => stripToolCallTags(block.text))
     .filter(text => text.trim() !== '')
-  if (!classic && rawTexts.length > 0 && isPassSentinelStreamPrefix(rawTexts, hasOtherStreamingBlocks)) {
+  if (!classic && rawTexts.length > 0 && isStreamPassPrefix(rawTexts, hasOtherStreamingBlocks)) {
     return { rows, suppressedCommittedKeys: null }
   }
   const texts = classic ? rawTexts : rawTexts.filter(text => {
-    if (isPassSentinelBlock(text)) return false
+    if (isPassBlock(text)) return false
     const turn = Number.isInteger(writingTurn) ? writingTurn : effectiveWritingTurn
-    return !(committed.turnBotTriggered?.(turn) === true && SILENT_TURN_TEXT.test(text.trim()))
+    return !(committed.turnBotTriggered?.(turn) === true && SILENT_RE.test(text.trim()))
   })
   let reasoning = liveReasoning
   let activity = liveActivity
