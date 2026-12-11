@@ -2523,7 +2523,7 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode, imAdmissionRefs })
+        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode, imAdmissionRefs, callerSupplied: inboundKey !== '' })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.

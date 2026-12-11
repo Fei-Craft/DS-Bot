@@ -6,6 +6,7 @@
 // access token: interactive cards with a markdown element and buttons, edited
 // by PATCH. The tiny protobuf codec below implements only this frame shape.
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
+import timers from 'node:timers/promises'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes, readJson } from './media.js'
 import { retryDelay, retryWait } from './retry.js'
@@ -239,7 +240,12 @@ export default {
             if (retriedScan) throw error
             retriedScan = true
           } else if (error?.durable !== false) throw error
-          await retryWait(retryDelay(attempt))
+          try {
+            await timers.setTimeout(retryDelay(attempt), undefined, { signal: stopping.signal, ref: false })
+          } catch (cause) {
+            if (stopping.signal.aborted) return
+            throw cause
+          }
         }
       }
     }

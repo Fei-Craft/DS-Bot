@@ -1562,6 +1562,22 @@ test('host R2 P1-6: a flush-failed card answer rejects retryably; the redelivery
   assert.equal(answerCount(), 1, 'the settled redelivery stays a no-op')
 })
 
+test('host: an IM delivery without a platform ID never scans cold receipts for its new UUID', async t => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  s.rt.state.bots.b = { id: 'b', name: 'Other', role: 'Worker', sessionId: 'b', createdAt: 1 }
+  await s.rt.save()
+  const reads = []
+  s.rt.readSessionEvidence = async sid => {
+    reads.push(sid)
+    return { status: 'ok', events: [], persisted: true }
+  }
+  await dm(s, 'u1', 'no stable id')
+  assert.equal(s.prompts.length, 1)
+  assert.ok(!reads.includes('b'))
+})
+
 test('host: the final IM send checks former bindings without reading unrelated sessions (#3619)', async t => {
   const s = await start()
   t.after(s.stop)
