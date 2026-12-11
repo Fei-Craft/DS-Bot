@@ -76,6 +76,12 @@ const STRIP_UPSTREAM_HEADERS = new Set([
   'cross-origin-embedder-policy',
   'cross-origin-opener-policy',
   'cross-origin-resource-policy',
+  'access-control-allow-origin',
+  'access-control-allow-credentials',
+  'access-control-allow-methods',
+  'access-control-allow-headers',
+  'access-control-expose-headers',
+  'access-control-max-age',
   'set-cookie',
   'transfer-encoding',
   'content-length',
@@ -83,6 +89,84 @@ const STRIP_UPSTREAM_HEADERS = new Set([
   'connection',
   'keep-alive',
 ])
+
+const ALLOWED_PROXY_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+const ALLOWED_PROXY_METHODS_HEADER = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'
+const DEFAULT_PREFLIGHT_ALLOW_HEADERS = 'authorization, content-type, last-event-id'
+const HEADER_TOKEN_RE = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
+const MAX_PREFLIGHT_ALLOW_HEADERS = 64
+const STRIP_PROXY_REQ_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+  'accept-encoding',
+  'expect',
+  'cookie',
+  'origin',
+  'referer',
+  'forwarded',
+  'via',
+  'x-real-ip',
+  'access-control-request-method',
+  'access-control-request-headers',
+  'access-control-request-private-network',
+])
+
+function isForbiddenProxyReqHeader(lower, connectionTokens) {
+  if (!HEADER_TOKEN_RE.test(lower)) return true
+  if (STRIP_PROXY_REQ_HEADERS.has(lower)) return true
+  if (connectionTokens?.has(lower)) return true
+  if (lower.startsWith('sec-') || lower.startsWith('x-forwarded-') || lower.startsWith('proxy-')) return true
+  return false
+}
+
+function parseConnectionTokens(connectionHeader) {
+  const raw = Array.isArray(connectionHeader) ? connectionHeader.join(',') : String(connectionHeader ?? '')
+  if (raw.trim() === '') return undefined
+  const tokens = new Set()
+  for (const part of raw.split(',')) {
+    const token = part.trim().toLowerCase()
+    if (token !== '') tokens.add(token)
+  }
+  return tokens.size > 0 ? tokens : undefined
+}
+
+function sanitizePreflightAllowHeaders(rawRequested) {
+  const raw = Array.isArray(rawRequested) ? rawRequested.join(',') : String(rawRequested ?? '')
+  if (raw.trim() === '') return DEFAULT_PREFLIGHT_ALLOW_HEADERS
+  const allowed = []
+  const seen = new Set()
+  for (const part of raw.split(',')) {
+    const token = part.trim().toLowerCase()
+    if (token === '' || seen.has(token) || isForbiddenProxyReqHeader(token)) continue
+    seen.add(token)
+    allowed.push(token)
+    if (allowed.length >= MAX_PREFLIGHT_ALLOW_HEADERS) break
+  }
+  return allowed.join(', ')
+}
+
+function exposedCorsHeaders(headers) {
+  const names = []
+  for (const key of Object.keys(headers)) {
+    if (
+      key === 'content-security-policy'
+      || key === 'referrer-policy'
+      || key === 'x-content-type-options'
+      || key.startsWith('access-control-')
+    ) continue
+    names.push(key)
+  }
+  return names.length > 0 ? names.join(', ') : undefined
+}
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
@@ -184,7 +268,7 @@ export function normalizeZoom(value, fallback = 100) {
   return ZOOMS.has(num) ? num : fallback
 }
 
-function errorPage(status, message) {
+function errorPage(status, message, { cors = false } = {}) {
   const body = Buffer.from(`<!doctype html><meta charset="utf-8"><title>Live Preview</title><style>body{font:13px/1.6 system-ui,sans-serif;padding:28px;color:#555;background:#fafafa;margin:0}h3{margin:0 0 6px;font-size:14px;color:#222}p{margin:0}</style><h3>Live Preview</h3><p>${esc(message)}</p>`, 'utf8')
   return {
     status,
@@ -193,6 +277,7 @@ function errorPage(status, message) {
       'content-length': String(body.length),
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
+      ...(cors ? { 'access-control-allow-origin': '*' } : {}),
     },
     body,
   }
@@ -208,6 +293,12 @@ const BRIDGE_SCRIPT = `(function(){
   var script = document.currentScript;
   var prefix = (script && script.getAttribute('data-prefix')) || '';
   var appearance = (script && script.getAttribute('data-appearance')) || 'system';
+  var targetOrigin = (script && script.getAttribute('data-target-origin')) || '';
+  var proxyOrigin = '';
+  try {
+    if (script && script.src) proxyOrigin = new URL(script.src).origin;
+    else if (document.baseURI) proxyOrigin = new URL(document.baseURI).origin;
+  } catch (_) {}
 
   function makeMemoryStorage(){
     var map = Object.create(null);
@@ -237,36 +328,149 @@ const BRIDGE_SCRIPT = `(function(){
     });
   }
 
+  function urlStringOf(raw){
+    if (typeof raw === 'string') return raw;
+    if (raw && typeof raw === 'object' && typeof raw.href === 'string') return raw.href;
+    return null;
+  }
   function rewriteUrl(raw){
-    if (typeof raw !== 'string' || !prefix) return raw;
-    if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith(prefix + '/') && raw !== prefix) {
-      return prefix + raw;
+    var text = urlStringOf(raw);
+    if (text === null || !prefix) return raw;
+    if (text.startsWith('/') && !text.startsWith('//')) {
+      try {
+        var rel = new URL(text, 'http://lp.invalid');
+        if (rel.pathname === prefix || rel.pathname.startsWith(prefix + '/')
+          || rel.pathname.startsWith('/api/bot-live-preview/')
+          || rel.pathname.startsWith('/api/bot-canvas/')) {
+          return text;
+        }
+        return prefix + rel.pathname + rel.search + rel.hash;
+      } catch (_) {
+        return text;
+      }
     }
-    return raw;
+    if (proxyOrigin || targetOrigin) {
+      try {
+        var parsed = new URL(text, document.baseURI);
+        if (proxyOrigin && parsed.origin === proxyOrigin) {
+          if (parsed.pathname !== prefix && !parsed.pathname.startsWith(prefix + '/')
+            && !parsed.pathname.startsWith('/api/bot-live-preview/')
+            && !parsed.pathname.startsWith('/api/bot-canvas/')) {
+            return proxyOrigin + prefix + parsed.pathname + parsed.search + parsed.hash;
+          }
+        } else if (targetOrigin && parsed.origin === targetOrigin) {
+          return (proxyOrigin || '') + prefix + parsed.pathname + parsed.search + parsed.hash;
+        }
+      } catch (_) {}
+    }
+    return text;
+  }
+  function isProxiedUrl(raw){
+    var text = urlStringOf(raw);
+    if (text === null || !prefix || !proxyOrigin) return false;
+    try {
+      var parsed = new URL(text, document.baseURI);
+      return parsed.origin === proxyOrigin && (parsed.pathname === prefix || parsed.pathname.startsWith(prefix + '/'));
+    } catch (_) {
+      return false;
+    }
+  }
+  if (typeof window.Request === 'function') {
+    var OrigRequest = window.Request;
+    var WrappedRequest = function(input, init){
+      var inputText = urlStringOf(input);
+      if (inputText !== null) {
+        var nextUrl = rewriteUrl(inputText);
+        var nextInit = init;
+        if (isProxiedUrl(nextUrl) && init && init.credentials === 'include') {
+          nextInit = Object.assign({}, init, { credentials: 'omit' });
+        }
+        return new OrigRequest(nextUrl, nextInit);
+      }
+      if (input && typeof input === 'object' && typeof input.url === 'string') {
+        var nextReqInit = init;
+        if (isProxiedUrl(input.url) && init && init.credentials === 'include') {
+          nextReqInit = Object.assign({}, init, { credentials: 'omit' });
+        }
+        return new OrigRequest(input, nextReqInit);
+      }
+      return new OrigRequest(input, init);
+    };
+    WrappedRequest.prototype = OrigRequest.prototype;
+    window.Request = WrappedRequest;
   }
   if (typeof window.fetch === 'function') {
     var origFetch = window.fetch.bind(window);
     window.fetch = function(input, init){
-      if (typeof input === 'string') return origFetch(rewriteUrl(input), init);
+      var inputText = urlStringOf(input);
+      if (inputText !== null) {
+        var nextUrl = rewriteUrl(inputText);
+        var nextInit = init;
+        if (isProxiedUrl(nextUrl) && init && init.credentials === 'include') {
+          nextInit = Object.assign({}, init, { credentials: 'omit' });
+        }
+        return origFetch(nextUrl, nextInit);
+      }
       if (input && typeof input === 'object' && typeof input.url === 'string') {
         var next = rewriteUrl(input.url);
-        if (next !== input.url) return origFetch(new Request(next, input), init);
+        var proxied = isProxiedUrl(next);
+        var wantsInclude = (init && init.credentials === 'include')
+          || ((!init || init.credentials === undefined) && input.credentials === 'include');
+        var reqInit = proxied && wantsInclude ? Object.assign({}, init || {}, { credentials: 'omit' }) : init;
+        if (next === input.url && (!proxied || !wantsInclude)) {
+          return origFetch(input, reqInit);
+        }
+        var m = String((reqInit && reqInit.method) || input.method || 'GET').toUpperCase();
+        if (m === 'GET' || m === 'HEAD') {
+          return origFetch(next, Object.assign({ method: m, headers: input.headers, signal: input.signal }, reqInit || {}, proxied && wantsInclude ? { credentials: 'omit' } : {}));
+        }
+        return input.arrayBuffer().then(function(buf){
+          var merged = Object.assign({ method: m, headers: input.headers, signal: input.signal }, reqInit || {});
+          if (merged.body === undefined && buf.byteLength > 0) merged.body = buf;
+          if (proxied && wantsInclude) merged.credentials = 'omit';
+          return origFetch(next, merged);
+        });
       }
       return origFetch(input, init);
     };
   }
   if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
     var origOpen = window.XMLHttpRequest.prototype.open;
+    var origSend = window.XMLHttpRequest.prototype.send;
     window.XMLHttpRequest.prototype.open = function(method, url){
       var args = Array.prototype.slice.call(arguments);
-      if (typeof url === 'string') args[1] = rewriteUrl(url);
+      var urlText = urlStringOf(url);
+      if (urlText !== null) {
+        var next = rewriteUrl(urlText);
+        args[1] = next;
+        this.__dsbProxied = isProxiedUrl(next);
+      } else {
+        this.__dsbProxied = false;
+      }
       return origOpen.apply(this, args);
+    };
+    window.XMLHttpRequest.prototype.send = function(){
+      if (this.__dsbProxied && this.withCredentials) {
+        try { this.withCredentials = false; } catch (_) {}
+      }
+      return origSend.apply(this, arguments);
     };
   }
   if (typeof window.EventSource === 'function') {
     var OrigES = window.EventSource;
-    window.EventSource = function(url, cfg){ return new OrigES(rewriteUrl(String(url)), cfg); };
-    window.EventSource.prototype = OrigES.prototype;
+    var WrappedES = function(url, cfg){
+      var next = rewriteUrl(urlStringOf(url) || String(url));
+      var nextCfg = cfg;
+      if (isProxiedUrl(next) && cfg && cfg.withCredentials) {
+        nextCfg = Object.assign({}, cfg, { withCredentials: false });
+      }
+      return new OrigES(next, nextCfg);
+    };
+    WrappedES.prototype = OrigES.prototype;
+    WrappedES.CONNECTING = OrigES.CONNECTING;
+    WrappedES.OPEN = OrigES.OPEN;
+    WrappedES.CLOSED = OrigES.CLOSED;
+    window.EventSource = WrappedES;
   }
 
   var origMatchMedia = typeof window.matchMedia === 'function' ? window.matchMedia.bind(window) : null;
@@ -330,10 +534,11 @@ const BRIDGE_SCRIPT = `(function(){
   });
 })();`
 
-export function rewriteProxiedHtml(html, { mountPrefix, appearance = 'system' }) {
+export function rewriteProxiedHtml(html, { mountPrefix, appearance = 'system', targetOrigin = '' }) {
   const prefix = mountPrefix.replace(/\/+$/, '')
   const safePrefix = esc(prefix)
   const safeAppearance = esc(normalizeAppearance(appearance))
+  const safeTargetOrigin = typeof targetOrigin === 'string' && targetOrigin !== '' ? ` data-target-origin="${esc(targetOrigin)}"` : ''
   const rewritten = String(html ?? '')
     .replace(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '')
     .replace(/\b(src|href|action)=(["'])\/(?!\/|api\/bot-live-preview\/)/gi, (_m, attr, quote) => `${attr}=${quote}${prefix}/`)
@@ -343,7 +548,7 @@ export function rewriteProxiedHtml(html, { mountPrefix, appearance = 'system' })
     })
   const injection = [
     `<base href="${safePrefix}/">`,
-    `<script src="${safePrefix}/${BRIDGE_FILE}" data-prefix="${safePrefix}" data-appearance="${safeAppearance}"></script>`,
+    `<script src="${safePrefix}/${BRIDGE_FILE}" data-prefix="${safePrefix}" data-appearance="${safeAppearance}"${safeTargetOrigin}></script>`,
   ].join('\n')
   if (/<head(\s[^>]*)?>/i.test(rewritten)) {
     return rewritten.replace(/<head(\s[^>]*)?>/i, match => `${match}\n${injection}`)
@@ -762,20 +967,70 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
     const upstreamPath = `/${route.assetRest}${parsedUrl.search}`
     const upstreamUrl = new URL(upstreamPath, ticket.targetOrigin)
     if (upstreamUrl.origin !== ticket.targetOrigin) {
-      const page = errorPage(403, 'Blocked redirect outside loopback preview target.')
+      const page = errorPage(403, 'Blocked redirect outside loopback preview target.', { cors: true })
       res.writeHead(page.status, page.headers)
       res.end(page.body)
       return
     }
     const method = String(req.method ?? 'GET').toUpperCase()
-    const body = method === 'GET' || method === 'HEAD' ? undefined : await readIncomingBody(req)
-    const forwardHeaders = {
-      host: upstreamUrl.host,
-      accept: req.headers.accept ?? '*/*',
-      'accept-encoding': 'identity',
+    if (!ALLOWED_PROXY_METHODS.has(method)) {
+      res.writeHead(405, {
+        allow: ALLOWED_PROXY_METHODS_HEADER,
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'access-control-allow-origin': '*',
+      })
+      res.end('Method not allowed')
+      return
     }
-    if (req.headers['content-type']) forwardHeaders['content-type'] = req.headers['content-type']
-    if (req.headers['accept-language']) forwardHeaders['accept-language'] = req.headers['accept-language']
+    // Answer CORS preflight requests directly for the opaque-origin sandboxed iframe
+    // (`sandbox="allow-scripts allow-forms"`, no `allow-same-origin`). Upstream localhost
+    // apps expect same-origin fetches and do not answer browser CORS preflights for the
+    // proxy iframe. Wildcard ACAO without credentials keeps DS Bot host cookies isolated.
+    const rawRequestedMethod = req.headers['access-control-request-method']
+    const requestedMethod = Array.isArray(rawRequestedMethod) ? rawRequestedMethod[0] : rawRequestedMethod
+    if (method === 'OPTIONS' && typeof requestedMethod === 'string' && requestedMethod.trim() !== '') {
+      const normalizedMethod = requestedMethod.trim().toUpperCase()
+      if (!ALLOWED_PROXY_METHODS.has(normalizedMethod)) {
+        res.writeHead(405, {
+          allow: ALLOWED_PROXY_METHODS_HEADER,
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        })
+        res.end('Method not allowed')
+        return
+      }
+      const allowHeaders = sanitizePreflightAllowHeaders(req.headers['access-control-request-headers'])
+      const preflightHeaders = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': ALLOWED_PROXY_METHODS_HEADER,
+        ...(allowHeaders !== '' ? { 'access-control-allow-headers': allowHeaders } : {}),
+        'access-control-max-age': '600',
+        'cache-control': 'no-store',
+        vary: 'Access-Control-Request-Method, Access-Control-Request-Headers',
+        'x-content-type-options': 'nosniff',
+        'content-length': '0',
+      }
+      res.writeHead(204, preflightHeaders)
+      res.end()
+      return
+    }
+    const body = method === 'GET' || method === 'HEAD' ? undefined : await readIncomingBody(req)
+    const connectionTokens = parseConnectionTokens(req.headers.connection)
+    const forwardHeaders = {}
+    for (const [key, value] of Object.entries(req.headers ?? {})) {
+      if (value === undefined || value === null) continue
+      const lower = key.toLowerCase()
+      if (isForbiddenProxyReqHeader(lower, connectionTokens)) continue
+      const str = Array.isArray(value) ? value.join(', ') : String(value)
+      if (/[\r\n]/.test(str)) continue
+      forwardHeaders[lower] = str
+    }
+    forwardHeaders.host = upstreamUrl.host
+    forwardHeaders.accept = forwardHeaders.accept ?? '*/*'
+    forwardHeaders['accept-encoding'] = 'identity'
     if (body !== undefined) forwardHeaders['content-length'] = String(body.length)
     const cookieHeader = cookieHeaderOf(ticket.cookies)
     if (cookieHeader !== undefined) forwardHeaders.cookie = cookieHeader
@@ -800,11 +1055,12 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
       }, (upRes) => {
         const status = upRes.statusCode ?? 502
         captureUpstreamCookies(ticket.cookies, upRes.headers['set-cookie'])
+        const resConnectionTokens = parseConnectionTokens(upRes.headers.connection)
         const headers = {}
         for (const [key, value] of Object.entries(upRes.headers)) {
           if (value === undefined) continue
           const lower = key.toLowerCase()
-          if (STRIP_UPSTREAM_HEADERS.has(lower)) continue
+          if (STRIP_UPSTREAM_HEADERS.has(lower) || resConnectionTokens?.has(lower)) continue
           headers[lower] = value
         }
         // Rewrite same-target redirects strictly inside this ticket's inner prefix;
@@ -815,7 +1071,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
             const locUrl = new URL(rawLoc, upstreamUrl)
             if (locUrl.origin !== ticket.targetOrigin) {
               upRes.resume()
-              const blocked = errorPage(403, `Blocked redirect to external origin (${locUrl.origin}).`)
+              const blocked = errorPage(403, `Blocked redirect to external origin (${locUrl.origin}).`, { cors: true })
               res.writeHead(blocked.status, blocked.headers)
               res.end(blocked.body)
               done()
@@ -829,6 +1085,8 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
         headers['cache-control'] = 'no-store'
         headers['x-content-type-options'] = 'nosniff'
         headers['access-control-allow-origin'] = '*'
+        const expose = exposedCorsHeaders(headers)
+        if (expose !== undefined) headers['access-control-expose-headers'] = expose
         const contentType = String(headers['content-type'] ?? '').toLowerCase()
         const isHtml = contentType.startsWith('text/html')
         const isCss = contentType.startsWith('text/css')
@@ -839,7 +1097,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
           let overflowed = false
           const finishOverflow = () => {
             if (!res.headersSent) {
-              const tooBig = errorPage(413, 'Preview document exceeds the 8 MiB limit.')
+              const tooBig = errorPage(413, 'Preview document exceeds the 8 MiB limit.', { cors: true })
               res.writeHead(tooBig.status, tooBig.headers)
               res.end(tooBig.body)
             }
@@ -860,7 +1118,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
             if (overflowed || settled) return
             const rawText = Buffer.concat(chunks).toString('utf8')
             if (isHtml) {
-              const rewritten = rewriteProxiedHtml(rawText, { mountPrefix, appearance: ticket.appearance })
+              const rewritten = rewriteProxiedHtml(rawText, { mountPrefix, appearance: ticket.appearance, targetOrigin: ticket.targetOrigin })
               const out = Buffer.from(rewritten, 'utf8')
               const connectAllow = origin ? `${origin}${mountPrefix}/` : "'self'"
               const targetUrlObj = new URL(ticket.targetOrigin)
@@ -899,7 +1157,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
           upRes.on('error', () => {
             if (overflowed) { finishOverflow(); return }
             if (!res.headersSent) {
-              const failed = errorPage(502, 'The loopback preview server closed the connection.')
+              const failed = errorPage(502, 'The loopback preview server closed the connection.', { cors: true })
               res.writeHead(failed.status, failed.headers)
               res.end(failed.body)
             }
@@ -914,9 +1172,13 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
         // Stream non-HTML assets directly (images, fonts, SSE, JSON, SVG) with sandbox CSP so
         // untrusted SVGs or typeless payloads can never execute script on DS Bot's origin.
         const isEventStream = contentType.includes('text/event-stream')
-        if (isEventStream) upReq.setTimeout(0)
+        if (isEventStream) {
+          upReq.setTimeout(0)
+          upRes.socket?.setTimeout?.(0)
+        }
         headers['content-security-policy'] = "sandbox; default-src 'none'"
         res.writeHead(status, headers)
+        if (isEventStream) res.flushHeaders?.()
         if (method === 'HEAD') {
           upRes.resume()
           res.end()
@@ -950,7 +1212,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
           const msg = error?.code === 'ECONNREFUSED'
             ? `Cannot connect to ${ticket.targetOrigin}. Start the local dev server and retry.`
             : `Loopback preview error: ${error?.message ?? 'connection failed'}`
-          const failed = errorPage(502, msg)
+          const failed = errorPage(502, msg, { cors: true })
           res.writeHead(failed.status, failed.headers)
           res.end(failed.body)
         }
@@ -968,7 +1230,7 @@ export function createLivePreview(rt, { pendingOpens, sweepOpens }) {
       const route = parseLivePreviewRoute(parsedUrl.pathname)
       const ticket = route === undefined ? undefined : tickets.get(route.ticketId)
       if (ticket === undefined || ticket.expiresAt <= Date.now()) {
-        const gone = errorPage(404, 'This live preview ticket expired. Click Refresh to reopen it.')
+        const gone = errorPage(404, 'This live preview ticket expired. Click Refresh to reopen it.', { cors: route?.layer === 'doc' })
         res.writeHead(gone.status, gone.headers)
         res.end(method === 'HEAD' ? undefined : gone.body)
         return

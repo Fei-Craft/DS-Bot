@@ -785,3 +785,402 @@ test('live-preview UI uses explicit literal t() calls and provides full non-Engl
     assert.equal(wrongIntensityWords.has(dict['Light mode']), false, `${loc} Light mode must translate as color scheme, not intensity`)
   }
 })
+
+test('live preview proxy answers CORS OPTIONS preflight directly, forwards safe app headers, and strips host/origin/ambient headers', async (t) => {
+  let upstreamOptionsHits = 0
+  const seenRequests = []
+  const baseUrl = await startFixtureServer(t, (req, res) => {
+    if (req.method === 'OPTIONS') {
+      upstreamOptionsHits += 1
+      res.writeHead(405, { 'content-type': 'text/plain' })
+      res.end('Method Not Allowed')
+      return
+    }
+    if (req.url === '/seed') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'set-cookie': 'up_sid=jar_only_value; HttpOnly; Path=/',
+      })
+      res.end('<!doctype html><head></head><body>seeded</body>')
+      return
+    }
+    if (req.url === '/api/data') {
+      const chunks = []
+      req.on('data', c => chunks.push(c))
+      req.on('end', () => {
+        seenRequests.push({
+          method: req.method,
+          headers: { ...req.headers },
+          body: Buffer.concat(chunks).toString('utf8'),
+        })
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-trace-id': 'trace-42',
+          'access-control-allow-origin': 'https://evil.example',
+          'access-control-allow-credentials': 'true',
+          connection: 'x-hop-res',
+          'x-hop-res': 'must-strip',
+        })
+        res.end(JSON.stringify({ ok: true }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  const routes = new Map()
+  const webServer = {
+    register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path) },
+    getOrigin: () => 'http://127.0.0.1:14880',
+  }
+  const { rt } = sideAppHarness({ webServer })
+  const liveHandler = routes.get('/api/bot-live-preview')
+  const opened = await rt.sideAppEndpoint('live-preview-open', { url: baseUrl, sessionId: 's1' })
+
+  // Seed upstream cookie jar first.
+  const seeded = await invokeRoute(liveHandler, { url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/seed` })
+  assert.equal(seeded.status, 200)
+
+  // 1. CORS OPTIONS preflight on inner doc route returns 204 locally without hitting upstream.
+  const preflight = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: {
+      origin: 'null',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'Authorization, Content-Type, Last-Event-ID, X-Csrf-Token',
+    },
+  })
+  assert.equal(preflight.status, 204)
+  assert.equal(upstreamOptionsHits, 0, 'CORS preflight must be answered by proxy, not forwarded upstream')
+  assert.equal(preflight.headers['access-control-allow-origin'], '*')
+  assert.equal(preflight.headers['access-control-allow-credentials'], undefined, 'must never emit ACAC with wildcard origin')
+  assert.match(preflight.headers['access-control-allow-methods'], /\bPOST\b/)
+  assert.match(preflight.headers['access-control-allow-methods'], /\bPATCH\b/)
+  assert.equal(preflight.headers['access-control-allow-headers'], 'authorization, content-type, last-event-id, x-csrf-token')
+  assert.equal(preflight.headers['access-control-max-age'], '600')
+
+  // 2. Forbidden headers in preflight request are stripped fail-closed; all-forbidden omits ACAH.
+  const mixedPreflight = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: {
+      origin: 'null',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'cookie, sec-fetch-site, x-forwarded-for, proxy-authorization, authorization',
+    },
+  })
+  assert.equal(mixedPreflight.status, 204)
+  assert.equal(mixedPreflight.headers['access-control-allow-headers'], 'authorization')
+
+  const onlyForbiddenPreflight = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: {
+      origin: 'null',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'cookie, origin, referer, sec-ch-ua, x-forwarded-proto',
+    },
+  })
+  assert.equal(onlyForbiddenPreflight.status, 204)
+  assert.equal(onlyForbiddenPreflight.headers['access-control-allow-headers'], undefined)
+
+  // 3. Disallowed preflight method, disallowed direct method, wrapper OPTIONS, and off-origin OPTIONS all fail closed.
+  const badPreflightMethod = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: { origin: 'null', 'access-control-request-method': 'TRACE' },
+  })
+  assert.equal(badPreflightMethod.status, 405)
+  assert.equal(badPreflightMethod.headers['access-control-allow-origin'], undefined)
+
+  const badDirectMethod = await invokeRoute(liveHandler, {
+    method: 'TRACE',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+  })
+  assert.equal(badDirectMethod.status, 405)
+
+  const wrapperOptions = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/${opened.ticketId}/`,
+    headers: { origin: 'null', 'access-control-request-method': 'POST' },
+  })
+  assert.equal(wrapperOptions.status, 405)
+
+  const offOriginOptions = await invokeRoute(liveHandler, {
+    method: 'OPTIONS',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}//evil.example/x`,
+    headers: { origin: 'null', 'access-control-request-method': 'POST' },
+  })
+  assert.equal(offOriginOptions.status, 403)
+
+  // 4. Actual POST forwards safe SPA headers while stripping host cookies, origin, referer, sec-*, x-forwarded-*, and hop-by-hop headers.
+  const postRes = await invokeRoute(liveHandler, {
+    method: 'POST',
+    url: `${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/api/data`,
+    headers: {
+      'content-type': 'application/json',
+      authorization: 'Bearer app_token_123',
+      'last-event-id': 'bootA:99',
+      'x-csrf-token': 'csrf_abc',
+      'if-none-match': '"v1"',
+      cookie: 'dsh-auth-host=HOST_SECRET_MUST_NOT_LEAK',
+      origin: 'null',
+      referer: `http://127.0.0.1:14880${LIVE_PREVIEW_ROUTE}/doc/${opened.ticketId}/`,
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'cors',
+      'x-forwarded-for': '203.0.113.5',
+      'proxy-authorization': 'Basic bad',
+      connection: 'x-hop-req',
+      'x-hop-req': 'must-not-forward',
+    },
+    body: JSON.stringify({ hello: 'world' }),
+  })
+  assert.equal(postRes.status, 200)
+  assert.equal(postRes.headers['access-control-allow-origin'], '*')
+  assert.equal(postRes.headers['access-control-allow-credentials'], undefined, 'upstream ACAC must be stripped')
+  assert.equal(postRes.headers['x-hop-res'], undefined, 'upstream Connection hop-by-hop header must be stripped')
+  assert.match(postRes.headers['access-control-expose-headers'] ?? '', /\bx-trace-id\b/)
+  assert.equal((postRes.headers['access-control-expose-headers'] ?? '').includes('content-security-policy'), false)
+
+  assert.equal(seenRequests.length, 1)
+  const forwarded = seenRequests[0]
+  assert.equal(forwarded.method, 'POST')
+  assert.equal(forwarded.body, JSON.stringify({ hello: 'world' }))
+  assert.equal(forwarded.headers.authorization, 'Bearer app_token_123')
+  assert.equal(forwarded.headers['last-event-id'], 'bootA:99')
+  assert.equal(forwarded.headers['x-csrf-token'], 'csrf_abc')
+  assert.equal(forwarded.headers['if-none-match'], '"v1"')
+  assert.equal(forwarded.headers.cookie, 'up_sid=jar_only_value', 'only upstream per-ticket cookie jar may be sent')
+  assert.equal(forwarded.headers.origin, undefined)
+  assert.equal(forwarded.headers.referer, undefined)
+  assert.equal(forwarded.headers['sec-fetch-site'], undefined)
+  assert.equal(forwarded.headers['sec-fetch-mode'], undefined)
+  assert.equal(forwarded.headers['x-forwarded-for'], undefined)
+  assert.equal(forwarded.headers['proxy-authorization'], undefined)
+  assert.equal(forwarded.headers['x-hop-req'], undefined)
+})
+
+test('live preview real Chromium sandboxed iframe completes JSON POST, Bearer auth, custom headers, XHR, and SSE reconnect without leaking host cookies', async (t) => {
+  let pw
+  try {
+    pw = await import('playwright-core')
+  } catch {
+    t.skip('playwright-core unavailable')
+    return
+  }
+  let browser
+  try {
+    browser = await pw.chromium.launch({ headless: true })
+  } catch {
+    t.skip('headless Chromium binary unavailable in this environment')
+    return
+  }
+
+  let upstreamOptionsHits = 0
+  let hostCookieLeaks = 0
+  let originNullLeaks = 0
+  let feedCalls = 0
+  let seenLastEventId = ''
+  let upstreamBase = ''
+
+  const upstreamServer = http.createServer((req, res) => {
+    if (String(req.headers.cookie ?? '').includes('HOST_SECRET')) hostCookieLeaks += 1
+    if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] === 'cross-site') originNullLeaks += 1
+    if (req.method === 'OPTIONS') {
+      upstreamOptionsHits += 1
+      res.writeHead(405, { 'content-type': 'text/plain' })
+      res.end('OPTIONS not supported')
+      return
+    }
+    const url = new URL(req.url ?? '/', 'http://upstream.invalid')
+    if (url.pathname === '/' && !String(req.headers.cookie ?? '').includes('up_sess=valid') && !url.searchParams.has('token')) {
+      res.writeHead(303, { location: '/?token=launch123' })
+      res.end()
+      return
+    }
+    if (url.pathname === '/' && url.searchParams.get('token') === 'launch123') {
+      res.writeHead(303, {
+        location: './',
+        'set-cookie': 'up_sess=valid; HttpOnly; SameSite=Strict; Path=/',
+      })
+      res.end()
+      return
+    }
+    if (url.pathname === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html><html><head><title>Dynamic SPA</title></head><body><div id="status">loading</div><script>
+        (async () => {
+          const out = { origin: window.origin };
+          try {
+            // 1. Relative JSON POST with Authorization + custom header + credentials: include
+            const r1 = await fetch('api/rpc', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'content-type': 'application/json', 'authorization': 'Bearer spa-jwt', 'x-client-mode': 'live' },
+              body: JSON.stringify({ op: 'state' }),
+            });
+            out.rpcStatus = r1.status;
+            out.rpcTag = r1.headers.get('x-reply-tag');
+            out.rpcBody = await r1.json();
+
+            // 2. Request object targeting root-relative path with JSON body + credentials: include
+            const reqObj = new Request('/api/from-request', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'content-type': 'application/json', 'x-via': 'request-obj' },
+              body: JSON.stringify({ ok: 1 }),
+            });
+            const r2 = await fetch(reqObj);
+            out.reqObjBody = await r2.json();
+
+            // 3. Absolute URL targeting upstream's own origin
+            const r3 = await fetch(${JSON.stringify(upstreamBase)} + '/api/from-origin', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ originRewrite: true }),
+            });
+            out.originRewriteBody = await r3.json();
+
+            // 4. XMLHttpRequest with withCredentials = true and Authorization header
+            out.xhrBody = await new Promise((resolve, reject) => {
+              const xhr = new XMLHttpRequest();
+              xhr.open('POST', '/api/xhr');
+              xhr.withCredentials = true;
+              xhr.setRequestHeader('content-type', 'application/json');
+              xhr.setRequestHeader('authorization', 'Bearer xhr-jwt');
+              xhr.onload = () => resolve(JSON.parse(xhr.responseText));
+              xhr.onerror = () => reject(new Error('xhr network error'));
+              xhr.send(JSON.stringify({ via: 'xhr' }));
+            });
+
+            // 5. Fetch-based SSE with Last-Event-ID reconnect (exact DS Bot openFeed pattern)
+            const s1 = await fetch('api/feed', { cache: 'no-store' });
+            const t1 = await s1.text();
+            const s2 = await fetch('api/feed?after=1', { cache: 'no-store', headers: { 'Last-Event-ID': 'boot1:1' } });
+            const t2 = await s2.text();
+            out.sseFirst = t1.includes('"step":1');
+            out.sseResumed = t2.includes('"resumed":true');
+
+            // 6. Native EventSource with withCredentials: true
+            out.esMessage = await new Promise((resolve, reject) => {
+              const es = new EventSource('/api/es', { withCredentials: true });
+              es.addEventListener('ping', (ev) => { es.close(); resolve(JSON.parse(ev.data)); });
+              es.onerror = () => { es.close(); reject(new Error('eventsource error')); };
+            });
+
+            out.done = true;
+          } catch (err) {
+            out.error = String(err && err.message || err);
+          }
+          window.__probeResult = out;
+          document.getElementById('status').textContent = out.done ? 'READY' : ('ERR:' + out.error);
+        })();
+      </script></body></html>`)
+      return
+    }
+    if (url.pathname === '/api/rpc' || url.pathname === '/api/from-request' || url.pathname === '/api/from-origin' || url.pathname === '/api/xhr') {
+      const chunks = []
+      req.on('data', c => chunks.push(c))
+      req.on('end', () => {
+        if (!String(req.headers.cookie ?? '').includes('up_sess=valid')) {
+          res.writeHead(401, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'missing upstream session cookie' }))
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-reply-tag': 'ok-tag',
+        })
+        res.end(JSON.stringify({
+          path: url.pathname,
+          auth: req.headers.authorization ?? null,
+          mode: req.headers['x-client-mode'] ?? null,
+          via: req.headers['x-via'] ?? null,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
+        }))
+      })
+      return
+    }
+    if (url.pathname === '/api/feed') {
+      feedCalls += 1
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+      if (feedCalls === 1) {
+        res.write('id: boot1:1\nevent: hello\ndata: {"step":1}\n\n: rotate\n\n')
+        res.end()
+      } else {
+        seenLastEventId = String(req.headers['last-event-id'] ?? '')
+        res.write(`id: boot1:2\nevent: live\ndata: ${JSON.stringify({ resumed: seenLastEventId === 'boot1:1' })}\n\n`)
+        res.end()
+      }
+      return
+    }
+    if (url.pathname === '/api/es') {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+      res.write('event: ping\ndata: {"es":true}\n\n')
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  await new Promise(resolve => upstreamServer.listen(0, '127.0.0.1', resolve))
+  upstreamBase = `http://127.0.0.1:${upstreamServer.address().port}`
+
+  let proxyPort = 0
+  const { rt } = sideAppHarness({ webServer: { register: () => () => {}, getOrigin: () => `http://127.0.0.1:${proxyPort}` } })
+  const live = createLivePreview(rt, { pendingOpens: new Map(), sweepOpens: () => {} })
+  const proxyServer = http.createServer((req, res) => { void live.routeHandler(req, res) })
+  await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve))
+  proxyPort = proxyServer.address().port
+
+  t.after(async () => {
+    try { await browser.close() } catch { /* ignore */ }
+    await new Promise(resolve => proxyServer.close(resolve))
+    await new Promise(resolve => upstreamServer.close(resolve))
+  })
+
+  const ticket = live.openTicket({ url: `${upstreamBase}/`, sessionId: 's1' })
+  const frameUrl = live.frameUrlOf(ticket)
+
+  const context = await browser.newContext()
+  // Plant a DS Bot host session cookie on the proxy origin to prove it never leaks into upstream requests.
+  await context.addCookies([{
+    name: 'dsh-auth-host',
+    value: 'HOST_SECRET_TOKEN',
+    url: `http://127.0.0.1:${proxyPort}/`,
+    httpOnly: true,
+    sameSite: 'Strict',
+  }])
+  const page = await context.newPage()
+  const consoleErrors = []
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()) })
+
+  await page.goto(frameUrl, { waitUntil: 'domcontentloaded' })
+  const inner = page.frames()[1]
+  assert.ok(inner, 'inner sandboxed live-preview iframe must mount')
+  await inner.waitForFunction(() => Boolean(window.__probeResult), { timeout: 10_000 })
+  const result = await inner.evaluate(() => window.__probeResult)
+  await context.close()
+
+  assert.equal(result.error, undefined, `expected zero SPA errors, got: ${result.error}`)
+  assert.equal(result.done, true)
+  assert.equal(result.origin, 'null', 'inner iframe must stay in an opaque sandboxed origin (no allow-same-origin)')
+  assert.equal(result.rpcStatus, 200)
+  assert.equal(result.rpcTag, 'ok-tag', 'Access-Control-Expose-Headers must expose upstream custom response headers')
+  assert.equal(result.rpcBody.auth, 'Bearer spa-jwt')
+  assert.equal(result.rpcBody.mode, 'live')
+  assert.equal(result.reqObjBody.via, 'request-obj')
+  assert.equal(result.originRewriteBody.body.originRewrite, true)
+  assert.equal(result.xhrBody.auth, 'Bearer xhr-jwt')
+  assert.equal(result.sseFirst, true)
+  assert.equal(result.sseResumed, true)
+  assert.equal(seenLastEventId, 'boot1:1')
+  assert.deepEqual(result.esMessage, { es: true })
+  assert.deepEqual(consoleErrors, [], `expected zero browser console errors, got: ${consoleErrors.join('; ')}`)
+  assert.equal(upstreamOptionsHits, 0, 'upstream must never receive browser CORS OPTIONS preflights')
+  assert.equal(hostCookieLeaks, 0, 'DS Bot host cookie must never leak to upstream')
+  assert.equal(originNullLeaks, 0, 'opaque Origin: null / sec-fetch-site: cross-site must never leak to upstream')
+})
