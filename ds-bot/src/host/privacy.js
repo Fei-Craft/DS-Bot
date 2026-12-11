@@ -5579,6 +5579,16 @@ export function install(rt) {
         if (bot) throw closed(bot, 'memory')
         return
       }
+      case 'watch': {
+        const cfg = args?.config && typeof args.config === 'object' ? args.config : {}
+        const watchedBot = target(cfg.botId ?? cfg.bot ?? cfg.botName)
+        if (watchedBot) throw closed(watchedBot, 'watch')
+        if (args?.target?.kind === 'bot') {
+          const targetBot = target(args.target.botId)
+          if (targetBot) throw closed(targetBot, 'watch')
+        }
+        return
+      }
       default:
     }
   }

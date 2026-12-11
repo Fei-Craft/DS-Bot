@@ -1,0 +1,981 @@
+// Internal zero-token Watch engines + Watchdog:
+//   - `session`  : observes a Bot's session lifecycle (`turn_done`, `idle`, `blocked`, `error`, `reply`, `part_switch`)
+//   - `work`     : observes a delegated work (`#W…`) lifecycle (`completed`, `blocked`, `failed`, `stale`)
+//   - `room`     : observes a group chat (`message`, `member_done`, `goal_change`)
+//   - `watchdog` : detects stalled active Bot turns or works exceeding `staleAfterSec` with no progress
+//
+// Invariants:
+//   - Zero LLM overhead; purely driven by host hooks (`session/event`, `agent/status`, `agent/assistant-stream`,
+//     `rt.onSaved`, `eventsOnSessionSignal`, `eventsOnRoomSignal`) plus bounded interval checks for `stale`/`watchdog`.
+//   - Only the lock-holding host (`rt.readOnly?.() === undefined`) fires internal watches or runs watchdog timers.
+//   - First capture establishes baseline to prevent historical storms.
+//   - Strict self-trigger suppression and private Bot / group membership fences.
+import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeJsonAtomic } from './router.js'
+
+export const INTERNAL_WATCH_KINDS = new Set(['session', 'work', 'room', 'watchdog'])
+export const SESSION_EVENTS = new Set(['turn_done', 'idle', 'blocked', 'error', 'reply', 'part_switch'])
+export const WORK_EVENTS = new Set(['completed', 'blocked', 'failed', 'stale'])
+export const ROOM_EVENTS = new Set(['message', 'member_done', 'goal_change'])
+
+const DEFAULT_SESSION_EVENTS = ['turn_done', 'blocked', 'error']
+const DEFAULT_WORK_EVENTS = ['completed', 'blocked', 'failed']
+const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change']
+const DEFAULT_STALE_AFTER_SEC = 300
+const DEFAULT_WATCHDOG_INTERVAL_SEC = 15
+const DEFAULT_WORK_INTERVAL_SEC = 15
+const MIN_INTERNAL_INTERVAL_SEC = 2
+const MAX_INTERNAL_INTERVAL_SEC = 3_600
+
+const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
+
+function readJson(path, fallback) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+function valuesOf(collection) {
+  if (Array.isArray(collection)) return collection
+  if (collection && typeof collection === 'object') return Object.values(collection)
+  return []
+}
+
+function normalizeWorkRef(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text) return ''
+  return text.startsWith('#') ? text.slice(1).trim() : text
+}
+
+function normalizeWorkStatus(rawStatus) {
+  const s = String(rawStatus ?? '').toLowerCase()
+  if (s === 'done' || s === 'completed') return 'completed'
+  if (s === 'failed' || s === 'stopped' || s === 'cancelled' || s === 'canceled') return 'failed'
+  if (s === 'blocked' || s === 'paused' || s === 'waiting_user' || s === 'waiting_caller' || s === 'waiting_approval' || s === 'needs_verification') return 'blocked'
+  if (s === 'running' || s === 'queued' || s === 'waiting' || s === 'waiting_children' || s === 'open' || s === 'active') return 'active'
+  return s || 'unknown'
+}
+
+function goalFingerprint(goal) {
+  if (!goal || typeof goal !== 'object') return 'none'
+  const stages = Array.isArray(goal.stages)
+    ? goal.stages.map(s => `${s?.id ?? ''}:${s?.status ?? ''}:${s?.title ?? ''}`).join('|')
+    : ''
+  return `${goal.status ?? ''}|${goal.title ?? ''}|${goal.current ?? ''}|${goal.idle ?? ''}|${goal.finishedAt ?? ''}|${stages}`
+}
+
+export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
+  const runtimeDir = join(rt.home, 'events', 'runtime')
+  const timers = new Map()
+  const activeSessions = new Map() // sessionId -> { botId, roomId, startedAt, lastActivityAt }
+  const sessionStatus = new Map() // sessionId -> last agent/status string
+  const knownChatSessions = new Map() // botId -> current own-chat sessionId
+  const knownRoomGoals = new Map() // roomId -> goalFingerprint
+  let disposed = false
+  let signalSeq = 0
+
+  const writes = () => rt.readOnly?.() === undefined
+  const runtimePath = id => join(runtimeDir, `${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`)
+
+  function readRuntime(id) {
+    return readJson(runtimePath(id), {})
+  }
+
+  function saveRuntime(id, state) {
+    if (!writes()) return
+    mkdirSync(runtimeDir, { recursive: true })
+    writeJsonAtomic(rt, runtimePath(id), state)
+  }
+
+  function clearRuntime(id) {
+    try { unlinkSync(runtimePath(id)) } catch { /* ignore */ }
+  }
+
+  function resolveBotId(raw) {
+    const text = String(raw ?? '').trim()
+    if (!text) return null
+    const bot = rt.botOf?.(text) ?? rt.findBot?.(text)
+    return bot ? bot.id : null
+  }
+
+  function resolveRoomId(raw) {
+    const text = String(raw ?? '').trim()
+    if (!text) return null
+    const room = rt.roomOf?.(text) ?? rt.findRooms?.(text)?.[0]
+    return room ? room.id : null
+  }
+
+  function lookupWorkRecord(cfg) {
+    const workId = cfg?.workId ? String(cfg.workId).trim() : ''
+    const workRef = normalizeWorkRef(cfg?.workRef)
+    if (rt.coordDb) {
+      if (workId) {
+        const w = rt.coordDb.getWork?.(workId)
+        if (w) return w
+      }
+      if (workRef) {
+        const w = rt.coordDb.getWorkByRef?.(workRef) ?? rt.coordDb.getWork?.(workRef)
+        if (w) return w
+      }
+    }
+    const ref = workRef || workId
+    if (ref && typeof rt.resolveWork === 'function') {
+      const resolved = rt.resolveWork(ref)
+      if (resolved) {
+        return {
+          workId: resolved.workId ?? resolved.id ?? ref,
+          workRef: resolved.workRef ?? resolved.ref ?? ref,
+          botId: resolved.botId ?? resolved.toId ?? null,
+          roomId: resolved.roomId ?? null,
+          status: resolved.status ?? (resolved.closed ? 'done' : 'running'),
+          visibility: resolved.visibility ?? 'team',
+          privacyScoped: Boolean(resolved.privacyScoped),
+          pauseReason: resolved.pauseReason ?? null,
+          resultSummary: resolved.resultSummary ?? null,
+          error: resolved.error ?? null,
+          meta: resolved.meta ?? null,
+          createdAt: resolved.createdAt ?? 0,
+          updatedAt: resolved.updatedAt ?? resolved.startedAt ?? resolved.createdAt ?? 0,
+          startedAt: resolved.startedAt ?? resolved.createdAt ?? 0,
+          finishedAt: resolved.finishedAt ?? null,
+        }
+      }
+    }
+    if (ref && typeof rt.closedWorkOf === 'function') {
+      const closed = rt.closedWorkOf(ref)
+      if (closed) {
+        return {
+          workId: closed.workId ?? closed.id ?? ref,
+          workRef: closed.workRef ?? closed.ref ?? ref,
+          botId: closed.botId ?? closed.toId ?? null,
+          roomId: closed.roomId ?? null,
+          status: closed.status ?? 'done',
+          visibility: closed.visibility ?? 'team',
+          privacyScoped: Boolean(closed.privacyScoped),
+          resultSummary: closed.resultSummary ?? null,
+          error: closed.error ?? null,
+          meta: closed.meta ?? null,
+          createdAt: closed.createdAt ?? 0,
+          updatedAt: closed.updatedAt ?? closed.finishedAt ?? 0,
+          finishedAt: closed.finishedAt ?? null,
+        }
+      }
+    }
+    return null
+  }
+
+  function isWorkPrivate(work) {
+    if (!work) return false
+    if (work.privacyScoped === true || work.visibility === 'private') return true
+    if (work.botId && rt.botOf?.(work.botId)?.private === true) return true
+    return false
+  }
+
+  function isBotAuthorizedForWork(work, botId) {
+    if (!work || !botId) return false
+    if (work.botId === botId) return true
+    if (work.meta?.callerBotId === botId || work.meta?.fromId === botId) return true
+    const call = rt.coordDb?.getIncomingCallForChildWork?.(work.workId)
+    if (call?.callerBotId === botId) return true
+    return false
+  }
+
+  function validatePrivateBotAccess(watchedBotId, { isUser = true, callerBotId, target } = {}) {
+    const bot = rt.botOf?.(watchedBotId)
+    if (!bot?.private) return
+    if (!isUser && callerBotId !== bot.id) {
+      throw forbidden('Private Bot sessions and watchdogs cannot be watched by other Bots')
+    }
+    if (isUser && target !== null && target !== undefined && !(target.kind === 'bot' && target.botId === bot.id)) {
+      throw forbidden('Events from a private Bot can only target that private Bot or notify the user')
+    }
+  }
+
+  function clampInterval(raw, fallback) {
+    if (raw === undefined || raw === null) return fallback
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return fallback
+    return Math.max(MIN_INTERNAL_INTERVAL_SEC, Math.min(MAX_INTERNAL_INTERVAL_SEC, Math.round(n)))
+  }
+
+  function validateConfig(kind, rawConfig, ctx = {}) {
+    const cfg = rawConfig && typeof rawConfig === 'object' ? { ...rawConfig } : {}
+    const { isUser = true, callerBotId, target } = ctx
+
+    if (kind === 'session') {
+      const botId = resolveBotId(cfg.botId ?? cfg.bot ?? cfg.botName)
+      if (!botId) throw invalid('Session watch requires a valid botId or Bot name')
+      validatePrivateBotAccess(botId, { isUser, callerBotId, target })
+      const rawEvents = Array.isArray(cfg.events) && cfg.events.length > 0 ? cfg.events.map(String) : DEFAULT_SESSION_EVENTS
+      const events = [...new Set(rawEvents.filter(e => SESSION_EVENTS.has(e)))]
+      if (events.length === 0) {
+        throw invalid(`Session watch requires at least one event (${[...SESSION_EVENTS].join(', ')})`)
+      }
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          botId,
+          events,
+          ignoreSelf: cfg.ignoreSelf !== false,
+        },
+        intervalSec: null,
+      }
+    }
+
+    if (kind === 'work') {
+      const workRef = normalizeWorkRef(cfg.workRef ?? cfg.ref)
+      const workId = typeof cfg.workId === 'string' ? cfg.workId.trim() : ''
+      if (!workRef && !workId) throw invalid('Work watch requires workRef (e.g. "W12") or workId')
+      const work = lookupWorkRecord({ workRef, workId })
+      if (work && isWorkPrivate(work)) {
+        if (!isUser && !isBotAuthorizedForWork(work, callerBotId)) {
+          throw forbidden('You cannot watch a private Bot work')
+        }
+        if (isUser && target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
+          throw forbidden('A private Bot work can only notify the user or an authorized participant Bot')
+        }
+      }
+      const rawEvents = Array.isArray(cfg.events) && cfg.events.length > 0 ? cfg.events.map(String) : DEFAULT_WORK_EVENTS
+      const events = [...new Set(rawEvents.filter(e => WORK_EVENTS.has(e)))]
+      if (events.length === 0) {
+        throw invalid(`Work watch requires at least one event (${[...WORK_EVENTS].join(', ')})`)
+      }
+      const rawStale = Number(cfg.staleAfterSec ?? DEFAULT_STALE_AFTER_SEC)
+      const staleAfterSec = Math.max(1, Math.min(86_400, Number.isFinite(rawStale) ? Math.round(rawStale) : DEFAULT_STALE_AFTER_SEC))
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          ...(workRef ? { workRef } : {}),
+          ...(workId || work?.workId ? { workId: workId || work.workId } : {}),
+          events,
+          staleAfterSec,
+        },
+        intervalSec: events.includes('stale') ? clampInterval(ctx.intervalSec, DEFAULT_WORK_INTERVAL_SEC) : null,
+      }
+    }
+
+    if (kind === 'room') {
+      const roomId = resolveRoomId(cfg.roomId ?? cfg.room ?? cfg.groupId)
+      if (!roomId) throw invalid('Room watch requires a valid roomId or group chat name')
+      const room = rt.roomOf?.(roomId)
+      if (!room) throw invalid(`Unknown group chat "${roomId}"`)
+      if (!isUser && (!callerBotId || !room.members.includes(callerBotId))) {
+        throw forbidden('Only members of a group chat or the user can watch that group chat')
+      }
+      const rawEvents = Array.isArray(cfg.events) && cfg.events.length > 0 ? cfg.events.map(String) : DEFAULT_ROOM_EVENTS
+      const events = [...new Set(rawEvents.filter(e => ROOM_EVENTS.has(e)))]
+      if (events.length === 0) {
+        throw invalid(`Room watch requires at least one event (${[...ROOM_EVENTS].join(', ')})`)
+      }
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          roomId,
+          events,
+          ignoreSelf: cfg.ignoreSelf !== false,
+        },
+        intervalSec: null,
+      }
+    }
+
+    if (kind === 'watchdog') {
+      let botId = null
+      if (cfg.botId || cfg.bot || cfg.botName) {
+        botId = resolveBotId(cfg.botId ?? cfg.bot ?? cfg.botName)
+        if (!botId) throw invalid(`Unknown Bot "${cfg.botId ?? cfg.bot ?? cfg.botName}" for watchdog`)
+        validatePrivateBotAccess(botId, { isUser, callerBotId, target })
+      }
+      const workRef = normalizeWorkRef(cfg.workRef ?? cfg.ref)
+      const workId = typeof cfg.workId === 'string' ? cfg.workId.trim() : ''
+      if (workRef || workId) {
+        const work = lookupWorkRecord({ workRef, workId })
+        if (work && isWorkPrivate(work)) {
+          if (!isUser && !isBotAuthorizedForWork(work, callerBotId)) {
+            throw forbidden('You cannot attach a watchdog to a private Bot work')
+          }
+          if (isUser && target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
+            throw forbidden('A private work watchdog can only notify the user or an authorized participant Bot')
+          }
+        }
+      }
+      const rawStale = Number(cfg.staleAfterSec ?? DEFAULT_STALE_AFTER_SEC)
+      const staleAfterSec = Math.max(1, Math.min(86_400, Number.isFinite(rawStale) ? Math.round(rawStale) : DEFAULT_STALE_AFTER_SEC))
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          ...(botId ? { botId } : {}),
+          ...(workRef ? { workRef } : {}),
+          ...(workId ? { workId } : {}),
+          staleAfterSec,
+        },
+        intervalSec: clampInterval(ctx.intervalSec, DEFAULT_WATCHDOG_INTERVAL_SEC),
+      }
+    }
+
+    throw invalid(`Unsupported internal watch kind: ${kind}`)
+  }
+
+  // --- Baseline initialization (prevents historical floods) ---
+
+  function seedBaselines() {
+    for (const bot of valuesOf(rt.state?.bots)) {
+      const chatId = rt.chatOf?.(bot.id)
+      if (chatId) knownChatSessions.set(bot.id, chatId)
+    }
+    for (const room of valuesOf(rt.state?.rooms)) {
+      knownRoomGoals.set(room.id, goalFingerprint(room.goal))
+    }
+  }
+
+  function baselineWorkWatch(watchObj) {
+    if (!writes() || watchObj.kind !== 'work') return
+    const existing = readRuntime(watchObj.id)
+    if (existing.baselined) return
+    const work = lookupWorkRecord(watchObj.config)
+    const state = {
+      baselined: true,
+      lastStatus: work ? normalizeWorkStatus(work.status) : null,
+      lastUpdatedAt: work?.updatedAt ?? 0,
+      lastStaleKey: null,
+    }
+    saveRuntime(watchObj.id, state)
+  }
+
+  // --- Session & Room real-time activity tracking ---
+
+  function markSessionActivity(sessionId, { active = true, nowMs = Date.now() } = {}) {
+    if (!sessionId) return
+    const botId = rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
+    const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? null
+    if (!active) {
+      activeSessions.delete(sessionId)
+      return
+    }
+    const prev = activeSessions.get(sessionId)
+    activeSessions.set(sessionId, {
+      botId: botId ?? prev?.botId ?? null,
+      roomId: roomId ?? prev?.roomId ?? null,
+      startedAt: prev?.startedAt ?? nowMs,
+      lastActivityAt: nowMs,
+    })
+  }
+
+  function onAgentStatus({ agent, status, nowMs = Date.now() } = {}) {
+    const sessionId = agent?.id
+    if (!sessionId) return
+    const prev = sessionStatus.get(sessionId)
+    sessionStatus.set(sessionId, status)
+    if (status === 'idle') {
+      activeSessions.delete(sessionId)
+      if (prev && prev !== 'idle' && writes()) {
+        const botId = rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
+        if (botId) {
+          void onSessionSignal({
+            type: 'idle',
+            botId,
+            sessionId,
+            roomId: rt.groupOwners?.get(sessionId)?.roomId,
+            nowMs,
+          }).catch(err => rt.warn?.('ds-bot: session idle watch failed: %s', err))
+        }
+      }
+    } else if (status === 'running' || status === 'thinking' || status === 'working') {
+      markSessionActivity(sessionId, { active: true, nowMs })
+    }
+  }
+
+  function onSessionEvent({ session, event, nowMs = Date.now() } = {}) {
+    const sid = session?.id
+    if (!sid || !event) return
+    if (event.type === 'turn/start' || event.type === 'turn_start' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'assistant/message') {
+      markSessionActivity(sid, { active: true, nowMs })
+    } else if (event.type === 'turn/end' || event.type === 'turn_end') {
+      activeSessions.delete(sid)
+      if (writes()) {
+        void checkWorkWatches({ nowMs }).catch(err => rt.warn?.('ds-bot: work watch check failed: %s', err))
+      }
+    }
+  }
+
+  function onAssistantStream({ agent, nowMs = Date.now() } = {}) {
+    if (agent?.id) markSessionActivity(agent.id, { active: true, nowMs })
+  }
+
+  // --- Signal dispatchers ---
+
+  async function onSessionSignal(signal) {
+    if (disposed || !writes() || !signal || !signal.botId) return 0
+    const nowMs = signal.nowMs ?? Date.now()
+    const bot = rt.botOf?.(signal.botId)
+    if (!bot) return 0
+
+    const watches = router.listWatches({ isUser: true })
+    let emittedCount = 0
+
+    // Determine which session event types this signal produces.
+    const typesToEmit = []
+    if (signal.type === 'turn_done') {
+      typesToEmit.push('turn_done')
+      const replyText = String(signal.reply ?? '').trim()
+      if (replyText !== '' && replyText !== '[PASS]') typesToEmit.push('reply')
+    } else if (SESSION_EVENTS.has(signal.type)) {
+      typesToEmit.push(signal.type)
+    }
+
+    for (const w of watches) {
+      if (!w.enabled || w.kind !== 'session') continue
+      if (w.config?.botId !== signal.botId) continue
+      // Enforce private Bot isolation at runtime as defense-in-depth.
+      if (bot.private && w.target && !(w.target.kind === 'bot' && w.target.botId === bot.id)) continue
+      // Self-trigger suppression.
+      if (signal.triggerWatchId && signal.triggerWatchId === w.id) continue
+      if (w.config?.ignoreSelf !== false && signal.triggerRole === 'event' && w.target?.kind === 'bot' && w.target.botId === signal.botId) {
+        continue
+      }
+
+      const subscribed = Array.isArray(w.config?.events) ? w.config.events : DEFAULT_SESSION_EVENTS
+      for (const evKind of typesToEmit) {
+        if (!subscribed.includes(evKind)) continue
+        signalSeq += 1
+        const replyPreview = String(signal.reply ?? '').trim()
+        const errText = String(signal.error ?? signal.code ?? '').trim()
+        let title = `${bot.name}: ${evKind}`
+        let summary = `${bot.name} session ${evKind}`
+        const bodyLines = [`Bot: ${bot.name} (${bot.id})`, `Event: ${evKind}`]
+        if (signal.sessionId) bodyLines.push(`Session: ${signal.sessionId}`)
+        if (evKind === 'turn_done') {
+          summary = `${bot.name} finished a turn${replyPreview ? `: ${replyPreview.slice(0, 140)}` : ''}`
+          if (replyPreview) bodyLines.push('', replyPreview.slice(0, 2000))
+        } else if (evKind === 'reply') {
+          title = `${bot.name} replied`
+          summary = `${bot.name} replied: ${replyPreview.slice(0, 180)}`
+          bodyLines.push('', replyPreview.slice(0, 3000))
+        } else if (evKind === 'blocked') {
+          title = `${bot.name} blocked`
+          summary = `${bot.name} is blocked (${signal.code ?? 'error'}${signal.status ? ` HTTP ${signal.status}` : ''})`
+          if (signal.provider) bodyLines.push(`Provider: ${signal.provider}`)
+        } else if (evKind === 'error') {
+          title = `${bot.name} turn error`
+          summary = `${bot.name} encountered an error: ${errText || 'unknown error'}`
+          if (errText) bodyLines.push('', errText)
+        } else if (evKind === 'idle') {
+          title = `${bot.name} idle`
+          summary = `${bot.name} became idle`
+        } else if (evKind === 'part_switch') {
+          title = `${bot.name} switched conversation part`
+          summary = `${bot.name} switched to a new conversation part (${signal.sessionId ?? ''})`
+          if (signal.previousSessionId) bodyLines.push(`Previous session: ${signal.previousSessionId}`)
+        }
+
+        await onEvent?.({
+          watchId: w.id,
+          source: { kind: 'session', id: w.id, name: w.name, actor: bot.name, actorTrusted: true },
+          trust: 'internal',
+          threadKey: `session:${bot.id}`,
+          entityKey: `session:${bot.id}:${evKind}`,
+          eventType: `session.${evKind}`,
+          dedupeKey: `session:${w.id}:${bot.id}:${evKind}:${signal.turn ?? signalSeq}:${nowMs}`,
+          title,
+          summary,
+          body: bodyLines.join('\n'),
+          meta: {
+            botId: bot.id,
+            botName: bot.name,
+            sessionId: signal.sessionId ?? null,
+            ...(signal.roomId ? { roomId: signal.roomId } : {}),
+            ...(signal.code ? { code: signal.code } : {}),
+          },
+        }, w, { nowMs })
+        emittedCount += 1
+        // If watch was `once: true`, stop after first emitted event for this watch.
+        if (w.persistent === false) break
+      }
+    }
+
+    // If this turn_done happened inside a group chat, also fire `room` watches subscribed to `member_done`.
+    if (signal.roomId && (signal.type === 'turn_done' || signal.type === 'error')) {
+      emittedCount += await onRoomSignal({
+        type: 'member_done',
+        roomId: signal.roomId,
+        botId: signal.botId,
+        botName: bot.name,
+        reply: signal.reply,
+        error: signal.error,
+        triggerWatchId: signal.triggerWatchId,
+        nowMs,
+      })
+    }
+
+    return emittedCount
+  }
+
+  async function onRoomSignal(signal) {
+    if (disposed || !writes() || !signal || !signal.roomId) return 0
+    const nowMs = signal.nowMs ?? Date.now()
+    const room = rt.roomOf?.(signal.roomId)
+    if (!room) return 0
+    const watches = router.listWatches({ isUser: true })
+    let emittedCount = 0
+
+    for (const w of watches) {
+      if (!w.enabled || w.kind !== 'room') continue
+      if (w.config?.roomId !== room.id) continue
+      const subscribed = Array.isArray(w.config?.events) ? w.config.events : DEFAULT_ROOM_EVENTS
+      if (!subscribed.includes(signal.type)) continue
+
+      // Self-trigger suppression.
+      const triggerWatchId = signal.triggerWatchId ?? signal.record?.watchId ?? signal.record?.source?.watchId
+      if (triggerWatchId && triggerWatchId === w.id) continue
+      if (signal.type === 'message') {
+        const fromId = signal.record?.from
+        if (w.config?.ignoreSelf !== false && w.target?.kind === 'bot' && fromId === w.target.botId) continue
+        if (w.target?.kind === 'room' && w.target.roomId === room.id && fromId === 'event') continue
+      } else if (signal.type === 'member_done') {
+        if (w.config?.ignoreSelf !== false && w.target?.kind === 'bot' && signal.botId === w.target.botId) continue
+      }
+
+      signalSeq += 1
+      let title = `${room.name}: ${signal.type}`
+      let summary = `Group "${room.name}" ${signal.type}`
+      let actor = ''
+      const bodyLines = [`Group: ${room.name} (${room.id})`, `Event: ${signal.type}`]
+
+      if (signal.type === 'message') {
+        const rec = signal.record ?? {}
+        actor = rec.fromName ?? (rec.from === 'user' ? 'User' : (rt.botOf?.(rec.from)?.name ?? String(rec.from ?? '')))
+        const text = String(rec.text ?? '').trim()
+        title = `${room.name}: message from ${actor || 'member'}`
+        summary = `${actor || 'Someone'} posted in ${room.name}: ${text.slice(0, 160)}`
+        if (text) bodyLines.push('', text.slice(0, 3000))
+      } else if (signal.type === 'member_done') {
+        actor = signal.botName ?? rt.botOf?.(signal.botId)?.name ?? String(signal.botId ?? '')
+        const reply = String(signal.reply ?? '').trim()
+        title = `${room.name}: ${actor} finished`
+        summary = `${actor} finished in ${room.name}${reply ? `: ${reply.slice(0, 140)}` : ''}`
+        if (reply) bodyLines.push('', reply.slice(0, 2000))
+        if (signal.error) bodyLines.push(`Error: ${signal.error}`)
+      } else if (signal.type === 'goal_change') {
+        const g = signal.goal
+        title = `${room.name}: goal updated`
+        summary = g
+          ? `Goal in ${room.name} updated (${g.status ?? 'active'}): ${g.title ?? ''}`
+          : `Goal in ${room.name} was cleared`
+        if (g?.title) bodyLines.push(`Title: ${g.title}`)
+        if (g?.status) bodyLines.push(`Status: ${g.status}`)
+      }
+
+      await onEvent?.({
+        watchId: w.id,
+        source: { kind: 'room', id: w.id, name: w.name, actor, actorTrusted: true },
+        trust: 'internal',
+        threadKey: `room:${room.id}`,
+        entityKey: `room:${room.id}:${signal.type}`,
+        eventType: `room.${signal.type}`,
+        dedupeKey: `room:${w.id}:${room.id}:${signal.type}:${signal.record?.seq ?? signalSeq}:${nowMs}`,
+        title,
+        summary,
+        body: bodyLines.join('\n'),
+        meta: {
+          roomId: room.id,
+          roomName: room.name,
+          ...(signal.botId ? { botId: signal.botId } : {}),
+          ...(signal.record?.seq !== undefined ? { seq: signal.record.seq } : {}),
+        },
+      }, w, { nowMs })
+      emittedCount += 1
+    }
+
+    return emittedCount
+  }
+
+  // --- State diff hooks (`part_switch`, `goal_change`, `work` transitions) ---
+
+  async function onStateSaved({ nowMs = Date.now() } = {}) {
+    if (disposed || !writes()) return
+    // 1. Detect `part_switch` on any Bot own-chat
+    for (const bot of valuesOf(rt.state?.bots)) {
+      const current = rt.chatOf?.(bot.id)
+      if (!current) continue
+      const prev = knownChatSessions.get(bot.id)
+      knownChatSessions.set(bot.id, current)
+      if (prev && prev !== current) {
+        await onSessionSignal({
+          type: 'part_switch',
+          botId: bot.id,
+          sessionId: current,
+          previousSessionId: prev,
+          nowMs,
+        })
+      }
+    }
+
+    // 2. Detect `goal_change` on any Room
+    for (const room of valuesOf(rt.state?.rooms)) {
+      const fp = goalFingerprint(room.goal)
+      const prev = knownRoomGoals.get(room.id)
+      knownRoomGoals.set(room.id, fp)
+      if (prev !== undefined && prev !== fp) {
+        await onRoomSignal({
+          type: 'goal_change',
+          roomId: room.id,
+          goal: room.goal ?? null,
+          nowMs,
+        })
+      }
+    }
+
+    // 3. Check active `work` watches for transitions
+    await checkWorkWatches({ nowMs })
+  }
+
+  async function pollWorkWatch(watchObj, { nowMs = Date.now() } = {}) {
+    if (!writes() || !watchObj.enabled) return 0
+    const work = lookupWorkRecord(watchObj.config)
+    const rtState = readRuntime(watchObj.id)
+    if (!work) {
+      router.recordWatchCheck(watchObj.id, { nowMs })
+      return 0
+    }
+    if (isWorkPrivate(work) && watchObj.target && !(watchObj.target.kind === 'bot' && isBotAuthorizedForWork(work, watchObj.target.botId))) {
+      router.recordWatchCheck(watchObj.id, { nowMs })
+      return 0
+    }
+
+    const currStatus = normalizeWorkStatus(work.status)
+    const prevStatus = rtState.lastStatus ?? null
+    const baselined = rtState.baselined === true
+    const subscribed = Array.isArray(watchObj.config?.events) ? watchObj.config.events : DEFAULT_WORK_EVENTS
+    const workLabel = work.workRef ? `#${work.workRef}` : work.workId
+    const staleAfterMs = (watchObj.config?.staleAfterSec ?? DEFAULT_STALE_AFTER_SEC) * 1000
+    let emittedCount = 0
+
+    if (baselined && prevStatus !== currStatus && subscribed.includes(currStatus)) {
+      const botName = work.botId ? (rt.botOf?.(work.botId)?.name ?? work.botId) : 'Bot'
+      const detail = currStatus === 'completed'
+        ? (work.resultSummary ? String(work.resultSummary) : 'Work completed')
+        : (currStatus === 'blocked'
+          ? (work.pauseReason ? `Paused/blocked: ${work.pauseReason}` : 'Work is blocked waiting for input')
+          : (work.error ? JSON.stringify(work.error) : `Work ended with status ${work.status}`))
+      await onEvent?.({
+        watchId: watchObj.id,
+        source: { kind: 'work', id: watchObj.id, name: watchObj.name, actor: botName, actorTrusted: true },
+        trust: 'internal',
+        threadKey: `work:${work.workRef || work.workId}`,
+        entityKey: `work:${work.workId}:${currStatus}`,
+        eventType: `work.${currStatus}`,
+        dedupeKey: `work:${watchObj.id}:${work.workId}:${currStatus}:${work.updatedAt || nowMs}`,
+        title: `Work ${workLabel} ${currStatus}`,
+        summary: `Work ${workLabel} (${botName}) ${currStatus}: ${String(detail).slice(0, 180)}`,
+        body: [
+          `Work: ${workLabel} (${work.workId})`,
+          `Assignee: ${botName}`,
+          `Status: ${prevStatus ?? 'unknown'} -> ${currStatus} (raw: ${work.status})`,
+          ...(detail ? ['', String(detail).slice(0, 2000)] : []),
+        ].join('\n'),
+        meta: {
+          workId: work.workId,
+          workRef: work.workRef ?? null,
+          botId: work.botId ?? null,
+          status: currStatus,
+          rawStatus: work.status,
+        },
+      }, watchObj, { nowMs })
+      emittedCount += 1
+    } else if (currStatus === 'active' && subscribed.includes('stale')) {
+      const lastProgress = Number(work.updatedAt || work.startedAt || work.createdAt || 0)
+      if (lastProgress > 0 && nowMs - lastProgress >= staleAfterMs) {
+        const staleKey = `${work.workId}:${lastProgress}`
+        if (rtState.lastStaleKey !== staleKey) {
+          const botName = work.botId ? (rt.botOf?.(work.botId)?.name ?? work.botId) : 'Bot'
+          const elapsedSec = Math.round((nowMs - lastProgress) / 1000)
+          await onEvent?.({
+            watchId: watchObj.id,
+            source: { kind: 'work', id: watchObj.id, name: watchObj.name, actor: botName, actorTrusted: true },
+            trust: 'internal',
+            threadKey: `work:${work.workRef || work.workId}`,
+            entityKey: `work:${work.workId}:stale`,
+            eventType: 'work.stale',
+            dedupeKey: `work:${watchObj.id}:stale:${staleKey}`,
+            title: `Work ${workLabel} stalled`,
+            summary: `Work ${workLabel} (${botName}) has had no progress for ${elapsedSec}s`,
+            body: `Work: ${workLabel} (${work.workId})\nAssignee: ${botName}\nStatus: ${work.status}\nIdle for: ${elapsedSec}s`,
+            meta: {
+              workId: work.workId,
+              workRef: work.workRef ?? null,
+              botId: work.botId ?? null,
+              elapsedSec,
+            },
+          }, watchObj, { nowMs })
+          rtState.lastStaleKey = staleKey
+          emittedCount += 1
+        }
+      }
+    }
+
+    rtState.baselined = true
+    rtState.lastStatus = currStatus
+    rtState.lastUpdatedAt = work.updatedAt ?? nowMs
+    if (currStatus !== 'active') rtState.lastStaleKey = null
+    saveRuntime(watchObj.id, rtState)
+    router.recordWatchCheck(watchObj.id, { nowMs })
+    return emittedCount
+  }
+
+  async function checkWorkWatches({ nowMs = Date.now() } = {}) {
+    if (disposed || !writes()) return 0
+    let total = 0
+    for (const w of router.listWatches({ isUser: true, kind: 'work' })) {
+      if (!w.enabled) continue
+      total += await pollWorkWatch(w, { nowMs })
+    }
+    return total
+  }
+
+  // --- Watchdog stall detector ---
+
+  async function pollWatchdog(watchObj, { nowMs = Date.now() } = {}) {
+    if (!writes() || !watchObj.enabled) return 0
+    const cfg = watchObj.config ?? {}
+    const staleAfterMs = (cfg.staleAfterSec ?? DEFAULT_STALE_AFTER_SEC) * 1000
+    const rtState = readRuntime(watchObj.id)
+    const alerted = { ...(rtState.alerted && typeof rtState.alerted === 'object' ? rtState.alerted : {}) }
+    const stillActiveKeys = new Set()
+    let emittedCount = 0
+
+    // 1. Check active Bot sessions tracked via session/event + agent/status + assistant-stream
+    if (!cfg.workRef && !cfg.workId) {
+      for (const [sessionId, info] of activeSessions.entries()) {
+        if (cfg.botId && info.botId !== cfg.botId) continue
+        const bot = info.botId ? rt.botOf?.(info.botId) : null
+        if (bot?.private && watchObj.target && !(watchObj.target.kind === 'bot' && watchObj.target.botId === bot.id)) {
+          continue
+        }
+        const key = `session:${sessionId}`
+        stillActiveKeys.add(key)
+        const elapsedMs = nowMs - info.lastActivityAt
+        if (elapsedMs < staleAfterMs) {
+          delete alerted[key]
+          continue
+        }
+        const stamp = String(info.lastActivityAt)
+        if (alerted[key] === stamp) continue
+        const elapsedSec = Math.round(elapsedMs / 1000)
+        const name = bot?.name ?? info.botId ?? sessionId
+        await onEvent?.({
+          watchId: watchObj.id,
+          source: { kind: 'watchdog', id: watchObj.id, name: watchObj.name, actor: 'watchdog', actorTrusted: true },
+          trust: 'internal',
+          threadKey: `watchdog:session:${info.botId ?? sessionId}`,
+          entityKey: `watchdog:session:${sessionId}`,
+          eventType: 'watchdog.stalled',
+          dedupeKey: `watchdog:${watchObj.id}:session:${sessionId}:${stamp}`,
+          title: `Watchdog: ${name} stalled`,
+          summary: `${name} has had no turn progress for ${elapsedSec}s (threshold ${cfg.staleAfterSec}s)`,
+          body: [
+            `Bot: ${name}${info.botId ? ` (${info.botId})` : ''}`,
+            `Session: ${sessionId}`,
+            `Stalled for: ${elapsedSec}s (threshold ${cfg.staleAfterSec}s)`,
+          ].join('\n'),
+          meta: {
+            kind: 'session',
+            botId: info.botId ?? null,
+            sessionId,
+            elapsedSec,
+            staleAfterSec: cfg.staleAfterSec,
+          },
+        }, watchObj, { nowMs })
+        alerted[key] = stamp
+        emittedCount += 1
+        if (watchObj.persistent === false) break
+      }
+    }
+
+    // 2. Check active works in coordDb
+    if (emittedCount === 0 || watchObj.persistent !== false) {
+      const activeWorks = []
+      if (cfg.workRef || cfg.workId) {
+        const one = lookupWorkRecord(cfg)
+        if (one && normalizeWorkStatus(one.status) === 'active') activeWorks.push(one)
+      } else if (rt.coordDb?.listWorks) {
+        const list = rt.coordDb.listWorks({
+          ...(cfg.botId ? { botId: cfg.botId } : {}),
+          activeOnly: true,
+          limit: 200,
+        })
+        for (const w of list ?? []) {
+          if (normalizeWorkStatus(w.status) === 'active') activeWorks.push(w)
+        }
+      }
+
+      for (const work of activeWorks) {
+        if (isWorkPrivate(work) && watchObj.target && !(watchObj.target.kind === 'bot' && isBotAuthorizedForWork(work, watchObj.target.botId))) {
+          continue
+        }
+        const key = `work:${work.workId}`
+        stillActiveKeys.add(key)
+        const lastProgress = Number(work.updatedAt || work.startedAt || work.createdAt || 0)
+        if (lastProgress <= 0) continue
+        const elapsedMs = nowMs - lastProgress
+        if (elapsedMs < staleAfterMs) {
+          delete alerted[key]
+          continue
+        }
+        const stamp = String(lastProgress)
+        if (alerted[key] === stamp) continue
+        const elapsedSec = Math.round(elapsedMs / 1000)
+        const workLabel = work.workRef ? `#${work.workRef}` : work.workId
+        const botName = work.botId ? (rt.botOf?.(work.botId)?.name ?? work.botId) : 'Bot'
+        await onEvent?.({
+          watchId: watchObj.id,
+          source: { kind: 'watchdog', id: watchObj.id, name: watchObj.name, actor: 'watchdog', actorTrusted: true },
+          trust: 'internal',
+          threadKey: `watchdog:work:${work.workRef || work.workId}`,
+          entityKey: `watchdog:work:${work.workId}`,
+          eventType: 'watchdog.stalled',
+          dedupeKey: `watchdog:${watchObj.id}:work:${work.workId}:${stamp}`,
+          title: `Watchdog: work ${workLabel} stalled`,
+          summary: `Work ${workLabel} (${botName}) has had no progress for ${elapsedSec}s (threshold ${cfg.staleAfterSec}s)`,
+          body: [
+            `Work: ${workLabel} (${work.workId})`,
+            `Assignee: ${botName}`,
+            `Status: ${work.status}`,
+            `Stalled for: ${elapsedSec}s (threshold ${cfg.staleAfterSec}s)`,
+          ].join('\n'),
+          meta: {
+            kind: 'work',
+            workId: work.workId,
+            workRef: work.workRef ?? null,
+            botId: work.botId ?? null,
+            elapsedSec,
+            staleAfterSec: cfg.staleAfterSec,
+          },
+        }, watchObj, { nowMs })
+        alerted[key] = stamp
+        emittedCount += 1
+        if (watchObj.persistent === false) break
+      }
+    }
+
+    // Prune cleared keys so runtime file stays small.
+    const nextAlerted = {}
+    for (const [k, v] of Object.entries(alerted)) {
+      if (stillActiveKeys.has(k)) nextAlerted[k] = v
+    }
+    rtState.alerted = nextAlerted
+    saveRuntime(watchObj.id, rtState)
+    router.recordWatchCheck(watchObj.id, { nowMs })
+    return emittedCount
+  }
+
+  async function pollWatch(id, { nowMs = Date.now() } = {}) {
+    if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+    const w = router.getWatch(id)
+    if (!w || !INTERNAL_WATCH_KINDS.has(w.kind)) throw invalid(`Unknown internal watch "${id}"`)
+    let emitted = 0
+    if (w.kind === 'work') emitted = await pollWorkWatch(w, { nowMs })
+    else if (w.kind === 'watchdog') emitted = await pollWatchdog(w, { nowMs })
+    else router.recordWatchCheck(id, { nowMs })
+    return { ok: true, emitted, watch: router.getWatch(id) }
+  }
+
+  // --- Timer management (only for `watchdog` and `work` with `stale`) ---
+
+  function unschedule(id) {
+    const t = timers.get(id)
+    if (t !== undefined) {
+      clearInterval(t)
+      timers.delete(id)
+    }
+  }
+
+  function needsTimer(watchObj) {
+    if (!watchObj?.enabled) return false
+    if (watchObj.kind === 'watchdog') return true
+    if (watchObj.kind === 'work' && Array.isArray(watchObj.config?.events) && watchObj.config.events.includes('stale')) return true
+    return false
+  }
+
+  function reschedule(watchObj) {
+    unschedule(watchObj.id)
+    if (disposed || !writes() || !needsTimer(watchObj)) return
+    const fallback = watchObj.kind === 'watchdog' ? DEFAULT_WATCHDOG_INTERVAL_SEC : DEFAULT_WORK_INTERVAL_SEC
+    const ms = Math.max(MIN_INTERNAL_INTERVAL_SEC, watchObj.intervalSec || fallback) * 1000
+    const timer = setInterval(() => {
+      if (disposed || !writes()) {
+        unschedule(watchObj.id)
+        return
+      }
+      void pollWatch(watchObj.id).catch(err => rt.warn?.('ds-bot: internal watch poll failed: %s', err))
+    }, ms)
+    timer.unref?.()
+    timers.set(watchObj.id, timer)
+  }
+
+  function onWatchChanged(watchObj, action) {
+    if (!watchObj) {
+      reconcile()
+      return
+    }
+    if (!INTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    if (action === 'deleted') {
+      unschedule(watchObj.id)
+      clearRuntime(watchObj.id)
+      return
+    }
+    if (watchObj.kind === 'work' && (action === 'created' || action === 'updated')) {
+      baselineWorkWatch(watchObj)
+    }
+    if (watchObj.enabled) reschedule(watchObj)
+    else unschedule(watchObj.id)
+  }
+
+  function reconcile() {
+    if (disposed) return
+    if (!writes()) {
+      for (const id of [...timers.keys()]) unschedule(id)
+      return
+    }
+    seedBaselines()
+    const activeIds = new Set()
+    for (const w of router.listWatches({ isUser: true })) {
+      if (!INTERNAL_WATCH_KINDS.has(w.kind)) continue
+      if (w.kind === 'work' && w.enabled) baselineWorkWatch(w)
+      if (needsTimer(w)) {
+        activeIds.add(w.id)
+        if (!timers.has(w.id)) reschedule(w)
+      } else {
+        unschedule(w.id)
+      }
+    }
+    for (const id of [...timers.keys()]) {
+      if (!activeIds.has(id)) unschedule(id)
+    }
+  }
+
+  function dispose() {
+    disposed = true
+    for (const t of timers.values()) clearInterval(t)
+    timers.clear()
+    activeSessions.clear()
+  }
+
+  return {
+    validateConfig,
+    seedBaselines,
+    markSessionActivity,
+    onAgentStatus,
+    onSessionEvent,
+    onAssistantStream,
+    onSessionSignal,
+    onRoomSignal,
+    onStateSaved,
+    pollWatch,
+    onWatchChanged,
+    reconcile,
+    dispose,
+  }
+}

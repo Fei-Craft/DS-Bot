@@ -1,0 +1,1601 @@
+// External polling Watch engines driven by the unified Watch store (`router`):
+//   - `github` : ETag 304 zero-quota polling for `pr_ci`, `pr_review`, `pr_state`, `issues`, `events`
+//   - `http`   : SSRF-hardened (`ssrf.js`) `health`, `change`, `both`, and `rss` (RSS/Atom) polling
+//   - `folder` : Local directory snapshot diffing with strict host/DSH/private-Bot/symlink fences
+//   - `mail`   : Reuses existing mail connector (`mail_search`) with `offFor` and graceful degradation
+//
+// Invariants:
+//   - Only the lock-holding host (`rt.readOnly?.() === undefined`) schedules or executes polls.
+//   - First poll establishes baseline without flooding historical state.
+//   - Runtime state (`<home>/events/runtime/<watchId>.json`) commits ONLY after `onEvent` succeeds.
+//   - 401/403 auth errors or consecutive failures pause the Watch (`status: 'error'`) instead of spinning.
+import { createHash } from 'node:crypto'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+import { within } from '../folders.js'
+import { writeJsonAtomic } from './router.js'
+import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
+
+export const EXTERNAL_WATCH_KINDS = new Set(['github', 'http', 'folder', 'mail'])
+export const GITHUB_WATCH_MODES = new Set(['pr_ci', 'pr_review', 'pr_state', 'issues', 'events'])
+const HTTP_METHODS = new Set(['GET', 'HEAD'])
+const HTTP_MODES = new Set(['health', 'change', 'both', 'rss'])
+const FORBIDDEN_CUSTOM_HEADERS = new Set(['authorization', 'cookie', 'host', 'proxy-authorization'])
+
+const DEFAULT_INTERVALS = {
+  github: 90,
+  http: 60,
+  folder: 15,
+  mail: 120,
+}
+const MIN_INTERVAL_SEC = 5
+const MAX_INTERVAL_SEC = 86_400
+const DEFAULT_MAX_PRS = 15
+const MAX_PRS_CAP = 30
+const DEFAULT_MAX_BODY_BYTES = 256 * 1024
+const MAX_ALLOWED_BODY_BYTES = 2 * 1024 * 1024
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+const MAX_CONSECUTIVE_ERRORS = 5
+const SEEN_CAP = 500
+const DEFAULT_FOLDER_MAX_DEPTH = 6
+const MAX_FOLDER_DEPTH = 12
+const DEFAULT_FOLDER_MAX_FILES = 2_000
+const MAX_FOLDER_FILES = 10_000
+const DEFAULT_FOLDER_IGNORES = new Set(['.git', 'node_modules', '.DS_Store', '.svn', '.hg'])
+
+const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
+const sha256 = text => createHash('sha256').update(String(text ?? '')).digest('hex')
+
+function readJson(path, fallback) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+function valuesOf(collection) {
+  if (Array.isArray(collection)) return collection
+  if (collection && typeof collection === 'object') return Object.values(collection)
+  return []
+}
+
+function realOrResolve(p) {
+  const abs = resolve(String(p))
+  try { return realpathSync(abs) } catch { return abs }
+}
+
+function pathsOverlap(a, b) {
+  const ra = realOrResolve(a)
+  const rb = realOrResolve(b)
+  const aa = resolve(String(a))
+  const ab = resolve(String(b))
+  return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
+}
+
+function defaultRuntimeState() {
+  return {
+    baselined: false,
+    lastRunAt: 0,
+    lastOkAt: 0,
+    lastError: null,
+    errorCount: 0,
+    backoffUntilMs: 0,
+    pausedReason: null,
+    changeSeq: 0,
+    etags: {},
+    trackedPrs: {},
+    prCi: {},
+    seenReviewIds: [],
+    seenIssueIds: [],
+    seenEventIds: [],
+    etag: null,
+    lastModified: null,
+    lastStatus: null,
+    lastHealthy: null,
+    lastHash: null,
+    seenRssIds: [],
+    folderSnapshot: null,
+    seenMailUids: [],
+    selfActor: null,
+  }
+}
+
+export function normalizeCheckRunsRollup(checkRuns) {
+  const list = Array.isArray(checkRuns) ? checkRuns : []
+  if (list.length === 0) {
+    return { state: 'none', total: 0, passed: 0, pending: 0, failed: [] }
+  }
+  const latestByName = new Map()
+  for (const run of list) {
+    if (!run || typeof run !== 'object') continue
+    const name = String(run.name ?? run.id ?? 'check')
+    const prev = latestByName.get(name)
+    if (!prev || Number(run.id ?? 0) >= Number(prev.id ?? 0)) {
+      latestByName.set(name, run)
+    }
+  }
+  let passed = 0
+  let pending = 0
+  const failed = []
+  for (const run of latestByName.values()) {
+    const status = String(run.status ?? '').toLowerCase()
+    const conclusion = String(run.conclusion ?? '').toLowerCase()
+    if (status !== 'completed') {
+      pending += 1
+    } else if (conclusion === 'success' || conclusion === 'neutral' || conclusion === 'skipped') {
+      passed += 1
+    } else {
+      failed.push({
+        name: String(run.name ?? 'check'),
+        conclusion: conclusion || 'failure',
+        url: String(run.html_url ?? run.details_url ?? ''),
+      })
+    }
+  }
+  failed.sort((a, b) => a.name.localeCompare(b.name))
+  const total = latestByName.size
+  let state = 'passing'
+  if (failed.length > 0) state = 'failing'
+  else if (pending > 0) state = 'pending'
+  return { state, total, passed, pending, failed }
+}
+
+export function normalizeCommitStatusRollup(statusObj) {
+  const rawState = String(statusObj?.state ?? '').toLowerCase()
+  const statuses = Array.isArray(statusObj?.statuses) ? statusObj.statuses : []
+  if (statuses.length === 0) return { state: 'none', total: 0, passed: 0, pending: 0, failed: [] }
+  let passed = 0
+  let pending = 0
+  const failed = []
+  for (const st of statuses) {
+    const s = String(st?.state ?? '').toLowerCase()
+    if (s === 'success') passed += 1
+    else if (s === 'pending') pending += 1
+    else failed.push({ name: String(st?.context ?? 'status'), conclusion: s || 'failure', url: String(st?.target_url ?? '') })
+  }
+  failed.sort((a, b) => a.name.localeCompare(b.name))
+  const state = failed.length > 0 || rawState === 'failure' || rawState === 'error'
+    ? 'failing'
+    : (pending > 0 || rawState === 'pending' ? 'pending' : 'passing')
+  return { state, total: statuses.length, passed, pending, failed }
+}
+
+function decodeXmlEntities(text) {
+  return String(text ?? '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function extractXmlTag(block, tag) {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i')
+  const m = re.exec(block)
+  return m ? decodeXmlEntities(m[1]) : ''
+}
+
+function extractAtomLink(block) {
+  const hrefMatch = /<link\b[^>]*\bhref=["']([^"']+)["'][^>]*>/i.exec(block)
+  if (hrefMatch) return hrefMatch[1].trim()
+  return extractXmlTag(block, 'link')
+}
+
+export function parseFeedItems(xml) {
+  const text = String(xml ?? '')
+  const items = []
+  const rssRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi
+  let m
+  while ((m = rssRe.exec(text)) !== null && items.length < 100) {
+    const block = m[1]
+    const title = extractXmlTag(block, 'title')
+    const link = extractXmlTag(block, 'link')
+    const guid = extractXmlTag(block, 'guid')
+    const summary = extractXmlTag(block, 'description') || extractXmlTag(block, 'content:encoded')
+    const published = extractXmlTag(block, 'pubDate') || extractXmlTag(block, 'dc:date')
+    const id = guid || link || sha256(`${title}|${published}`).slice(0, 24)
+    if (!id && !title) continue
+    items.push({ id, title: title || link || 'RSS item', link, summary: summary.slice(0, 1000), published })
+  }
+  if (items.length > 0) return items
+
+  const atomRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi
+  while ((m = atomRe.exec(text)) !== null && items.length < 100) {
+    const block = m[1]
+    const title = extractXmlTag(block, 'title')
+    const link = extractAtomLink(block)
+    const idTag = extractXmlTag(block, 'id')
+    const summary = extractXmlTag(block, 'summary') || extractXmlTag(block, 'content')
+    const published = extractXmlTag(block, 'published') || extractXmlTag(block, 'updated')
+    const id = idTag || link || sha256(`${title}|${published}`).slice(0, 24)
+    if (!id && !title) continue
+    items.push({ id, title: title || link || 'Atom entry', link, summary: summary.slice(0, 1000), published })
+  }
+  return items
+}
+
+function computeRateLimitBackoffMs(res, nowMs) {
+  const retryAfter = Number(res.headers?.get?.('retry-after'))
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(3_600_000, Math.max(5_000, retryAfter * 1000))
+  }
+  const resetEpoch = Number(res.headers?.get?.('x-ratelimit-reset'))
+  if (Number.isFinite(resetEpoch) && resetEpoch > 0) {
+    const delta = resetEpoch * 1000 - nowMs + 2_000
+    if (delta > 0) return Math.min(3_600_000, Math.max(10_000, delta))
+  }
+  return 60_000
+}
+
+export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
+  const dir = join(rt.home, 'events')
+  const runtimeDir = join(dir, 'runtime')
+
+  const timers = new Map()
+  const running = new Set()
+  let disposed = false
+
+  const eventsCfg = () => rt.config?.events ?? {}
+  const fetchImpl = () => eventsCfg().fetch
+  const requestImpl = () => eventsCfg().request
+  const lookupImpl = () => eventsCfg().lookup
+  const allowLoopbackHttp = () => eventsCfg().allowLoopbackHttp === true
+  const fetchTimeoutMs = () => {
+    const raw = Number(eventsCfg().fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
+    return Number.isFinite(raw) && raw >= 500 ? Math.min(60_000, raw) : DEFAULT_FETCH_TIMEOUT_MS
+  }
+
+  const writes = () => rt.readOnly?.() === undefined
+  const runtimePath = id => join(runtimeDir, `${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`)
+
+  function readRuntime(id) {
+    return { ...defaultRuntimeState(), ...readJson(runtimePath(id), {}) }
+  }
+
+  function saveRuntime(id, state) {
+    if (!writes()) return
+    mkdirSync(runtimeDir, { recursive: true })
+    writeJsonAtomic(rt, runtimePath(id), state)
+  }
+
+  function clearRuntime(id) {
+    try { unlinkSync(runtimePath(id)) } catch { /* ignore */ }
+  }
+
+  function sanitizeHeaders(raw) {
+    if (raw === undefined || raw === null) return {}
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('headers must be a key-value object')
+    const out = {}
+    for (const [k, v] of Object.entries(raw)) {
+      const key = String(k ?? '').trim()
+      if (!key || !/^[a-zA-Z0-9-]+$/.test(key)) throw invalid(`Invalid HTTP header name: ${key}`)
+      if (FORBIDDEN_CUSTOM_HEADERS.has(key.toLowerCase())) {
+        throw invalid(`Header "${key}" is not allowed in probe config; use authSecret instead`)
+      }
+      const val = String(v ?? '')
+      if (/[\r\n]/.test(val)) throw invalid(`Header "${key}" contains invalid newline characters`)
+      out[key] = val.slice(0, 512)
+    }
+    return out
+  }
+
+  function dataRoots() {
+    return [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
+  }
+
+  function teamWorkspaceReal() {
+    const raw = rt.teamFolder?.() ?? rt.defaultTeamFolder?.() ?? rt.workDirOf?.()
+    return raw ? realOrResolve(raw) : undefined
+  }
+
+  function isGuardedDataPath(realPath) {
+    const team = teamWorkspaceReal()
+    for (const root of dataRoots()) {
+      const data = realOrResolve(root)
+      if (within(data, realPath)) return true
+      if (within(realPath, data) && !(team !== undefined && within(realPath, team) && team !== data && within(team, data))) {
+        return true
+      }
+    }
+    return false
+  }
+
+  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target } = {}) {
+    if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
+      throw invalid('Folder watch requires a valid directory path')
+    }
+    const trimmed = rawPath.trim()
+    let absPath
+    if (isAbsolute(trimmed)) {
+      absPath = resolve(trimmed)
+    } else {
+      const base = (!isUser && callerBotId)
+        ? (rt.workDirOf?.({ botId: callerBotId }) ?? teamWorkspaceReal())
+        : teamWorkspaceReal()
+      if (!base) throw invalid('Folder watch requires an absolute directory path')
+      absPath = resolve(base, trimmed)
+    }
+
+    let st
+    try {
+      st = statSync(absPath)
+    } catch {
+      throw invalid(`Folder watch path does not exist: ${trimmed}`)
+    }
+    if (!st.isDirectory()) throw invalid(`Folder watch path is not a directory: ${trimmed}`)
+
+    let realPath
+    try {
+      realPath = realpathSync(absPath)
+    } catch {
+      throw invalid(`Folder watch path cannot be resolved: ${trimmed}`)
+    }
+
+    // 1. Block host data roots (`rt.home`, `rt.dshHome`, `DS_BOT_USER_DSH_HOME`) and their ancestors,
+    //    preserving the exact team-workspace-inside-data-root exception used by `folders.js`.
+    if (isGuardedDataPath(realPath) || isGuardedDataPath(resolve(absPath))) {
+      throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
+    }
+    if (typeof rt.guarded === 'function' && (await rt.guarded(realPath))) {
+      throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
+    }
+
+    // 2. Enforce private Bot directory isolation.
+    const bots = valuesOf(rt.state?.bots)
+    for (const b of bots) {
+      if (!b?.private) continue
+      const privDirs = [b.workDir, ...(Array.isArray(b.extraDirs) ? b.extraDirs : [])].filter(Boolean)
+      for (const dirPath of privDirs) {
+        if (!pathsOverlap(realPath, dirPath) && !pathsOverlap(absPath, dirPath)) continue
+        if (!isUser && callerBotId !== b.id) {
+          throw forbidden('Folder watch cannot access another private Bot directory')
+        }
+        if (isUser && !(target?.kind === 'bot' && target.botId === b.id)) {
+          throw forbidden('Cannot attach a private Bot directory watch to a shared or non-owner target')
+        }
+      }
+    }
+
+    // 3. When created by a Bot, constrain folder watches to that Bot's permitted working folders.
+    if (!isUser && callerBotId) {
+      const bot = rt.botOf?.(callerBotId)
+      const allowed = [
+        rt.workDirOf?.({ botId: callerBotId }),
+        ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
+      ].filter(Boolean).map(realOrResolve)
+      if (allowed.length > 0 && !allowed.some(root => within(realPath, root))) {
+        throw forbidden('Bots can only watch folders inside their own working directory or extra directories')
+      }
+    }
+
+    return realPath
+  }
+
+  async function validateConfig(kind, rawConfig, ctx = {}) {
+    const cfg = rawConfig && typeof rawConfig === 'object' ? { ...rawConfig } : {}
+    if (kind === 'github') {
+      const rawOwner = typeof cfg.owner === 'string' ? cfg.owner.trim() : ''
+      const rawRepo = String(cfg.repo ?? '').trim()
+      const repo = rawRepo.includes('/')
+        ? rawRepo
+        : (rawOwner && rawRepo ? `${rawOwner}/${rawRepo}` : rawRepo)
+      const [owner, name] = repo.split('/')
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || owner === '.' || owner === '..' || name === '.' || name === '..') {
+        throw invalid('GitHub watch requires repo in "owner/name" format')
+      }
+      const rawWatch = Array.isArray(cfg.watch) && cfg.watch.length > 0
+        ? cfg.watch.map(String)
+        : ['pr_ci', 'pr_review', 'pr_state']
+      const watch = [...new Set(rawWatch.filter(item => GITHUB_WATCH_MODES.has(item)))]
+      if (watch.length === 0) {
+        throw invalid('GitHub watch requires at least one signal (pr_ci, pr_review, pr_state, issues, events)')
+      }
+      let prNumbers = []
+      const rawPrList = Array.isArray(cfg.prNumbers) ? cfg.prNumbers : (Array.isArray(cfg.prs) ? cfg.prs : null)
+      const rawSinglePr = cfg.prNumber ?? cfg.pr
+      if (rawPrList) {
+        prNumbers = [...new Set(rawPrList.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))].slice(0, MAX_PRS_CAP)
+      } else if (Number.isSafeInteger(Number(rawSinglePr)) && Number(rawSinglePr) > 0) {
+        prNumbers = [Number(rawSinglePr)]
+      }
+      const rawMaxPrs = Number(cfg.maxPrs ?? DEFAULT_MAX_PRS)
+      const maxPrs = Math.max(1, Math.min(MAX_PRS_CAP, Number.isFinite(rawMaxPrs) ? Math.round(rawMaxPrs) : DEFAULT_MAX_PRS))
+      const rawBase = typeof cfg.apiBase === 'string' && cfg.apiBase.trim() !== ''
+        ? cfg.apiBase.trim().replace(/\/+$/, '')
+        : 'https://api.github.com'
+      try {
+        await assertSafeProbeUrl(rawBase, {
+          lookup: lookupImpl(),
+          allowLoopbackHttp: allowLoopbackHttp(),
+        })
+      } catch (error) {
+        if (error?.code === 'bot/invalid') throw error
+      }
+      const tokenSecret = cfg.tokenSecret === null || cfg.tokenSecret === ''
+        ? ''
+        : String(cfg.tokenSecret ?? 'GITHUB_TOKEN').trim().slice(0, 80)
+      const ignoreActors = Array.isArray(cfg.ignoreActors)
+        ? [...new Set(cfg.ignoreActors.map(a => String(a ?? '').trim().toLowerCase()).filter(Boolean))].slice(0, 50)
+        : []
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          repo,
+          apiBase: rawBase,
+          watch,
+          prNumbers,
+          maxPrs,
+          tokenSecret,
+          ignoreActors,
+          ignoreSelf: cfg.ignoreSelf !== false,
+          includeCommitStatus: cfg.includeCommitStatus !== false,
+        },
+        intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.github),
+      }
+    }
+
+    if (kind === 'http') {
+      const url = String(cfg.url ?? '').trim()
+      if (url === '') throw invalid('HTTP watch requires a url')
+      try {
+        await assertSafeProbeUrl(url, {
+          lookup: lookupImpl(),
+          allowLoopbackHttp: allowLoopbackHttp(),
+        })
+      } catch (error) {
+        if (error?.code === 'bot/invalid') throw error
+      }
+      const method = String(cfg.method ?? 'GET').trim().toUpperCase()
+      if (!HTTP_METHODS.has(method)) throw invalid(`Unsupported HTTP watch method: ${method}`)
+      const mode = String(cfg.mode ?? 'both').trim().toLowerCase()
+      if (!HTTP_MODES.has(mode)) throw invalid(`Unsupported HTTP watch mode: ${mode}`)
+      let expectedStatus = null
+      if (cfg.expectedStatus !== undefined && cfg.expectedStatus !== null) {
+        const list = Array.isArray(cfg.expectedStatus) ? cfg.expectedStatus : [cfg.expectedStatus]
+        const nums = [...new Set(list.map(Number).filter(n => Number.isInteger(n) && n >= 100 && n <= 599))]
+        if (nums.length === 0) throw invalid('expectedStatus must be HTTP status code(s) between 100 and 599')
+        expectedStatus = nums
+      }
+      const headers = sanitizeHeaders(cfg.headers)
+      const authSecret = typeof cfg.authSecret === 'string' && cfg.authSecret.trim() !== ''
+        ? cfg.authSecret.trim().slice(0, 80)
+        : ''
+      const rawMaxBytes = Number(cfg.maxBodyBytes ?? eventsCfg().maxHttpBodyBytes ?? DEFAULT_MAX_BODY_BYTES)
+      const maxBodyBytes = Math.max(1024, Math.min(MAX_ALLOWED_BODY_BYTES, Number.isFinite(rawMaxBytes) ? Math.round(rawMaxBytes) : DEFAULT_MAX_BODY_BYTES))
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          url,
+          method,
+          mode,
+          expectedStatus,
+          headers,
+          authSecret,
+          maxBodyBytes,
+        },
+        intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.http),
+      }
+    }
+
+    if (kind === 'folder') {
+      const realPath = await assertSafeFolderPath(cfg.path, ctx)
+      const extensions = Array.isArray(cfg.extensions)
+        ? [...new Set(cfg.extensions.map(e => String(e ?? '').trim().toLowerCase()).filter(Boolean).map(e => (e.startsWith('.') ? e : `.${e}`)))]
+        : []
+      const ignore = Array.isArray(cfg.ignore)
+        ? [...new Set(cfg.ignore.map(s => String(s ?? '').trim()).filter(Boolean))].slice(0, 50)
+        : []
+      const rawDepth = Number(cfg.maxDepth ?? DEFAULT_FOLDER_MAX_DEPTH)
+      const maxDepth = Math.max(1, Math.min(MAX_FOLDER_DEPTH, Number.isFinite(rawDepth) ? Math.round(rawDepth) : DEFAULT_FOLDER_MAX_DEPTH))
+      const rawFiles = Number(cfg.maxFiles ?? DEFAULT_FOLDER_MAX_FILES)
+      const maxFiles = Math.max(10, Math.min(MAX_FOLDER_FILES, Number.isFinite(rawFiles) ? Math.round(rawFiles) : DEFAULT_FOLDER_MAX_FILES))
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          path: realPath,
+          extensions,
+          ignore,
+          maxDepth,
+          maxFiles,
+        },
+        intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.folder),
+      }
+    }
+
+    if (kind === 'mail') {
+      const folder = String(cfg.folder ?? 'INBOX').trim().slice(0, 80) || 'INBOX'
+      const account = typeof cfg.account === 'string' && cfg.account.trim() !== '' ? cfg.account.trim().slice(0, 120) : ''
+      const from = typeof cfg.from === 'string' && cfg.from.trim() !== '' ? cfg.from.trim().slice(0, 120) : ''
+      const subject = typeof cfg.subject === 'string' && cfg.subject.trim() !== '' ? cfg.subject.trim().slice(0, 120) : ''
+      const rawLimit = Number(cfg.limit ?? 20)
+      const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.round(rawLimit) : 20))
+      return {
+        config: {
+          ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
+          folder,
+          ...(account ? { account } : {}),
+          ...(from ? { from } : {}),
+          ...(subject ? { subject } : {}),
+          limit,
+        },
+        intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.mail),
+      }
+    }
+
+    throw invalid(`Unsupported external watch kind: ${kind}`)
+  }
+
+  function clampInterval(raw, fallback) {
+    if (raw === undefined || raw === null) return fallback
+    const n = Number(raw)
+    if (!Number.isFinite(n)) return fallback
+    return Math.max(MIN_INTERVAL_SEC, Math.min(MAX_INTERVAL_SEC, Math.round(n)))
+  }
+
+  // --- GitHub Pull Watch (ETag 304 + pr_ci / pr_review / pr_state / issues / events) ---
+
+  async function githubGetJson(url, { headers, etag, nowMs }) {
+    const reqHeaders = { ...headers }
+    if (typeof etag === 'string' && etag !== '') reqHeaders['If-None-Match'] = etag
+    const { response: res } = await fetchSafeProbe(url, {
+      method: 'GET',
+      headers: reqHeaders,
+      fetchImpl: fetchImpl(),
+      requestImpl: requestImpl(),
+      lookup: lookupImpl(),
+      allowLoopbackHttp: allowLoopbackHttp(),
+      timeoutMs: fetchTimeoutMs(),
+    })
+    if (res.status === 304) {
+      await res.body?.cancel?.().catch(() => {})
+      return { notModified: true, status: 304, etag: res.headers?.get?.('etag') || etag || null, data: null }
+    }
+    if (res.status === 429 || (res.status === 403 && res.headers?.get?.('x-ratelimit-remaining') === '0')) {
+      await res.body?.cancel?.().catch(() => {})
+      const backoffMs = computeRateLimitBackoffMs(res, nowMs)
+      throw Object.assign(new Error(`GitHub API rate limit reached (${res.status})`), { rateLimited: true, backoffMs })
+    }
+    if (res.status === 401 || res.status === 403) {
+      await res.body?.cancel?.().catch(() => {})
+      throw Object.assign(new Error(`GitHub authentication failed (${res.status})`), { authFailed: true })
+    }
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {})
+      throw new Error(`GitHub API returned ${res.status}`)
+    }
+    const text = await readBoundedText(res, MAX_ALLOWED_BODY_BYTES)
+    const data = JSON.parse(text)
+    return {
+      notModified: false,
+      status: res.status,
+      etag: res.headers?.get?.('etag') || etag || null,
+      data,
+    }
+  }
+
+  function prStateEvent(watch, cfg, prev, curr, rtState) {
+    if (!prev || !curr) return null
+    let transition = null
+    if (!prev.merged && curr.merged) transition = 'merged'
+    else if (prev.state !== curr.state) transition = curr.state === 'closed' ? 'closed' : 'reopened'
+    else if (prev.draft !== curr.draft) transition = curr.draft ? 'converted_to_draft' : 'ready_for_review'
+    if (!transition) return null
+    rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+    return {
+      watchId: watch.id,
+      source: { kind: 'github', id: watch.id, name: watch.name, actor: curr.actor || curr.author || 'github', actorTrusted: false },
+      trust: 'external_untrusted',
+      threadKey: `github:${cfg.repo}#${curr.number}`,
+      entityKey: `github:${cfg.repo}#${curr.number}:state`,
+      eventType: 'github.pr.state_changed',
+      dedupeKey: `github:${watch.id}:state:${curr.number}:${transition}:seq${rtState.changeSeq}`,
+      title: `PR #${curr.number} ${transition}`,
+      summary: `PR #${curr.number} ${transition}: ${curr.title}`,
+      body: [
+        `PR: #${curr.number} ${curr.title}`,
+        `Transition: ${transition}`,
+        `State: ${prev.state}${prev.draft ? ' (draft)' : ''} -> ${curr.merged ? 'merged' : curr.state}${curr.draft ? ' (draft)' : ''}`,
+      ].join('\n'),
+      meta: {
+        repo: cfg.repo,
+        prNumber: curr.number,
+        transition,
+        previousState: prev.state,
+        state: curr.state,
+        merged: curr.merged,
+        draft: curr.draft,
+        url: curr.url,
+      },
+    }
+  }
+
+  async function probeGithub(watchObj, rtState, nowMs) {
+    const cfg = watchObj.config
+    if (Number.isFinite(rtState.backoffUntilMs) && rtState.backoffUntilMs > nowMs) {
+      return { events: [], changed: false, rateLimited: true }
+    }
+    await rt.loadSecrets?.()
+    if (cfg.tokenSecret && rt.secretStoreStatus?.().locked === true) {
+      return { events: [], changed: false, skippedLocked: true }
+    }
+    let token = ''
+    if (cfg.tokenSecret) {
+      token = String(rt.secretValue?.(cfg.tokenSecret) ?? '')
+      if (token === '' && cfg.tokenSecret === 'GITHUB_TOKEN') {
+        token = String(eventsCfg().githubToken ?? '')
+      }
+      if (token === '' && cfg.tokenSecret !== 'GITHUB_TOKEN') {
+        throw Object.assign(new Error(`Secret "${cfg.tokenSecret}" is not configured`), { authFailed: true })
+      }
+    }
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ds-bot',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(token !== '' ? { Authorization: `Bearer ${token}` } : {}),
+    }
+
+    const etags = { ...(rtState.etags && typeof rtState.etags === 'object' ? rtState.etags : {}) }
+    const trackedPrs = { ...(rtState.trackedPrs && typeof rtState.trackedPrs === 'object' ? rtState.trackedPrs : {}) }
+    const prCi = { ...(rtState.prCi && typeof rtState.prCi === 'object' ? rtState.prCi : {}) }
+    const seenReviews = new Set(Array.isArray(rtState.seenReviewIds) ? rtState.seenReviewIds : [])
+    const seenIssues = new Set(Array.isArray(rtState.seenIssueIds) ? rtState.seenIssueIds : [])
+    const seenEvents = new Set(Array.isArray(rtState.seenEventIds) ? rtState.seenEventIds : [])
+    const ignoreActors = new Set(cfg.ignoreActors ?? [])
+
+    if (cfg.ignoreSelf !== false) {
+      if (!rtState.selfActor && typeof eventsCfg().githubSelfLogin === 'string' && eventsCfg().githubSelfLogin !== '') {
+        rtState.selfActor = eventsCfg().githubSelfLogin.toLowerCase()
+      } else if (!rtState.selfActor && token !== '') {
+        try {
+          const me = await githubGetJson(`${cfg.apiBase}/user`, { headers, nowMs })
+          if (typeof me.data?.login === 'string' && me.data.login !== '') {
+            rtState.selfActor = me.data.login.toLowerCase()
+          }
+        } catch { /* best-effort */ }
+      }
+      if (rtState.selfActor) ignoreActors.add(rtState.selfActor)
+    }
+
+    const signals = new Set(cfg.watch ?? ['pr_ci', 'pr_review', 'pr_state'])
+    const emitted = []
+    const activeEtagKeys = new Set()
+    const isBaselined = rtState.baselined === true
+
+    // 1. PR discovery (`pr_ci`, `pr_review`, `pr_state`)
+    let activePrs = []
+    if (signals.has('pr_ci') || signals.has('pr_review') || signals.has('pr_state')) {
+      if (Array.isArray(cfg.prNumbers) && cfg.prNumbers.length > 0) {
+        for (const num of cfg.prNumbers) {
+          const key = `pr:${num}`
+          activeEtagKeys.add(key)
+          const prevPr = trackedPrs[String(num)]
+          const res = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${num}`, {
+            headers,
+            etag: etags[key],
+            nowMs,
+          })
+          if (res.etag) etags[key] = res.etag
+          if (!res.notModified && res.data && typeof res.data === 'object') {
+            const currPr = {
+              number: Number(res.data.number ?? num),
+              title: String(res.data.title ?? ''),
+              state: String(res.data.state ?? 'open'),
+              merged: res.data.merged === true || Boolean(res.data.merged_at),
+              draft: res.data.draft === true,
+              headSha: String(res.data.head?.sha ?? ''),
+              url: String(res.data.html_url ?? `https://github.com/${cfg.repo}/pull/${num}`),
+              author: String(res.data.user?.login ?? ''),
+              actor: String(res.data.merged_by?.login ?? res.data.user?.login ?? ''),
+            }
+            trackedPrs[String(num)] = currPr
+            if (isBaselined && signals.has('pr_state') && prevPr) {
+              const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+              if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+            }
+          }
+          const pr = trackedPrs[String(num)]
+          if (pr && pr.state === 'open') activePrs.push(pr)
+        }
+      } else {
+        activeEtagKeys.add('pulls')
+        const prevTracked = { ...trackedPrs }
+        const res = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls?state=open&sort=updated&direction=desc&per_page=${cfg.maxPrs}`, {
+          headers,
+          etag: etags.pulls,
+          nowMs,
+        })
+        if (res.etag) etags.pulls = res.etag
+        if (!res.notModified && Array.isArray(res.data)) {
+          const nextTracked = {}
+          for (const item of res.data.slice(0, cfg.maxPrs)) {
+            const num = Number(item?.number)
+            if (!Number.isSafeInteger(num) || num <= 0) continue
+            const currPr = {
+              number: num,
+              title: String(item.title ?? ''),
+              state: String(item.state ?? 'open'),
+              merged: item.merged === true || Boolean(item.merged_at),
+              draft: item.draft === true,
+              headSha: String(item.head?.sha ?? ''),
+              url: String(item.html_url ?? `https://github.com/${cfg.repo}/pull/${num}`),
+              author: String(item.user?.login ?? ''),
+              actor: String(item.user?.login ?? ''),
+            }
+            nextTracked[String(num)] = currPr
+            if (isBaselined && signals.has('pr_state') && prevTracked[String(num)]) {
+              const ev = prStateEvent(watchObj, cfg, prevTracked[String(num)], currPr, rtState)
+              if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+            }
+          }
+          // Check previously tracked open PRs that left the open list when `pr_state` is enabled.
+          if (isBaselined && signals.has('pr_state')) {
+            for (const [numKey, prevPr] of Object.entries(prevTracked)) {
+              if (nextTracked[numKey] || prevPr?.state !== 'open') continue
+              try {
+                const detail = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
+                if (!detail.notModified && detail.data) {
+                  const currPr = {
+                    number: Number(detail.data.number ?? numKey),
+                    title: String(detail.data.title ?? prevPr.title ?? ''),
+                    state: String(detail.data.state ?? 'closed'),
+                    merged: detail.data.merged === true || Boolean(detail.data.merged_at),
+                    draft: detail.data.draft === true,
+                    headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
+                    url: String(detail.data.html_url ?? prevPr.url),
+                    author: String(detail.data.user?.login ?? prevPr.author ?? ''),
+                    actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
+                  }
+                  const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+                  if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+                }
+              } catch { /* best-effort disappeared PR check */ }
+            }
+          }
+          for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+          Object.assign(trackedPrs, nextTracked)
+        }
+        activePrs = Object.values(trackedPrs).filter(pr => pr && pr.state === 'open').slice(0, cfg.maxPrs)
+      }
+    }
+
+    // 2. PR CI check-runs / commit status transitions
+    if (signals.has('pr_ci')) {
+      for (const pr of activePrs) {
+        if (!pr.headSha) continue
+        const checksKey = `checks:${pr.headSha}`
+        activeEtagKeys.add(checksKey)
+        const checkRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/check-runs?per_page=100`, {
+          headers,
+          etag: etags[checksKey],
+          nowMs,
+        })
+        if (checkRes.etag) etags[checksKey] = checkRes.etag
+
+        let rollup = null
+        if (!checkRes.notModified) {
+          rollup = normalizeCheckRunsRollup(checkRes.data?.check_runs)
+          if (rollup.total === 0 && cfg.includeCommitStatus !== false) {
+            const statusKey = `status:${pr.headSha}`
+            activeEtagKeys.add(statusKey)
+            const statusRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
+              headers,
+              etag: etags[statusKey],
+              nowMs,
+            })
+            if (statusRes.etag) etags[statusKey] = statusRes.etag
+            if (!statusRes.notModified) rollup = normalizeCommitStatusRollup(statusRes.data)
+          }
+        } else if (prCi[String(pr.number)]?.source === 'status' && cfg.includeCommitStatus !== false) {
+          const statusKey = `status:${pr.headSha}`
+          activeEtagKeys.add(statusKey)
+          const statusRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
+            headers,
+            etag: etags[statusKey],
+            nowMs,
+          })
+          if (statusRes.etag) etags[statusKey] = statusRes.etag
+          if (!statusRes.notModified) rollup = normalizeCommitStatusRollup(statusRes.data)
+        }
+
+        if (rollup === null || rollup.state === 'none') continue
+        const failedNames = rollup.failed.map(f => f.name)
+        const sig = `${pr.headSha}|${rollup.state}|${failedNames.join(',')}`
+        const prev = prCi[String(pr.number)]
+        prCi[String(pr.number)] = {
+          sha: pr.headSha,
+          state: rollup.state,
+          failed: failedNames,
+          sig,
+          source: checkRes.data?.check_runs?.length > 0 ? 'check_runs' : 'status',
+        }
+        if (!isBaselined || prev?.sig === sig) continue
+
+        rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+        const prevLabel = prev?.state ?? 'unknown'
+        const failedDetails = rollup.failed.map(f => `- ${f.name}: ${f.conclusion}${f.url ? ` (${f.url})` : ''}`).join('\n')
+        const bodyLines = [
+          `PR: #${pr.number} ${pr.title}`,
+          `Commit: ${pr.headSha.slice(0, 12)}`,
+          `CI transition: ${prevLabel} -> ${rollup.state} (passed ${rollup.passed}/${rollup.total}, pending ${rollup.pending}, failed ${rollup.failed.length})`,
+          ...(failedDetails !== '' ? ['', 'Failed checks:', failedDetails] : []),
+        ]
+        emitted.push({
+          watchId: watchObj.id,
+          source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor: pr.author || 'github-ci', actorTrusted: false },
+          trust: 'external_untrusted',
+          threadKey: `github:${cfg.repo}#${pr.number}`,
+          entityKey: `github:${cfg.repo}#${pr.number}:ci`,
+          eventType: 'github.pr.ci_changed',
+          dedupeKey: `github:${watchObj.id}:ci:${pr.number}:${sha256(sig).slice(0, 12)}:seq${rtState.changeSeq}`,
+          title: `PR #${pr.number} CI ${rollup.state}`,
+          summary: `PR #${pr.number} CI ${rollup.state} (${prevLabel} -> ${rollup.state}): ${pr.title}`,
+          body: bodyLines.join('\n'),
+          meta: {
+            repo: cfg.repo,
+            prNumber: pr.number,
+            headSha: pr.headSha,
+            previousState: prevLabel,
+            state: rollup.state,
+            failedChecks: failedNames,
+            url: pr.url,
+          },
+        })
+      }
+    }
+
+    // 3. PR review changes
+    if (signals.has('pr_review')) {
+      for (const pr of activePrs) {
+        const revKey = `reviews:${pr.number}`
+        activeEtagKeys.add(revKey)
+        const revRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${pr.number}/reviews?per_page=50`, {
+          headers,
+          etag: etags[revKey],
+          nowMs,
+        })
+        if (revRes.etag) etags[revKey] = revRes.etag
+        if (revRes.notModified || !Array.isArray(revRes.data)) continue
+        for (const rev of revRes.data) {
+          const revId = String(rev?.id ?? '')
+          const state = String(rev?.state ?? '').toUpperCase()
+          if (!revId || state === 'PENDING') continue
+          const revKeyId = `${pr.number}:${revId}:${state}`
+          if (seenReviews.has(revKeyId)) continue
+          seenReviews.add(revKeyId)
+          if (!isBaselined) continue
+          const actor = String(rev?.user?.login ?? '')
+          if (actor && ignoreActors.has(actor.toLowerCase())) continue
+          emitted.push({
+            watchId: watchObj.id,
+            source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
+            trust: 'external_untrusted',
+            threadKey: `github:${cfg.repo}#${pr.number}`,
+            entityKey: `github:${cfg.repo}#${pr.number}:review`,
+            eventType: 'github.pr.review',
+            dedupeKey: `github:${watchObj.id}:review:${revKeyId}`,
+            title: `${state} review on PR #${pr.number}`,
+            summary: `${actor || 'reviewer'} submitted ${state} review on PR #${pr.number}: ${pr.title}`,
+            body: String(rev?.body ?? ''),
+            meta: {
+              repo: cfg.repo,
+              prNumber: pr.number,
+              reviewId: revId,
+              reviewState: state,
+              url: String(rev?.html_url ?? pr.url),
+            },
+          })
+        }
+      }
+    }
+
+    // 4. New Issues
+    if (signals.has('issues')) {
+      activeEtagKeys.add('issues')
+      const issRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=30`, {
+        headers,
+        etag: etags.issues,
+        nowMs,
+      })
+      if (issRes.etag) etags.issues = issRes.etag
+      if (!issRes.notModified && Array.isArray(issRes.data)) {
+        for (const issue of [...issRes.data].reverse()) {
+          if (!issue || issue.pull_request !== undefined) continue
+          const issueId = String(issue.id ?? issue.number ?? '')
+          if (!issueId || seenIssues.has(issueId)) continue
+          seenIssues.add(issueId)
+          if (!isBaselined) continue
+          const actor = String(issue.user?.login ?? '')
+          if (actor && ignoreActors.has(actor.toLowerCase())) continue
+          const labels = Array.isArray(issue.labels)
+            ? issue.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+            : []
+          emitted.push({
+            watchId: watchObj.id,
+            source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
+            trust: 'external_untrusted',
+            threadKey: `github:${cfg.repo}#${issue.number}`,
+            entityKey: `github:${cfg.repo}#${issue.number}`,
+            eventType: 'github.issue.opened',
+            dedupeKey: `github:${watchObj.id}:issue:${issueId}`,
+            title: `Issue #${issue.number}: ${issue.title ?? ''}`,
+            summary: `${actor || 'someone'} opened Issue #${issue.number}: ${issue.title ?? ''}`,
+            body: String(issue.body ?? ''),
+            meta: {
+              repo: cfg.repo,
+              issueNumber: issue.number,
+              labels,
+              url: String(issue.html_url ?? `https://github.com/${cfg.repo}/issues/${issue.number}`),
+            },
+          })
+        }
+      }
+    }
+
+    // 5. Optional raw repo events stream
+    if (signals.has('events')) {
+      activeEtagKeys.add('events')
+      const evRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/events?per_page=30`, {
+        headers,
+        etag: etags.events,
+        nowMs,
+      })
+      if (evRes.etag) etags.events = evRes.etag
+      if (!evRes.notModified && Array.isArray(evRes.data)) {
+        for (const item of [...evRes.data].reverse()) {
+          const id = String(item?.id ?? '')
+          if (!id || seenEvents.has(id)) continue
+          seenEvents.add(id)
+          if (!isBaselined) continue
+          const actor = String(item.actor?.login ?? '')
+          if (actor && ignoreActors.has(actor.toLowerCase())) continue
+          const num = item.payload?.pull_request?.number ?? item.payload?.issue?.number
+          const title = item.payload?.pull_request?.title ?? item.payload?.issue?.title ?? item.type
+          const body = item.payload?.comment?.body ?? item.payload?.review?.body ?? item.payload?.pull_request?.body ?? item.payload?.issue?.body ?? ''
+          const url = item.payload?.comment?.html_url ?? item.payload?.review?.html_url ?? item.payload?.pull_request?.html_url ?? item.payload?.issue?.html_url ?? `https://github.com/${cfg.repo}`
+          const threadKey = num !== undefined ? `github:${cfg.repo}#${num}` : `github:${cfg.repo}`
+          emitted.push({
+            watchId: watchObj.id,
+            source: { kind: 'github', id: watchObj.id, name: watchObj.name, actor, actorTrusted: false },
+            trust: 'external_untrusted',
+            threadKey,
+            entityKey: threadKey,
+            eventType: `github.${item.type}`,
+            dedupeKey: `github:${watchObj.id}:ev:${id}`,
+            title: String(title),
+            summary: `${actor || 'someone'} · ${item.type}${num !== undefined ? ` #${num}` : ''}: ${title}`,
+            body: String(body ?? ''),
+            meta: { repo: cfg.repo, ...(num !== undefined ? { number: num } : {}), url },
+          })
+        }
+      }
+    }
+
+    const nextEtags = {}
+    for (const key of activeEtagKeys) {
+      if (typeof etags[key] === 'string' && etags[key] !== '') nextEtags[key] = etags[key]
+    }
+    const activeNumSet = new Set(activePrs.map(pr => String(pr.number)))
+    const nextPrCi = {}
+    for (const [k, v] of Object.entries(prCi)) {
+      if (activeNumSet.has(k)) nextPrCi[k] = v
+    }
+
+    rtState.etags = nextEtags
+    rtState.trackedPrs = trackedPrs
+    rtState.prCi = nextPrCi
+    rtState.seenReviewIds = [...seenReviews].slice(-SEEN_CAP)
+    rtState.seenIssueIds = [...seenIssues].slice(-SEEN_CAP)
+    rtState.seenEventIds = [...seenEvents].slice(-SEEN_CAP)
+    rtState.baselined = true
+    return { events: emitted, changed: emitted.length > 0 }
+  }
+
+  // --- HTTP Health / Content Change / RSS Watch ---
+
+  async function probeHttp(watchObj, rtState) {
+    const cfg = watchObj.config
+    const headers = { 'User-Agent': 'ds-bot', ...cfg.headers }
+    if (cfg.authSecret) {
+      await rt.loadSecrets?.()
+      if (rt.secretStoreStatus?.().locked === true) {
+        return { events: [], changed: false, skippedLocked: true }
+      }
+      const secretVal = String(rt.secretValue?.(cfg.authSecret) ?? '')
+      if (secretVal === '') {
+        throw Object.assign(new Error(`Secret "${cfg.authSecret}" is not configured`), { authFailed: true })
+      }
+      headers.Authorization = `Bearer ${secretVal}`
+    }
+    if (rtState.etag) headers['If-None-Match'] = rtState.etag
+    if (rtState.lastModified) headers['If-Modified-Since'] = rtState.lastModified
+
+    const tracksHealth = cfg.mode === 'health' || cfg.mode === 'both'
+    const tracksChange = cfg.method !== 'HEAD' && (cfg.mode === 'change' || cfg.mode === 'both')
+    const tracksRss = cfg.mode === 'rss'
+
+    let res
+    try {
+      const fetched = await fetchSafeProbe(cfg.url, {
+        method: cfg.method,
+        headers,
+        fetchImpl: fetchImpl(),
+        requestImpl: requestImpl(),
+        lookup: lookupImpl(),
+        allowLoopbackHttp: allowLoopbackHttp(),
+        timeoutMs: fetchTimeoutMs(),
+      })
+      res = fetched.response
+    } catch (error) {
+      if (tracksHealth && error?.code !== 'bot/invalid') {
+        const wasHealthy = rtState.lastHealthy
+        rtState.lastHealthy = false
+        rtState.lastStatus = 0
+        if (rtState.baselined && wasHealthy !== false) {
+          rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+          return {
+            events: [{
+              watchId: watchObj.id,
+              source: { kind: 'http', id: watchObj.id, name: watchObj.name, actor: '', actorTrusted: false },
+              trust: 'external_untrusted',
+              threadKey: `http:${watchObj.id}`,
+              entityKey: `http:${watchObj.id}:health`,
+              eventType: 'http.health_down',
+              dedupeKey: `http:${watchObj.id}:down:seq${rtState.changeSeq}`,
+              title: `${watchObj.name} unreachable`,
+              summary: `${watchObj.name} is unreachable (${error.message})`,
+              body: `URL: ${cfg.url}\nError: ${error.message}`,
+              meta: { url: cfg.url, status: 0, healthy: false },
+            }],
+            changed: true,
+          }
+        }
+        rtState.baselined = true
+        return { events: [], changed: false }
+      }
+      throw error
+    }
+
+    const emitted = []
+    if (res.status === 304) {
+      await res.body?.cancel?.().catch(() => {})
+      if (tracksHealth && rtState.baselined && rtState.lastHealthy === false) {
+        rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+        emitted.push({
+          watchId: watchObj.id,
+          source: { kind: 'http', id: watchObj.id, name: watchObj.name, actor: '', actorTrusted: false },
+          trust: 'external_untrusted',
+          threadKey: `http:${watchObj.id}`,
+          entityKey: `http:${watchObj.id}:health`,
+          eventType: 'http.health_recovered',
+          dedupeKey: `http:${watchObj.id}:recovered:seq${rtState.changeSeq}`,
+          title: `${watchObj.name} recovered`,
+          summary: `${watchObj.name} recovered (HTTP 304 Not Modified)`,
+          body: `URL: ${cfg.url}\nStatus: 304`,
+          meta: { url: cfg.url, status: 304, healthy: true },
+        })
+      }
+      rtState.lastHealthy = true
+      rtState.lastStatus = 304
+      rtState.baselined = true
+      return { events: emitted, changed: emitted.length > 0 }
+    }
+
+    const etag = res.headers?.get?.('etag')
+    const lastModified = res.headers?.get?.('last-modified')
+    if (etag) rtState.etag = etag
+    if (lastModified) rtState.lastModified = lastModified
+
+    const healthy = Array.isArray(cfg.expectedStatus) && cfg.expectedStatus.length > 0
+      ? cfg.expectedStatus.includes(res.status)
+      : (res.status >= 200 && res.status < 400)
+
+    const prevHealthy = rtState.lastHealthy
+    const prevHash = rtState.lastHash
+
+    let text = ''
+    if (tracksChange || tracksRss || !healthy) {
+      text = await readBoundedText(res, cfg.maxBodyBytes)
+    } else {
+      await res.body?.cancel?.().catch(() => {})
+    }
+
+    if (tracksHealth && rtState.baselined && prevHealthy !== null && prevHealthy !== healthy) {
+      rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+      emitted.push({
+        watchId: watchObj.id,
+        source: { kind: 'http', id: watchObj.id, name: watchObj.name, actor: '', actorTrusted: false },
+        trust: 'external_untrusted',
+        threadKey: `http:${watchObj.id}`,
+        entityKey: `http:${watchObj.id}:health`,
+        eventType: healthy ? 'http.health_recovered' : 'http.health_down',
+        dedupeKey: `http:${watchObj.id}:${healthy ? 'up' : 'down'}:${res.status}:seq${rtState.changeSeq}`,
+        title: healthy ? `${watchObj.name} recovered` : `${watchObj.name} unhealthy`,
+        summary: healthy
+          ? `${watchObj.name} recovered (HTTP ${res.status})`
+          : `${watchObj.name} unhealthy (HTTP ${res.status})`,
+        body: `URL: ${cfg.url}\nStatus: ${res.status}${text ? `\n\n${text.slice(0, 1500)}` : ''}`,
+        meta: { url: cfg.url, status: res.status, healthy },
+      })
+    }
+
+    if (tracksChange && healthy) {
+      const hash = sha256(text)
+      if (rtState.baselined && prevHash !== null && prevHash !== hash) {
+        rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+        emitted.push({
+          watchId: watchObj.id,
+          source: { kind: 'http', id: watchObj.id, name: watchObj.name, actor: '', actorTrusted: false },
+          trust: 'external_untrusted',
+          threadKey: `http:${watchObj.id}`,
+          entityKey: `http:${watchObj.id}:content`,
+          eventType: 'http.content_changed',
+          dedupeKey: `http:${watchObj.id}:hash:${hash.slice(0, 16)}:seq${rtState.changeSeq}`,
+          title: `${watchObj.name} changed`,
+          summary: `${watchObj.name} content changed (HTTP ${res.status}, sha256 ${hash.slice(0, 10)})`,
+          body: `URL: ${cfg.url}\nStatus: ${res.status}\nPrevious hash: ${prevHash.slice(0, 12)}\nNew hash: ${hash.slice(0, 12)}\n\n${text.slice(0, 2000)}`,
+          meta: { url: cfg.url, status: res.status, previousHash: prevHash, hash },
+        })
+      }
+      rtState.lastHash = hash
+    }
+
+    if (tracksRss && healthy) {
+      const seenRss = new Set(Array.isArray(rtState.seenRssIds) ? rtState.seenRssIds : [])
+      const feedItems = parseFeedItems(text)
+      for (const item of [...feedItems].reverse()) {
+        if (seenRss.has(item.id)) continue
+        seenRss.add(item.id)
+        if (!rtState.baselined) continue
+        emitted.push({
+          watchId: watchObj.id,
+          source: { kind: 'http', id: watchObj.id, name: watchObj.name, actor: '', actorTrusted: false },
+          trust: 'external_untrusted',
+          threadKey: `rss:${watchObj.id}`,
+          entityKey: `rss:${watchObj.id}:${sha256(item.id).slice(0, 12)}`,
+          eventType: 'http.rss_item',
+          dedupeKey: `rss:${watchObj.id}:${sha256(item.id).slice(0, 16)}`,
+          title: item.title,
+          summary: `${watchObj.name}: ${item.title}`,
+          body: [
+            item.title,
+            ...(item.published ? [`Published: ${item.published}`] : []),
+            ...(item.summary ? ['', item.summary] : []),
+          ].join('\n'),
+          meta: { url: item.link || cfg.url, feedUrl: cfg.url, itemId: item.id },
+        })
+      }
+      rtState.seenRssIds = [...seenRss].slice(-SEEN_CAP)
+    }
+
+    rtState.lastHealthy = healthy
+    rtState.lastStatus = res.status
+    rtState.baselined = true
+    return { events: emitted, changed: emitted.length > 0 }
+  }
+
+  // --- Local Folder Snapshot Watch (strict path + symlink escape fence) ---
+
+  function walkFolderSafe(rootReal, cfg) {
+    const extSet = Array.isArray(cfg.extensions) && cfg.extensions.length > 0 ? new Set(cfg.extensions) : null
+    const ignores = new Set([...DEFAULT_FOLDER_IGNORES, ...(cfg.ignore ?? [])])
+    const maxDepth = cfg.maxDepth ?? DEFAULT_FOLDER_MAX_DEPTH
+    const maxFiles = cfg.maxFiles ?? DEFAULT_FOLDER_MAX_FILES
+    const snapshot = {}
+    let count = 0
+
+    function visit(dirPath, depth) {
+      if (depth > maxDepth || count >= maxFiles) return
+      let entries
+      try {
+        entries = readdirSync(dirPath, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (count >= maxFiles) break
+        if (ignores.has(entry.name)) continue
+        const full = join(dirPath, entry.name)
+        let lst
+        try {
+          lst = lstatSync(full)
+        } catch {
+          continue
+        }
+        // Never follow symlinks to directories or symlinks escaping the watched root / hitting guarded data.
+        if (lst.isSymbolicLink()) {
+          let targetReal
+          try { targetReal = realpathSync(full) } catch { continue }
+          if (!within(targetReal, rootReal) || isGuardedDataPath(targetReal)) continue
+          let targetStat
+          try { targetStat = statSync(targetReal) } catch { continue }
+          if (targetStat.isDirectory()) continue
+          const rel = relative(rootReal, full).replace(/\\/g, '/')
+          if (extSet && !extSet.has(extOf(entry.name))) continue
+          snapshot[rel] = { size: targetStat.size, mtimeMs: Math.round(targetStat.mtimeMs) }
+          count += 1
+          continue
+        }
+        if (lst.isDirectory()) {
+          visit(full, depth + 1)
+          continue
+        }
+        if (!lst.isFile()) continue
+        if (extSet && !extSet.has(extOf(entry.name))) continue
+        const rel = relative(rootReal, full).replace(/\\/g, '/')
+        snapshot[rel] = { size: lst.size, mtimeMs: Math.round(lst.mtimeMs) }
+        count += 1
+      }
+    }
+
+    visit(rootReal, 0)
+    return snapshot
+  }
+
+  function extOf(name) {
+    const idx = name.lastIndexOf('.')
+    return idx > 0 ? name.slice(idx).toLowerCase() : ''
+  }
+
+  async function probeFolder(watchObj, rtState) {
+    const cfg = watchObj.config
+    const isUser = watchObj.createdBy === 'user'
+    const callerBotId = isUser ? undefined : watchObj.createdBy
+    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
+    const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    const current = walkFolderSafe(realRoot, cfg)
+    const prev = rtState.folderSnapshot
+
+    rtState.folderSnapshot = current
+    if (!rtState.baselined || !prev || typeof prev !== 'object') {
+      rtState.baselined = true
+      return { events: [], changed: false }
+    }
+
+    const created = []
+    const modified = []
+    const deleted = []
+    for (const [rel, meta] of Object.entries(current)) {
+      if (!Object.prototype.hasOwnProperty.call(prev, rel)) {
+        created.push(rel)
+      } else if (prev[rel].size !== meta.size || prev[rel].mtimeMs !== meta.mtimeMs) {
+        modified.push(rel)
+      }
+    }
+    for (const rel of Object.keys(prev)) {
+      if (!Object.prototype.hasOwnProperty.call(current, rel)) {
+        deleted.push(rel)
+      }
+    }
+
+    if (created.length === 0 && modified.length === 0 && deleted.length === 0) {
+      return { events: [], changed: false }
+    }
+
+    created.sort()
+    modified.sort()
+    deleted.sort()
+    rtState.changeSeq = (rtState.changeSeq ?? 0) + 1
+    const parts = []
+    if (created.length > 0) parts.push(`+${created.length} created`)
+    if (modified.length > 0) parts.push(`~${modified.length} modified`)
+    if (deleted.length > 0) parts.push(`-${deleted.length} deleted`)
+
+    const bodyLines = [`Folder: ${realRoot}`]
+    if (created.length > 0) bodyLines.push('', `Created (${created.length}):`, ...created.slice(0, 30).map(p => `+ ${p}`))
+    if (modified.length > 0) bodyLines.push('', `Modified (${modified.length}):`, ...modified.slice(0, 30).map(p => `~ ${p}`))
+    if (deleted.length > 0) bodyLines.push('', `Deleted (${deleted.length}):`, ...deleted.slice(0, 30).map(p => `- ${p}`))
+
+    const diffSig = sha256(JSON.stringify({ created, modified, deleted })).slice(0, 16)
+    return {
+      events: [{
+        watchId: watchObj.id,
+        source: { kind: 'folder', id: watchObj.id, name: watchObj.name, actor: '', actorTrusted: false },
+        trust: 'external_untrusted',
+        threadKey: `folder:${watchObj.id}`,
+        entityKey: `folder:${watchObj.id}`,
+        eventType: 'folder.changed',
+        dedupeKey: `folder:${watchObj.id}:${diffSig}:seq${rtState.changeSeq}`,
+        title: `${watchObj.name}: ${parts.join(', ')}`,
+        summary: `Folder ${watchObj.name} changed (${parts.join(', ')})`,
+        body: bodyLines.join('\n'),
+        meta: {
+          path: realRoot,
+          created: created.slice(0, 50),
+          modified: modified.slice(0, 50),
+          deleted: deleted.slice(0, 50),
+        },
+      }],
+      changed: true,
+    }
+  }
+
+  // --- Mail Unread Watch (reuses existing mail connector, degrades gracefully) ---
+
+  async function probeMail(watchObj, rtState) {
+    const cfg = watchObj.config
+    const offFor = Array.isArray(rt.state?.connectors?.mail?.offFor) ? rt.state.connectors.mail.offFor : []
+    if (watchObj.createdBy !== 'user' && offFor.includes(watchObj.createdBy)) {
+      return { events: [], changed: false, skipped: 'mail_off_for_creator' }
+    }
+    if (watchObj.target?.kind === 'bot' && offFor.includes(watchObj.target.botId)) {
+      return { events: [], changed: false, skipped: 'mail_off_for_target' }
+    }
+
+    let messages = null
+    if (typeof eventsCfg().mailSearch === 'function') {
+      const res = await eventsCfg().mailSearch({
+        unread: true,
+        folder: cfg.folder || 'INBOX',
+        ...(cfg.account ? { account: cfg.account } : {}),
+        ...(cfg.from ? { from: cfg.from } : {}),
+        ...(cfg.subject ? { subject: cfg.subject } : {}),
+        limit: cfg.limit ?? 20,
+      })
+      messages = Array.isArray(res) ? res : (Array.isArray(res?.messages) ? res.messages : [])
+    } else {
+      const view = rt.mailView?.()
+      const accounts = Array.isArray(view?.accounts) ? view.accounts : []
+      const searchTool = Array.isArray(rt.teamTools) ? rt.teamTools.find(t => t?.name === 'mail_search') : null
+      if (accounts.length === 0 || !searchTool) {
+        // Graceful degradation when mail is not configured.
+        return { events: [], changed: false, skipped: 'mail_not_configured' }
+      }
+      const candidateBotId = watchObj.createdBy !== 'user'
+        ? watchObj.createdBy
+        : (watchObj.target?.kind === 'bot' ? watchObj.target.botId : valuesOf(rt.state?.bots).find(b => !b.private && !offFor.includes(b.id))?.id)
+      const sessionId = candidateBotId ? rt.chatOf?.(candidateBotId) : undefined
+      if (!sessionId) {
+        return { events: [], changed: false, skipped: 'mail_no_session' }
+      }
+      const rawRes = await searchTool.execute(
+        {
+          unread: true,
+          folder: cfg.folder || 'INBOX',
+          ...(cfg.account ? { account: cfg.account } : {}),
+          ...(cfg.from ? { from: cfg.from } : {}),
+          ...(cfg.subject ? { subject: cfg.subject } : {}),
+          limit: cfg.limit ?? 20,
+        },
+        { sessionId },
+      )
+      const parsed = typeof rawRes === 'string'
+        ? safeJsonParse(rawRes, null)
+        : (typeof rawRes?.content === 'string' ? safeJsonParse(rawRes.content, null) : rawRes)
+      if (!parsed || parsed.error) {
+        if (parsed?.error && /not configured|no mail|not set up|off/i.test(String(parsed.error))) {
+          return { events: [], changed: false, skipped: 'mail_not_configured' }
+        }
+        if (parsed?.error) throw new Error(String(parsed.error))
+        return { events: [], changed: false }
+      }
+      messages = Array.isArray(parsed.messages) ? parsed.messages : (Array.isArray(parsed) ? parsed : [])
+    }
+
+    const seenUids = new Set(Array.isArray(rtState.seenMailUids) ? rtState.seenMailUids : [])
+    const emitted = []
+    for (const msg of [...messages].reverse()) {
+      const uid = String(msg?.uid ?? msg?.id ?? '')
+      if (!uid) continue
+      const key = `${cfg.account || ''}:${cfg.folder || 'INBOX'}:${uid}`
+      if (seenUids.has(key)) continue
+      seenUids.add(key)
+      if (!rtState.baselined) continue
+      const from = String(msg.from ?? '')
+      const subject = String(msg.subject ?? '(no subject)')
+      emitted.push({
+        watchId: watchObj.id,
+        source: { kind: 'mail', id: watchObj.id, name: watchObj.name, actor: from, actorTrusted: false },
+        trust: 'external_untrusted',
+        threadKey: `mail:${cfg.folder || 'INBOX'}:${uid}`,
+        entityKey: `mail:${watchObj.id}:${uid}`,
+        eventType: 'mail.unread',
+        dedupeKey: `mail:${watchObj.id}:${key}`,
+        title: subject,
+        summary: `New mail from ${from || 'unknown'}: ${subject}`,
+        body: [
+          `From: ${from}`,
+          `Subject: ${subject}`,
+          ...(msg.date ? [`Date: ${msg.date}`] : []),
+          ...(msg.snippet || msg.text ? ['', String(msg.snippet ?? msg.text).slice(0, 1500)] : []),
+        ].join('\n'),
+        meta: {
+          uid,
+          folder: cfg.folder || 'INBOX',
+          ...(cfg.account ? { account: cfg.account } : {}),
+          from,
+          subject,
+        },
+      })
+    }
+
+    rtState.seenMailUids = [...seenUids].slice(-SEEN_CAP)
+    rtState.baselined = true
+    return { events: emitted, changed: emitted.length > 0 }
+  }
+
+  function safeJsonParse(str, fallback) {
+    try { return JSON.parse(str) } catch { return fallback }
+  }
+
+  // --- Polling execution + scheduling (lock-holding host only) ---
+
+  async function pollWatch(id, { nowMs = Date.now(), manual = false } = {}) {
+    if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+    const watchObj = router.getWatch(id)
+    if (!watchObj || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) {
+      throw invalid(`Unknown external watch "${id}"`)
+    }
+    if (running.has(id)) return { ok: true, skipped: 'in_flight', emitted: 0, watch: watchObj }
+    running.add(id)
+    const rtState = readRuntime(id)
+    rtState.lastRunAt = nowMs
+
+    try {
+      let result
+      if (watchObj.kind === 'github') result = await probeGithub(watchObj, rtState, nowMs)
+      else if (watchObj.kind === 'http') result = await probeHttp(watchObj, rtState)
+      else if (watchObj.kind === 'folder') result = await probeFolder(watchObj, rtState)
+      else if (watchObj.kind === 'mail') result = await probeMail(watchObj, rtState)
+      else throw invalid(`Unsupported external watch kind: ${watchObj.kind}`)
+
+      // Commit-after-intake: deliver every emitted event BEFORE persisting cursor/runtime state.
+      let deliveredCount = 0
+      for (const ev of result.events) {
+        await onEvent?.(ev, watchObj, { nowMs })
+        deliveredCount += 1
+      }
+
+      rtState.lastOkAt = nowMs
+      rtState.errorCount = 0
+      rtState.lastError = null
+      if (!result.rateLimited) rtState.backoffUntilMs = 0
+      saveRuntime(id, rtState)
+      router.recordWatchCheck(id, { nowMs, lastError: null })
+      return {
+        ok: true,
+        emitted: deliveredCount,
+        ...(result.skipped ? { skipped: result.skipped } : {}),
+        ...(result.skippedLocked ? { skippedLocked: true } : {}),
+        ...(result.rateLimited ? { rateLimited: true } : {}),
+        watch: router.getWatch(id),
+      }
+    } catch (error) {
+      const msg = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
+      rtState.lastError = msg
+      if (error?.rateLimited === true) {
+        rtState.backoffUntilMs = nowMs + (error.backoffMs ?? 60_000)
+        saveRuntime(id, rtState)
+        router.recordWatchCheck(id, { nowMs, lastError: msg })
+        return { ok: false, error: msg, rateLimited: true, emitted: 0, watch: router.getWatch(id) }
+      }
+      rtState.errorCount = (rtState.errorCount ?? 0) + 1
+      if (error?.authFailed === true) {
+        rtState.pausedReason = `Authentication failed: ${msg}`
+        saveRuntime(id, rtState)
+        router.pauseWatch(id, 'auth_failed', { status: 'error', lastError: msg, nowMs })
+        unschedule(id)
+        await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
+        return { ok: false, error: msg, paused: true, emitted: 0, watch: router.getWatch(id) }
+      }
+      if (rtState.errorCount >= MAX_CONSECUTIVE_ERRORS) {
+        rtState.pausedReason = `Paused after ${rtState.errorCount} consecutive errors: ${msg}`
+        saveRuntime(id, rtState)
+        router.pauseWatch(id, 'consecutive_errors', { status: 'error', lastError: msg, nowMs })
+        unschedule(id)
+        await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
+        return { ok: false, error: msg, paused: true, emitted: 0, watch: router.getWatch(id) }
+      }
+      saveRuntime(id, rtState)
+      router.recordWatchCheck(id, { nowMs, lastError: msg })
+      if (!manual) rt.warn?.('ds-bot: external watch %s (%s) error: %s', watchObj.name, watchObj.id, msg)
+      return { ok: false, error: msg, emitted: 0, watch: router.getWatch(id) }
+    } finally {
+      running.delete(id)
+    }
+  }
+
+  function unschedule(id) {
+    const t = timers.get(id)
+    if (t !== undefined) {
+      clearInterval(t)
+      timers.delete(id)
+    }
+  }
+
+  function reschedule(watchObj) {
+    unschedule(watchObj.id)
+    if (disposed || !watchObj.enabled || !writes() || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    const ms = Math.max(MIN_INTERVAL_SEC, watchObj.intervalSec || DEFAULT_INTERVALS[watchObj.kind] || 60) * 1000
+    const timer = setInterval(() => {
+      if (disposed || !writes()) {
+        unschedule(watchObj.id)
+        return
+      }
+      void pollWatch(watchObj.id).catch(err => rt.warn?.('ds-bot: watch poll crashed: %s', err))
+    }, ms)
+    timer.unref?.()
+    timers.set(watchObj.id, timer)
+  }
+
+  function onWatchResume(watchObj) {
+    if (!watchObj || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    const rtState = readRuntime(watchObj.id)
+    rtState.errorCount = 0
+    rtState.lastError = null
+    rtState.pausedReason = null
+    rtState.backoffUntilMs = 0
+    saveRuntime(watchObj.id, rtState)
+    reschedule(watchObj)
+  }
+
+  function onWatchChanged(watchObj, action) {
+    if (!watchObj) {
+      reconcile()
+      return
+    }
+    if (!EXTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    if (action === 'deleted') {
+      unschedule(watchObj.id)
+      clearRuntime(watchObj.id)
+      return
+    }
+    if (watchObj.enabled) reschedule(watchObj)
+    else unschedule(watchObj.id)
+  }
+
+  function reconcile() {
+    if (disposed) return
+    if (!writes()) {
+      for (const id of [...timers.keys()]) unschedule(id)
+      return
+    }
+    const activeIds = new Set()
+    for (const w of router.listWatches({ isUser: true })) {
+      if (!EXTERNAL_WATCH_KINDS.has(w.kind)) continue
+      if (w.enabled) {
+        activeIds.add(w.id)
+        if (!timers.has(w.id)) reschedule(w)
+      } else {
+        unschedule(w.id)
+      }
+    }
+    for (const id of [...timers.keys()]) {
+      if (!activeIds.has(id)) unschedule(id)
+    }
+  }
+
+  function dispose() {
+    disposed = true
+    for (const t of timers.values()) clearInterval(t)
+    timers.clear()
+  }
+
+  function getProbe(id) {
+    const w = router.getWatch(id)
+    return w ? { ...w, runtime: readRuntime(id) } : null
+  }
+
+  return {
+    validateConfig,
+    assertSafeFolderPath,
+    readRuntime,
+    clearRuntime,
+    getProbe,
+    pollWatch,
+    pollNow: async (id, opts) => {
+      const res = await pollWatch(id, opts)
+      return { ...res, eventsEmitted: res.emitted ?? 0 }
+    },
+    onWatchResume,
+    onWatchChanged,
+    reconcile,
+    dispose,
+  }
+}
