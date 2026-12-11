@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
-import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isPassSentinelText, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
+import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
@@ -1259,8 +1259,9 @@ export function install(rt) {
                 } else if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
                   entry.userInput = true
                 }
-              } else if (source?.kind === 'user') {
-                entry.steeredAt = ev.time ?? Date.now()
+              } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+                if (source.kind === 'user') entry.steeredAt = ev.time ?? Date.now()
+                if (rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) entry.userInput = true
               } else if (source?.kind === SOURCE_KIND && (expectsReply(source) || source.role === 'room') && !answersUser(source)
                 && source.exchangeId !== entry.info?.exchangeId
                 && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
@@ -3130,6 +3131,7 @@ export function install(rt) {
         const suppressedSubagent = entry.suppressedSubagent === true
         const suppressedToolJobs = entry.suppressedToolJobs === true
         const hadUserMessage = entry.hadUserMessage === true
+        const userInput = entry.userInput === true
         const switched = entry.switched === true
         const overflowFailure = entry.overflowFailure === true
         const watched = entry.turn !== undefined
@@ -3150,6 +3152,7 @@ export function install(rt) {
         entry.suppressedSubagent = false
         entry.suppressedToolJobs = false
         entry.hadUserMessage = false
+        entry.userInput = false
         entry.switched = false
         entry.overflowFailure = false
         entry.lastSwitched = switched
@@ -3391,28 +3394,21 @@ export function install(rt) {
             .then(long => tellSender(id, asker, text, long, opts))
             .catch(error => rt.warn('ds-bot: answer from %s not sent: %s', name, error))
         }
-        // Silent close-out: a completed/yielded own-chat turn whose whole visible
-        // reply is the internal silent protocol is hidden as an exchange turn.
-        // `entry.info` is the turn's claimed trigger (set by `claimTrigger` or the
-        // first opened source), so a pure human turn has no Bot info here. The
-        // bracket `[PASS]` sentinel counts on every own-chat turn — including
-        // mixed turns where a human message steered a Bot-woken run and
-        // retry/`continue` turns (which carry no retry flag once re-woken) —
-        // because it is never user-facing prose; the desktop renderer keeps the
-        // human bubble either way (only assistant rows skip hidden turns). The
-        // wider silent vocabulary (bare `pass`, `（静默。）`, …) only counts on
-        // Bot-triggered roles that never answer the user directly, matching the
-        // pre-existing contract. UI cards/questions always stay visible.
+        // Silent close-out: only pure Bot-triggered own-chat turns without human
+        // input are hidden as whole `exchangeTurns`. Never mark a human or mixed
+        // turn as hidden — doing so would erase its tool calls, reasoning, file
+        // changes, and deliverables; individual `[PASS]` sentinel blocks are
+        // stripped per-block by host projections and the desktop renderer.
         const silentReply = replyText()
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
           && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'continue', 'request'].includes(info.role)
-        if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)
+        if (!retry && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)
+          && botTriggeredRole && !userInput
           && failure === undefined && (reason?.kind === 'completed' || reason?.kind === 'yielded')
           && uiToolCount === 0
           && state.questions?.[id] === undefined
           && state.views?.[id] === undefined
-          && (isPassSentinelText(silentReply)
-            || (!retry && botTriggeredRole && isSilentTurnText(silentReply)))) {
+          && isSilentTurnText(silentReply)) {
           markExchangeTurn(id, turn)
         }
 

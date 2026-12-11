@@ -3720,9 +3720,31 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
   }).log
   assert.equal(assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).includes('【PASS】'), false)
 
-  // Classic mode renders the sentinel verbatim.
+  // Classic mode renders the sentinel verbatim in both rows and extractTurnFacts.
   const classicRows = buildSessionRows(log, { roster, sessionId: 's1', classic: true })
   assert.equal(assistantTexts(classicRows).includes('【PASS】'), true, 'Classic mode keeps [PASS] verbatim')
+  assert.equal(extractTurnFacts(log.events, { roster, sessionId: 's1', classic: true }).closingReplies.get(1), '[PASS]', 'Classic extractTurnFacts keeps [PASS] verbatim')
+
+  // Mixed Bot-triggered + human-steered turn: human override keeps bare `pass`
+  // visible while still stripping `[PASS]`, and preserves `mentionRefsByText` alignment.
+  const mixedLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 4 }),
+    ev('user/message', 2, 1001, { turn: 4, source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ev('user/message', 3, 1002, { turn: 4, source: { kind: 'user' }, content: [{ type: 'text', text: '测试过了吗？' }] }),
+    {
+      type: 'event',
+      event: {
+        type: 'assistant/message',
+        seq: 4,
+        time: 1003,
+        botMentions: { assistant: [[], [{ botId: 'b', name: 'Bob' }]] },
+        data: { turn: 4, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }] } },
+      },
+    },
+  ], 4)).log
+  const mixedRow = buildSessionRows(mixedLog, { roster, sessionId: 's1' }).find(r => r.kind === 'assistant')
+  assert.deepEqual([...(mixedRow?.texts ?? [])], ['pass'], 'human steer overrides bot silent vocabulary while stripping [PASS]')
+  assert.deepEqual(JSON.parse(JSON.stringify(mixedRow?.mentionRefsByText ?? null)), [[{ botId: 'b', name: 'Bob' }]], 'mentionRefsByText stays aligned after stripping [PASS]')
 
   // Streaming anti-flash: `[` -> `[PA` -> `[PASS]` shows no bubble; `[1] 正常回复` shows at once.
   const streamLog = applyFrame(emptyLog(), snapshot([
@@ -3747,4 +3769,32 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
   chunk({ type: 'text-delta', index: 0, text: ' 后面补一句' })
   const followed = buildSessionRows(live, { roster, sessionId: 's1' })
   assert.deepEqual([...assistantTexts(followed)], ['[PASS] 后面补一句'], 'deviation past the sentinel renders immediately')
+
+  // Closed non-PASS brackets (`[]`, `[ ]`, `[P]`) render immediately during streaming.
+  for (const literal of ['[]', '[ ]', '[P]']) {
+    let lit = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: `att-${literal}`, revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+    lit = applyFrame(lit, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: `att-${literal}`, revision: 2, index: 0, time: 2100, chunk: { type: 'block-start', index: 0, blockType: 'text' } } }).log
+    lit = applyFrame(lit, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: `att-${literal}`, revision: 3, index: 1, time: 2101, chunk: { type: 'text-delta', index: 0, text: literal } } }).log
+    assert.deepEqual([...assistantTexts(buildSessionRows(lit, { roster, sessionId: 's1' }))], [literal], `${JSON.stringify(literal)} must not be held back as a [PASS] prefix`)
+  }
+
+  // Reasoning + streaming `[` -> `[PA` -> `[PASS]` keeps reasoning alive without flashing `[PA`.
+  let rLive = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-rpass', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  let rRev = 1
+  let rIdx = 0
+  const rChunk = (body) => {
+    rRev += 1
+    rLive = applyFrame(rLive, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-rpass', revision: rRev, index: rIdx++, time: 2200 + rRev, chunk: body } }).log
+  }
+  rChunk({ type: 'block-start', index: 0, blockType: 'reasoning' })
+  rChunk({ type: 'reasoning-delta', index: 0, text: '先核查一下' })
+  rChunk({ type: 'block-end', index: 0, block: { type: 'reasoning', text: '先核查一下' } })
+  rChunk({ type: 'block-start', index: 1, blockType: 'text' })
+  for (const piece of ['[', 'PA', 'SS', ']']) {
+    rChunk({ type: 'text-delta', index: 1, text: piece })
+    const rRows = buildSessionRows(rLive, { roster, sessionId: 's1' }).filter(r => r.kind === 'assistant')
+    assert.equal(rRows.length, 1, 'reasoning row remains visible while sentinel streams')
+    assert.match(rRows[0].reasoning, /先核查一下/)
+    assert.deepEqual([...rRows[0].texts], [], `reasoning+streaming prefix ${JSON.stringify(piece)} must not flash`)
+  }
 })

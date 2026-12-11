@@ -1501,19 +1501,51 @@ test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; b
   ])
   assert.deepEqual(humanPass.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
 
-  // Human turn answered with the bracket sentinel is hidden at close-out and in
-  // displayItems (no exchangeTurns sync needed for the projection itself).
+  // Human turn answered with the bracket sentinel must NOT be marked into
+  // `exchangeTurns` (which would erase tool calls, reasoning, file changes, and
+  // deliverables on that human turn); only the `[PASS]` text block itself is
+  // stripped by displayItems and the desktop renderer.
   emit('a', 'turn/start', { turn: 13 })
   emit('a', 'user/message', { content: textBlock('收到请回复'), source: { kind: 'user' } })
   emit('a', 'assistant/message', assistantText('[PASS]'))
   emit('a', 'turn/end', { turn: 13, reason: { kind: 'completed' } })
-  assert.equal((rt.state.exchangeTurns.a ?? []).includes(13), true)
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(13), false, 'human turn must never be marked hidden in exchangeTurns')
   const sentinel = rt.displayItems('a', [
     { type: 'assistant/message', seq: 9301, time: 9301, data: { turn: 13, step: 1, message: { content: textBlock('[PASS]') } } },
   ])
   assert.deepEqual(sentinel.filter(item => item.kind === 'bot'), [])
 
-  // `answer` / `continue` Bot-triggered turns with bare silent words close out hidden.
+  // Mixed Bot-triggered + human-steered turn ending with `[PASS]` must also
+  // never enter `exchangeTurns`, and a bare `pass` after human steer stays visible.
+  emit('a', 'turn/start', { turn: 16 })
+  emit('a', 'user/message', { content: textBlock('[Work #W16 completed by Writer · closed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'm16' } })
+  emit('a', 'user/message', { content: textBlock('顺手查下测试过了没'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 16, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(16), false, 'human-steered Bot turn must never enter exchangeTurns')
+
+  // Multi-block assistant message starting with `[PASS]` keeps `mentionRefs`
+  // aligned to the surviving text block's original index.
+  const origMentionRefs = rt.assistantMentionRefs
+  rt.assistantMentionRefs = (partId, seq) => (partId === 'a' && seq === 9302 ? [[], [{ botId: 'b', name: 'Bob' }]] : undefined)
+  try {
+    const aligned = rt.displayItems('a', [
+      {
+        type: 'assistant/message',
+        seq: 9302,
+        time: 9302,
+        data: { turn: 13, step: 2, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: '@Bob 看看' }] } },
+      },
+    ])
+    assert.deepEqual(aligned.map(i => ({ text: i.text, mentionRefs: i.mentionRefs })), [
+      { text: '@Bob 看看', mentionRefs: [{ botId: 'b', name: 'Bob' }] },
+    ])
+  } finally {
+    rt.assistantMentionRefs = origMentionRefs
+  }
+
+  // `answer` / `continue` / `request` pure Bot-triggered turns (no human input)
+  // with bare silent words close out hidden.
   for (const [turn, role] of [[14, 'answer'], [15, 'continue']]) {
     emit('a', 'turn/start', { turn })
     emit('a', 'user/message', { content: textBlock('[Work continued]'), source: { kind: SOURCE_KIND, role, senderSessionId: 'b', exchangeId: `x${turn}` } })

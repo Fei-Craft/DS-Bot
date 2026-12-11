@@ -6184,9 +6184,9 @@ export function install(rt) {
     // it — or when the caller walked the log back to it (no live session).
     let turn = seedTurn ?? openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
-      && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
+      && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer', 'continue'].includes(src.role)
     const live = options.taskView === true ? undefined : rt.live?.get(partId)
-    const liveBotTriggered = live !== undefined && isBotRelayTrigger(live.info)
+    const liveBotTriggered = live !== undefined && live.userInput !== true && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
     const stamp = (event, item) => {
@@ -6231,8 +6231,8 @@ export function install(rt) {
         const refs = rt.assistantMentionRefs?.(partId, event.seq)
         const texts = content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => stripToolCallTags(safeText(block.text))).filter(text => text.trim() !== '')
-          .filter(text => !(options.taskView !== true && shouldHideSilentText(text, botTriggered)))
         for (const [index, text] of texts.entries()) {
+          if (options.taskView !== true && shouldHideSilentText(text, botTriggered)) continue
           stamp(event, { kind: 'bot', text, time: event.time, ...(refs === undefined ? {} : { mentionRefs: refs[index] }), ...(step !== undefined ? { step } : {}) })
         }
         continue
