@@ -27178,8 +27178,8 @@ function findLocaleChunkUrl(error, chunkKey) {
   const escaped = chunkKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, "i");
   const msg = String(error?.message ?? error ?? "");
-  const matches3 = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
-  for (const candidate of matches3) {
+  const matches2 = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
+  for (const candidate of matches2) {
     if (pattern.test(candidate)) return candidate;
   }
   try {
@@ -36265,7 +36265,7 @@ function lastTurnFailed(bot, latestTurn) {
   return !(failure.turn >= 1 && latestTurn > failure.turn);
 }
 var useFalse = () => false;
-var hasPendingRequest = (list, matches3 = () => true) => Array.isArray(list) && list.some((entry) => entry?.status === "pending" && matches3(entry));
+var hasPendingRequest = (list, matches2 = () => true) => Array.isArray(list) && list.some((entry) => entry?.status === "pending" && matches2(entry));
 function botPendingOf(roster, bot) {
   if (bot === void 0) return { learning: false, cardApproval: false, question: false };
   const id = bot.id;
@@ -42153,9 +42153,9 @@ function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic,
   if (messageId) return preferred.find((row) => rowMatchesMessageId(row, messageId));
   if (group) return synthetic ? void 0 : preferred[0];
   const match = normalized(snippet).replace(/^…/, "");
-  const matches3 = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
-  if (synthetic) return matches3.length === 1 ? matches3[0] : void 0;
-  return matches3[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
+  const matches2 = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
+  if (synthetic) return matches2.length === 1 ? matches2[0] : void 0;
+  return matches2[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
 }
 var highlights = /* @__PURE__ */ new WeakMap();
 function highlightMessage(row, onClear) {
@@ -43679,7 +43679,8 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-search-hit:hover,.bt-set-search-hit[data-active]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-set-search-hit>svg{flex:none;width:14px;height:14px;color:var(--bt-ink-2)}
 .bt-set-search-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-set-search-mark{background:none;color:var(--bt-accent);font-weight:600}
+.bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-set-search-empty{padding:16px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-settings-nav{position:relative;width:var(--bt-set-nav-w);flex:none;padding:16px 12px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:color-mix(in srgb,var(--bt-sidebar) 88%,var(--bt-main));box-sizing:border-box}
 .bt-settings-rail>.bt-settings-nav{width:100%;flex:1;min-height:0;padding:4px 12px 20px;border-right:0;background:none}
@@ -43907,6 +43908,10 @@ body[data-ds-dark-theme] .bt-set-palette{border-color:var(--bt-line-2)}
 body[data-ds-dark-theme] .bt-tour-backdrop-dim{background:rgba(0,0,0,.56)}
 .bt-tour-spot{position:absolute;border-radius:12px;border:2px solid var(--bt-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent),0 0 0 9999px rgba(0,0,0,.38);pointer-events:none;box-sizing:border-box;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")},${spring(SPRING_SHAPE, "width")},${spring(SPRING_SHAPE, "height")};animation:bt-veil-in .18s ease-out}
 body[data-ds-dark-theme] .bt-tour-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent),0 0 0 9999px rgba(0,0,0,.58)}
+.bt-search-spot{z-index:var(--bt-z-coach);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent);transition:opacity .32s ease-out}
+body[data-ds-dark-theme] .bt-search-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-search-spot[data-leaving]{opacity:0}
+body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-tour-card{position:absolute;width:304px;max-width:calc(100% - 24px);padding:14px 16px;border-radius:16px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);pointer-events:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;outline:none;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")};animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .18s ease-out}
 .bt-tour-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .bt-tour-head-end{flex:none;display:flex;align-items:center;gap:6px}
@@ -47235,12 +47240,13 @@ function Switch({ on: on2, label, disabled = false, className = "", onChange }) 
     onClick: () => onChange(!on2)
   }, (0, import_react8.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true }));
 }
-function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, className = "", tour = null }) {
+function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, className = "", tour = null, settingId = null }) {
   return (0, import_react8.createElement)(
     "div",
     {
       className: className ? `bt-set-row bt-bs-row ${className}` : "bt-set-row bt-bs-row",
-      "data-tour": tour || void 0
+      "data-tour": tour || void 0,
+      "data-setting": settingId || void 0
     },
     (0, import_react8.createElement)(
       "span",
@@ -47314,12 +47320,13 @@ function InlineText({ label, value, placeholder, required = false, maxLength, mu
     }
   });
 }
-function SettingSection({ title = null, action = null, className = "", tour = null, children }) {
+function SettingSection({ title = null, action = null, className = "", tour = null, settingId = null, children }) {
   return (0, import_react8.createElement)(
     "section",
     {
       className: className ? `bt-set-section ${className}` : "bt-set-section",
-      "data-tour": tour || void 0
+      "data-tour": tour || void 0,
+      "data-setting": settingId || void 0
     },
     action ? (0, import_react8.createElement)("div", { className: "bt-la-sec-head" }, title ? (0, import_react8.createElement)("h3", null, title) : null, action) : title ? (0, import_react8.createElement)("h3", null, title) : null,
     (0, import_react8.createElement)("div", { className: "bt-set-card" }, children)
@@ -47328,13 +47335,14 @@ function SettingSection({ title = null, action = null, className = "", tour = nu
 function SettingCard({ title = null, children }) {
   return (0, import_react8.createElement)(SettingSection, { title }, children);
 }
-function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, children = null }) {
+function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, settingId = null, children = null }) {
   if (asLabel) {
     return (0, import_react8.createElement)(
       "label",
       {
         className: [stack ? "bt-set-row bt-bs-row bt-bs-stack" : "bt-set-row bt-bs-row", className].filter(Boolean).join(" "),
-        "data-tour": tour || void 0
+        "data-tour": tour || void 0,
+        "data-setting": settingId || void 0
       },
       (0, import_react8.createElement)(
         "span",
@@ -47349,7 +47357,8 @@ function SettingRow({ label, hint = null, stack = false, asLabel = false, classN
     "div",
     {
       className: [stack ? "bt-set-row bt-bs-stack" : "bt-set-row", className].filter(Boolean).join(" "),
-      "data-tour": tour || void 0
+      "data-tour": tour || void 0,
+      "data-setting": settingId || void 0
     },
     (0, import_react8.createElement)(
       "div",
@@ -51673,7 +51682,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       { key: "switch", tour: "comp-switch" },
       (0, import_react24.createElement)(
         Row4,
-        { label: t("Let Bots use the computer") },
+        { label: t("Let Bots use the computer"), settingId: "computer-enabled" },
         Switch2 === void 0 ? null : (0, import_react24.createElement)(Switch2, { label: t("Let Bots use the computer"), on: computer.enabled === true, disabled: readOnly, onChange: (on2) => run2(actions.computerSetEnabled(on2)) })
       )
     ),
@@ -59882,14 +59891,14 @@ function parseLegacyInput(input, raw) {
     case "flow": {
       if (value === "No selection") return { ok: true, value: "" };
       const nodes = Array.isArray(input.nodes) ? input.nodes : [];
-      const matches3 = nodes.filter((item) => item.label === value);
-      return matches3.length === 1 ? { ok: true, value: matches3[0].id } : { ok: false };
+      const matches2 = nodes.filter((item) => item.label === value);
+      return matches2.length === 1 ? { ok: true, value: matches2[0].id } : { ok: false };
     }
     case "map": {
       if (value === "No selection") return { ok: true, value: "" };
       const locations = Array.isArray(input.locations) ? input.locations : [];
-      const matches3 = locations.filter((item) => item.label === value);
-      return matches3.length === 1 ? { ok: true, value: matches3[0].id } : { ok: false };
+      const matches2 = locations.filter((item) => item.label === value);
+      return matches2.length === 1 ? { ok: true, value: matches2[0].id } : { ok: false };
     }
     case "math": {
       const points = Array.isArray(input.mathPoints) ? input.mathPoints : [];
@@ -59970,9 +59979,9 @@ function legacyAnswer(card, text) {
               const parts = value.split(", ");
               const mapped = [];
               for (const part of parts) {
-                const matches3 = declared.filter((option) => option.label === part);
-                if (matches3.length === 1) mapped.push(choiceValue(matches3[0]));
-                else if (matches3.length === 0 && input.allowCustom === true) mapped.push(part);
+                const matches2 = declared.filter((option) => option.label === part);
+                if (matches2.length === 1) mapped.push(choiceValue(matches2[0]));
+                else if (matches2.length === 0 && input.allowCustom === true) mapped.push(part);
                 else {
                   valid = false;
                   break;
@@ -67351,7 +67360,7 @@ function SecretStoreCard({ store, actions, run: run2, Section: Section2, readOnl
     const why = reason === "passphrase-source" ? t("The passphrase file named by DS_BOT_SECRETS_PASSPHRASE_FILE could not be read.") : reason === "wrong-passphrase" ? t("The passphrase in the environment or the passphrase file did not unlock the secrets.") : t("No passphrase was found at startup. Enter it here, or set DS_BOT_SECRETS_PASSPHRASE_FILE for unattended starts.");
     return (0, import_react41.createElement)(
       Section2,
-      { title: t("Encryption at rest"), tour: "secret-encrypt" },
+      { title: t("Encryption at rest"), tour: "secret-encrypt", settingId: "secret-encrypt" },
       (0, import_react41.createElement)(
         "div",
         { className: "bt-set-row bt-bs-stack" },
@@ -67370,7 +67379,7 @@ function SecretStoreCard({ store, actions, run: run2, Section: Section2, readOnl
     const desc2 = t("Keys are stored encrypted. They stay decrypted in memory while DS Bot runs.");
     return (0, import_react41.createElement)(
       Section2,
-      { title: t("Encryption at rest"), tour: "secret-encrypt" },
+      { title: t("Encryption at rest"), tour: "secret-encrypt", settingId: "secret-encrypt" },
       form === "decrypt" && !readOnly ? [
         (0, import_react41.createElement)("div", { key: "hint", className: "bt-set-row" }, (0, import_react41.createElement)("span", { className: "bt-set-hint" }, desc2)),
         (0, import_react41.createElement)(
@@ -67402,7 +67411,7 @@ function SecretStoreCard({ store, actions, run: run2, Section: Section2, readOnl
   const desc = t("Keys are stored in a file only this user can read, but the values are not encrypted.");
   return (0, import_react41.createElement)(
     Section2,
-    { title: t("Encryption at rest"), tour: "secret-encrypt" },
+    { title: t("Encryption at rest"), tour: "secret-encrypt", settingId: "secret-encrypt" },
     form === "encrypt" && !readOnly ? [
       (0, import_react41.createElement)("div", { key: "hint", className: "bt-set-row" }, (0, import_react41.createElement)("span", { className: "bt-set-hint" }, desc)),
       (0, import_react41.createElement)(
@@ -67457,7 +67466,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
   };
   return (0, import_react41.createElement)(
     Section2,
-    { title: t("Shell & external providers"), tour: "secret-providers" },
+    { title: t("Shell & external providers"), tour: "secret-providers", settingId: "secret-providers" },
     (0, import_react41.createElement)(
       "div",
       { className: "bt-set-row" },
@@ -72616,14 +72625,14 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
   return (0, import_react51.createElement)(
     Section2,
     { title: t("Theme") },
-    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Color mode") }, (0, import_react51.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
+    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Color mode"), settingId: "color-mode" }, (0, import_react51.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
       triggerColorMorph();
       return run2(actions.setPrefs({ appearance: { mode: id } }));
     } })) : null,
     ownWindow ? null : dshRows.filter((row) => dshRowId(row) === "appearance"),
     (0, import_react51.createElement)(
       "div",
-      { className: "bt-look-themes", "data-tour": "theme-grid" },
+      { className: "bt-look-themes", "data-tour": "theme-grid", "data-setting": "theme-picker" },
       Object.entries(themes).map(([id, theme]) => (0, import_react51.createElement)(
         ThemeCard,
         { key: id, id, theme, current: current2, dark, pick: pick2, disabled: readOnly },
@@ -72647,7 +72656,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
     ),
     (0, import_react51.createElement)(
       Row4,
-      { label: t("Accent"), tour: "accent" },
+      { label: t("Accent"), tour: "accent", settingId: "accent" },
       (0, import_react51.createElement)(
         "div",
         { className: "bt-swatches" },
@@ -72684,7 +72693,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
     )
   );
 }
-function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly = false }) {
+function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly = false, openMore = 0 }) {
   const dark = useDarkMode();
   const themes = themesOf(prefs);
   const current2 = themes[prefs.theme] ? prefs.theme : "deepseek";
@@ -72693,7 +72702,10 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
   (0, import_react51.useEffect)(() => {
     setMode(dark ? "dark" : "light");
   }, [dark]);
-  const [more, setMore] = (0, import_react51.useState)(false);
+  const [more, setMore] = (0, import_react51.useState)(() => Boolean(openMore));
+  (0, import_react51.useEffect)(() => {
+    if (openMore) setMore(true);
+  }, [openMore]);
   const target = (0, import_react51.useRef)(null);
   const live2 = (0, import_react51.useRef)(current2);
   live2.current = current2;
@@ -72727,7 +72739,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
   const field = (key, label, value, change, extra) => {
     const ratio = READ_ON[key] === void 0 ? void 0 : contrast(colors[key], colors[READ_ON[key]]);
     const hint = ratio !== void 0 && ratio < READABLE ? t("Hard to read · {ratio}:1", { ratio: ratio.toFixed(1) }) : void 0;
-    return (0, import_react51.createElement)(Row4, { key: `${mode}-${key}`, label: t(label) }, (0, import_react51.createElement)(ColorInput, { label: t(label), value, disabled: readOnly, scope: target.current?.id === current2 ? target.current.from : current2, save: (color) => save((colors2) => change(colors2, color), extra), hint }));
+    return (0, import_react51.createElement)(Row4, { key: `${mode}-${key}`, label: t(label), settingId: `color-${key}` }, (0, import_react51.createElement)(ColorInput, { label: t(label), value, disabled: readOnly, scope: target.current?.id === current2 ? target.current.from : current2, save: (color) => save((colors2) => change(colors2, color), extra), hint }));
   };
   return (0, import_react51.createElement)(
     Section2,
@@ -72751,7 +72763,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     ),
     (0, import_react51.createElement)(
       Row4,
-      { key: `${mode}-derive`, label: t("Derive from 2 colors") },
+      { key: `${mode}-derive`, label: t("Derive from 2 colors"), settingId: "colors-derive" },
       (0, import_react51.createElement)(DeriveColors, {
         colors,
         teamAccent: accentIn(theme, mode, prefs.accent),
@@ -73029,10 +73041,10 @@ function TextSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, 
   return (0, import_react51.createElement)(
     Section2,
     { title: t("Text") },
-    (0, import_react51.createElement)(Row4, { label: t("Interface font") }, (0, import_react51.createElement)(FontField, { label: t("Interface font"), kind: "ui", value: appearance.uiFont, disabled: readOnly, save: (uiFont) => set({ uiFont }), fonts, load })),
-    (0, import_react51.createElement)(Row4, { label: t("Code font") }, (0, import_react51.createElement)(FontField, { label: t("Code font"), kind: "code", value: appearance.codeFont, disabled: readOnly, save: (codeFont) => set({ codeFont }), fonts, load })),
-    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Font size") }, (0, import_react51.createElement)(Slider2, { label: t("Font size"), value: appearance.fontSize ?? FONT_SIZE.initial, min: FONT_SIZE.min, max: FONT_SIZE.max, step: 1, disabled: readOnly, save: (fontSize) => set({ fontSize }) })) : null,
-    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Line height") }, (0, import_react51.createElement)(Slider2, { label: t("Line height"), value: appearance.lineHeight ?? LINE_HEIGHT.initial, min: LINE_HEIGHT.min, max: LINE_HEIGHT.max, step: 0.05, format: (value) => value.toFixed(2), disabled: readOnly, save: (lineHeight) => set({ lineHeight }) })) : null,
+    (0, import_react51.createElement)(Row4, { label: t("Interface font"), settingId: "ui-font" }, (0, import_react51.createElement)(FontField, { label: t("Interface font"), kind: "ui", value: appearance.uiFont, disabled: readOnly, save: (uiFont) => set({ uiFont }), fonts, load })),
+    (0, import_react51.createElement)(Row4, { label: t("Code font"), settingId: "code-font" }, (0, import_react51.createElement)(FontField, { label: t("Code font"), kind: "code", value: appearance.codeFont, disabled: readOnly, save: (codeFont) => set({ codeFont }), fonts, load })),
+    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Font size"), settingId: "font-size" }, (0, import_react51.createElement)(Slider2, { label: t("Font size"), value: appearance.fontSize ?? FONT_SIZE.initial, min: FONT_SIZE.min, max: FONT_SIZE.max, step: 1, disabled: readOnly, save: (fontSize) => set({ fontSize }) })) : null,
+    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Line height"), settingId: "line-height" }, (0, import_react51.createElement)(Slider2, { label: t("Line height"), value: appearance.lineHeight ?? LINE_HEIGHT.initial, min: LINE_HEIGHT.min, max: LINE_HEIGHT.max, step: 0.05, format: (value) => value.toFixed(2), disabled: readOnly, save: (lineHeight) => set({ lineHeight }) })) : null,
     ownWindow ? null : dshRows.filter((row) => dshRowId(row) !== "appearance")
   );
 }
@@ -73129,7 +73141,7 @@ function StylesheetField({ value, save, disabled = false }) {
   const size = utf8Length(text);
   return (0, import_react51.createElement)(
     "div",
-    { className: "bt-set-row bt-look-css-row" },
+    { className: "bt-set-row bt-look-css-row", "data-setting": "custom-css" },
     (0, import_react51.createElement)(
       "div",
       { className: "bt-set-copy" },
@@ -73148,7 +73160,7 @@ function StylesheetField({ value, save, disabled = false }) {
     )
   );
 }
-function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, Switch: Switch2, ownWindow, dshRows = [] }) {
+function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, Switch: Switch2, ownWindow, dshRows = [], openMoreColors = 0 }) {
   const readOnly = Boolean(roster?.readOnly);
   const prefs = roster.prefs ?? {};
   const appearance = readAppearance(prefs.appearance);
@@ -73173,20 +73185,20 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ) : null,
     (0, import_react51.createElement)(LookPreview, { key: "preview", roster, prefs, background: safe2 ? void 0 : appearance.background }),
     (0, import_react51.createElement)(ThemeSection, { key: "theme", prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, ownWindow, dshRows, readOnly }),
-    (0, import_react51.createElement)(ColorsSection, { key: "colors", prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly }),
+    (0, import_react51.createElement)(ColorsSection, { key: "colors", prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly, openMore: openMoreColors }),
     (0, import_react51.createElement)(TextSection, { key: "text", prefs, actions, run: run2, Section: Section2, Row: Row4, ownWindow, dshRows, readOnly }),
     (0, import_react51.createElement)(
       Section2,
       { key: "density" },
-      (0, import_react51.createElement)(Row4, { label: t("Density") }, (0, import_react51.createElement)(Choice3, { label: t("Density"), value: appearance.density ?? "standard", disabled: readOnly, options: DENSITIES.map((id) => [id, DENSITY_LABELS[id]]), pick: (density) => set({ density }) }))
+      (0, import_react51.createElement)(Row4, { label: t("Density"), settingId: "density" }, (0, import_react51.createElement)(Choice3, { label: t("Density"), value: appearance.density ?? "standard", disabled: readOnly, options: DENSITIES.map((id) => [id, DENSITY_LABELS[id]]), pick: (density) => set({ density }) }))
     ),
     (0, import_react51.createElement)(
       Section2,
-      { key: "background", title: t("Window background") },
+      { key: "background", title: t("Window background"), settingId: "window-background" },
       (0, import_react51.createElement)(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: (background) => set({ background }), actions, run: run2, Row: Row4, Choice: Choice3 }),
       ownWindow ? (0, import_react51.createElement)(
         Row4,
-        { label: t("Window material") },
+        { label: t("Window material"), settingId: "window-material" },
         (0, import_react51.createElement)(Switch2, {
           label: t("Window material"),
           on: appearance.background === void 0 && appearance.material !== false,
@@ -73198,22 +73210,22 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     (0, import_react51.createElement)(
       Section2,
       { key: "messages", title: t("Messages"), tour: "layout" },
-      (0, import_react51.createElement)(Row4, { label: t("Message layout") }, (0, import_react51.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
-      layoutOf(prefs) === "flat" ? (0, import_react51.createElement)(Row4, { label: t("Text width") }, (0, import_react51.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
-      (0, import_react51.createElement)(Row4, { label: t("Bubble width") }, (0, import_react51.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
-      (0, import_react51.createElement)(Row4, { label: t("Show thinking") }, (0, import_react51.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking })) }))
+      (0, import_react51.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react51.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
+      layoutOf(prefs) === "flat" ? (0, import_react51.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react51.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
+      (0, import_react51.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react51.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
+      (0, import_react51.createElement)(Row4, { label: t("Show thinking"), settingId: "show-thinking" }, (0, import_react51.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking })) }))
     ),
     (0, import_react51.createElement)(
       Section2,
-      { key: "motion", title: t("Motion"), tour: "motion" },
-      (0, import_react51.createElement)(Row4, { label: t("Interface motion") }, (0, import_react51.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
-      (0, import_react51.createElement)(Row4, { label: t("Bot animation") }, (0, import_react51.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
+      { key: "motion", title: t("Motion"), tour: "motion", settingId: "motion-section" },
+      (0, import_react51.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react51.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
+      (0, import_react51.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react51.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
     ),
     (0, import_react51.createElement)(
       Section2,
       { key: "advanced", title: t("Advanced") },
       (0, import_react51.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
-      (0, import_react51.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay.") }, (0, import_react51.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
+      (0, import_react51.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay."), settingId: "restore-appearance" }, (0, import_react51.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
         triggerColorMorph();
         return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE));
       } }))
@@ -83559,7 +83571,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react70.createElement)(
         Row4,
-        { label: t("Diagnostics"), hint: t("Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.") },
+        { label: t("Diagnostics"), settingId: "feedback-diagnostics", hint: t("Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.") },
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setPreview(!preview), "aria-expanded": preview }, preview ? t("Hide") : t("Show")),
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: copyReport }, t("Copy"))
       ),
@@ -83593,7 +83605,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       )),
       (0, import_react70.createElement)(
         Row4,
-        { label: t("Error log"), hint: t("Kept on this computer across restarts, up to about 1 MB.") },
+        { label: t("Error log"), settingId: "feedback-error-log", hint: t("Kept on this computer across restarts, up to about 1 MB.") },
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: downloadLog }, t("Download")),
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: clearLog, disabled: !report || total === 0 }, t("Clear"))
       )
@@ -83775,12 +83787,11 @@ function resolveStep(dialogEl, step) {
   const fallback = findTourTarget(dialogEl, step.fallback.target);
   return fallback ? { step: step.fallback, targetEl: fallback } : { step, targetEl: null };
 }
-function measureSpotlight(dialogEl, targetKey) {
-  const el = findTourTarget(dialogEl, targetKey);
-  if (!el || typeof dialogEl.getBoundingClientRect !== "function") return null;
+function measureSpotlightElement(dialogEl, el) {
+  if (!el || !dialogEl || typeof dialogEl.getBoundingClientRect !== "function" || typeof el.getBoundingClientRect !== "function") return null;
   const dialogRect = dialogEl.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
-  if (dialogRect.width <= 0 || dialogRect.height <= 0) return null;
+  if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 || rect.height <= 0) return null;
   let left = rect.left - dialogRect.left - PAD;
   let top = rect.top - dialogRect.top - PAD;
   let right = rect.right - dialogRect.left + PAD;
@@ -83813,6 +83824,9 @@ function measureSpotlight(dialogEl, targetKey) {
     dialogW: Math.round(dialogRect.width),
     dialogH: Math.round(dialogRect.height)
   };
+}
+function measureSpotlight(dialogEl, targetKey) {
+  return measureSpotlightElement(dialogEl, findTourTarget(dialogEl, targetKey));
 }
 function placeCard(spot, cardW, cardH) {
   if (!spot) return null;
@@ -86086,16 +86100,16 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     repo ? (0, import_react74.createElement)("p", { key: "ask", className: "bt-about-ask" }, t("If DS Bot helps you, a star on GitHub helps more people find it.")) : null,
     (0, import_react74.createElement)(
       Section2,
-      { key: "updates", title: t("Updates") },
+      { key: "updates", title: t("Updates"), settingId: "about-updates" },
       (0, import_react74.createElement)(Row4, { label: "DS Bot", hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? (0, import_react74.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react74.createElement)(
         Row4,
-        { label: t("Automatic updates") },
+        { label: t("Automatic updates"), settingId: "auto-update" },
         (0, import_react74.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react74.createElement)(
         Row4,
-        { label: t("Update channel") },
+        { label: t("Update channel"), settingId: "update-channel" },
         (0, import_react74.createElement)(SelectMenu, {
           "aria-label": t("Update channel"),
           value: update.ownApp.channel === "alpha" ? "alpha" : "stable",
@@ -86114,9 +86128,9 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     (0, import_react74.createElement)(
       Section2,
       { key: "links", title: t("Links") },
-      onStartTour ? (0, import_react74.createElement)(Row4, { label: t("Settings guide") }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", onClick: onStartTour }, (0, import_react74.createElement)(CompassIcon), t("Start"))) : null,
+      onStartTour ? (0, import_react74.createElement)(Row4, { label: t("Settings guide"), settingId: "settings-guide" }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", onClick: onStartTour }, (0, import_react74.createElement)(CompassIcon), t("Start"))) : null,
       repo ? (0, import_react74.createElement)(Row4, { label: t("Source code"), hint: repo.replace(/^https:\/\//, "") }, (0, import_react74.createElement)("a", linkProps(repo), (0, import_react74.createElement)(GitHubMark), t("Open"))) : null,
-      typeof actions.openReleaseNotes === "function" ? (0, import_react74.createElement)(Row4, { label: t("Release notes") }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react74.createElement)(Row4, { label: t("Release notes") }, (0, import_react74.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
+      typeof actions.openReleaseNotes === "function" ? (0, import_react74.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react74.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react74.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
       inlineFeedback ? null : (0, import_react74.createElement)(Row4, { label: t("Report a problem") }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("feedback") }, t("Open")))
     )
   ];
@@ -86334,6 +86348,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           label: t("Enable local API server"),
           tour: "api-switch",
+          settingId: "api-enable",
           hint: statusHint(api),
           className: api.status === "error" ? "bt-phone-warn" : ""
         },
@@ -86346,7 +86361,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react75.createElement)(
         Row4,
-        { label: t("OpenAI compatibility"), hint: t("Expose /compat/openai/v1/* endpoints for existing OpenAI clients.") },
+        { label: t("OpenAI compatibility"), settingId: "api-openai-compat", hint: t("Expose /compat/openai/v1/* endpoints for existing OpenAI clients.") },
         (0, import_react75.createElement)(Switch, {
           on: api.openaiCompat !== false,
           label: t("OpenAI compatibility"),
@@ -86441,6 +86456,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       {
         title: t("Access tokens"),
         tour: "api-add",
+        settingId: "api-tokens",
         action: !creating && !readOnly ? (0, import_react75.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setCreating(true) }, t("New token")) : null
       },
       creating ? (0, import_react75.createElement)(
@@ -86622,6 +86638,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       Section2,
       {
         title: t("Recent API activity"),
+        settingId: "api-audit",
         action: (0, import_react75.createElement)(
           "div",
           { className: "bt-api-audit-actions" },
@@ -88031,7 +88048,8 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
         Row4,
         {
           label: t("Browser plugin"),
-          hint: activeBrowserLabel
+          hint: activeBrowserLabel,
+          settingId: "browser-plugin"
         },
         (0, import_react78.createElement)("button", {
           type: "button",
@@ -88042,7 +88060,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     ),
     imports ? (0, import_react78.createElement)(
       Section2,
-      { title: t("Import cookies") },
+      { title: t("Import cookies"), settingId: "browser-cookies" },
       (0, import_react78.createElement)(
         "div",
         { className: "bt-browser-import-targets" },
@@ -88200,7 +88218,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     ) : null,
     (0, import_react78.createElement)(
       Section2,
-      { title: t("Allowed actions"), action: addBtn },
+      { title: t("Allowed actions"), action: addBtn, settingId: "browser-grants" },
       grants.length === 0 ? (0, import_react78.createElement)("div", { className: "bt-set-row" }, (0, import_react78.createElement)("span", { className: "bt-set-hint" }, t("Nothing allowed yet."))) : grants.map(({ bot, grant, index, expired: expired2 }) => (0, import_react78.createElement)(
         "div",
         {
@@ -88455,7 +88473,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     { className: "bt-cloud-account" },
     (0, import_react79.createElement)(
       Section2,
-      { title: t("DS Bot") },
+      { title: t("DS Bot"), settingId: "cloud-sign-in" },
       signedIn ? (0, import_react79.createElement)(
         "div",
         { className: "bt-set-row bt-cloud-profile" },
@@ -91429,9 +91447,9 @@ function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = fa
     if (isOpen && searchable) search.current?.focus({ preventScroll: true });
   }, [isOpen, searchable]);
   const needle = query.trim().toLowerCase();
-  const matches3 = (entry) => entry.name.toLowerCase().includes(needle);
-  const visibleBots = needle === "" ? roster.bots : roster.bots.filter(matches3);
-  const visibleRooms = needle === "" ? groupChats : groupChats.filter(matches3);
+  const matches2 = (entry) => entry.name.toLowerCase().includes(needle);
+  const visibleBots = needle === "" ? roster.bots : roster.bots.filter(matches2);
+  const visibleRooms = needle === "" ? groupChats : groupChats.filter(matches2);
   const canUnbind = rooms && needle === "";
   const toggle = () => {
     if (isOpen) {
@@ -93245,7 +93263,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       { title: t("Connection") },
       (0, import_react88.createElement)(
         Row4,
-        { label: t("Phone access"), hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
+        { label: t("Phone access"), settingId: "phone-access", hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
         (0, import_react88.createElement)(Switch, {
           on: phone.on,
           label: t("Phone access"),
@@ -93262,7 +93280,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react88.createElement)(
         Row4,
-        { label: t("Connection mode"), stack: true, tour: "phone-server" },
+        { label: t("Connection mode"), stack: true, tour: "phone-server", settingId: "phone-mode" },
         (0, import_react88.createElement)(
           Segmented,
           { label: t("Connection mode"), value: mode },
@@ -93666,7 +93684,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     error ? (0, import_react88.createElement)("div", { className: "bt-connector-error bt-phone-error", role: "alert" }, hostText(error)) : null,
     (0, import_react88.createElement)(
       Section2,
-      { title: t("Pair a phone"), tour: "phone-pair" },
+      { title: t("Pair a phone"), tour: "phone-pair", settingId: "phone-pair" },
       phone.pairing ? (0, import_react88.createElement)(
         "div",
         { className: "bt-phone-pair" },
@@ -93713,7 +93731,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         (0, import_react88.createElement)("a", { className: "bt-soft bt-soft-sm", href: APP_DOWNLOAD, target: "_blank", rel: "noopener noreferrer" }, t("Download"))
       )
     ),
-    (0, import_react88.createElement)(Section2, { title: t("Paired devices") }, phone.phones.length === 0 ? (0, import_react88.createElement)("div", { className: "bt-set-row" }, (0, import_react88.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react88.createElement)(Row4, {
+    (0, import_react88.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, phone.phones.length === 0 ? (0, import_react88.createElement)("div", { className: "bt-set-row" }, (0, import_react88.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react88.createElement)(Row4, {
       key: entry.id,
       label: entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone"),
       hint: entry.connected ? t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
@@ -95232,7 +95250,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       { key: "dsbot", title: t("DS Bot data") },
       (0, import_react92.createElement)(Row4, {
         label: t("Anonymous usage statistics"),
-        hint: t("Daily active count, versions, OS, built-in features, and rough token totals.")
+        hint: t("Daily active count, versions, OS, built-in features, and rough token totals."),
+        settingId: "privacy-usage"
       }, (0, import_react92.createElement)(Switch, {
         label: t("Anonymous usage statistics"),
         on: !disabled && state?.usage === true && state?.noticeAccepted === true,
@@ -95241,7 +95260,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       })),
       (0, import_react92.createElement)(Row4, {
         label: t("Anonymous error reports"),
-        hint: t("Error codes and DS Bot source frames only. No messages, file paths, or chats.")
+        hint: t("Error codes and DS Bot source frames only. No messages, file paths, or chats."),
+        settingId: "privacy-errors"
       }, (0, import_react92.createElement)(Switch, {
         label: t("Anonymous error reports"),
         on: !disabled && state?.errors === true && state?.noticeAccepted === true,
@@ -95277,7 +95297,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
         Row4,
         {
           label: t("Upload Session Log to DeepSeek API"),
-          hint: t("Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.")
+          hint: t("Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded."),
+          settingId: "privacy-session-log"
         },
         state?.dshSessionLogOverridden === true ? (0, import_react92.createElement)("button", {
           type: "button",
@@ -95294,7 +95315,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       ),
       (0, import_react92.createElement)(Row4, {
         label: t("Send feedback sessions to DeepSeek"),
-        hint: t("Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.")
+        hint: t("Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully."),
+        settingId: "privacy-feedback-sessions"
       }, (0, import_react92.createElement)(Switch, {
         label: t("Send feedback sessions to DeepSeek"),
         on: state?.dshFeedbackTelemetry === true,
@@ -100605,7 +100627,7 @@ function ServicesForm({
       ),
       (0, import_react99.createElement)(
         Row4,
-        { label: t("DeepSeek Web Search") },
+        { label: t("DeepSeek Web Search"), settingId: "svc-web-search" },
         onOpenWebSearch ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenWebSearch }, t("Configure")) : pluginsAvailable ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenPlugins }, t("Open Plugins")) : null
       ),
       saved || busy ? (0, import_react99.createElement)(
@@ -100619,7 +100641,7 @@ function ServicesForm({
       { key: "caps" },
       (0, import_react99.createElement)(
         Row4,
-        { label: t("Image and document reading"), tour: "svc-ocr" },
+        { label: t("Image and document reading"), tour: "svc-ocr", settingId: "svc-ocr" },
         (0, import_react99.createElement)(
           "div",
           { className: "bt-svc-actions" },
@@ -100634,7 +100656,7 @@ function ServicesForm({
       ),
       (0, import_react99.createElement)(
         Row4,
-        { label: t("Read replies aloud"), tour: "svc-tts" },
+        { label: t("Read replies aloud"), tour: "svc-tts", settingId: "svc-tts" },
         (0, import_react99.createElement)(
           "div",
           { className: "bt-svc-actions" },
@@ -100651,7 +100673,7 @@ function ServicesForm({
       ),
       prefs.tts === "deepseek" ? (0, import_react99.createElement)(
         Row4,
-        { label: t("Voice") },
+        { label: t("Voice"), settingId: "svc-voice" },
         (0, import_react99.createElement)(Choice2, {
           label: t("Voice"),
           value: prefs.voice,
@@ -100663,7 +100685,7 @@ function ServicesForm({
       ) : null,
       (0, import_react99.createElement)(
         Row4,
-        { label: t("Speech recognition"), hint: asrHint },
+        { label: t("Speech recognition"), hint: asrHint, settingId: "svc-asr" },
         (0, import_react99.createElement)(
           "div",
           { className: "bt-svc-actions" },
@@ -101206,52 +101228,165 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
 var import_react101 = require("react");
 init_i18n();
 var SEARCH_ENTRIES = [
-  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", keywords: "home status summary 概览 首页 状态" },
-  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
-  { id: "general", label: "General", group: "General", page: "general", icon: "general", keywords: "basics language workspace 语言 工作区" },
-  { id: "default-model", label: "Default model", group: "General", page: "general", icon: "general", keywords: "new bots model 默认模型" },
-  { id: "default-agent-preset", label: "Agent preset", group: "General", page: "general", icon: "general", keywords: "new bots team default preset 新建 默认预设" },
-  { id: "enter-send", label: "Enter sends message", group: "General", page: "general", icon: "general", keywords: "input keyboard enter 回车 发送" },
-  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", keywords: "team workspace data location folder path 目录 位置 文件夹 总工作区 数据位置" },
-  { id: "network", label: "Proxy", group: "General", page: "general", icon: "general", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义" },
-  { id: "memory", label: "Memory", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回" },
-  { id: "memory-review", label: "Automatic memory review", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider 自动审查 记忆 模型" },
-  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
-  { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
-  { id: "notifications", label: "Notifications", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "notify alert desktop badge mute system notifications 通知 提醒 桌面通知 角标 静音" },
-  { id: "permission", label: "Default permissions", group: "General", page: "general", icon: "general", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批" },
-  { id: "mode", label: "Classic Agent mode", group: "General", page: "general", icon: "general", requiresSurface: true, keywords: "bot mode agent mode surface 经典模式 切换" },
-  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 浏览器 经典模式 收件箱 切换" },
-  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
-  { id: "layout", label: "Message layout", group: "Appearance", page: "appearance", icon: "appearance", keywords: "bubble flat text bubble width text width show thinking 气泡 平铺 宽度 气泡宽度 正文宽度 显示思考过程 思考" },
-  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", keywords: "interface motion bot animation quiet normal lively full reduced 界面动效 动画 安静 正常 活泼" },
-  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", keywords: "api key openai anthropic gemini deepseek endpoint custom context window max output reasoning retry advanced settings 模型 服务商 密钥 接口 自定义 上下文 推理 重试 高级设置" },
-  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", keywords: "cli claude codex antigravity acp 本地 代理" },
-  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", keywords: "batch switch models 批量 切换 模型" },
-  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", keywords: "ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档" },
-  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", keywords: "main bot create private 主bot 新建 隐私" },
-  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", keywords: "room members admin 群聊 群组 成员" },
-  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", keywords: "cron timer automation 定时任务 周期" },
-  { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", keywords: "github mail email notion figma linear slack 连接器 邮箱 应用" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 聊天软件" },
-  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", keywords: "mobile app qr relay android ios remote 手机 二维码 远控 配对" },
-  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", keywords: "token port client external agent mcp api 端口 令牌" },
-  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能" },
-  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
-  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
-  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", keywords: "shared mcp skill pack 能力 技能 包" },
-  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", keywords: "encrypt passphrase password keys 密钥 加密 口令" },
-  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
-  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", keywords: "tokens cost stats chart 用量 统计 消耗" },
-  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
-  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
-  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", keywords: "bug error log diagnostics issue 反馈 报错 日志 诊断" }
+  // Overview & Account
+  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", isPage: true, keywords: "home status summary 概览 首页 状态 总览" },
+  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", isPage: true, keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
+  { id: "cloud-sign-in", label: "Sign in", group: "Account", page: "account", icon: "account", settingId: "cloud-sign-in", keywords: "login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号" },
+  // General
+  { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
+  { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
+  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
+  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
+  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
+  { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
+  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
+  { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
+  { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
+  { id: "network", label: "Proxy", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun vpn 代理 网络代理 网络 系统代理 直连 自定义 科学上网" },
+  { id: "network-proxy-address", label: "Proxy address", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy url host port http socks5 clash 代理地址 代理端口 地址" },
+  { id: "network-proxy-bypass", label: "Bypass", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy bypass no proxy localhost direct exclude 绕过代理 代理排除 直连名单" },
+  { id: "mode", label: "Classic Agent mode", group: "General", section: "Mode", page: "general", icon: "general", settingId: "surface-mode", requiresSurface: true, keywords: "bot mode agent mode surface classic switch 经典模式 经典 Agent 模式 切换模式" },
+  { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
+  { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
+  { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
+  { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
+  { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
+  { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
+  { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
+  { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
+  // Shortcuts
+  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
+  // Appearance
+  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
+  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗" },
+  { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
+  { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
+  { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
+  { id: "colors-text", label: "Text color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-text", keywords: "text color foreground font color 文字颜色 字体颜色 前景色" },
+  { id: "colors-sidebar", label: "Sidebar", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-sidebar", expandColorsMore: true, keywords: "sidebar color theme more colors 侧栏颜色 侧边栏颜色 颜色" },
+  { id: "colors-bubble", label: "Bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bubble", expandColorsMore: true, keywords: "bubble color bot message more colors 气泡颜色 消息气泡 颜色" },
+  { id: "colors-card", label: "Card", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-card", expandColorsMore: true, keywords: "card surface color more colors 卡片颜色 颜色" },
+  { id: "colors-user-bubble", label: "Your bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-user", expandColorsMore: true, keywords: "your bubble user message color more colors 你的气泡 用户气泡 颜色" },
+  { id: "colors-user-text", label: "Your bubble text", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-userText", expandColorsMore: true, keywords: "your bubble text user message text color 你的气泡文字 颜色" },
+  { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
+  { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
+  { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
+  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
+  { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
+  { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
+  { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
+  { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版" },
+  { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
+  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
+  { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
+  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation effects reduced quiet normal lively 动效 动画 界面动效" },
+  { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
+  { id: "bot-animation", label: "Bot animation", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "bot-animation", keywords: "bot animation avatar character quiet normal lively Bot 动效 头像动画 安静 正常 活泼" },
+  { id: "custom-css", label: "Your stylesheet", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "custom-css", keywords: "stylesheet custom css style override 样式表 自定义样式 自定义 CSS" },
+  { id: "restore-appearance", label: "Restore default appearance", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "restore-appearance", keywords: "restore reset default appearance theme 恢复默认外观 重置外观 重置主题" },
+  // Models
+  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
+  { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
+  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
+  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
+  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
+  { id: "svc-ocr", label: "Image and document reading", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-ocr", keywords: "ocr pdf word ppt image document reading parse 识图 图片识别 文档阅读 PDF 解析" },
+  { id: "svc-tts", label: "Read replies aloud", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-tts", keywords: "tts text to speech read aloud audio speak voice 语音 朗读 朗读回复 语音朗读 语音播报 语音合成" },
+  { id: "svc-voice", label: "Voice", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-voice", keywords: "tts voice speaker timbre tone 音色 声音 朗读音色" },
+  { id: "svc-asr", label: "Speech recognition", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-asr", keywords: "asr speech recognition voice input dictation microphone stt 语音识别 语音输入 听写 麦克风 转文字" },
+  { id: "svc-web-search", label: "DeepSeek Web Search", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-web-search", keywords: "deepseek web search api official 官方联网搜索 联网搜索" },
+  // Team
+  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", isPage: true, keywords: "main bot create private list 机器人 主bot 新建 隐私" },
+  { id: "main-bots", label: "Main Bots", group: "Team", section: "Bots", page: "bots", icon: "bots", settingId: "main-bots", keywords: "main bot primary tile default bot 主 Bot 主磁贴 默认机器人" },
+  { id: "new-bot", label: "New Bot", group: "Team", section: "Bots", page: "bots", target: "new", icon: "bots", keywords: "create add new bot 新建 Bot 创建机器人" },
+  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
+  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
+  // Connect
+  { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
+  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
+  { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
+  { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
+  { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
+  { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
+  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },
+  { id: "api-enable", label: "Enable local API server", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-enable", keywords: "local api server port bind host http enable 启用本地 API 服务 端口 本地服务" },
+  { id: "api-openai-compat", label: "OpenAI compatibility", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-openai-compat", keywords: "openai compat v1 chat completions endpoint OpenAI 兼容 兼容接口" },
+  { id: "api-tokens", label: "Access tokens", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-tokens", keywords: "access tokens bearer api key create revoke 访问令牌 令牌 Token" },
+  { id: "api-audit", label: "Recent API activity", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-audit", keywords: "audit log api requests activity API 活动 审计日志 请求记录" },
+  // Tools
+  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
+  { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
+  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
+  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin ego playwright chrome extension 浏览器插件 浏览器引擎" },
+  { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
+  { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
+  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
+  { id: "ws-search-provider", label: "Search provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-provider", keywords: "search provider engine tavily brave exa serper google bing deepseek 搜索提供方 搜索引擎 联网搜索" },
+  { id: "ws-results-per-search", label: "Results per search", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-results-per-search", keywords: "results per search limit count 每次搜索结果数 搜索条数" },
+  { id: "ws-rate-limit", label: "Search requests per second", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-rate-limit", keywords: "rate limit requests per second qps throttle 每秒搜索请求数 限速 频率" },
+  { id: "ws-send-original", label: "Send original question", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-send-original", keywords: "send original question query context 发送原始问题 原始查询" },
+  { id: "ws-search-billing", label: "Search billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-billing", keywords: "search billing account api key deepseek 搜索计费 计费方式" },
+  { id: "ws-fetch-provider", label: "Fetch provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-provider", keywords: "web fetch provider http scraper crawler 抓取提供方 网页抓取" },
+  { id: "ws-fetch-billing", label: "Fetch billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-billing", keywords: "fetch billing account api key 抓取计费 网页抓取计费" },
+  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
+  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
+  { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
+  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
+  // Plugins & Usage
+  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
+  // About, Privacy, Feedback
+  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
+  { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
+  { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
+  { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
+  { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
+  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
+  { id: "privacy-usage", label: "Anonymous usage statistics", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-usage", keywords: "telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集" },
+  { id: "privacy-errors", label: "Anonymous error reports", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-errors", keywords: "error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报" },
+  { id: "privacy-session-log", label: "Upload Session Log to DeepSeek API", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-session-log", keywords: "upload session log deepseek dsh telemetry 上传会话日志 会话日志" },
+  { id: "privacy-feedback-sessions", label: "Send feedback sessions to DeepSeek", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-feedback-sessions", keywords: "send feedback sessions deepseek telemetry 发送反馈会话 反馈数据" },
+  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", isPage: true, keywords: "bug error log diagnostics issue report 反馈 报错 日志 诊断 问题反馈" },
+  { id: "feedback-diagnostics", label: "Diagnostics", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-diagnostics", keywords: "diagnostics copy report system info 诊断信息 复制诊断" },
+  { id: "feedback-error-log", label: "Error log", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-error-log", keywords: "error log recent errors open log file 错误日志 最近错误 日志文件" }
 ];
 var DSH_KEYWORDS = {
   account: "account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值",
   plugins: "plugins web search shell bash agent loop extension 插件 网页搜索 命令执行 运行 扩展",
   "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
   "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
+};
+var DSH_GENERAL_ITEM_META = {
+  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
+  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
+  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
+  "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
+};
+var SHORTCUT_KEYWORDS = {
+  palette: "search command palette find 搜索 命令面板",
+  "switch-surface": "classic agent bot mode surface 切换模式 经典模式",
+  inbox: "inbox notifications approvals 收件箱 通知 审批",
+  "prev-chat": "previous conversation chat 上一个对话",
+  "next-chat": "next conversation chat 下一个对话",
+  "history-back": "back history navigate 后退 历史",
+  "history-forward": "forward history navigate 前进 历史",
+  sidebar: "sidebar toggle left panel 侧边栏 切换侧边栏",
+  "right-panel": "right panel toggle inspector 右侧栏 右侧面板",
+  browser: "browser toggle bot browser 浏览器 切换浏览器",
+  terminal: "terminal shell console 终端 打开终端",
+  details: "details info panel 详情 切换详情",
+  memory: "memory panel knowledge 记忆 打开记忆",
+  "new-chat": "new chat conversation 新建对话",
+  "focus-composer": "focus message input composer 聚焦输入框 输入框",
+  "group-search": "search in group find message 群内搜索 搜索消息",
+  "stop-turn": "stop generating cancel abort 停止生成 中断",
+  settings: "open settings preferences 打开设置"
 };
 var ENGINE_PLUGIN_SEARCH_ENTRIES = [
   { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
@@ -101268,17 +101403,160 @@ var ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
   { id: "engine:subagent", label: "Subagents", page: "plugins", target: "diagnostics:subagent", icon: "bot-models", surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
 ];
 var QUICK_IDS = ["general", "appearance", "models", "bots", "plugins", "connectors", "usage"];
-var matches2 = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
-var scoreSetting = (entry, raw, tokens) => {
-  const titles = [entry.title, entry.label].filter(Boolean).map((text) => text.toLowerCase());
-  const metas = [entry.meta, entry.group].filter(Boolean).map((text) => text.toLowerCase());
-  if (titles.some((title) => title === raw)) return 4;
-  if (titles.some((title) => title.startsWith(raw))) return 3;
-  if (titles.some((title) => tokens.every((token) => title.includes(token)))) return 2;
-  if (tokens.some((token) => titles.some((title) => title.includes(token)) || metas.some((meta) => meta.includes(token)))) return 1;
-  return 0;
-};
 var PER_KIND = 6;
+var MAX_SETTING_HITS = 16;
+var CJK_RE = /[\u4e00-\u9fff]/;
+var ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|禁用|取消|停用|查看|配置|换一下|换个|改一下|调一下|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|开关|功能|选项|一下)$/g;
+var normalize = (text) => String(text ?? "").toLowerCase().replace(/[\s_\-/·:：›>]+/g, " ").trim();
+function stripZhFillers(raw) {
+  let out = raw.replace(/\s+/g, "");
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(ZH_FILLER_RE, "");
+  } while (out !== prev && out.length >= 2);
+  return out.replace(/的/g, "");
+}
+function cjkChunks(core) {
+  if (core.length < 3) return [core];
+  const chunks = [];
+  for (let i = 0; i < core.length - 1; i += 2) chunks.push(core.slice(i, i + 2));
+  if (core.length % 2 === 1) chunks.push(core.slice(-2));
+  return [...new Set(chunks)];
+}
+function buildQueryPlan(query) {
+  const str = String(query ?? "");
+  const raw = str.trim().toLowerCase();
+  const norm3 = normalize(str);
+  const tokens = norm3.split(" ").filter(Boolean);
+  const hasCjk = CJK_RE.test(norm3);
+  const stripped = hasCjk ? stripZhFillers(norm3) : "";
+  const core = stripped && stripped !== norm3.replace(/\s+/g, "") && stripped.length >= 2 ? stripped : "";
+  const chunks = hasCjk && tokens.length === 1 && (core || norm3).length >= 4 ? cjkChunks(core || norm3) : [];
+  return { raw, norm: norm3, compact: norm3.replace(/\s+/g, ""), tokens, hasCjk, core, chunks };
+}
+var matchesTokens = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
+function matchSetting(entry, plan) {
+  const { norm: norm3, compact: compact2, tokens, core, chunks } = plan;
+  const titleTexts = [entry.title, entry.label].filter(Boolean).map(normalize);
+  const titleCompacts = titleTexts.map((s) => s.replace(/\s+/g, ""));
+  const metaTexts = [entry.meta, entry.group, entry.section].filter(Boolean).map(normalize);
+  const kwText = entry.kwNorm ?? "";
+  const haystack = entry.haystack;
+  const haystackCompact = entry.haystackCompact;
+  let base = -1;
+  if (matchesTokens(haystack, tokens) || compact2.length >= 2 && haystackCompact.includes(compact2)) {
+    if (titleTexts.some((s) => s === norm3) || titleCompacts.some((s) => s === compact2)) base = 100;
+    else if (titleTexts.some((s) => s.startsWith(norm3)) || titleCompacts.some((s) => s.startsWith(compact2))) base = 86;
+    else if (titleTexts.some((s) => s.includes(norm3)) || titleCompacts.some((s) => s.includes(compact2))) base = 76;
+    else if (titleTexts.some((s) => tokens.every((tok) => s.includes(tok)))) base = 68;
+    else if (tokens.every((tok) => titleTexts.some((s) => s.includes(tok)) || metaTexts.some((s) => s.includes(tok)))) base = 52;
+    else if (entry.kwWords?.some((word) => word === norm3 || word === compact2)) base = 46;
+    else if (tokens.some((tok) => titleTexts.some((s) => s.includes(tok)))) base = 42;
+    else if (kwText.includes(norm3)) base = 36;
+    else base = 28;
+  } else if (core && (haystack.includes(core) || haystackCompact.includes(core))) {
+    if (titleCompacts.some((s) => s === core)) base = 82;
+    else if (titleCompacts.some((s) => s.includes(core))) base = 66;
+    else if (entry.kwWords?.some((word) => word === core)) base = 44;
+    else base = 30;
+  } else if (chunks.length >= 2 && chunks.every((chunk) => haystackCompact.includes(chunk))) {
+    const titleHits = chunks.filter((chunk) => titleCompacts.some((s) => s.includes(chunk))).length;
+    base = titleHits === chunks.length ? 58 : titleHits > 0 ? 38 : 24;
+  }
+  if (base < 0) return -1;
+  let bonus = 0;
+  if (entry.isShortcut) bonus -= 8;
+  else if (!entry.isPage && base < 100) bonus += 4;
+  else if (entry.isPage && base === 100) bonus += 4;
+  else if (entry.isPage && base < 60) bonus -= 4;
+  return base + bonus;
+}
+function settingMeta(entry) {
+  const groupText = entry.group ? t(entry.group) : "";
+  const sectionText = entry.section ? t(entry.section) : "";
+  const titleText = t(entry.label);
+  if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText;
+  if (!groupText) return sectionText;
+  return `${groupText} › ${sectionText}`;
+}
+function buildHaystack(entry, title, meta) {
+  const kwNorm = normalize(entry.keywords ?? "");
+  const kwWords = kwNorm ? kwNorm.split(" ").filter(Boolean) : [];
+  const full2 = normalize(`${entry.label ?? ""} ${title} ${entry.group ?? ""} ${entry.section ?? ""} ${meta} ${entry.keywords ?? ""}`);
+  return {
+    kwNorm,
+    kwWords,
+    haystack: full2,
+    haystackCompact: full2.replace(/\s+/g, "")
+  };
+}
+function dynamicDshItemEntries(dsh) {
+  const items = dsh?.items ?? [];
+  if (items.length === 0) return [];
+  const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
+  const locale = dsh?.preferences?.locale;
+  const entries3 = [];
+  for (const row of items) {
+    const id = row?.id;
+    if (!id || handled.has(id)) continue;
+    const known = DSH_GENERAL_ITEM_META[id];
+    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
+    let prefTitle = "";
+    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
+      try {
+        const translated2 = locale.bind(known.localeNs)(known.localeKey);
+        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
+      } catch {
+      }
+    }
+    const label = known?.label || hostLabel || id;
+    const title = hostLabel || prefTitle || t(label);
+    const meta = `${t("General")} › ${t("Advanced")}`;
+    const keywords = known?.keywords ?? id;
+    entries3.push({
+      id: `dsh-item:${id}`,
+      kind: "setting",
+      label,
+      group: "General",
+      section: "Advanced",
+      page: "general",
+      icon: "general",
+      settingId: id,
+      expandAdvanced: true,
+      title,
+      meta,
+      ...buildHaystack({ label, group: "General", section: "Advanced", keywords }, title, meta)
+    });
+  }
+  return entries3;
+}
+function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
+  const host = ownWindow ? "desktop" : "plugin";
+  const classic = surfaceMode === "agent";
+  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
+  return defs.map((def) => {
+    const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
+    const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
+    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
+    const extraKw = SHORTCUT_KEYWORDS[def.id] ?? (def.slot === 0 ? "quick switch conversation bot 1 9 快速切换 切换对话" : "");
+    const keywords = `shortcut hotkey keybind 快捷键 ${extraKw}`;
+    return {
+      id: `shortcut:${def.id}`,
+      kind: "setting",
+      isShortcut: true,
+      label: rawLabel,
+      group: "General",
+      section: "Keyboard shortcuts",
+      page: "shortcuts",
+      icon: "shortcuts",
+      settingId: `shortcut:${def.id}`,
+      title,
+      meta,
+      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
+    };
+  });
+}
 function quickHits({ roster, pageAvailable = () => true, hasSurface = false }) {
   const settings = QUICK_IDS.map((id) => SEARCH_ENTRIES.find((entry) => entry.id === id)).filter((entry) => entry && pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface)).map((entry) => ({ ...entry, kind: "setting", title: t(entry.label), meta: t(entry.group) }));
   const bots = (roster.bots ?? []).slice(0, 4).map((bot) => ({
@@ -101293,52 +101571,80 @@ function quickHits({ roster, pageAvailable = () => true, hasSurface = false }) {
   return [...settings, ...bots];
 }
 function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
-  const raw = query.trim().toLowerCase();
-  const tokens = raw.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return [];
+  const plan = buildQueryPlan(query);
+  if (plan.tokens.length === 0) return [];
   const dshSections = dsh?.sections ?? [];
+  const dshItems = dsh?.items ?? [];
+  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
+  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
   const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
   const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
   const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
+  const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
+  const flatLayout = layoutOf(roster?.prefs) === "flat";
   const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
   const surfaceMode = dsh?.surfaceMode ?? "bot";
   const engineEntries = [
-    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => ({
-      ...entry,
-      kind: "setting",
-      title: t(entry.label),
-      meta: t("Engine"),
-      haystack: `${entry.label} ${t(entry.label)} dsh engine ${t("Engine")} ${entry.keywords}`.toLowerCase()
-    })) : [],
-    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => ({
-      ...entry,
-      kind: "setting",
-      title: t(entry.label),
-      meta: t("Plugins"),
-      haystack: `${entry.label} ${t(entry.label)} plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}`.toLowerCase()
-    })) : []
+    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => {
+      const title = t(entry.label);
+      const meta = t("Engine");
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `dsh engine ${t("Engine")} ${entry.keywords}` }, title, meta)
+      };
+    }) : [],
+    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => {
+      const title = t(entry.label);
+      const meta = `${t("Plugins")} › ${t("Advanced")}`;
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}` }, title, meta)
+      };
+    }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const settings = [
-    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true)).map((entry) => ({
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+    const title = t(entry.label);
+    const meta = settingMeta(entry);
+    return {
       ...entry,
       kind: "setting",
-      title: t(entry.label),
-      meta: t(entry.group),
-      haystack: `${entry.label} ${t(entry.label)} ${entry.group} ${t(entry.group)} ${entry.keywords}`.toLowerCase()
-    })),
-    ...extra.map((row) => ({
+      title,
+      meta,
+      ...buildHaystack(entry, title, meta)
+    };
+  });
+  const dshExtraEntries = extra.map((row) => {
+    const title = row.label;
+    const meta = t("Engine");
+    return {
       id: `dsh:${row.id}`,
       kind: "setting",
-      title: row.label,
-      meta: t("Engine"),
+      isPage: true,
+      label: row.label,
+      title,
+      meta,
       page: "dsh",
       dshId: row.id,
       dshRow: row,
-      haystack: `${row.label} ${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}`.toLowerCase()
-    })),
-    ...engineEntries
-  ].filter((entry) => matches2(entry.haystack, tokens)).sort((a, b2) => scoreSetting(b2, raw, tokens) - scoreSetting(a, raw, tokens));
+      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}` }, title, meta)
+    };
+  });
+  const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
+  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
+  const scoredSettings = [
+    ...baseSettings,
+    ...dshExtraEntries,
+    ...dshGeneralEntries,
+    ...engineEntries,
+    ...shortcutEntries
+  ].map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
     kind: "bot",
@@ -101347,8 +101653,8 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     meta: modelLine(bot, roster),
     page: "bots",
     target: bot.id,
-    haystack: `${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`.toLowerCase()
-  })).filter((entry) => matches2(entry.haystack, tokens)).slice(0, PER_KIND);
+    haystack: normalize(`${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
   const rooms = (roster.rooms ?? []).map((room2) => ({
     id: `room:${room2.id}`,
     kind: "room",
@@ -101357,10 +101663,10 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     meta: t("{count} members", { count: room2.members?.length ?? 0 }),
     page: "groups",
     target: room2.id,
-    haystack: `${room2.name} ${t("Group chats")}`.toLowerCase()
-  })).filter((entry) => matches2(entry.haystack, tokens)).slice(0, PER_KIND);
+    haystack: normalize(`${room2.name} ${t("Group chats")}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
   const usable = (roster.models ?? []).filter((entry) => !entry.needsKey && !isLocalRoute(entry.ref));
-  const models2 = usable.filter((entry) => matches2(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`.toLowerCase(), tokens)).slice(0, 3).flatMap((entry) => {
+  const models2 = usable.filter((entry) => matchesTokens(normalize(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`), plan.tokens)).slice(0, 3).flatMap((entry) => {
     const name = modelName(entry, usable);
     const movers = (roster.bots ?? []).filter((bot) => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref);
     return [
@@ -101368,9 +101674,42 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
       movers.length > 0 ? { id: `switch:${entry.ref}`, kind: "action", title: t("Switch Bots to {model}…", { model: name }), meta: t("Bot models"), page: "bot-models", target: entry.ref } : null
     ].filter(Boolean);
   });
-  return [...settings, ...bots, ...rooms, ...models2];
+  return [...scoredSettings, ...bots, ...rooms, ...models2];
 }
 var KIND_TITLES = { setting: "Settings", bot: "Bots", room: "Group chats", model: "Models", action: "Models" };
+function highlightTitle(text, plan) {
+  if (!text || !plan || plan.tokens.length === 0) return text;
+  const needles = [...new Set([
+    ...plan.raw.length >= 1 ? [plan.raw] : [],
+    ...plan.tokens,
+    ...plan.core ? [plan.core] : [],
+    ...plan.chunks
+  ].filter((s) => s.length >= 1))].sort((a, b2) => b2.length - a.length);
+  if (needles.length === 0) return text;
+  const lower = text.toLowerCase();
+  const ranges = [];
+  for (const needle of needles) {
+    let from = 0;
+    while (from < lower.length) {
+      const at3 = lower.indexOf(needle, from);
+      if (at3 < 0) break;
+      const end = at3 + needle.length;
+      if (!ranges.some(([s, e]) => at3 < e && end > s)) ranges.push([at3, end]);
+      from = end;
+    }
+  }
+  if (ranges.length === 0) return text;
+  ranges.sort((a, b2) => a[0] - b2[0]);
+  const out = [];
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start > cursor) out.push(text.slice(cursor, start));
+    out.push((0, import_react101.createElement)("mark", { key: `${start}:${end}`, className: "bt-set-search-mark" }, text.slice(start, end)));
+    cursor = end;
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return (0, import_react101.createElement)(import_react101.Fragment, null, ...out);
+}
 function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface, onPick, onClose, returnFocus = false }) {
   const [query, setQuery] = (0, import_react101.useState)("");
   const [index, setIndex] = (0, import_react101.useState)(0);
@@ -101384,9 +101723,10 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
     };
   }, []);
   const empty = query.trim() === "";
+  const queryPlan = (0, import_react101.useMemo)(() => empty ? null : buildQueryPlan(query), [empty, query]);
   const hits = (0, import_react101.useMemo)(
     () => empty ? quickHits({ roster, pageAvailable, hasSurface }) : searchHits(query, { roster, extra, dsh, pageAvailable, hasSurface }),
-    [empty, query, roster, extra, dsh, hasSurface]
+    [empty, query, roster, extra, dsh, pageAvailable, hasSurface]
   );
   (0, import_react101.useEffect)(() => {
     setIndex(0);
@@ -101434,7 +101774,7 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
         onClick: () => pick2(hit)
       },
       icon4(hit),
-      (0, import_react101.createElement)("span", { className: "bt-set-search-title" }, hit.title),
+      (0, import_react101.createElement)("span", { className: "bt-set-search-title" }, empty ? hit.title : highlightTitle(hit.title, queryPlan)),
       hit.meta && hit.meta !== hit.title ? (0, import_react101.createElement)("span", { className: "bt-set-search-meta" }, hit.meta) : null
     ));
   });
@@ -101528,7 +101868,7 @@ function labelForDef(def, classic = false) {
   const key = classic && def.classicLabel ? def.classicLabel : def.label;
   return def.labelVars ? t(key, def.labelVars) : t(key);
 }
-function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore }) {
+function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store);
   const mac = isMacPlatform();
   const classic = surfaceMode === "agent";
@@ -101540,6 +101880,9 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
   const hasMemory = !classic;
   const hasGroupSearch = !classic;
   const [query, setQuery] = (0, import_react102.useState)("");
+  (0, import_react102.useEffect)(() => {
+    if (resetFilterToken) setQuery("");
+  }, [resetFilterToken]);
   const [recordingId, setRecordingId] = (0, import_react102.useState)(null);
   const [notice, setNotice] = (0, import_react102.useState)(null);
   const recordingRef = (0, import_react102.useRef)(null);
@@ -101784,7 +102127,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const label = labelForDef(def, classic);
         return (0, import_react102.createElement)(
           "div",
-          { key: def.id, className: "bt-sc-item", "data-shortcut-row": def.id },
+          { key: def.id, className: "bt-sc-item", "data-shortcut-row": def.id, "data-setting": `shortcut:${def.id}` },
           (0, import_react102.createElement)(
             Row4,
             {
@@ -103195,7 +103538,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? (0, import_react104.createElement)(
       SettingSection,
-      { key: "mode", title: t("Mode") },
+      { key: "mode", title: t("Mode"), settingId: "surface-mode" },
       (0, import_react104.createElement)(SettingRow, { label: t("Bot mode") }, (0, import_react104.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: () => actions.setSurface("bot") }, t("Switch")))
     ) : null,
     (0, import_react104.createElement)(
@@ -103203,7 +103546,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       { key: "new-bots", title: t("New Bots") },
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Default model"), className: "bt-set-model", tour: "default-model" },
+        { label: t("Default model"), className: "bt-set-model", tour: "default-model", settingId: "default-model" },
         (0, import_react104.createElement)(ModelMenu, {
           bot: { id: "new-bots", name: t("New Bots"), model: isLocalRoute(prefs.defaultBotModel) ? void 0 : prefs.defaultBotModel },
           roster,
@@ -103219,7 +103562,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       ),
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Agent preset"), className: "bt-set-model" },
+        { label: t("Agent preset"), className: "bt-set-model", settingId: "default-agent-preset" },
         (0, import_react104.createElement)(AgentPresetMenu, {
           value: prefs.defaultBotPreset,
           presets,
@@ -103240,12 +103583,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Enter sends message") },
+        { label: t("Enter sends message"), settingId: "enter-send" },
         (0, import_react104.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend })) })
       ),
       !basicDsh.includes("composer-enter") ? (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Enter while running") },
+        { label: t("Enter while running"), settingId: "enter-while-running" },
         (0, import_react104.createElement)(Choice, {
           label: t("Enter while running"),
           value: runningEnterMode(prefs),
@@ -103260,7 +103603,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       { key: "approvals", title: t("Approvals") },
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Approval model"), className: "bt-set-model" },
+        { label: t("Approval model"), className: "bt-set-model", settingId: "approval-model" },
         (0, import_react104.createElement)(ModelMenu, {
           bot: { id: "approval-model", name: t("Approval model"), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
           roster: { ...roster, models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
@@ -103278,7 +103621,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
     (0, import_react104.createElement)(NetworkSection, { key: "network" }),
     actions.setSurface && !inAgentMode ? (0, import_react104.createElement)(
       SettingSection,
-      { key: "classic-mode", title: t("Mode") },
+      { key: "classic-mode", title: t("Mode"), settingId: "surface-mode" },
       (0, import_react104.createElement)(
         SettingRow,
         { label: t("Classic Agent mode") },
@@ -103308,12 +103651,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       advancedOpen ? [
         (0, import_react104.createElement)(
           SettingRow,
-          { key: "recall", label: t("Bring up related memory") },
+          { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
           (0, import_react104.createElement)(Switch, { label: t("Bring up related memory"), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: (memoryAutoRecall) => run2(actions.setPrefs({ memoryAutoRecall })) })
         ),
         roster.memoryReviewAvailable === true ? (0, import_react104.createElement)(
           SettingRow,
-          { key: "memory-review", label: t("Automatic memory review") },
+          { key: "memory-review", label: t("Automatic memory review"), settingId: "memory-review" },
           (0, import_react104.createElement)(Switch, { label: t("Automatic memory review"), on: roster.memoryReview === true, disabled: readOnly, onChange: (memoryReview) => run2(actions.setPrefs({ memoryReview })) })
         ) : null,
         roster.memoryReviewAvailable === true ? (0, import_react104.createElement)(
@@ -103322,6 +103665,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
             key: "memory-review-model",
             label: t("Automatic memory review model"),
             className: "bt-set-model",
+            settingId: "memory-review-model",
             hint: t("Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.")
           },
           (0, import_react104.createElement)(ModelMenu, {
@@ -103338,17 +103682,17 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         ) : null,
         roster.learningAvailable === true ? (0, import_react104.createElement)(
           SettingRow,
-          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions") },
+          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
           (0, import_react104.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
         ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react104.createElement)(
           SettingRow,
-          { key: scope, label: t(label) },
+          { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
           (0, import_react104.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } })) })
         )),
         (0, import_react104.createElement)(
           SettingRow,
-          { key: "bg", label: t("Background commands after (seconds)") },
+          { key: "bg", label: t("Background commands after (seconds)"), settingId: "background-after" },
           (0, import_react104.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
         ),
         ...more.map((id) => dshItem(dsh, id))
@@ -103385,15 +103729,15 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   };
   return (0, import_react104.createElement)(
     SettingSection,
-    { title: t("Locations"), className: "bt-set-places", tour: "locations" },
+    { title: t("Locations"), className: "bt-set-places", tour: "locations", settingId: "locations" },
     (0, import_react104.createElement)(
       SettingRow,
-      { label: t("Team workspace") },
+      { label: t("Team workspace"), settingId: "team-workspace" },
       team === null ? null : (0, import_react104.createElement)(FolderMenu, { value: team, team: true, actions, run: run2, onPick: pickTeam, disabled: moving || readOnly })
     ),
     data === null ? null : (0, import_react104.createElement)(
       SettingRow,
-      { label: t("Data location"), hint: data.path },
+      { label: t("Data location"), hint: data.path, settingId: "data-location" },
       data.fixed ? null : (0, import_react104.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: () => {
         if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0));
       } }, t("Change…"))
@@ -103487,7 +103831,7 @@ function NetworkSection() {
   const dirty = saved === null || saved.mode !== "custom" || saved.url !== url.trim() || saved.bypass !== bypass.trim();
   return (0, import_react104.createElement)(
     SettingSection,
-    { title: t("Network"), className: "bt-set-network" },
+    { title: t("Network"), className: "bt-set-network", settingId: "network-proxy" },
     (0, import_react104.createElement)(
       SettingRow,
       { label: t("Proxy") },
@@ -103560,7 +103904,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
   };
   return (0, import_react104.createElement)(
     SettingSection,
-    { title: t("Main Bots"), tour: "main-bot" },
+    { title: t("Main Bots"), tour: "main-bot", settingId: "main-bots" },
     (0, import_react104.createElement)(
       "div",
       { className: "bt-main-bots", role: "group", "aria-label": t("Main Bots") },
@@ -103713,6 +104057,20 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const [palette, setPalette] = (0, import_react104.useState)(false);
   const [paletteFailures, setPaletteFailures] = (0, import_react104.useState)(0);
   const [advancedToken, setAdvancedToken] = (0, import_react104.useState)(0);
+  const [moreColorsToken, setMoreColorsToken] = (0, import_react104.useState)(0);
+  const [shortcutsResetToken, setShortcutsResetToken] = (0, import_react104.useState)(0);
+  const [settingFocusToken, setSettingFocusToken] = (0, import_react104.useState)(0);
+  const [searchSpot, setSearchSpot] = (0, import_react104.useState)(null);
+  const highlightedRef = (0, import_react104.useRef)({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null });
+  const clearSearchHighlight = (0, import_react104.useCallback)(() => {
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
+    highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
+    setSearchSpot(null);
+  }, []);
   const [tour, setTour] = (0, import_react104.useState)(() => !leaving && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const dialogRef = (0, import_react104.useRef)(null);
   const scrollRef = (0, import_react104.useRef)(null);
@@ -103766,9 +104124,10 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const startTour = (0, import_react104.useCallback)((mode) => {
     closeActiveQuotaPopover();
     setPalette(false);
+    clearSearchHighlight();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
-  }, []);
+  }, [clearSearchHighlight]);
   const dismissTour = (0, import_react104.useCallback)(() => {
     if (tourRef.current?.mode === "full") markTourSeen();
     setTour(null);
@@ -103776,8 +104135,9 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const openPalette = (0, import_react104.useCallback)(() => {
     closeActiveQuotaPopover();
     if (tourRef.current) dismissTour();
+    clearSearchHighlight();
     setPalette(true);
-  }, [dismissTour]);
+  }, [dismissTour, clearSearchHighlight]);
   (0, import_react104.useEffect)(() => {
     if (leaving || typeof window === "undefined") return void 0;
     const mac = isMac2();
@@ -103854,7 +104214,11 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const atHome = shown === "overview";
   const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
-  const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
+  const goBack = () => {
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
+    actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
+  };
   const navKey = section ? `dsh:${section.id}` : activeGroup.id;
   const lookPrefs = roster?.prefs?.appearance;
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ""}:${lookPrefs?.lineHeight ?? ""}:${lookPrefs?.density ?? ""}:${lookPrefs?.font ?? ""}:${t("Appearance")}`;
@@ -103873,6 +104237,14 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (hit.expandAdvanced) {
       pendingAdvancedScroll.current = true;
       setAdvancedToken((token) => token + 1);
+    }
+    if (hit.expandColorsMore) setMoreColorsToken((token) => token + 1);
+    if (hit.page === "shortcuts" && hit.settingId) setShortcutsResetToken((token) => token + 1);
+    if (hit.settingId) {
+      pendingSettingRef.current = { page: hit.page, settingId: hit.settingId, highlighted: false };
+      setSettingFocusToken((token) => token + 1);
+    } else {
+      pendingSettingRef.current = null;
     }
     if (hit.page === "dsh") go("dsh", hit.dshId);
     else go(hit.page, hit.target);
@@ -103903,12 +104275,21 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const request2 = (part) => requests.current.parts[part];
   (0, import_react104.useEffect)(() => {
     setError("");
-  }, [pageKey]);
+    const cur = highlightedRef.current;
+    if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
+  }, [pageKey, clearSearchHighlight]);
+  (0, import_react104.useEffect)(() => {
+    if (leaving) {
+      pendingSettingRef.current = null;
+      clearSearchHighlight();
+    }
+  }, [leaving, clearSearchHighlight]);
   (0, import_react104.useEffect)(() => {
     if (shown !== "general") {
       pendingAdvancedScroll.current = false;
       if (advancedToken !== 0) setAdvancedToken(0);
     }
+    if (shown !== "appearance" && moreColorsToken !== 0) setMoreColorsToken(0);
   }, [shown]);
   (0, import_react104.useEffect)(() => {
     if (!tour || tour.mode === "full") return;
@@ -103917,10 +104298,111 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   }, [tour, shown, section, depth]);
   const userScrolled = (0, import_react104.useRef)(false);
   const pendingAdvancedScroll = (0, import_react104.useRef)(false);
+  const pendingSettingRef = (0, import_react104.useRef)(null);
   const heading = (0, import_react104.useRef)(null);
   const headingTimer = (0, import_react104.useRef)(0);
-  (0, import_react104.useEffect)(() => () => clearTimeout(headingTimer.current), []);
+  (0, import_react104.useEffect)(() => () => {
+    clearTimeout(headingTimer.current);
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
+  }, []);
+  const syncSearchSpot = (el) => {
+    const dialogEl = dialogRef.current;
+    if (!el || !dialogEl || el.isConnected === false) {
+      if (highlightedRef.current.el === el) clearSearchHighlight();
+      else setSearchSpot(null);
+      return;
+    }
+    const measured = measureSpotlightElement(dialogEl, el);
+    setSearchSpot((prev) => {
+      if (!measured) return null;
+      if (prev && prev.left === measured.left && prev.top === measured.top && prev.width === measured.width && prev.height === measured.height) return prev;
+      return { ...measured, leaving: Boolean(prev?.leaving) };
+    });
+  };
+  const flashSetting = (el) => {
+    if (!el?.setAttribute) return;
+    clearSearchHighlight();
+    el.setAttribute("data-search-focus", "");
+    const dialogEl = dialogRef.current;
+    let raf = 0;
+    const track = () => {
+      if (highlightedRef.current.el !== el) return;
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (typeof requestAnimationFrame === "function") {
+        raf = requestAnimationFrame(() => {
+          if (highlightedRef.current.el === el) syncSearchSpot(el);
+        });
+      } else {
+        syncSearchSpot(el);
+      }
+    };
+    const onResize2 = () => track();
+    const onScroll = () => track();
+    if (typeof window !== "undefined") window.addEventListener?.("resize", onResize2);
+    dialogEl?.addEventListener?.("scroll", onScroll, true);
+    const stopTrack = () => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (typeof window !== "undefined") window.removeEventListener?.("resize", onResize2);
+      dialogEl?.removeEventListener?.("scroll", onScroll, true);
+    };
+    const fadeTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return;
+      setSearchSpot((prev) => prev ? { ...prev, leaving: true } : null);
+    }, 1900);
+    const clearTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return;
+      clearSearchHighlight();
+    }, 2250);
+    highlightedRef.current = { el, pageKey, fadeTimer, clearTimer, stopTrack };
+    syncSearchSpot(el);
+    track();
+  };
+  const findSettingEl = (box, settingId) => {
+    if (!box || !settingId) return null;
+    const raw = String(settingId);
+    const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(raw) : raw.replace(/[\0-\x1f\x7f"\\]/g, (ch) => `\\${ch.codePointAt(0).toString(16)} `);
+    const safeQuery = (selector) => {
+      try {
+        return box.querySelector?.(selector) ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const direct = safeQuery(`[data-setting="${esc}"]`) ?? safeQuery(`[data-item="${esc}"]`) ?? safeQuery(`[data-diagnostic-item="${esc}"]`);
+    if (direct) return direct;
+    if (raw === "enter-while-running") return safeQuery('[data-item="composer-enter"]');
+    if (raw === "color-mode") return safeQuery('[data-item="appearance"]');
+    if (raw === "svc-voice") return safeQuery('[data-setting="svc-tts"]');
+    if (raw === "cloud-sign-in") return safeQuery(".bt-dsh-section");
+    if (raw === "ws-results-per-search" || raw === "ws-rate-limit" || raw === "ws-send-original" || raw === "ws-search-billing") {
+      return safeQuery('[data-setting="ws-search-provider"]');
+    }
+    if (raw === "ws-fetch-billing") return safeQuery('[data-setting="ws-fetch-provider"]');
+    return null;
+  };
+  const scrollToSetting = () => {
+    const req = pendingSettingRef.current;
+    if (!req) return false;
+    const box = scrollRef.current ?? dialogRef.current?.querySelector?.(".bt-settings-scroll");
+    const target = findSettingEl(box, req.settingId);
+    if (!box || !target) return false;
+    const offset = Math.min(96, Math.round((box.clientHeight || 400) * 0.22));
+    const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - offset;
+    box.scrollTo?.({ top: Math.max(0, top), behavior: "auto" });
+    if (!req.highlighted) {
+      req.highlighted = true;
+      flashSetting(target);
+    } else if (highlightedRef.current.el === target) {
+      syncSearchSpot(target);
+    }
+    return true;
+  };
   const scrollToAdvanced = () => {
+    if (pendingSettingRef.current && scrollToSetting()) return true;
     const box = scrollRef.current ?? dialogRef.current?.querySelector?.(".bt-settings-scroll");
     const target = box?.querySelector?.('[data-tour="advanced"]');
     if (!box || !target) return false;
@@ -104024,6 +104506,54 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     };
   }, [shown, advancedToken]);
   (0, import_react104.useEffect)(() => {
+    if (settingFocusToken === 0 || !pendingSettingRef.current) return void 0;
+    const req = pendingSettingRef.current;
+    const inTarget = shown === req.page || parts && parts.some(([key]) => key === req.page);
+    if (!inTarget) return void 0;
+    userScrolled.current = false;
+    const settle = () => {
+      if (userScrolled.current || pendingSettingRef.current !== req) return;
+      scrollToSetting();
+    };
+    settle();
+    const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(settle) : 0;
+    const later = setTimeout(settle, 380);
+    let observer2 = null;
+    let stopObserve = 0;
+    const box = scrollRef.current ?? dialogRef.current?.querySelector?.(".bt-settings-scroll");
+    if (box && typeof ResizeObserver === "function") {
+      observer2 = new ResizeObserver(() => {
+        if (userScrolled.current || pendingSettingRef.current !== req) {
+          observer2?.disconnect();
+          observer2 = null;
+          return;
+        }
+        settle();
+      });
+      const observed = [...box.querySelectorAll?.("[data-part]") ?? []];
+      const children = [...box.children ?? []];
+      if (observed.length > 0) for (const el of observed) observer2.observe(el);
+      else if (children.length > 0) for (const el of children) observer2.observe(el);
+      else if (box.firstElementChild) observer2.observe(box.firstElementChild);
+      else observer2.observe(box);
+      stopObserve = setTimeout(() => {
+        observer2?.disconnect();
+        observer2 = null;
+        if (pendingSettingRef.current === req) pendingSettingRef.current = null;
+      }, 2400);
+    } else {
+      stopObserve = setTimeout(() => {
+        if (pendingSettingRef.current === req) pendingSettingRef.current = null;
+      }, 2400);
+    }
+    return () => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
+      clearTimeout(later);
+      clearTimeout(stopObserve);
+      observer2?.disconnect();
+    };
+  }, [shown, pageKey, jump, settingFocusToken]);
+  (0, import_react104.useEffect)(() => {
     userScrolled.current = false;
     if (!parts) return void 0;
     if (anchored.current === shown) {
@@ -104035,6 +104565,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     setSpied(shown);
     const settle = () => {
       if (userScrolled.current) return;
+      if (pendingSettingRef.current && scrollToSetting()) return;
       if (shown === "general" && pendingAdvancedScroll.current) {
         if (scrollToAdvanced()) return;
       }
@@ -104079,10 +104610,13 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const takeOver = () => {
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
+    pendingSettingRef.current = null;
     heading.current = null;
   };
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
     if (tabbed) {
       userScrolled.current = false;
       pendingAdvancedScroll.current = false;
@@ -104163,6 +104697,8 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   };
   const goUser = (nextPage, nextId) => {
     if (tourRef.current) dismissTour();
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
     go(nextPage, nextId);
   };
   const groupButton = (group) => {
@@ -104200,7 +104736,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       case "general":
         return (0, import_react104.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: advancedToken });
       case "shortcuts":
-        return (0, import_react104.createElement)(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? "bot", Section: SettingSection, Row: SettingRow });
+        return (0, import_react104.createElement)(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? "bot", Section: SettingSection, Row: SettingRow, resetFilterToken: shortcutsResetToken });
       case "models":
         return (0, import_react104.createElement)(ProvidersPage, { actions, roster, Section: SettingSection });
       case "local-agents":
@@ -104335,7 +104871,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         shown === "account" && hasCloudAccount ? (0, import_react104.createElement)(CloudAccountPage, { roster, actions, Section: SettingSection, Row: SettingRow }) : null,
         shown === "account" && hasAccount ? (0, import_react104.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null,
         shown === "general" ? (0, import_react104.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: advancedToken }) : null,
-        shown === "appearance" ? (0, import_react104.createElement)(AppearancePage, { roster, actions, run: run2, Section: SettingSection, Row: SettingRow, Choice, Switch, ownWindow: dsh?.ownWindow ?? dsh === void 0, dshRows: lookRows(dsh) }) : null,
+        shown === "appearance" ? (0, import_react104.createElement)(AppearancePage, { roster, actions, run: run2, Section: SettingSection, Row: SettingRow, Choice, Switch, ownWindow: dsh?.ownWindow ?? dsh === void 0, dshRows: lookRows(dsh), openMoreColors: moreColorsToken }) : null,
         shown === "plugins" && !enginePlugins ? (0, import_react104.createElement)(PluginsPage, {
           roster,
           actions,
@@ -104473,6 +105009,12 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       onClose: () => setPalette(false),
       returnFocus: true
     })) : null,
+    searchSpot && !tour && !leaving ? (0, import_react104.createElement)("div", {
+      className: "bt-tour-spot bt-search-spot",
+      "data-leaving": searchSpot.leaving ? "" : void 0,
+      "aria-hidden": true,
+      style: { left: searchSpot.left, top: searchSpot.top, width: searchSpot.width, height: searchSpot.height }
+    }) : null,
     leaving ? null : (0, import_react104.createElement)(SettingsTour, {
       tour,
       currentPage: activePart ?? shown,
@@ -112434,7 +112976,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   const draftText = () => `${message}${pasted?.text ?? ""}`;
   const close = () => actions.closeOverlay();
   const wanted = query.trim().toLowerCase();
-  const matches3 = roster.bots.filter((bot) => !picked.includes(bot.id) && bot.id !== admin && (wanted === "" || bot.name.toLowerCase().includes(wanted) || (bot.role ?? "").toLowerCase().includes(wanted)));
+  const matches2 = roster.bots.filter((bot) => !picked.includes(bot.id) && bot.id !== admin && (wanted === "" || bot.name.toLowerCase().includes(wanted) || (bot.role ?? "").toLowerCase().includes(wanted)));
   const choosingAdmin = group && admin === null;
   const exact = roster.bots.some((bot) => bot.name.toLowerCase() === wanted);
   const pickedBots = picked.map((id) => roster.byId[id]).filter(Boolean);
@@ -112535,7 +113077,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
       }) });
     }
   }
-  for (const bot of matches3) {
+  for (const bot of matches2) {
     options.push({ key: bot.id, bot, label: bot.name, hint: choosingAdmin ? t("Make admin") : group || picked.length > 0 ? t("Add to group chat") : void 0, run: () => openBot(bot) });
   }
   if (wanted !== "" && !exact && mode !== "search") options.push({ key: "create", icon: (0, import_react126.createElement)(PlusIcon), label: t("Create new Bot “{name}”", { name: query.trim() }), run: createBot });
@@ -116206,12 +116748,12 @@ function emitDel(rows2, text, from) {
 function emitAdd(rows2, text, to) {
   rows2.push({ kind: "add", text, from: null, to });
 }
-function walkMatches(midA, midB, head, matches3, rows2) {
+function walkMatches(midA, midB, head, matches2, rows2) {
   let i = 0;
   let j = 0;
   let added = 0;
   let removed = 0;
-  for (const match of matches3) {
+  for (const match of matches2) {
     while (i < match.i) {
       emitDel(rows2, midA[i], head + i + 1);
       removed += 1;
@@ -116250,18 +116792,18 @@ function lcsMatches(midA, midB) {
       table[row + j2] = midA[i2] === midB[j2] ? table[next + j2 + 1] + 1 : Math.max(table[next + j2], table[row + j2 + 1]);
     }
   }
-  const matches3 = [];
+  const matches2 = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
     if (midA[i] === midB[j]) {
-      matches3.push({ i, j });
+      matches2.push({ i, j });
       i += 1;
       j += 1;
     } else if (table[(i + 1) * stride + j] >= table[i * stride + j + 1]) i += 1;
     else j += 1;
   }
-  return matches3;
+  return matches2;
 }
 function greedyMatches(midA, midB) {
   const at3 = /* @__PURE__ */ new Map();
@@ -116271,7 +116813,7 @@ function greedyMatches(midA, midB) {
     if (list) list.push(j);
     else at3.set(line, [j]);
   }
-  const matches3 = [];
+  const matches2 = [];
   let lastJ = -1;
   const cursor = /* @__PURE__ */ new Map();
   for (let i = 0; i < midA.length; i += 1) {
@@ -116284,9 +116826,9 @@ function greedyMatches(midA, midB) {
     const j = list[start];
     cursor.set(midA[i], start + 1);
     lastJ = j;
-    matches3.push({ i, j });
+    matches2.push({ i, j });
   }
-  return matches3;
+  return matches2;
 }
 function computeDiffLines(before, after) {
   if (String(before ?? "").length > DIFF_CHARS_MAX || String(after ?? "").length > DIFF_CHARS_MAX) return { tooLarge: true };
@@ -116303,8 +116845,8 @@ function computeDiffLines(before, after) {
   const m = midB.length;
   const rows2 = [];
   for (let i = 0; i < head; i += 1) emitSame(rows2, a[i], i + 1, i + 1);
-  const matches3 = n * m > DIFF_MATRIX_MAX ? greedyMatches(midA, midB) : lcsMatches(midA, midB);
-  const { added, removed } = walkMatches(midA, midB, head, matches3, rows2);
+  const matches2 = n * m > DIFF_MATRIX_MAX ? greedyMatches(midA, midB) : lcsMatches(midA, midB);
+  const { added, removed } = walkMatches(midA, midB, head, matches2, rows2);
   for (let k = 0; k < tail; k += 1) emitSame(rows2, a[a.length - tail + k], a.length - tail + k + 1, b2.length - tail + k + 1);
   return { rows: rows2, added, removed };
 }
@@ -116445,8 +116987,8 @@ function SourceView({ text, label }) {
 }
 var MARK = { add: "+", del: "−", same: "" };
 function chooseBase({ file, host }) {
-  const matches3 = host?.kind === "host" && host.revision === file.revision && typeof host.before === "string";
-  if (matches3 && (file.reviewed !== true || host.baseRevision === file.baseRevision)) return { text: host.before, source: "host" };
+  const matches2 = host?.kind === "host" && host.revision === file.revision && typeof host.before === "string";
+  if (matches2 && (file.reviewed !== true || host.baseRevision === file.baseRevision)) return { text: host.before, source: "host" };
   return { text: file.base, source: "snapshot" };
 }
 function DiffView({ file, host, onReviewed }) {
