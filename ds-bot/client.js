@@ -39070,11 +39070,16 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
   let stopBackoff;
   let reported = "";
   const answered = /* @__PURE__ */ new Map();
-  const answer = async ({ id, botId }) => {
+  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
     let job = answered.get(id);
     if (job === void 0) {
       job = (async () => {
         try {
+          if (wantOpen) {
+            const opened = await browsers.openUrl?.(botId, url);
+            if (opened !== true) throw new Error("This Bot has no browser panel here.");
+            return { id, ok: true, opened: true };
+          }
           const result = { id, ok: true, page: await browsers.read(botId) };
           browsers.noteRead(botId);
           return result;
@@ -40317,6 +40322,27 @@ function createBrowserController({
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
+      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
+      // tab for that Bot, in its own strip, and the right panel switches to the browser.
+      browserOpenUrl: (botId, url) => {
+        const inst = ensureBrowsers();
+        if (!inst || typeof botId !== "string" || botId === "") return false;
+        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
+        if (!target) return false;
+        inst.ensureTabs(target.ownerId);
+        const tabId = inst.openTab(target.ownerId, url);
+        if (!tabId) return false;
+        ui.set((state) => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: "browser",
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state)
+        }));
+        return true;
+      },
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -40371,7 +40397,7 @@ function createBrowserController({
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
       const on2 = snapshot.browser === true;
-      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call2 });
+      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call2 });
       if (!on2 && stopReads) {
         stopReads();
         stopReads = null;
@@ -78045,6 +78071,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const labels2 = mdLabels();
   const linked = (0, import_react63.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
   const openFile = (0, import_react63.useMemo)(() => typeof actions?.openFile === "function" ? (target) => actions.openFile(typeof target === "string" ? { path: target, sessionId, ...selfId ? { botId: selfId } : {} } : { ...target, sessionId: target?.sessionId ?? sessionId, ...selfId && !target?.botId ? { botId: selfId } : {} }) : void 0, [actions, sessionId, selfId]);
+  const openPreviewUrl = (0, import_react63.useMemo)(() => typeof actions?.browserOpenUrl === "function" && selfId ? (url) => actions.browserOpenUrl(selfId, url) : void 0, [actions, selfId]);
   const revealFolder = (0, import_react63.useMemo)(() => typeof actions?.revealFolder === "function" ? (target) => actions.revealFolder(typeof target === "string" ? { path: target, sessionId } : { ...target, sessionId: target?.sessionId ?? sessionId }) : void 0, [actions, sessionId]);
   const mediaSessionId = imageSessionId ?? sessionId;
   const body = (0, import_react63.useMemo)(
@@ -78057,9 +78084,10 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       ...mediaSessionId ? { sessionId: mediaSessionId } : {},
       ...selfId ? { botId: selfId } : {},
       ...openFile ? { onOpenFile: openFile } : {},
-      ...revealFolder ? { onRevealFolder: revealFolder } : {}
+      ...revealFolder ? { onRevealFolder: revealFolder } : {},
+      ...openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}
     }),
-    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder]
+    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
   const row = (0, import_react63.useRef)(null);
   const [toolsOpen, setToolsOpen] = (0, import_react63.useState)(false);
@@ -117193,13 +117221,8 @@ function isLocalPreviewUrl(rawUrl) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) {
-    return true;
-  }
-  if (isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443") {
-    return true;
-  }
-  return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {
@@ -119179,7 +119202,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   beginSwitchRef.current = beginSwitch;
   const panelActions = (0, import_react138.useMemo)(() => {
     const next = { ...actions };
-    for (const name of ["openBrowser", "browserNewTab", "browserPick"]) {
+    for (const name of ["openBrowser", "browserNewTab", "browserPick", "browserOpenUrl"]) {
       if (actions[name]) next[name] = (...args) => {
         if (viewRef.current !== "browser") beginSwitchRef.current("browser");
         return actions[name](...args);
