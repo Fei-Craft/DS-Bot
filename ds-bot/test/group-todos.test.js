@@ -312,7 +312,12 @@ test('deleting the group deletes its list with the rest of the room', async (t) 
   const { call, tool, exec, stop, home } = start(baseTeam())
   t.after(stop)
   await tool('group_todo').execute({ group: 'Video Room', action: 'add', text: 'Only in this room' }, exec('chief'))
-  const deleted = await tool('delete_group').execute({ group: 'Video Room' }, exec('chief'))
+  // `delete_group` is guarded: the first call shows what would be deleted and returns a
+  // receipt, and the call runs when that receipt comes back.
+  const asked = await tool('delete_group').execute({ group: 'Video Room' }, exec('chief'))
+  const receipt = String(asked).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'deleting a group asks first and names the confirmation to send back')
+  const deleted = await tool('delete_group').execute({ group: 'Video Room', confirm: receipt }, exec('chief'))
   assert.match(deleted, /^Deleted "Video Room"\./)
 
   const state = (await call('state', {})).value
