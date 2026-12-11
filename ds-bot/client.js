@@ -50472,6 +50472,19 @@ var IM_PLATFORMS = [
     ],
     buttons: true,
     groups: true
+  },
+  {
+    id: "matrix",
+    name: "Matrix",
+    fields: [
+      { key: "homeserver", label: "Homeserver URL", hint: "https://matrix.example.org" },
+      { key: "userId", label: "User ID", hint: "@bot:example.org" },
+      { key: "accessToken", label: "Access token", secret: true },
+      { key: "roomId", label: "Room ID (optional)", hint: "!room:example.org" }
+    ],
+    buttons: false,
+    groups: true,
+    help: "https://spec.matrix.org/latest/client-server-api/"
   }
 ];
 var imPlatform = (id) => IM_PLATFORMS.find((platform) => platform.id === id);

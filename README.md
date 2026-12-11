@@ -164,7 +164,7 @@ For **browser remote (preview)**, pick **Open in a browser** or **Copy browser l
 
 ### IM
 
-In **Settings → Connect → IM**, link any bot or group chat to WeChat, Feishu, DingTalk, WeCom, QQ, Telegram, Discord or Slack. Chat, `@` bots in groups, and answer question/approval cards directly from your messaging app while your computer is running.
+In **Settings → Connect → IM**, link any bot or group chat to WeChat, Feishu, DingTalk, WeCom, QQ, Telegram, Discord, Slack or Matrix. Chat, `@` bots in groups, and answer question/approval cards directly from your messaging app while your computer is running.
 
 WeChat supports private chat with the QR-paired account only; WeChat and QQ enforce platform reply windows; WeChat, QQ and DingTalk use numbered replies instead of card buttons; secret cards cannot be submitted from IM apps.
 
