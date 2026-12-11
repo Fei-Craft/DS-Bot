@@ -77,6 +77,7 @@ export const ADAPTED_RETURN_TYPES = {
 const MAIL_DATA_TOOLS = new Set(['mail_read', 'mail_search', 'mail_list'])
 const EXTRA_DATA_TOOLS = new Set([
   'read_browser',
+  'open_browser',
   'read_document',
   'list_connectors',
   'list_capabilities',

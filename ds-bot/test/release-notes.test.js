@@ -97,10 +97,14 @@ test('validateReleaseNotes enforces plain, scannable user-facing copy for v0.4.7
     { version: '0.4.7', date: '2026-12-04', notes: { zh: { intro: '这是一段过长的开场介绍文字写了一大堆东西已经超过弹窗一屏简洁导语的上限了', items: ['短句'] } } },
   ]), /intro is too long/)
 
-  // Rejects more than 7 items on v0.4.7+.
+  // Rejects more than 20 items on v0.4.7+.
   assert.throws(() => validateReleaseNotes([
-    { version: '0.4.7', date: '2026-12-04', notes: { zh: ['一', '二', '三', '四', '五', '六', '七', '八'] } },
-  ]), /max 7/)
+    {
+      version: '0.4.7',
+      date: '2026-12-04',
+      notes: { zh: Array.from({ length: 21 }, (_, idx) => `条目 ${idx + 1}`) },
+    },
+  ]), /max 20/)
 
   // Historical entries <= 0.4.6 remain accepted without rewriting history.
   const legacy = validateReleaseNotes([
@@ -1272,6 +1276,14 @@ test('ReleaseNotesDialog renders embedded sponsor block with logo, Sponsored bad
 
   const sponsor = dom.window.document.querySelector('.bt-rn-sponsor')
   assert.ok(sponsor, 'renders sponsor block when configured on the current version')
+  // Pinned structure (#3713): sponsor must live OUTSIDE the scrollable body and
+  // directly above the footer — if release-notes-dialog.js moves it back inside
+  // .bt-rn-body (the origin/dev layout), these assertions must go red.
+  assert.equal(sponsor.closest('.bt-rn-body'), null, 'sponsor must sit outside the scrollable .bt-rn-body')
+  const foot = dom.window.document.querySelector('.bt-rn-dialog .bt-rn-foot')
+  assert.ok(foot, 'dialog renders footer')
+  assert.equal(sponsor.nextElementSibling, foot, 'sponsor is the element immediately above .bt-rn-foot')
+  assert.equal(foot.parentElement, sponsor.parentElement, 'sponsor and footer share the dialog as parent')
   assert.ok(sponsor.querySelector('.bt-rn-sponsor-logo svg'), 'renders built-in ModelGo vector logo')
   assert.match(sponsor.querySelector('.bt-rn-sponsor-tag').textContent, /Sponsored/)
   assert.match(sponsor.textContent, /ModelGo built in/)

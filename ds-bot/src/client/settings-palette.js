@@ -38,6 +38,7 @@ export const SEARCH_ENTRIES = [
   { id: 'memory', label: 'Bring up related memory', group: 'General', section: 'Memory', page: 'general', icon: 'general', settingId: 'memory-recall', expandAdvanced: true, keywords: 'memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限' },
   { id: 'memory-review', label: 'Automatic memory review', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-review', expandAdvanced: true, requiresMemoryReview: true, keywords: 'model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型' },
   { id: 'memory-review-model', label: 'Automatic memory review model', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-review-model', expandAdvanced: true, requiresMemoryReview: true, keywords: 'memory review model provider 自动记忆审查模型 记忆审查模型 模型' },
+  { id: 'learning', label: 'Automatic skill & AGENTS.md suggestions', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'learning', expandAdvanced: true, requiresLearning: true, keywords: 'learning skill agents md suggestions 自动学习 技能 规则 建议' },
   { id: 'memory-limit-group', label: 'Group memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-group', expandAdvanced: true, keywords: 'group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量' },
   { id: 'memory-limit-bot', label: 'Bot memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-bot', expandAdvanced: true, keywords: 'bot memory size limit characters Bot 记忆上限 记忆大小 容量' },
   { id: 'memory-limit-team', label: 'Team memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-team', expandAdvanced: true, keywords: 'team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量' },
@@ -456,6 +457,7 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
       && (!entry.requiresSurface || hasSurface)
       && (!entry.requiresDesktopProxy || hasDesktopProxy)
       && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true)
+      && (!entry.requiresLearning || roster.learningAvailable === true)
       && (!entry.requiresOwnWindow || ownWindow)
       && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem))
       && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem))

@@ -6,14 +6,21 @@ export const RELEASE_NOTES = [
     "notes": {
       "zh": {
         "items": [
-          "设置 → 模型新增多款服务商预设，支持在线拉取模型与一键测试连接",
-          "新增代码模式与脚本定时任务，Bot 可在隔离沙箱内高效执行多步操作",
-          "新增内置 X 连接器与独立对话脉络图、本地网页实时预览侧栏",
-          "审批、选模型与群成员状态统一进对话卡片与灵动岛，聊天界面更清爽",
-          "侧栏置顶支持拖拽排序，发消息秒清输入框且失败可无损重试，切聊更流畅",
-          "桌面端支持第三方界面插件与授权确认，手机端支持选文档并优化传图"
+          "新增 ModelGo、Step 等多家模型提供商，支持使用 SpaceXSI 订阅模型",
+          "新增 X 连接器，登录 SpaceXSI 账号即可拉取 X 数据",
+          "模型设置支持拉取模型列表与测试连接",
+          "本地工具支持多账号，额度用完可自动切换",
+          "新增代码模式，Bot 可通过写代码一次完成多步任务",
+          "定时任务支持按计划跑脚本，有结果再通知 Bot",
+          "右侧内置浏览器可直接预览本地网页，支持点选页面元素",
+          "桌面端支持在右侧边栏安装第三方插件",
+          "手机端支持发送文档和直接保存聊天图片",
+          "置顶聊天支持拖拽排序",
+          "交互卡片全新升级，审批与操作确认更统一",
+          "发消息立即清空输入框，发送失败可一键重发",
+          "修复偶发吞消息、切换引擎误显「例行任务开始」等多项问题"
         ],
-        "intro": "卡片与灵动岛全面统一，新增代码模式、X 连接器与实时预览。",
+        "intro": "新增代码模式、多家模型提供商和本地网页预览，多项体验升级。",
         "sponsor": {
           "title": "ModelGo 已内置",
           "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
@@ -23,14 +30,21 @@ export const RELEASE_NOTES = [
       },
       "en": {
         "items": [
-          "Settings → Models adds popular provider presets, live model fetch, and one-click connection tests",
-          "Added Code Mode and scheduled check scripts so Bots can run multi-step tasks in an isolated sandbox",
-          "Added the built-in X connector, Thread Map timeline, and a localhost Live Preview side panel",
-          "Unified approvals, model picks, and member status into inline cards and the Dynamic Island",
-          "Drag to reorder pinned chats, instant composer clear with safe retry, and smoother rendering",
-          "Added desktop third-party UI plugins with consent checks, plus Android document picker and faster media"
+          "Added ModelGo, Step, and other model providers, plus SpaceXSI subscription models",
+          "Added the X connector — sign in with your SpaceXSI account to fetch X data",
+          "Fetch model lists and test connections right in Model settings",
+          "Manage multiple accounts for local CLI tools with automatic quota failover",
+          "Added Code Mode so Bots can write and run code for multi-step tasks",
+          "Added scheduled check scripts that only wake a Bot when something changes",
+          "Preview localhost pages and pick page elements right inside the sidebar browser",
+          "Install third-party sidebar plugins in the desktop app",
+          "Send documents and save chat images directly on mobile",
+          "Drag to reorder pinned chats",
+          "Upgraded interactive cards for cleaner, more consistent approvals and confirmations",
+          "Instant input clear on send with one-tap retry if sending fails",
+          "Fixed occasional dropped messages, spurious routine notices on engine switches, and more"
         ],
-        "intro": "Unified cards and Dynamic Island, plus Code Mode, X connector, and Live Preview.",
+        "intro": "Code Mode, new model providers, built-in web previews, and everyday polish.",
         "sponsor": {
           "title": "ModelGo built in",
           "body": "One API key for leading models. Up to $25 bonus on first top-up.",

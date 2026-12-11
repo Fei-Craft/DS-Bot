@@ -1259,6 +1259,12 @@ export function install(rt) {
                 } else if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
                   entry.userInput = true
                 }
+              } else if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+                if (source.kind === 'user') entry.steeredAt = ev.time ?? Date.now()
+                if (rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
+                  entry.userInput = true
+                  if (Number.isInteger(entry.turn)) unmarkExchangeTurn(sessionId, entry.turn)
+                }
               } else if (source?.kind === SOURCE_KIND && (expectsReply(source) || source.role === 'room') && !answersUser(source)
                 && source.exchangeId !== entry.info?.exchangeId
                 && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
@@ -2842,6 +2848,13 @@ export function install(rt) {
           && (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
           entry.opened = true
         }
+        // Only mark a mid-turn steer once the Bot actually reads/commits the
+        // user message inside the running turn (never while it still sits unread
+        // in inbox['next-step']), so the activity row keeps the previous turn's
+        // real elapsed time until the steer takes effect.
+        if (entry.turn !== undefined && opened && source?.kind === 'user') {
+          entry.steeredAt = event.time ?? Date.now()
+        }
         if (entry.turn !== undefined) {
           entry.hadUserMessage = true
           entry.quietHandoffPending = false
@@ -3008,6 +3021,7 @@ export function install(rt) {
           const own = rt.chatOwners.get(id)
           if (own !== undefined && !rt.taskOwners?.has(id)) {
             entry.userInput = true
+            if (Number.isInteger(entry.turn)) unmarkExchangeTurn(id, entry.turn)
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }
@@ -3060,10 +3074,6 @@ export function install(rt) {
             }
           }
         }
-        if (event.data?.target === 'next-step' && entry.turn !== undefined
-          && insertedList.some(message => message?.source?.kind === 'user')) {
-          entry.steeredAt = event.time ?? Date.now()
-        }
         break
       }
       case 'assistant/message': {
@@ -3084,7 +3094,7 @@ export function install(rt) {
         const messageUsage = event.data?.usage ?? usageChunk(event.data?.stream)
         if (messageUsage !== undefined) entry.usage = messageUsage
         if (reply !== '' && reply !== HANDOFF_ACK) {
-          entry.texts.push(reply)
+          ;(entry.texts ??= []).push(reply)
           if (entry.turn !== undefined) showSteps(id, entry, called ? entry.texts.length : entry.texts.length - 1, roomParts)
         }
         entry.lastText = fullText
@@ -3125,6 +3135,7 @@ export function install(rt) {
         const suppressedSubagent = entry.suppressedSubagent === true
         const suppressedToolJobs = entry.suppressedToolJobs === true
         const hadUserMessage = entry.hadUserMessage === true
+        const userInput = entry.userInput === true
         const switched = entry.switched === true
         const overflowFailure = entry.overflowFailure === true
         const watched = entry.turn !== undefined
@@ -3145,6 +3156,7 @@ export function install(rt) {
         entry.suppressedSubagent = false
         entry.suppressedToolJobs = false
         entry.hadUserMessage = false
+        entry.userInput = false
         entry.switched = false
         entry.overflowFailure = false
         entry.lastSwitched = switched
@@ -3386,14 +3398,21 @@ export function install(rt) {
             .then(long => tellSender(id, asker, text, long, opts))
             .catch(error => rt.warn('ds-bot: answer from %s not sent: %s', name, error))
         }
+        // Silent close-out: only pure Bot-triggered own-chat turns without human
+        // input are hidden as whole `exchangeTurns`. Never mark a human or mixed
+        // turn as hidden — doing so would erase its tool calls, reasoning, file
+        // changes, and deliverables; individual `[PASS]` sentinel blocks are
+        // stripped per-block by host projections and the desktop renderer.
+        const silentReply = replyText()
+        const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
+          && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'].includes(info.role)
         if (!retry && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)
-          && info?.kind === SOURCE_KIND && !answersUser(info)
+          && botTriggeredRole && !userInput
           && failure === undefined && (reason?.kind === 'completed' || reason?.kind === 'yielded')
-          && ['reply', 'report', 'task-report', 'ask_back'].includes(info.role)
           && uiToolCount === 0
           && state.questions?.[id] === undefined
           && state.views?.[id] === undefined
-          && isSilentTurnText(replyText())) {
+          && isSilentTurnText(silentReply)) {
           markExchangeTurn(id, turn)
         }
 
