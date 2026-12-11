@@ -3698,7 +3698,8 @@ test('UserImageThumb retries failed preview loads with backoff, then by click, a
     return { mime: 'image/png', data: 'iVBORw0KGgo=' }
   }
   try {
-    // Phase 1: first load fails, the 400ms backoff retry succeeds.
+    // Phase 1: first load fails (consumes retry #1 -> 400ms), retry succeeds,
+    // then <img> decode fails and shares the same bounded retry budget (1200ms, 3000ms).
     failCount = 1
     calls = 0
     let inst = mount(SessionTranscript, { log: makeLog('att-retry-auto'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
@@ -3713,15 +3714,55 @@ test('UserImageThumb retries failed preview loads with backoff, then by click, a
     tree = inst.render()
     assert.equal(imgs(tree).length, 1, 'backoff retry renders the thumbnail')
     assert.equal(calls, 2)
-    // onError falls back to the placeholder and re-arms the load. The fake
-    // renderer's setState is synchronous, so render once to flush the handler,
-    // then again after the promise settles.
+    // Repeated decode failure on the same bad URL must NOT loop infinitely:
+    // onError consumes remaining backoff slots (1200ms, 3000ms), forces fresh host
+    // fetches, and stops on the clickable placeholder once the budget is exhausted.
     imgs(tree)[0].props.onError()
     inst.render()
-    await tick()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 0, 'decode error immediately falls back to placeholder')
+    assert.equal(pending[0]?.ms, 1200, 'decode error uses second backoff slot (1200ms)')
+    fireNext()
     await tick()
     tree = inst.render()
-    assert.equal(imgs(tree).length, 1, `onError retry immediately reloads the thumbnail (calls=${calls} pending=${pending.length} placeholders=${placeholders(tree).length})`)
+    assert.equal(calls, 3, 'decode error retry bypasses stale cache and fetches fresh')
+    assert.equal(imgs(tree).length, 0, 'same broken URL is not remounted')
+    assert.equal(pending[0]?.ms, 3000, 'final backoff slot (3000ms) scheduled')
+    fireNext()
+    await tick()
+    tree = inst.render()
+    assert.equal(calls, 4, 'final fresh retry executes')
+    assert.equal(imgs(tree).length, 0, 'still broken URL stays on placeholder')
+    assert.equal(pending.length, 0, 'retry budget exhausted — no infinite loop')
+    assert.equal(placeholders(tree).length, 1, 'exhausted placeholder remains clickable')
+    inst.unmount()
+
+    // Phase 1b: direct previewUrl decode failure falls back to non-clickable placeholder.
+    const directLog = applyFrame(emptyLog(), {
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/repo' },
+      cursor: 1,
+      hasMore: false,
+      records: [{
+        type: 'event',
+        event: {
+          seq: 1,
+          time: 1000,
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'image', attachment: { previewUrl: 'blob:broken', name: 'direct.png', width: 10, height: 10 } }],
+          },
+        },
+      }],
+    }).log
+    inst = mount(SessionTranscript, { log: directLog, sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, 'direct previewUrl renders img initially')
+    imgs(tree)[0].props.onError()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 0, 'direct previewUrl decode error falls back to placeholder')
+    assert.equal(all(tree, n => n.type === 'span' && n.props?.className === 'bt-ufile').length, 1, 'direct preview placeholder is a static span')
     inst.unmount()
 
     // Phase 2: all bounded retries fail (1 + 3 attempts), then a click retries.
