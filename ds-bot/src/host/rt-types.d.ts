@@ -80,6 +80,8 @@ export interface HostRuntime {
   apiEmitGlobal: any
   /** @owner src/host/api/index.js */
   apiEndpoint: any
+  /** @owner src/host/api/runs.js */
+  apiHasPendingCard: any
   /** @owner src/host/api/index.js */
   apiReconcile: any
   /** @owner src/host/mobile.js */

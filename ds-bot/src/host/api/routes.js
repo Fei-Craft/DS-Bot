@@ -1,5 +1,6 @@
 // External API /v1/* service handlers and HTTP + SSE route dispatcher.
 // Exported `service` methods are shared verbatim by REST routes, MCP (/mcp), and OpenAI compat.
+import { pendingCards } from '../pending-cards.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -967,12 +968,10 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       for (const a of approvals) {
         pendingActions.push({ kind: 'approval', actionId: a.id, sessionId: a.sessionId, summary: `${a.tool}: ${a.reason}` })
       }
-      if (sid && rt.own(state.questions, sid)) {
-        const q = state.questions[sid]
+      for (const q of sid ? pendingCards(state, 'question', sid) : []) {
         pendingActions.push({ kind: 'question', actionId: q.id, sessionId: sid, summary: String(q.question ?? q.title ?? '') })
       }
-      if (sid && rt.own(state.views, sid)) {
-        const v = state.views[sid]
+      for (const v of sid ? pendingCards(state, 'view', sid) : []) {
         pendingActions.push({ kind: 'view', actionId: v.id, sessionId: sid, summary: String(v.title ?? '') })
       }
       if (sid && rt.own(state.secretRequests, sid)) {

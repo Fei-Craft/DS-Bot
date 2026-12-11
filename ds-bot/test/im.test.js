@@ -1898,9 +1898,14 @@ test('legacy own-chat question deliveries accept existing answers after restart 
     s.imTurn('a')
     await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Pre-upgrade route?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
     const question = s.rt.state.questions.a
-    assert.equal(question.imOrigin, undefined)
+    assert.equal(question.imOrigin.chatKey, 'dm-u1')
     await s.flush()
     await s.close()
+    // Recreate both persisted formats from before cards carried their own origin.
+    const statePath = join(s.home, 'state.json')
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+    delete saved.questions.a.imOrigin
+    writeFileSync(statePath, JSON.stringify(saved))
     const path = join(s.home, 'im', `${one.id}.json`)
     const data = JSON.parse(readFileSync(path, 'utf8'))
     delete data.cards[`q:${question.id}`][0].binding

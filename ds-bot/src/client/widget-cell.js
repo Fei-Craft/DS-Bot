@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { t } from './i18n.js'
 import { reducedMotion, useMorph } from './motion.js'
-import { AnsweredCell, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
+import { AnsweredCell, clearJustAnswered, closedLabel, noteJustAnswered, pendingCardAtCall, usePendingTailItems, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
 import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
@@ -203,7 +203,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
     })
   }
   const onDismiss = () => {
-    void runAction({ make: () => actions.dismissView(sessionId) })
+    void runAction({ make: () => actions.dismissView(sessionId, view.id) })
   }
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : 'bt-q-inline', onFocusCapture: hold, onPointerDownCapture: hold },
     h(BlueprintCard, { key: view.id, title: view.title ?? '', view: view.view, onSubmit, onDismiss, busy }))
@@ -211,8 +211,8 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
 
 // The show_view call in the transcript.
 export function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, heldCards }) {
-  const record = roster.views?.[sessionId]
-  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
+  const record = pendingCardAtCall(roster.views?.[sessionId], sessionId, callId)
+  const isPending = record !== undefined
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   const shown = skipShown ? null : checkShownView(args?.text?.('title'), args?.value?.('view'))
@@ -246,12 +246,16 @@ export function ClosedView({ title, view, closed }) {
 
 // Tail renderer for views whose call the transcript does not draw inline.
 export function ViewTail({ ctx }) {
-  const { sessionId, actions, use } = ctx
-  const view = use.roster(value => value.views?.[sessionId])
+  const head = ctx.use.roster(value => value.views?.[ctx.sessionId])
+  return usePendingTailItems(head, ViewTailItem, { ctx })
+}
+
+function ViewTailItem({ card: view, duplicateCall, ctx }) {
+  const { sessionId, actions } = ctx
   const drawn = ctx.useDrawn(view?.callId)
   const held = ctx.useHeld('view', view?.id)
   const inPart = (view?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inPart && Boolean(view?.callId) && drawn && !held
+  const handedOff = !duplicateCall && inPart && Boolean(view?.callId) && drawn && !held
   const visible = view !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, view: undefined, handedOff: false })
@@ -355,6 +359,11 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check)::before{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt .dv-q-label{color:var(--bt-ink-2)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
+/* deep-view omits its keyboard badge when shortcuts are ambiguous. Keep the
+   option's letter and column, including on disabled choices during submission. */
+.dv-q-list:has(>button.dv-q-opt){counter-reset:bt-live-option}
+.dv-q-list>button.dv-q-opt{counter-increment:bt-live-option}
+.dv-q-list>button.dv-q-opt:not(:has(>.dv-key))::after{content:counter(bt-live-option,upper-alpha);content:counter(bt-live-option,upper-alpha) / "";order:-1;flex:none;box-sizing:border-box;width:var(--dv-key,24px);height:var(--dv-key,24px);border-radius:8px;background:var(--dv-hover);color:var(--dv-ink-2);font-size:12px;line-height:var(--dv-key,24px);font-weight:500;text-align:center;font-variant-numeric:tabular-nums}
 .dv-seg.dv-view-seg{flex-wrap:wrap}
 .dv-seg.dv-view-seg button{flex:0 1 auto;height:auto;min-height:30px;min-width:0;padding-block:5px;white-space:normal;overflow-wrap:anywhere}
 .dv-widget-stack:has(>.dv-widget-form){gap:8px}

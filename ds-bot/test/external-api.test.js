@@ -774,7 +774,7 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
         rt.state.views[sessionId] = { id: 'v_1', title: 'Confirm' }
         emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
       } else if (text === 'need-question') {
-        rt.state.questions[sessionId] = { id: 'q_1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }
+        rt.state.questionBacklog[sessionId] = [{ id: 'q_1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }]
         emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
       } else if (text === 'need-secret') {
         rt.state.secretRequests = { [sessionId]: { id: 'sec_1', name: 'STRIPE_KEY' } }
@@ -840,6 +840,8 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(doneA.output.text, 'Approval outcome: allowed-once')
 
   // B. Question card -> waiting_human -> answered with message scope -> completed
+  const questionSid = h.rt.chatOf('b1')
+  h.rt.state.questions[questionSid] = { id: 'prior', question: 'Another decision', options: [{ label: 'Later' }] }
   const r2 = await fetch(`${view.baseUrl}/v1/bots/b1/messages`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${msgOnlyToken}`, 'Content-Type': 'application/json' },
@@ -849,6 +851,7 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   const runQ = await r2.json()
   assert.equal(runQ.status, 'waiting_human')
   assert.equal(runQ.pendingAction.kind, 'question')
+  assert.equal(runQ.pendingAction.actionId, 'q_1')
 
   const sid = runQ.pendingAction.sessionId
   h.emitSessionEvent(sid, { type: 'turn/start', data: { turn: 2 } })
@@ -859,10 +862,10 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(stillWaiting.output.text, '')
 
   assert.equal((await respond(runQ, { answer: 'Yes' })).status, 400)
-  const question = h.rt.state.questions[runQ.pendingAction.sessionId]
-  h.rt.state.questions[runQ.pendingAction.sessionId] = { ...question, id: 'replacement' }
+  const question = h.rt.state.questionBacklog[runQ.pendingAction.sessionId][0]
+  h.rt.state.questionBacklog[runQ.pendingAction.sessionId][0] = { ...question, id: 'replacement' }
   assert.equal((await respond(runQ, { actionId: runQ.pendingAction.actionId, answer: 'Yes' })).status, 409)
-  h.rt.state.questions[runQ.pendingAction.sessionId] = question
+  h.rt.state.questionBacklog[runQ.pendingAction.sessionId][0] = question
   for (const answer of [null, 42, {}, { custom: {} }, { selected: [123] }, { selected: ['Unknown'] }, { selected: ['Yes', 'No'] }, { selected: ['Yes'], extra: true }, 'Unlisted']) {
     assert.equal((await respond(runQ, { actionId: runQ.pendingAction.actionId, answer })).status, 400)
   }
@@ -873,6 +876,8 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
     body: JSON.stringify({ actionId: runQ.pendingAction.actionId, answer: 'Yes' }),
   })
   assert.equal(ansQ.status, 200)
+  assert.equal(h.rt.state.questions[questionSid].id, 'prior')
+  delete h.rt.state.questions[questionSid]
   await new Promise(resolve => setTimeout(resolve, 40))
   const doneQ = await fetch(`${view.baseUrl}/v1/runs/${runQ.runId}`, { headers: { Authorization: `Bearer ${msgOnlyToken}` } }).then(r => r.json())
   assert.equal(doneQ.status, 'completed')

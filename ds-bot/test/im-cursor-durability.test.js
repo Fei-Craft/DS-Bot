@@ -1780,7 +1780,8 @@ test('host R3 P1-1: a flush-failed view answer is never acked as stale on redeli
   await pairedHost(s)
   await dm(s, 'u1', 'hi', { messageId: 'pre-r3v' })
   s.imTurn('a')
-  s.rt.state.views.a = { id: 'v-r3', title: 'Proceed?', view: { type: 'confirm', id: 'proceed' } }
+  s.rt.state.views.a = { id: 'older-view', title: 'Earlier decision', view: { type: 'confirm', id: 'earlier' } }
+  s.rt.state.viewBacklog.a = [{ id: 'v-r3', title: 'Proceed?', view: { type: 'confirm', id: 'proceed' } }]
   await s.rt.save()
   await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r3:'))),
     100)
@@ -1795,7 +1796,8 @@ test('host R3 P1-1: a flush-failed view answer is never acked as stale on redeli
   s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
   await assert.rejects(s.fake.handlers.onAction(action), error => error?.durable === false,
     'the first view answer rejects retryably while its flush cannot be proven')
-  assert.equal(s.rt.state.views.a, undefined, 'the answer admission claimed the view')
+  assert.equal(s.rt.state.views.a.id, 'older-view', 'answering the queued view leaves its predecessor open')
+  assert.equal(s.rt.state.viewBacklog.a, undefined)
   // Redelivery with the flush still failing: the missing view must not be
   // treated as a consumed stale card.
   await assert.rejects(s.fake.handlers.onAction({ ...action }), error => error?.durable === false,

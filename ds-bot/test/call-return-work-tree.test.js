@@ -661,7 +661,7 @@ test('R1 P0-1 & P2-1: direct user text reply closes user_question wait without p
   rt.coordDb.ensureForegroundWork({ botId: 'a', sessionId: 'dm-a' })
 
   // 1) Open an ask_user question card + SQLite required user_question wait on fg:a.
-  rt.state.questions['dm-a'] = { id: 'q-direct-1', callId: 'call-q1', question: 'Proceed?' }
+  rt.state.questions['dm-a'] = { id: 'q-direct-1', callId: 'call-q1', question: 'Proceed?', options: [{ label: 'Yes, go ahead' }] }
   rt.coordDb.addWait({
     workId: 'fg:a',
     kind: 'user_question',
@@ -802,3 +802,54 @@ test('R1 P1-3: resumePausedWork on group room_work (paused and needs_verificatio
   )
 })
 
+
+test('foreground and delegated questions on the same real agent resume the right work (#2186)', async (t) => {
+  const asked = new Set()
+  const rig = await createRealAgentRig(t, {
+    async *streamHandler(options) {
+      const latest = textOf(options.messages.filter(m => m.role === 'user').at(-1)?.content)
+      const writer = options.sessionId === 'dm-b'
+      const key = latest.includes('request-B') ? 'B' : 'A'
+      if (writer && !latest.includes('answer_to_pending_question') && !asked.has(key)) {
+        asked.add(key)
+        const args = JSON.stringify({ question: 'choice-' + key, options: [{ label: 'pick-' + key }, { label: 'skip' }] })
+        const id = 'call-' + key
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name: 'ask_user', argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'ask_user', arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      const result = writer && latest.includes('pick-B') ? 'B finished with pick-B' : writer ? 'A finished with pick-A' : '[PASS]'
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: result }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: result } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const writer = rig.agents.get('dm-b')
+  writer.followup(createUserMessage({ content: textBlock('request-A'), source: { kind: 'user' } }))
+  await settle(() => rig.rt.state.questions['dm-b']?.question === 'choice-A', 5000, 'foreground asks A')
+  await writer.whenIdle()
+  const a = rig.rt.state.questions['dm-b'].id
+  await rig.tool('delegate_work', { to: 'Writer', goal: 'request-B', when: 'queue' }, 'dm-a')
+  const db = rig.rt.coordDb
+  const getB = () => db.listWaits({ kind: 'user_question', status: 'open' }).find(w => w.meta.question === 'choice-B')
+  await settle(() => getB(), 5000, 'delegation asks B in Writer chat')
+  await writer.whenIdle()
+  const b = getB()
+  assert.equal(rig.rt.state.questions['dm-b'].id, a)
+  await rig.rt.answerQuestion('dm-b', a, { selected: ['pick-A'] })
+  await writer.whenIdle()
+  assert.equal(rig.rt.state.questions['dm-b'].id, b.meta.questionId)
+  assert.equal(db.listWaits({ workId: b.workId, targetId: b.targetId })[0].status, 'open')
+  await rig.rt.answerQuestion('dm-b', b.meta.questionId, { selected: ['pick-B'] })
+  await settle(() => rig.agents.get('dm-a').session.snapshotEvents().some(event =>
+    event.type === 'user/message' && event.data.source?.role === 'reply' && textOf(event.data.content).includes('B finished with pick-B')), 5000, 'Chief receives result of work B')
+  const answers = writer.session.snapshotEvents().filter(ev => ev.type === 'user/message' && ev.data.source?.kind === 'user-question-reply')
+  assert.deepEqual(answers.map(ev => [ev.data.source.coordWorkId, JSON.parse(textOf(ev.data.content)).answers[0].selected]), [
+    ['fg:b', ['pick-A']], [b.workId, ['pick-B']],
+  ])
+  assert.equal(db.listWaits({ workId: b.workId, targetId: b.targetId })[0].status, 'resolved')
+  assert.equal(rig.rt.state.questions['dm-b'], undefined)
+})

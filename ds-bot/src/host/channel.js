@@ -1,6 +1,7 @@
 // Client channel: the team view the browser renders, and the POST /api/bot endpoints.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { pendingCards, removeCard, restoreCard } from './pending-cards.js'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
@@ -324,10 +325,13 @@ export function install(rt) {
     cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}`
     return cachedModelsKeyStr
   }
-  const publicCards = (cards, decorate) => Object.fromEntries(Object.entries(cards ?? {}).map(([sessionId, raw]) => {
-    const { imOrigin: _imOrigin, ...card } = raw
-    const extra = decorate?.(sessionId, raw)
-    return [sessionId, extra === undefined ? card : { ...card, ...extra }]
+  const publicCards = (kind, cards, decorate) => Object.fromEntries(Object.keys(cards ?? {}).map(sessionId => {
+    const [head, ...queued] = pendingCards(state, kind, sessionId).map(raw => {
+      const { imOrigin: _imOrigin, workId: _workId, ...card } = raw
+      const extra = decorate?.(sessionId, raw)
+      return extra === undefined ? card : { ...card, ...extra }
+    })
+    return [sessionId, queued.length ? { ...head, queued } : head]
   }))
 
   // Secondary (read-only) windows read coordination.sqlite directly in readonly mode
@@ -595,11 +599,11 @@ export function install(rt) {
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
     exchangeTurns: state.exchangeTurns,
-    questions: publicCards(state.questions, (sessionId, card) => {
+    questions: publicCards('question', state.questions, (sessionId, card) => {
       const imWithheld = rt.questionImWithheld?.(sessionId, card)
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
-    views: publicCards(state.views),
+    views: publicCards('view', state.views),
     closedCards: state.closedCards ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
@@ -1523,37 +1527,23 @@ export function install(rt) {
             typeof body.parentSessionId === 'string' && body.parentSessionId !== '' ? body.parentSessionId : undefined,
           ))
         case 'dismiss-question':
+        case 'dismiss-view': {
           await rt.load()
-          if (rt.own(state.questions, body.sessionId) !== undefined) {
-            const card = state.questions[body.sessionId]
-            rt.closeCard(body.sessionId, card, 'dismissed')
-            delete state.questions[body.sessionId]
-            resolveUserQuestionWait({
-              sessionId: body.sessionId,
-              kind: 'question',
-              cardId: card?.id,
-              status: 'cancelled',
-              resolution: { dismissed: true },
-            })
-            await rt.save()
-          }
+          const kind = endpoint === 'dismiss-question' ? 'question' : 'view'
+          const id = kind === 'question' ? body.questionId : body.viewId
+          // Legacy dismissals without an ID must never follow an old part to a newer card.
+          const sessionId = id === undefined ? body.sessionId : ownThreadTarget(body.sessionId) ?? body.sessionId
+          const cards = pendingCards(state, kind, sessionId)
+          const card = id === undefined ? cards[0] : cards.find(item => item.id === id)
+          if (!card) return id === undefined ? ok(true) : fail('This card is no longer open', 'bot/stale')
+          rt.closeCard(sessionId, card, 'dismissed')
+          removeCard(state, kind, sessionId, card)
+          resolveUserQuestionWait({
+            sessionId, kind, cardId: card.id, status: 'cancelled', resolution: { dismissed: true },
+          })
+          await rt.save()
           return ok(true)
-        case 'dismiss-view':
-          await rt.load()
-          if (rt.own(state.views, body.sessionId) !== undefined) {
-            const card = state.views[body.sessionId]
-            rt.closeCard(body.sessionId, card, 'dismissed')
-            delete state.views[body.sessionId]
-            resolveUserQuestionWait({
-              sessionId: body.sessionId,
-              kind: 'view',
-              cardId: card?.id,
-              status: 'cancelled',
-              resolution: { dismissed: true },
-            })
-            await rt.save()
-          }
-          return ok(true)
+        }
         case 'secret-set':
         case 'secret-allow':
         case 'secret-cancel':
@@ -3043,17 +3033,33 @@ export function install(rt) {
     }
   }
 
+  function replySourceForCard(sessionId, kind, card) {
+    const source = userQuestionReplySource({ sessionId, kind, cardId: card.id, callId: card.callId })
+    if (card.workId !== undefined && source.coordWorkId !== card.workId) {
+      const db = existingCoord()
+      if (db && !db.readonly && !db.isClosed?.()) {
+        const work = db.getWork(card.workId)
+        const waits = db.findUserQuestionWaitsByCard({ cardKind: kind, cardId: card.id, includeClosed: true, exactCardOnly: true })
+        if (!work || !waits.some(wait => wait.workId === card.workId)) {
+          throw Object.assign(new Error('The work for this card is no longer waiting'), { code: 'bot/stale' })
+        }
+      }
+      throw Object.assign(new Error('Cannot confirm which work owns this card. Please retry.'), { code: 'bot/unavailable' })
+    }
+    return source
+  }
+
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
-    const question = rt.own(state.questions, sessionId)
-    if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
+    const question = pendingCards(state, 'question', sessionId).find(item => item.id === questionId)
+    if (question === undefined) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
     const reply = questionReply(question, answer)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
-    const coordinationSource = userQuestionReplySource({ sessionId, kind: 'question', cardId: questionId, callId: question.callId })
+    const coordinationSource = replySourceForCard(sessionId, 'question', question)
     // Claim the question before queueing so a second answer is refused.
-    delete state.questions[sessionId]
+    const previousIds = removeCard(state, 'question', sessionId, question)
     try {
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
@@ -3073,7 +3079,8 @@ export function install(rt) {
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      state.questions[sessionId] ??= question
+      restoreCard(rt, 'question', sessionId, question, previousIds)
+      await rt.save()
       throw error
     }
     resolveUserQuestionWait({
@@ -3090,15 +3097,15 @@ export function install(rt) {
 
   async function answerView(sessionRef, viewId, action, values, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
-    const pending = rt.own(state.views, sessionId)
-    if (pending === undefined || pending.id !== viewId) throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
+    const pending = pendingCards(state, 'view', sessionId).find(item => item.id === viewId)
+    if (pending === undefined) throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
     const checked = validateViewAnswer(pending.view, action, values)
     if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
     const reply = viewReply(pending, action, values)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
-    const coordinationSource = userQuestionReplySource({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId })
+    const coordinationSource = replySourceForCard(sessionId, 'view', pending)
     // Claim the view before queueing so a second answer is refused.
-    delete state.views[sessionId]
+    const previousIds = removeCard(state, 'view', sessionId, pending)
     let consumed = false
     let issueReportResult
     try {
@@ -3127,7 +3134,10 @@ export function install(rt) {
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      if (!consumed) state.views[sessionId] ??= pending
+      if (!consumed) {
+        restoreCard(rt, 'view', sessionId, pending, previousIds)
+        await rt.save()
+      }
       throw error
     }
     resolveUserQuestionWait({
