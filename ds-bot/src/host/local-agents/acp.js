@@ -1266,12 +1266,21 @@ export class AcpEngine {
         throw modeRefused(this.engine.name, preset)
       }
       // A model the agent does not take fails the turn: going on would answer with a
-      // model the user did not pick.
+      // model the user did not pick. But a reply that advertised no model option and
+      // no models never had a catalog to check the pick against — a CLI that could not
+      // reach its remote catalog answers the handshake anyway and rejects every switch
+      // (#3671). That is transient: classify it where the turn retry can see it instead
+      // of telling the user to change a setting that is valid.
       const modelKey = model !== undefined && model !== 'default' ? model : ''
+      const replyListsNoModels = configOptionsOf(reply?.configOptions ?? [], 'model') === undefined
+        && (reply?.models?.availableModels?.length ?? 0) === 0
       let modelReply
       if (modelKey !== '') {
         modelReply = await this.setOption(session, 'model', modelKey, { signal }).catch((error) => {
           if (signal?.aborted || peer.closeError !== undefined || this.peer === undefined || error?.code === 'LOCAL_AGENT_EXIT') throw error
+          if (replyListsNoModels) {
+            throw Object.assign(new Error(`${this.engine.name} listed no models, so it could not switch to ${modelKey}: ${error?.message ?? error}`), { code: 'LOCAL_AGENT_BUSY' })
+          }
           throw Object.assign(new Error(`${this.engine.name} did not switch to the model ${modelKey}: ${error?.message ?? error}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
         })
       }
