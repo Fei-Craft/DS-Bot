@@ -280,7 +280,14 @@ export function safeOpenBrowserUrl(value) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
   if (parsed.username !== '' || parsed.password !== '') return null
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (/^169\.254\.\d+\.\d+$/.test(host) || host === 'fd00:ec2::254' || host === 'metadata.google.internal') return null
+  // WHATWG URL normalizes an IPv4-mapped IPv6 host to hex form (`::ffff:a9fe:a9fe`
+  // for 169.254.169.254), so restore the dotted IPv4 before the metadata check or
+  // the whole 169.254.0.0/16 range slips past in mapped spelling.
+  const mapped = host.match(/^(?:(?:0+:){5}|::)ffff:(?:(\d+)\.(\d+)\.(\d+)\.(\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
+  const ipv4Host = mapped && mapped[1] !== undefined ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}`
+    : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 0xff, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 0xff].join('.')
+    : host
+  if (/^169\.254\.\d+\.\d+$/.test(ipv4Host) || host === 'fd00:ec2::254' || host === 'metadata.google.internal') return null
   return parsed.href
 }
 

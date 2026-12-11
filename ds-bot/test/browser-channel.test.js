@@ -179,6 +179,7 @@ test('safeOpenBrowserUrl allows credential-free http(s) and refuses dangerous ad
   assert.equal(safeOpenBrowserUrl('http://localhost:5173/demo'), 'http://localhost:5173/demo')
   assert.equal(safeOpenBrowserUrl('https://example.com/a?x=1'), 'https://example.com/a?x=1')
   assert.equal(safeOpenBrowserUrl('  http://127.0.0.1:8080/path  '), 'http://127.0.0.1:8080/path')
+  assert.equal(safeOpenBrowserUrl('http://[::1]:5173/'), 'http://[::1]:5173/')
   for (const bad of [
     'file:///etc/passwd',
     'javascript:alert(1)',
@@ -186,6 +187,13 @@ test('safeOpenBrowserUrl allows credential-free http(s) and refuses dangerous ad
     'http://user:pass@localhost:5173/',
     'https://user@example.com/',
     'http://169.254.169.254/latest/meta-data/',
+    // IPv4-mapped IPv6 spellings of the metadata address: new URL() normalizes
+    // them to hex form (::ffff:a9fe:a9fe), which must still be refused.
+    'http://[::ffff:169.254.169.254]/latest/meta-data/',
+    'http://[0:0:0:0:0:ffff:169.254.169.254]/',
+    'http://[::ffff:a9fe:a9fe]/',
+    'http://[::ffff:169.254.1.1]/',
+    'http://[fd00:ec2::254]/',
     'http://metadata.google.internal/',
     'ftp://example.com/file',
     '',
