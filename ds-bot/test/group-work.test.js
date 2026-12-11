@@ -9752,9 +9752,61 @@ test('a caller in a group-task session is shown the room it may actually stop', 
   t.after(() => { rt.roomWorkView = realView })
 
   const shown = await goal.execute({ action: 'stop', reason: 'tidy' }, { agent: { id: 'task-sess' } })
-  assert.match(String(shown), /stops Writer's queued work \(LIVE-DEPLOY\)/,
-    'the queued-work line carries the note the room view actually reports')
+  assert.match(String(shown), /stops Writer's in-flight work \(LIVE-DEPLOY\)/,
+    'the in-flight line carries the note the room view reports, as display detail')
   assert.doesNotMatch(String(shown), /nothing is running/, 'and is not told the room is empty')
+})
+
+// `workingInRoom` and `roomWorkView` both report a member with a live turn, so the same
+// Bot used to appear twice in one receipt — once as "(working now)" and once mislabelled
+// as queued work. One Bot, one line.
+test('a member reported as both working and in the room view appears once in the impact list', async (t) => {
+  const host = await start(t)
+  const realWorking = rt.workingInRoom
+  const realView = rt.roomWorkView
+  rt.workingInRoom = () => [{ bot: rt.botOf('b'), since: Date.now() }]
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', note: 'reading the file' }] })
+  t.after(() => { rt.workingInRoom = realWorking; rt.roomWorkView = realView })
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  const lines = String(shown).split('\n').filter(line => line.includes('Writer'))
+  assert.equal(lines.length, 1, `Writer appears exactly once, got: ${lines.join(' | ')}`)
+  assert.doesNotMatch(String(shown), /queued work/, 'live work is not mislabelled as queued')
+})
+
+// The note on a room-view entry is display detail: it changes every time the member
+// advances a tool call. A receipt must not expire merely because the member kept
+// working — what it binds is who would be stopped, not the step they are on.
+test('a receipt stays valid while a member simply advances its current step', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 'deploy' }] }],
+  }, 'ga')
+  const realView = rt.roomWorkView
+  let note = 'reading the file'
+  rt.roomWorkView = () => ({ r1: [{ botId: 'b', note }] })
+  t.after(() => { rt.roomWorkView = realView })
+  const seen = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt was issued')
+  note = 'writing the file'
+  const done = await host.tool('group_goal', { action: 'stop', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.doesNotMatch(String(done), /group changed since you read the list/,
+    'the member only advanced its step, so the confirmed call still runs')
+  assert.equal(rt.roomOf('r1').goal?.status, 'stopped')
+})
+
+test('a member mid-round is named once in the impact list, through the real views', async (t) => {
+  const host = await start(t)
+  const first = host.round('c1', host.say('@Writer 整理文档'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const shown = await host.tool('group_goal', { action: 'stop', reason: 'tidy' }, 'ga')
+  const lines = String(shown).split('\n').filter(line => line.includes('Writer'))
+  assert.equal(lines.length, 1, `Writer appears exactly once, got: ${lines.join(' | ')}`)
+  assert.doesNotMatch(String(shown), /queued work/)
+  host.finish('gb', '整理好了。')
+  await waitRound(first)
 })
 
 // Two quiet rooms produce the same list — "nothing is running" — and an implicit-room

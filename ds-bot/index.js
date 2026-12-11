@@ -132,8 +132,9 @@ export function createRuntime(ctx, config = {}, codeMode) {
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
   // Guard the destructive team tools once every module has added its own: `group_goal`
-  // comes from goals.js and the group tools from groups.js, both of which install after
-  // tools.js, so wrapping inside any single module would miss the ones added later.
+  // comes from goals.js, which installs after tools.js (the other guarded tools are
+  // defined in tools.js itself), so wrapping inside any single module would miss the
+  // ones added later.
   // The array is the record every registration path reads from, so replacing entries
   // here covers them all without touching a registration site.
   for (let at = 0; at < rt.teamTools.length; at += 1) {
