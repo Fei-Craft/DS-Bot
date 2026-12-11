@@ -1074,6 +1074,100 @@ test('a clipboard refusal reports Copy failed instead of pretending success', as
   harness.unmount()
 })
 
+test('a copy promise resolving after the panel unmounts is dropped: no feedback, no dangling timer, no error', async (t) => {
+  const { harness, AccountRow } = await load()
+  // A clipboard write the test never lets finish until after the unmount.
+  let releaseWrite
+  const writing = new Promise((resolve) => { releaseWrite = resolve })
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: () => writing } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  // CopyButton's feedback reset timers are the only 1800/2400 ms timers in this flow.
+  const feedbackTimers = []
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realSetTimeout(fn, ms, ...rest)
+    if (ms === 1800 || ms === 2400) feedbackTimers.push({ id, ms })
+    return id
+  }
+  t.after(() => { globalThis.setTimeout = realSetTimeout })
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  buttonByText(tree, 'Copy link').props.onClick()
+  // The write stays pending: the panel unmounts with the copy promise still in flight.
+  harness.unmount()
+  releaseWrite(true)
+  await flush(6)
+  assert.equal(feedbackTimers.length, 0, 'an unmounted CopyButton must never arm its feedback reset timer')
+})
+
+test('back-to-back copies resolving out of order keep the newest outcome: a late failure never overwrites the success', async (t) => {
+  const { harness, AccountRow } = await load()
+  const writes = []
+  const writeText = (text) => new Promise((resolve, reject) => { writes.push({ text, resolve, reject }) })
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  // Two rapid clicks: the first write fails late, the second succeeds first.
+  buttonByText(tree, 'Copy link').props.onClick()
+  buttonByText(tree, 'Copy link').props.onClick()
+  assert.equal(writes.length, 2, 'both clicks reach the clipboard')
+  writes[1].resolve()
+  await flush(6)
+  tree = render()
+  assert.ok(buttonByText(tree, 'Copied'), 'the second copy shows its success first')
+  writes[0].reject(new Error('denied'))
+  await flush(6)
+  tree = render()
+  assert.ok(buttonByText(tree, 'Copied'), 'the stale first failure must not overwrite the newer success')
+  assert.equal(buttonByText(tree, 'Copy failed'), undefined, 'no regression to the failed label')
+  harness.unmount()
+})
+
 test('device-code login keeps the one-time code copyable and the wait state shares the bottom bar with cancel', async (t) => {
   const { harness, AccountRow } = await load()
   const written = []

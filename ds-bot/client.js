@@ -80905,12 +80905,21 @@ var copyText = (text) => {
 function CopyButton2({ text, label, className, compact: compact2 = false }) {
   const [state, setState] = (0, import_react79.useState)("idle");
   const timer3 = (0, import_react79.useRef)(null);
-  (0, import_react79.useEffect)(() => () => clearTimeout(timer3.current), []);
+  const op = (0, import_react79.useRef)(0);
+  (0, import_react79.useEffect)(() => () => {
+    op.current += 1;
+    clearTimeout(timer3.current);
+  }, []);
   const copy2 = () => {
+    const run2 = ++op.current;
     void copyText(text).then((ok) => {
+      if (run2 !== op.current) return;
       setState(ok ? "copied" : "failed");
       clearTimeout(timer3.current);
-      timer3.current = setTimeout(() => setState("idle"), ok ? 1800 : 2400);
+      timer3.current = setTimeout(() => {
+        if (run2 !== op.current) return;
+        setState("idle");
+      }, ok ? 1800 : 2400);
     });
   };
   const shown = state === "copied" ? t("Copied") : state === "failed" ? t("Copy failed") : label;
