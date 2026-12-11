@@ -31,7 +31,7 @@
 // This table is the whole of the policy. A tool that is not listed here is not
 // gated, which is why the shape of the table is kept boring: a reader can check the
 // four entries and know the set is complete.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 export const NEEDS_RECEIPT = new Map([
   ['group_goal', {
@@ -78,17 +78,10 @@ const pruneExpired = (receipts, now) => {
   }
 }
 
-// The impact of a call is a list of lines, stable for the same state, so its hash can
-// be compared across two moments. Keep it flat and sorted: a hash over an unordered
-// list would report a change when nothing changed but the order.
-export const hashImpact = (lines) => {
-  const text = lines.join('\n')
-  let hash = 0
-  for (let at = 0; at < text.length; at += 1) {
-    hash = (Math.imul(hash, 31) + text.charCodeAt(at)) | 0
-  }
-  return `impact-${(hash >>> 0).toString(16)}`
-}
+// The snapshot is a hash over the stable facts of a call, so it can be compared across
+// two moments. Hash the JSON form, not a joined string: a newline inside a field (a
+// member's note, a target) must not blur where one field ends and the next begins.
+export const hashImpact = (lines) => `impact-${createHash('sha256').update(JSON.stringify(lines)).digest('hex')}`
 
 // One line per thing that would be lost, and nothing that only looks precise. The
 // room's own view does not always know when a piece of work started (`workingIn`
@@ -106,8 +99,19 @@ export const impactScope = (rt, tool, args, exec) => {
   return room === undefined ? '' : String(room.id)
 }
 
-export const describeImpact = (rt, tool, args, exec) => {
+// Display lines and snapshot facts are computed together but are not the same list.
+// A line may carry detail that changes while the caller reads — a member's current
+// step (`work.note`) advances on every tool call — and a receipt must not expire just
+// because the member kept working. So the snapshot hashes only stable identities
+// (which Bots would be stopped, whether a round is running); the note is shown to the
+// caller and deliberately left out of the hash.
+// Both room views report a member with a live turn (`workingInRoom` and
+// `roomWorkView`), so a Bot is named once: the first source wins and the second skips
+// it. What the room view adds beyond that is subagents and engine switches, which are
+// in-flight work, not queued work — there is no queue in this view.
+const impactOf = (rt, tool, args, exec) => {
   const lines = []
+  const facts = []
   if (tool === 'group_goal') {
     // The room is resolved the way `group_goal` itself resolves it: the caller's own
     // group first, then whatever `args.group` names. A name that resolves to nothing
@@ -119,28 +123,47 @@ export const describeImpact = (rt, tool, args, exec) => {
     // A caller inside the room survives its own stop (`stopOtherRoomWork`), so it is not
     // something the list may claim will be lost.
     const insideRoom = room !== undefined && self !== undefined && rt.roomOf?.(rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId)?.id === room.id
+    const shown = new Set()
     for (const item of busy) {
       if (insideRoom && item.bot?.id === self) continue
+      const botId = item.bot?.id ?? item.bot?.name
+      if (botId !== undefined) {
+        if (shown.has(botId)) continue
+        shown.add(botId)
+        facts.push(`bot:${botId}`)
+      }
       lines.push(`stops ${item.bot?.name ?? item.bot?.id ?? 'a member'} (working now)`)
     }
     for (const work of room === undefined ? [] : (rt.roomWorkView?.()?.[room.id] ?? [])) {
       if (work?.botId === undefined) continue
       if (insideRoom && work.botId === self) continue
+      if (shown.has(work.botId)) continue
+      shown.add(work.botId)
+      facts.push(`bot:${work.botId}`)
       const name = rt.botOf?.(work.botId)?.name ?? work.botId
-      lines.push(`stops ${name}'s queued work${work.note === undefined ? '' : ` (${work.note})`}`)
+      lines.push(`stops ${name}'s in-flight work${work.note === undefined ? '' : ` (${work.note})`}`)
     }
     const round = room !== undefined && rt.roomActive?.(room.id) === true
-    if (round) lines.push('cancels the group\'s running round')
-    if (lines.length === 0) lines.push('nothing is running in the group right now')
+    if (round) {
+      lines.push('cancels the group\'s running round')
+      facts.push('round')
+    }
+    if (lines.length === 0) {
+      lines.push('nothing is running in the group right now')
+      facts.push('none')
+    }
   } else if (tool === 'stop_bot') {
     lines.push(`stops ${args?.bot ?? 'the Bot'} and drops work in flight`)
   } else if (tool === 'delete_group') {
-    lines.push(`deletes the group chat ${args?.group ?? args?.name ?? ''}`.trim())
+    lines.push(`deletes the group chat ${args?.group ?? ''}`.trim())
   } else if (tool === 'cancel_work') {
     lines.push('cancels the work and everything waiting on it')
   }
-  return [...new Set(lines)].sort()
+  if (tool !== 'group_goal') facts.push(...lines)
+  return { lines: [...new Set(lines)].sort(), facts: [...new Set(facts)].sort() }
 }
+
+export const describeImpact = (rt, tool, args, exec) => impactOf(rt, tool, args, exec).lines
 
 // What a call is aimed at, so a receipt can tell two calls apart. The impact list
 // alone does not change when the target does: `cancel_work` describes itself the same
@@ -296,11 +319,13 @@ export const guardTool = (rt, def) => {
       const now = Date.now()
       const receipts = receiptsOf(rt)
       pruneExpired(receipts, now)
-      const lines = describeImpact(rt, def.name, args, exec)
-      // The snapshot is the whole of what the caller was shown: what would be lost,
-      // which tool would do it, and what it is aimed at. Any of the three changing
-      // means the caller read something else than what this call would do.
-      const snapshot = hashImpact([def.name, impactScope(rt, def.name, args, exec), ...lines, targetOf(args)])
+      const { lines, facts } = impactOf(rt, def.name, args, exec)
+      // The snapshot hashes the stable facts, not the display lines: who would be
+      // stopped, which tool would do it, and what it is aimed at. Display detail that
+      // moves while the caller reads (a member's current step) is shown above and
+      // deliberately excluded, or a receipt would expire under a caller who read it
+      // correctly and merely took their time.
+      const snapshot = hashImpact([def.name, impactScope(rt, def.name, args, exec), ...facts, targetOf(args)])
       const given = typeof args?.confirm === 'string' ? args.confirm : undefined
       if (given === undefined) {
         // A receipt has to be unguessable: the impact list is public to anyone who can
