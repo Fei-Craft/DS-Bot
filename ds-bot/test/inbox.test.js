@@ -229,10 +229,10 @@ test('the inbox lists what waits on the user, by group, the longest wait first',
   const inbox = rt.inboxView()
   assert.deepEqual(inbox.items.map(item => item.id), [
     'connector:con-1', 'secret:sec-1', 'question:q-own', 'question:q-group', 'goal:goal-1', 'mail:mail-1',
-    'room-paused:desk', 'paused:work-1', 'blocked:coder',
+    'room-paused:desk', 'blocked:coder',
   ])
-  assert.deepEqual(inbox.counts, { decide: 6, fix: 3, suggest: 0 })
-  assert.equal(inbox.count, 9)
+  assert.deepEqual(inbox.counts, { decide: 6, fix: 2, suggest: 0 })
+  assert.equal(inbox.count, 8)
   const byId = Object.fromEntries(inbox.items.map(item => [item.id, item]))
   // A card asked in a group belongs to that group and the member who asked it.
   assert.deepEqual(
@@ -249,7 +249,8 @@ test('the inbox lists what waits on the user, by group, the longest wait first',
   assert.equal(byId['goal:goal-1'].text, 'Ship the release')
   assert.equal(byId['goal:goal-1'].botId, 'chief')
   assert.deepEqual([byId['room-paused:desk'].roomId, byId['room-paused:desk'].limit], ['desk', 40])
-  assert.deepEqual([byId['paused:work-1'].botId, byId['paused:work-1'].to, byId['paused:work-1'].reason, byId['paused:work-1'].text], ['chief', 'writer', 'ask_back', 'Which version is this for?'])
+  // Paused / needs_verification works are no longer surfaced as inbox pause cards.
+  assert.equal(byId['paused:work-1'], undefined)
   assert.deepEqual([byId['blocked:coder'].text, byId['blocked:coder'].status], ['RATE_LIMIT', 429])
   // Every window reads the same list with the live state.
   const state = await call('state', {})
@@ -440,4 +441,103 @@ test('computer handoff stays in the inbox after Take over until settled, while a
   rt.state.connectorRequests.chief.push({ id: 'con-save-only', sessionId: 'chief', connectorId: 'linear', name: 'Linear', purpose: '', status: 'pending', askedAt: 200 })
   await rt.save()
   assert.equal(changes, beforeSave)
+})
+
+test('dismiss-blocked clears a blocked Bot from inbox, persists across restarts, preserves chat failures, and re-surfaces future failures', async (t) => {
+  const { readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { createRuntime } = await import('../index.js')
+  const { fakeContext } = await import('./fake-ctx.js')
+  const initial = team()
+  initial.bots.coder.blocked = { code: 'LOCAL_AGENT_ERROR', provider: 'codex', at: 50 }
+  initial.bots.coder.failures = { 'coder-p2': { turn: 2, code: 'LOCAL_AGENT_ERROR', message: 'process exited', provider: 'codex', at: 50 } }
+  const { rt, call } = openHost(t, initial)
+  await rt.load()
+  const home = rt.home
+
+  const added = []
+  rt.onInboxAdded(item => added.push(item.id))
+  await rt.save()
+  assert.deepEqual(added, [])
+
+  // Dismiss the blocked notice with its exact timestamp.
+  const dismissed = await call('dismiss-blocked', { botId: 'coder', at: 50 })
+  assert.equal(dismissed.ok, true, JSON.stringify(dismissed.error))
+  assert.deepEqual(dismissed.value, { dismissed: ['coder'] })
+  assert.equal(rt.state.bots.coder.blocked, undefined)
+  assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:coder'), false)
+  // Chat transcript failure details remain intact so chat FailureCell & Retry still work.
+  assert.equal(rt.state.bots.coder.failures['coder-p2'].code, 'LOCAL_AGENT_ERROR')
+
+  // Persisted to state.json across restarts.
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(saved.bots.coder.blocked, undefined)
+
+  // A future new failure on the same Bot surfaces and announces again cleanly.
+  rt.state.bots.coder.blocked = { code: 'QUOTA', status: 402, provider: 'deepseek', at: 200 }
+  await rt.save()
+  assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:coder'), true)
+  assert.deepEqual(added, ['blocked:coder'])
+
+  // A stale dismiss carrying an older timestamp must not swallow the newer failure.
+  const stale = await call('dismiss-blocked', { botId: 'coder', at: 150 })
+  assert.equal(stale.ok, true)
+  assert.deepEqual(stale.value, { dismissed: [] })
+  assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:coder'), true)
+
+  // Matching timestamp dismisses it cleanly.
+  const fresh = await call('dismiss-blocked', { botId: 'coder', at: 200 })
+  assert.equal(fresh.ok, true)
+  assert.deepEqual(fresh.value, { dismissed: ['coder'] })
+  assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:coder'), false)
+
+  // Reloading in a fresh runtime against the same home stays dismissed.
+  const ctx2 = fakeContext()
+  const rt2 = createRuntime(ctx2, { home, github: false })
+  t.after(async () => { await ctx2.dispose() })
+  await rt2.load()
+  assert.equal(rt2.inboxView().items.some(item => item.id === 'blocked:coder'), false)
+})
+
+test('dismiss-blocked supports batch dismissal, validates input, and refuses read-only windows', async (t) => {
+  const initial = team()
+  initial.bots.coder.blocked = { code: 'QUOTA', status: 402, provider: 'deepseek', at: 50 }
+  initial.bots.writer.blocked = { code: 'ACCOUNT_QUOTA', provider: 'deepseek-account', at: 80 }
+  const { rt, call } = openHost(t, initial)
+  await rt.load()
+
+  // Invalid payload rejected.
+  const bad = await call('dismiss-blocked', {})
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'bot/invalid')
+
+  // Read-only window cannot dismiss.
+  const realReadOnly = rt.readOnly
+  rt.readOnly = () => 'Another window holds this team'
+  const blockedRo = await call('dismiss-blocked', { botId: 'coder', at: 50 })
+  rt.readOnly = realReadOnly
+  assert.equal(blockedRo.ok, false)
+  assert.equal(blockedRo.error.code, 'bot/read-only')
+  assert.ok(rt.state.bots.coder.blocked, 'read-only call leaves bot.blocked intact')
+
+  // Batch dismiss respects per-item `at` freshness and leaves paused items untouched.
+  const batch = await call('dismiss-blocked', {
+    items: [
+      { botId: 'coder', at: 50 },
+      { botId: 'writer', at: 60 }, // stale: writer is at 80
+    ],
+  })
+  assert.equal(batch.ok, true)
+  assert.deepEqual(batch.value, { dismissed: ['coder'] })
+  const ids = rt.inboxView().items.map(item => item.id)
+  assert.equal(ids.includes('blocked:coder'), false)
+  assert.equal(ids.includes('blocked:writer'), true)
+  assert.equal(ids.includes('room-paused:desk'), true, 'batch dismiss leaves room-paused untouched')
+  assert.equal(ids.includes('paused:work-1'), false, 'paused work is no inbox item at all')
+
+  // Dismissing remaining writer without `at` clears it too.
+  const rest = await call('dismiss-blocked', { botId: 'writer' })
+  assert.equal(rest.ok, true)
+  assert.deepEqual(rest.value, { dismissed: ['writer'] })
+  assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:writer'), false)
 })

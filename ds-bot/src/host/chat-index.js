@@ -92,30 +92,65 @@ const likeOf = term => `%${term.replace(/[\\%_]/g, char => `\\${char}`)}%`
 const cleanTerms = terms => terms.map(term => String(term ?? '').replaceAll('\0', '')).filter(Boolean)
 const clampLimit = (value, fallback) => Math.max(1, Math.min(BROWSE_MAX_LIMIT, Number.isInteger(value) ? value : fallback))
 const HAN_RUN = /\p{Script=Han}{4,}/u
+const SUB_TERMS_MAX = 16
+const CJK_STOP_SPLIT_RE = /[的了着过吗呢吧啊哦嗯之]|我们|你们|他们|这个|那个|一个|什么|怎么|如何|关于|问题|方案|以后|时候|可以|需要|使用|应该|必须|没有|不是|就是|都是|还有|已经|正在|进行|相关|一下|帮我|请问|是什么|为什么|怎么做|有没有/gu
 
-// Overlapping 2-char Han bigrams (plus any non-Han runs >= 2 chars) used only as a
-// Tier-2 fallback when an unsegmented CJK phrase returns zero exact Tier-1 hits.
-function cjkSubTerms(term) {
-  if (!HAN_RUN.test(term)) return []
+function sampleEvenly(arr, cap) {
+  if (arr.length <= cap) return arr
+  const out = []
+  for (let k = 0; k < cap; k += 1) {
+    const idx = Math.floor((k * (arr.length - 1)) / Math.max(cap - 1, 1))
+    out.push(arr[idx])
+  }
+  return out
+}
+
+// Fallback sub-terms when an exact multi-term or unsegmented CJK/identifier query
+// finds zero Tier-1 hits:
+// - Split Han runs on common discourse/function words and particles BEFORE generating
+//   n-grams, so tail keywords survive and phantom cross-boundary grams are eliminated.
+// - Emit 3-char Han trigrams first (served across all historical parts by FTS5 `trigram`
+//   indexes without recent-only LIKE saturation), then evenly sampled 2-grams.
+// - Split hyphen/underscore/camelCase Latin identifiers (e.g. auth-token -> auth, token).
+function fallbackSubTerms(term) {
   const out = []
   const seen = new Set()
   const add = (piece) => {
-    if (piece === '' || seen.has(piece) || out.length >= SEARCH_TERMS_MAX) return
+    if (piece === '' || seen.has(piece) || out.length >= SUB_TERMS_MAX) return
     seen.add(piece)
     out.push(piece)
   }
+  const hasLongHan = HAN_RUN.test(term)
+  const hasCodeSep = /[a-z0-9][-_][a-z0-9]/i.test(term) || /[a-z][A-Z]|[A-Z]{2,}[a-z]/.test(term)
+  if (!hasLongHan && !hasCodeSep) return []
+  const triAll = []
+  const biAll = []
   for (const match of term.matchAll(/\p{Script=Han}+|[^\p{Script=Han}]+/gu)) {
     const chunk = match[0]
     if (/^\p{Script=Han}+$/u.test(chunk)) {
-      const chars = [...chunk]
-      if (chars.length <= 3) add(chunk)
-      else {
-        for (let i = 0; i <= chars.length - 2; i += 1) add(chars[i] + chars[i + 1])
+      const segs = chunk.split(CJK_STOP_SPLIT_RE).filter(Boolean)
+      const activeSegs = segs.some(s => [...s].length >= 2) ? segs : [chunk]
+      for (const seg of activeSegs) {
+        const chars = [...seg]
+        if (chars.length === 2) {
+          biAll.push(seg)
+        } else if (chars.length >= 3) {
+          for (let i = 0; i <= chars.length - 3; i += 1) triAll.push(chars.slice(i, i + 3).join(''))
+          for (let i = 0; i <= chars.length - 2; i += 1) biAll.push(chars[i] + chars[i + 1])
+        }
       }
-    } else if ([...chunk].length >= 2) {
-      add(chunk)
+    } else {
+      const parts = chunk
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .split(/[^a-z0-9]+/i)
+        .map(p => p.toLowerCase())
+        .filter(p => p.length >= 2)
+      for (const p of parts) add(p)
     }
   }
+  for (const g of sampleEvenly([...new Set(triAll)], 10)) add(g)
+  for (const g of sampleEvenly([...new Set(biAll)], SUB_TERMS_MAX)) add(g)
   return out
 }
 
@@ -320,7 +355,9 @@ export function install(rt) {
         }
         throw error
       }
-      const events = page.records.map(record => record.event)
+      const events = Array.isArray(page?.records)
+        ? page.records.map(record => record.event)
+        : (Array.isArray(page?.events) ? page.events : [])
       if (throughSeq === undefined) {
         const pinned = Number.isInteger(page.cursor) ? page.cursor : events.at(-1)?.seq
         if (pinned !== undefined) throughSeq = pinned
@@ -1198,7 +1235,8 @@ export function install(rt) {
   // the most of them. Shown oldest first.
   async function searchOwnChat(botId, query, { askingId, limit = OWN_CHAT_SEARCH, roomId, taskId, partNumber } = {}) {
     const cappedLimit = clampLimit(limit, OWN_CHAT_SEARCH)
-    const terms = cleanTerms([...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))]).slice(0, SEARCH_TERMS_MAX)
+    const rawTerms = cleanTerms([...new Set(String(query ?? '').split(/\s+/).filter(Boolean))]).slice(0, SEARCH_TERMS_MAX)
+    const terms = [...new Set(rawTerms.map(t => t.toLowerCase()))]
     if (terms.length === 0) return { lines: [], every: true, failedParts: [] }
     const { index, parts, hidden, failedParts } = await indexedParts(botId, askingId, { roomId, taskId, partNumber })
     if (index === null || disposed || index !== chatIndex) {
@@ -1220,14 +1258,24 @@ export function install(rt) {
     const anyOf = (wanted) => {
       const found = new Map()
       for (const term of wanted) {
-        for (const row of run([term], ANY_TERM_HITS)) {
+        const matched = run([term], ANY_TERM_HITS)
+        if (matched.length === 0) continue
+        // IDF-like rarity weight: rare FTS5 trigrams / unique terms outweigh generic
+        // 2-gram LIKE hits that saturate ANY_TERM_HITS on recent filler messages.
+        const lenBonus = [...term].length >= 3 ? 1.5 : 1.0
+        const rarity = lenBonus / Math.log2(matched.length + 1.5)
+        for (const row of matched) {
           const key = `${row.session}#${row.seq}`
-          const hit = found.get(key) ?? { row, count: 0 }
+          const hit = found.get(key) ?? { row, count: 0, score: 0 }
           hit.count += 1
+          hit.score += rarity
           found.set(key, hit)
         }
       }
-      return [...found.values()].sort((a, b) => (b.count - a.count) || (b.row.time - a.row.time)).slice(0, cappedLimit).map(hit => hit.row)
+      return [...found.values()]
+        .sort((a, b) => (b.score - a.score) || (b.count - a.count) || (b.row.time - a.row.time))
+        .slice(0, cappedLimit)
+        .map(hit => hit.row)
     }
     let rows = run(terms, cappedLimit)
     let every = true
@@ -1239,14 +1287,14 @@ export function install(rt) {
     if (rows.length === 0) {
       const subTerms = []
       const seen = new Set()
-      for (const term of terms) {
-        for (const piece of cjkSubTerms(term)) {
-          if (seen.has(piece) || subTerms.length >= SEARCH_TERMS_MAX) continue
+      for (const term of rawTerms) {
+        for (const piece of fallbackSubTerms(term)) {
+          if (seen.has(piece) || subTerms.length >= SUB_TERMS_MAX) continue
           seen.add(piece)
           subTerms.push(piece)
         }
       }
-      if (subTerms.length > 0 && (terms.length > 1 || subTerms.length > 1)) {
+      if (subTerms.length > 0 && subTerms.some(piece => !terms.includes(piece))) {
         every = false
         highlightTerms = subTerms
         rows = anyOf(subTerms)
@@ -1259,7 +1307,8 @@ export function install(rt) {
   // supporting full-text query, tool name filter, file path history, and error-only filter.
   async function searchToolsOwnChat(botId, { query = '', tool = '', file = '', onlyErrors = false, partNumber, askingId, limit = OWN_CHAT_SEARCH, roomId, taskId } = {}) {
     const cappedLimit = clampLimit(limit, OWN_CHAT_SEARCH)
-    const terms = cleanTerms([...new Set(String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean))]).slice(0, SEARCH_TERMS_MAX)
+    const rawTerms = cleanTerms([...new Set(String(query ?? '').split(/\s+/).filter(Boolean))]).slice(0, SEARCH_TERMS_MAX)
+    const terms = [...new Set(rawTerms.map(t => t.toLowerCase()))]
     const { index, parts, failedParts } = await indexedParts(botId, askingId, { roomId, taskId, includeTools: true, partNumber })
     if (index === null || disposed || index !== chatIndex) {
       const scanned = await scanToolCalls(botId, { query, tool, file, onlyErrors, partNumber, askingId, limit: cappedLimit, roomId, taskId })
@@ -1281,14 +1330,22 @@ export function install(rt) {
     const anyOf = (wanted) => {
       const found = new Map()
       for (const term of wanted) {
-        for (const row of run([term], ANY_TERM_HITS)) {
+        const matched = run([term], ANY_TERM_HITS)
+        if (matched.length === 0) continue
+        const lenBonus = [...term].length >= 3 ? 1.5 : 1.0
+        const rarity = lenBonus / Math.log2(matched.length + 1.5)
+        for (const row of matched) {
           const key = `${row.session}#${row.seq}`
-          const hit = found.get(key) ?? { row, count: 0 }
+          const hit = found.get(key) ?? { row, count: 0, score: 0 }
           hit.count += 1
+          hit.score += rarity
           found.set(key, hit)
         }
       }
-      return [...found.values()].sort((a, b) => (b.count - a.count) || (b.row.time - a.row.time)).slice(0, cappedLimit).map(hit => hit.row)
+      return [...found.values()]
+        .sort((a, b) => (b.score - a.score) || (b.count - a.count) || (b.row.time - a.row.time))
+        .slice(0, cappedLimit)
+        .map(hit => hit.row)
     }
     let rows = run(terms, cappedLimit)
     let every = true
@@ -1300,14 +1357,14 @@ export function install(rt) {
     if (rows.length === 0 && terms.length > 0) {
       const subTerms = []
       const seen = new Set()
-      for (const term of terms) {
-        for (const piece of cjkSubTerms(term)) {
-          if (seen.has(piece) || subTerms.length >= SEARCH_TERMS_MAX) continue
+      for (const term of rawTerms) {
+        for (const piece of fallbackSubTerms(term)) {
+          if (seen.has(piece) || subTerms.length >= SUB_TERMS_MAX) continue
           seen.add(piece)
           subTerms.push(piece)
         }
       }
-      if (subTerms.length > 0 && (terms.length > 1 || subTerms.length > 1)) {
+      if (subTerms.length > 0 && subTerms.some(piece => !terms.includes(piece))) {
         every = false
         highlightTerms = subTerms
         rows = anyOf(subTerms)
@@ -1320,7 +1377,8 @@ export function install(rt) {
   async function scanToolCalls(botId, { query = '', tool = '', file = '', onlyErrors = false, partNumber, askingId, limit = OWN_CHAT_SEARCH, roomId, taskId } = {}) {
     const parts = resolveParts(botId, askingId, { roomId, taskId })
     const scoped = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
-    const terms = cleanTerms([...new Set(String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean))]).slice(0, SEARCH_TERMS_MAX)
+    const rawTerms = cleanTerms([...new Set(String(query ?? '').split(/\s+/).filter(Boolean))]).slice(0, SEARCH_TERMS_MAX)
+    const terms = [...new Set(rawTerms.map(t => t.toLowerCase()))]
     const toolNeedle = String(tool ?? '').replaceAll('\0', '').trim().toLowerCase()
     const fileNeedle = String(file ?? '').replaceAll('\0', '').trim().replace(/\\/g, '/').toLowerCase()
     const allowArchiveTool = toolNeedle === ARCHIVE_LOOKUP_TOOL
@@ -1390,14 +1448,14 @@ export function install(rt) {
       if (rows.length === 0) {
         const subTerms = []
         const seen = new Set()
-        for (const term of terms) {
-          for (const piece of cjkSubTerms(term)) {
-            if (seen.has(piece) || subTerms.length >= SEARCH_TERMS_MAX) continue
+        for (const term of rawTerms) {
+          for (const piece of fallbackSubTerms(term)) {
+            if (seen.has(piece) || subTerms.length >= SUB_TERMS_MAX) continue
             seen.add(piece)
             subTerms.push(piece)
           }
         }
-        if (subTerms.length > 0 && (terms.length > 1 || subTerms.length > 1)) {
+        if (subTerms.length > 0 && subTerms.some(piece => !terms.includes(piece))) {
           every = false
           highlightTerms = subTerms
           rows = rankPartial(subTerms)

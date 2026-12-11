@@ -41,7 +41,7 @@ const WRITE_LEASE_LOSS_CODES = new Set([
 const isWriteLeaseLossError = error => WRITE_LEASE_LOSS_CODES.has(error?.code)
 
 const INTERRUPTED_TOOL_ERROR_CODES = new Set(['TOOL_OUTCOME_UNKNOWN', 'TOOL_NOT_STARTED'])
-const TRANSIENT_FAILURE_CODES = new Set(['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'LOCAL_AGENT_BUSY'])
+const TRANSIENT_FAILURE_CODES = new Set(['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED', 'EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'MALFORMED_RESPONSE', 'LOCAL_AGENT_BUSY'])
 const TRANSIENT_HTTP_STATUSES = new Set([429, 500, 502, 503, 504, 529])
 const TRANSIENT_RETRY_MAX_ATTEMPTS = 3
 const TRANSIENT_RETRY_INITIAL_DELAY_MS = 500
@@ -1610,7 +1610,7 @@ export function install(rt) {
 
   const clearReconcileTimer = () => {
     if (reconcileTimer !== null) {
-      clearInterval(reconcileTimer)
+      clearTimeout(reconcileTimer)
       reconcileTimer = null
     }
   }
@@ -2586,23 +2586,66 @@ export function install(rt) {
     if (shouldKick) {
       void kickScheduler()
     }
-    return { ...healed, hasReady, kicked: shouldKick }
+    return { ...healed, hasReady, kicked: shouldKick, busyCount: busySessionIds.size }
   }
 
+  const MAX_IDLE_RECONCILE_INTERVAL_MS = 60_000
+  let quietReconcileTicks = 0
+  let currentReconcileIntervalMs = SCHEDULER_RECONCILE_INTERVAL_MS
+  const scheduleReconcileTick = (baseMs, adaptive) => {
+    if (disposed || rt.readOnly?.() !== undefined) return
+    clearReconcileTimer()
+    const delayMs = adaptive ? currentReconcileIntervalMs : baseMs
+    reconcileTimer = setTimeout(() => {
+      reconcileTimer = null
+      if (disposed) return
+      if (pumping !== null || rt.isAdoptingLiveWork?.() === true) {
+        if (adaptive) {
+          quietReconcileTicks = 0
+          currentReconcileIntervalMs = baseMs
+        }
+      } else {
+        const res = reconcileScheduler({ reason: 'periodic_reconcile' })
+        if (adaptive) {
+          const quiet = (res?.swept ?? 0) === 0
+            && (res?.cancelledWaits ?? 0) === 0
+            && (res?.archivedCalls ?? 0) === 0
+            && (res?.busyCount ?? 0) === 0
+            && res?.hasReady !== true
+            && activeWorkClaims.size === 0
+            && heldAdoptions.size === 0
+            && adoptionRecoveryClaims.size === 0
+          if (quiet) {
+            quietReconcileTicks += 1
+            if (quietReconcileTicks >= 3) {
+              currentReconcileIntervalMs = Math.min(MAX_IDLE_RECONCILE_INTERVAL_MS, currentReconcileIntervalMs * 2)
+            }
+          } else {
+            quietReconcileTicks = 0
+            currentReconcileIntervalMs = baseMs
+          }
+        }
+      }
+      scheduleReconcileTick(baseMs, adaptive)
+    }, delayMs)
+    reconcileTimer.unref?.()
+  }
+  const resetReconcileBackoff = () => {
+    quietReconcileTicks = 0
+    if (rt.schedulerReconcileIntervalMs === undefined && currentReconcileIntervalMs > SCHEDULER_RECONCILE_INTERVAL_MS) {
+      currentReconcileIntervalMs = SCHEDULER_RECONCILE_INTERVAL_MS
+      if (reconcileTimer !== null) scheduleReconcileTick(SCHEDULER_RECONCILE_INTERVAL_MS, true)
+    }
+  }
   const ensureReconcileTimer = () => {
     if (disposed || reconcileTimer !== null || rt.readOnly?.() !== undefined) return
     const configured = rt.schedulerReconcileIntervalMs
     if (configured === 0) return
-    const intervalMs = Math.max(50, Number(configured) || SCHEDULER_RECONCILE_INTERVAL_MS)
-    reconcileTimer = setInterval(() => {
-      if (disposed) {
-        clearReconcileTimer()
-        return
-      }
-      if (pumping !== null || rt.isAdoptingLiveWork?.() === true) return
-      reconcileScheduler({ reason: 'periodic_reconcile' })
-    }, intervalMs)
-    reconcileTimer.unref?.()
+    const adaptive = configured === undefined
+    const baseMs = Math.max(50, Number(configured) || SCHEDULER_RECONCILE_INTERVAL_MS)
+    currentReconcileIntervalMs = baseMs
+    quietReconcileTicks = 0
+    scheduleReconcileTick(baseMs, adaptive)
   }
 
   const markBatchPairExchangesDelivered = (work, unreadMessages, sessionId) => {
@@ -2815,6 +2858,9 @@ export function install(rt) {
       const resolvedLength = typeof msgPayload.length === 'number'
         ? msgPayload.length
         : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
+      const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
+        ? msgPayload.displayLength
+        : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
       const resolvedWorkField = work.kind !== 'foreground'
         ? work.workId
         : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
@@ -2845,6 +2891,7 @@ export function install(rt) {
           ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
           ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
           ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
+          ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
           ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
         },
       })
@@ -3020,6 +3067,7 @@ export function install(rt) {
     }
     if (isStopped(coordDb)) return Promise.resolve()
     restoreTransientRetries()
+    resetReconcileBackoff()
     ensureReconcileTimer()
 
     if (typeof workId === 'string' && workId !== '') pendingWorkIds.add(workId)
@@ -3138,6 +3186,7 @@ export function install(rt) {
     hookCoordDbTimerCleanup(coordDb)
     const sessionId = event?.sessionId
     if (typeof sessionId !== 'string' || sessionId === '') return
+    resetReconcileBackoff()
     ensureReconcileTimer()
 
     if (event.type === 'turn/user-message') {
@@ -3489,12 +3538,12 @@ export function install(rt) {
           senderName,
           renderedText,
           ...(long?.files?.length ? { files: long.files } : {}),
-          ...(long?.length !== undefined ? { length: long.length } : {}),
+          ...(long?.length !== undefined ? { length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           source: {
             replyTo: targetWork.workId,
             ...(targetWork.workRef ? { workRef: targetWork.workRef } : {}),
             senderName,
-            ...(long?.length !== undefined ? { length: long.length } : {}),
+            ...(long?.length !== undefined ? { length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           },
         }
       }
@@ -3570,6 +3619,7 @@ export function install(rt) {
                 pauseDetail: {
                   failure,
                   toolCalls: toolCalls ?? null,
+                  toolNames: Array.isArray(event.toolNames) ? event.toolNames.slice(0, 20) : [],
                   evidence: toolCalls === undefined ? 'unavailable' : 'turn_tool_calls',
                   inputCommitted: deliveryCommitted,
                   deliveryKey: active.deliveryKey,
@@ -4585,14 +4635,17 @@ export function install(rt) {
     adoptQueuedDelivery: (work, sessionId) => adoptActiveDelivery(work, sessionId, { status: 'queued' }),
     onWorkSettled,
     emitWorkSettled,
-    settleUnadmittedDelivery(sessionId, turn, info, failure) {
+    settleUnadmittedDelivery(sessionId, turn, info, failure, { toolCount } = {}) {
       const active = activeClaims.get(sessionId)
-      if (active !== undefined && !infoMatchesClaim(info, active)) return
+      if (active !== undefined && !infoMatchesClaim(info, active)) return false
       notifyTurnLifecycle({
         type: failure === undefined ? 'turn/aborted' : 'turn/failed', sessionId, turn, info,
         reasonKind: failure === undefined ? 'aborted' : 'error',
-        isUserTurn: false, hadUserMessage: false, ...(failure === undefined ? {} : { failure }),
+        isUserTurn: false, hadUserMessage: false,
+        ...(Number.isFinite(toolCount) ? { toolCount } : {}),
+        ...(failure === undefined ? {} : { failure }),
       })
+      return true
     },
     notifyTurnLifecycle,
   })

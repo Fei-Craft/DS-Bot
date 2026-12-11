@@ -20,9 +20,21 @@ export const PRODUCT_OK_LABEL = 'needs-product-ok'
 export const UI_SLOT_APPROVED_LABEL = 'ui-slot-approved'
 export const COMPOSER_SLOT_ALLOWLIST_FILE = 'ds-bot/test/composer-slot-allowlist.json'
 export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
+export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
 export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
+  // Guard scripts, shared AST parser/facts, guard tests, and merge-guard
+  // workflow. Debt/allowlist JSONs already have dedicated increase-only
+  // checks (`composer-slot-allowlist-expansion` / `ui-debt-increase`), so
+  // shrinking debt or allowlists stays frictionless while weakening any
+  // guard still requires maintainer `ui-slot-approved`.
+  'ds-bot/scripts/ui-architecture-guard.mjs',
   'ds-bot/scripts/composer-slot-guard.mjs',
+  'ds-bot/scripts/style-debt.mjs',
+  'ds-bot/scripts/lib/acorn.mjs',
+  'ds-bot/scripts/lib/ast-facts.mjs',
+  'ds-bot/test/ui-architecture-guard.test.js',
   'ds-bot/test/composer-slot-guard.test.js',
+  'ds-bot/test/style-debt.test.js',
   'app/test/composer-slot-guard.test.mjs',
   'scripts/check-release-milestone.mjs',
   '.github/workflows/pr-merge-guard.yml',
@@ -716,6 +728,10 @@ export function evaluateUiGuardChanges({
   baseDebtError = false,
   headDebt = null,
   debtTouched = false,
+  baseStyleDebt = null,
+  baseStyleDebtError = false,
+  headStyleDebt = null,
+  styleDebtTouched = false,
   uiSlotApprovedVerified = null,
   labels = [],
 } = {}) {
@@ -728,6 +744,7 @@ export function evaluateUiGuardChanges({
   const reasons = []
   const expandedSlots = []
   const increasedDebt = []
+  const increasedStyleDebt = []
 
   if (truncatedFileList) {
     reasons.push({
@@ -814,57 +831,79 @@ export function evaluateUiGuardChanges({
     }
   }
 
-  if (debtTouched) {
-    if (baseDebtError) {
+  const checkDebtBaseline = ({ touched, baseErr, baseObj, headObj, filePath, code, label, bucket }) => {
+    if (!touched) return
+    if (baseErr) {
       reasons.push({
         code: 'ui-guard-read-error',
-        message: `Failed to read base ${UI_ARCH_DEBT_FILE}; refusing fail-open merge.`,
+        message: `Failed to read base ${filePath}; refusing fail-open merge.`,
       })
-    } else if (!headDebt || typeof headDebt !== 'object' || Array.isArray(headDebt)) {
+    } else if (!headObj || typeof headObj !== 'object' || Array.isArray(headObj)) {
       reasons.push({
-        code: 'ui-debt-increase',
-        message: `${UI_ARCH_DEBT_FILE} was deleted or is invalid JSON; restore a valid debt baseline.`,
+        code,
+        message: `${filePath} was deleted or is invalid JSON; restore a valid debt baseline.`,
       })
     } else {
-      let invalidDebtCount = false
-      for (const [kind, headFiles] of Object.entries(headDebt)) {
+      let invalidCount = false
+      for (const [kind, headFiles] of Object.entries(headObj)) {
         if (!headFiles || typeof headFiles !== 'object' || Array.isArray(headFiles)) {
-          invalidDebtCount = true
-          increasedDebt.push(`${kind}:<invalid-schema>`)
+          invalidCount = true
+          bucket.push(`${kind}:<invalid-schema>`)
           continue
         }
-        const baseFiles = baseDebt?.[kind] ?? {}
+        const baseFiles = baseObj?.[kind] ?? {}
         for (const [file, headValues] of Object.entries(headFiles)) {
           if (!headValues || typeof headValues !== 'object' || Array.isArray(headValues)) {
-            invalidDebtCount = true
-            increasedDebt.push(`${kind}:${file}:<invalid-schema>`)
+            invalidCount = true
+            bucket.push(`${kind}:${file}:<invalid-schema>`)
             continue
           }
           const baseValues = baseFiles[file] ?? {}
           for (const [value, count] of Object.entries(headValues)) {
             const prev = Number(baseValues[value] ?? 0)
             if (!isNonNegativeInt(count)) {
-              invalidDebtCount = true
-              increasedDebt.push(`${kind}:${file}:${value} (<invalid:${String(count)}>)`)
+              invalidCount = true
+              bucket.push(`${kind}:${file}:${value} (<invalid:${String(count)}>)`)
             } else if (count > prev) {
-              increasedDebt.push(`${kind}:${file}:${value} (${prev}->${count})`)
+              bucket.push(`${kind}:${file}:${value} (${prev}->${count})`)
             }
           }
         }
       }
-      if (invalidDebtCount) {
+      if (invalidCount) {
         reasons.push({
-          code: 'ui-debt-increase',
-          message: `${UI_ARCH_DEBT_FILE} contains non-integer or invalid counts (${increasedDebt.join(', ')}); fix the schema before merging.`,
+          code,
+          message: `${filePath} contains non-integer or invalid counts (${bucket.join(', ')}); fix the schema before merging.`,
         })
-      } else if (increasedDebt.length > 0 && !hasUiSlotApproved) {
+      } else if (bucket.length > 0 && !hasUiSlotApproved) {
         reasons.push({
-          code: 'ui-debt-increase',
-          message: `PR increases UI architecture debt (${increasedDebt.join(', ')}). Use canonical ui/ carriers instead of raising ${UI_ARCH_DEBT_FILE} (requires maintainer-verified "${UI_SLOT_APPROVED_LABEL}" if intentional).`,
+          code,
+          message: `PR increases ${label} (${bucket.join(', ')}). Use canonical tokens/carriers instead of raising ${filePath} (requires maintainer-verified "${UI_SLOT_APPROVED_LABEL}" if intentional).`,
         })
       }
     }
   }
+
+  checkDebtBaseline({
+    touched: debtTouched,
+    baseErr: baseDebtError,
+    baseObj: baseDebt,
+    headObj: headDebt,
+    filePath: UI_ARCH_DEBT_FILE,
+    code: 'ui-debt-increase',
+    label: 'UI architecture debt',
+    bucket: increasedDebt,
+  })
+  checkDebtBaseline({
+    touched: styleDebtTouched || files.has(STYLE_DEBT_FILE),
+    baseErr: baseStyleDebtError,
+    baseObj: baseStyleDebt,
+    headObj: headStyleDebt,
+    filePath: STYLE_DEBT_FILE,
+    code: 'style-debt-increase',
+    label: 'style debt',
+    bucket: increasedStyleDebt,
+  })
 
   const touchedEnforcement = UI_GUARD_ENFORCEMENT_FILES.filter(f => files.has(f))
   if (touchedEnforcement.length > 0 && !hasUiSlotApproved) {
@@ -879,6 +918,7 @@ export function evaluateUiGuardChanges({
     hasUiSlotApproved,
     expandedSlots,
     increasedDebt,
+    increasedStyleDebt,
     touchedEnforcement,
     reasons,
   }
@@ -1259,10 +1299,11 @@ export async function runPrMergeGuard({
     const truncatedFileList = Number.isInteger(pr?.changed_files) && prFiles.length < pr.changed_files
     const allowlistTouched = changedFiles.includes(COMPOSER_SLOT_ALLOWLIST_FILE)
     const debtTouched = changedFiles.includes(UI_ARCH_DEBT_FILE)
+    const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE)
     const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some(f => changedFiles.includes(f))
 
     let uiGuard = null
-    if (truncatedFileList || allowlistTouched || debtTouched || enforcementTouched) {
+    if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || enforcementTouched) {
       const baseRef = String(pr?.base?.sha || pr?.base?.ref || 'dev')
       const headRepoSlug = pr?.head?.repo?.full_name || repo
       const headRef = String(pr?.head?.sha || '')
@@ -1278,6 +1319,12 @@ export async function runPrMergeGuard({
       const headD = debtTouched && headRef
         ? await fetchRepoJsonContent({ base, repoSlug: headRepoSlug, filePath: UI_ARCH_DEBT_FILE, ref: headRef, token, allowedOrigin, fetchImpl })
         : { value: null, error: false }
+      const baseSD = styleDebtTouched
+        ? await fetchRepoJsonContent({ base, repoSlug: repo, filePath: STYLE_DEBT_FILE, ref: baseRef, token, allowedOrigin, fetchImpl })
+        : { value: null, error: false }
+      const headSD = styleDebtTouched && headRef
+        ? await fetchRepoJsonContent({ base, repoSlug: headRepoSlug, filePath: STYLE_DEBT_FILE, ref: headRef, token, allowedOrigin, fetchImpl })
+        : { value: null, error: false }
       uiGuard = {
         changedFiles,
         truncatedFileList,
@@ -1289,6 +1336,10 @@ export async function runPrMergeGuard({
         baseDebt: baseD.value,
         baseDebtError: baseD.error,
         headDebt: headD.error ? null : headD.value,
+        styleDebtTouched,
+        baseStyleDebt: baseSD.value,
+        baseStyleDebtError: baseSD.error,
+        headStyleDebt: headSD.error ? null : headSD.value,
       }
     }
 

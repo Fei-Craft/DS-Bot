@@ -4,9 +4,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
-import { replaceFile } from './files.js'
+import { replaceFile, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
@@ -407,7 +407,14 @@ export function install(rt) {
     adoptListeners.add(listener)
     return () => adoptListeners.delete(listener)
   }
-  const formatStamp = (st) => `${st.mtimeMs}:${st.size}`
+  // The stamp is the file IDENTITY, not just its content shape: dev:ino pin the
+  // inode, so a same-length, same-mtime replacement written by an outside actor
+  // (copy + rename + utimes to restore the original mtime) can never collide
+  // with the file this host published. mtimeMs and size still discriminate
+  // in-place edits on filesystems whose inode numbers are unstable or always
+  // zero (some network/FUSE volumes), where dev:ino degrade to constants and
+  // the stamp is no worse than the plain mtime:size shape it replaced.
+  const formatStamp = (st) => `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`
   const stamp = () => {
     try {
       return formatStamp(statSync(statePath))
@@ -676,6 +683,10 @@ export function install(rt) {
         }
         if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
       }
+      if (bot.codeMode !== undefined && !['off', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
+        delete bot.codeMode
+        migrated = true
+      }
       // LEGACY: Bots saved with a lab ran on that lab's default model; the model they
       // last ran on becomes their own, so dropping the lab changes nothing for them.
       if ('lab' in bot) {
@@ -806,6 +817,13 @@ export function install(rt) {
     for (const entry of [...Object.values(state.bots), ...Object.values(state.rooms), ...Object.values(state.agents)]) {
       if (entry.sectionId !== undefined && (typeof entry.sectionId !== 'string' || !sectionIds.has(entry.sectionId) || entry.id === state.mainBotIds[0])) {
         delete entry.sectionId
+        // Drop section-local pinOrder along with an orphan sectionId so it does not leak into ungrouped.
+        if (entry.pinOrder !== undefined) delete entry.pinOrder
+        migrated = true
+      }
+      if (entry.pinOrder !== undefined && (entry.pinned !== true || typeof entry.pinOrder !== 'number' || !Number.isFinite(entry.pinOrder) || entry.id === state.mainBotIds[0])) {
+        delete entry.pinOrder
+        migrated = true
       }
     }
     // Teams from before the whale was stored at setup: their first Bot, while still a
@@ -1214,7 +1232,7 @@ export function install(rt) {
   )
 
   let queued
-  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false } = {}) => {
+  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
     if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
@@ -1238,16 +1256,20 @@ export function install(rt) {
     const settle = result => {
       if (result?.skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
       if (required && (lockEpoch !== epoch || result?.epoch !== epoch)) throw adoptedSaveError()
+      return result
     }
     // Transactional saves serialize on `writing` with their own dedicated write step,
     // never joining or letting concurrent `save()` calls coalesce onto uncommitted state.
-    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function') {
+    // A durability barrier is transactional by nature: joining it onto a queued write
+    // would settle it on a flush timing the caller cannot tie to its own mutation.
+    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || requireDurable === true) {
       queued = undefined
       const job = queueWrite({
         stage,
         commit,
         beforeCommit,
         syncRename,
+        requireDurable,
         expectedEpoch: required ? epoch : undefined,
         expectedSerial: required && !lockBroken ? serial : undefined,
         lease,
@@ -1269,14 +1291,14 @@ export function install(rt) {
       return queued.then(settle)
     })
   }
-  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, expectedEpoch, expectedSerial, lease } = {}) => {
+  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       // Re-check writability once the queued write runs: an adopt queued before
       // it may have made this host read-only (e.g. a file a newer DS Bot wrote).
       if (stuck !== undefined || holder !== undefined) {
         warnReadOnly()
-        return { skipped: readOnly(), epoch: lockEpoch }
+        return { skipped: readOnly(), epoch: lockEpoch, durable: false }
       }
       if (lease !== undefined) assertTeamWriteLease(lease)
       if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
@@ -1323,7 +1345,8 @@ export function install(rt) {
           const owned = ownsLock()
           // An outside edit under this host's lock goes through the adopt step
           // instead of being written over; a removed file is just written again.
-          const changed = owned && stamp() !== '' && stamp() !== seen
+          const currentStamp = owned ? stamp() : ''
+          const changed = owned && currentStamp !== '' && currentStamp !== seen
           if (changed) void adoptAfterReclaim().catch(() => {})
           // A different epoch means an adopt replaced the state this snapshot was
           // taken from — another host's writes, or an outside edit it adopted.
@@ -1339,6 +1362,25 @@ export function install(rt) {
         // as an empty team (#2238).
         await writeFile(temp, snapshot, { encoding: 'utf8', flush: true })
         ensureLock()
+        // `seen` must stamp the identity of the file this write publishes, captured
+        // through `fh.stat()` on a handle of the flushed temp file BEFORE the rename:
+        // rename(2) carries dev, inode, mtime and size over unchanged, so this is
+        // exactly the stamp the published file will bear, provably tied to the bytes
+        // this write flushed. Stamping `statePath` after the rename — even guarded by
+        // a dev:ino match — would leave a race window in which an IN-PLACE outside
+        // overwrite of state.json (same inode, new mtime/size) gets falsely adopted
+        // as this host's own write, hiding the external change from every later
+        // stamp() comparison. A failed temp stat must NOT fall back to that re-stat:
+        // it reopens exactly the race window, so the write itself fails instead
+        // (before anything is published — the error keeps its honest "never written"
+        // meaning).
+        const published = await openFile(temp, 'r').then(async fh => {
+          try {
+            return await fh.stat()
+          } finally {
+            await fh.close().catch(() => {})
+          }
+        })
         let committed = false
         const applyCommit = () => {
           if (committed) return
@@ -1353,12 +1395,55 @@ export function install(rt) {
         const sync = lease !== undefined || syncRename === true
         await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
         applyCommit()
-        seen = await stampAsync()
+        // The pre-rename stamp is final: rename(2) preserves dev, inode, mtime
+        // and size, so refreshing it from statePath after the rename could only
+        // ever re-observe the same file — or, in the race the stamp exists to
+        // close, an in-place outside overwrite sharing the inode. There is no
+        // correct refresh, so there is none: whatever lands at statePath after
+        // the rename and differs in mtime or size is an external change the
+        // next stamp() comparison detects.
+        seen = formatStamp(published)
+        // Durability, not correctness, is at stake past this point: the new
+        // state.json is already published atomically and every caller's commit
+        // landed, so a directory-fsync failure must NOT roll anything back — a
+        // transactional caller (im account swap) that treats the failure as
+        // "nothing was written" would roll credentials and memory back while
+        // disk already carries the committed state, a half-rollback across
+        // stores. The owed fsync covers only the rename's directory entry
+        // surviving power loss. An ordinary save warns and keeps the write
+        // committed (the next save's directory sync covers the same entry);
+        // a `requireDurable` save instead rejects with `published: true` —
+        // the commit stands in memory and on disk, and the caller must abort
+        // whatever step the barrier guarded, NEVER roll back the write.
+        // The barrier is strict about the platform no-op: on POSIX a directory
+        // fsync that cannot even be attempted (EINVAL/ENOTSUP/...) is an
+        // unproven barrier and rejects exactly like a real flush failure —
+        // `syncDirRequired` throws EDURABILITY for both. Only Windows degrades,
+        // because directory durability does not exist there at all.
+        let durable = false
+        let flushError
+        try {
+          durable = requireDurable === true
+            ? await syncDirRequired(dirname(statePath)) === true
+            : await syncDir(dirname(statePath)) === true
+        } catch (error) {
+          flushError = error
+        }
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
-        return { epoch }
+        if (flushError !== undefined) {
+          if (requireDurable === true) {
+            const error = Object.assign(
+              new Error(`ds-bot: the Bot team file is saved but could not be proven durable: ${flushError?.message ?? flushError}`),
+              { code: 'EDURABILITY', published: true, durable: false, cause: flushError },
+            )
+            throw error
+          }
+          warn('ds-bot: the Bot team file is saved but its directory could not be flushed, so a power loss before the next save may lose this write: %s', flushError)
+        }
+        return { epoch, durable }
       } catch (error) {
         await unlink(temp).catch(() => {})
         throw error
@@ -1366,7 +1451,10 @@ export function install(rt) {
     })
     writing = run.catch(() => {})
     const job = run.catch(error => {
-      if (error?.retryStage !== true) warn('ds-bot: state write failed: %s', error)
+      // A `published` error already carries the write's real outcome (committed
+      // on disk, durability unproven); repeating it as a write failure would
+      // read exactly like the rollback-inducing failure it is not.
+      if (error?.retryStage !== true && error?.published !== true) warn('ds-bot: state write failed: %s', error)
       throw error
     })
     return job
@@ -1648,6 +1736,7 @@ export function install(rt) {
     }
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
+    if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
     const cleanup = () => {
       void rt.purgeGroupTombstones?.(botId)?.catch(error => rt.warn('ds-bot: could not purge group vault history: %s', error?.code ?? error?.name))
       return notesDeleted
@@ -1677,6 +1766,7 @@ export function install(rt) {
     if (sessionId === undefined) return
     rt.cancelGroupSecretRequests?.(room.id, botId, [sessionId, ...(room.segments?.[botId] ?? []).map(part => part.sessionId)])
     delete room.sessions[botId]
+    if (room.seen) delete room.seen[botId]
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)

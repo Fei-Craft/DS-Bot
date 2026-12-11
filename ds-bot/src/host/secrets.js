@@ -11,12 +11,13 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { TERMINAL_WORK_STATUSES } from './coordination-db.js'
+import { lookupExecutableTool } from './dsh-tools-compat.js'
 import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile, passphraseFromEnv } from './secrets-crypto.js'
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
 import { serviceOf } from './services.js'
-import { replaceFile, writeFileFlushed } from './files.js'
+import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
 import { output } from './tools.js'
 
 export const GROUP_SCHEDULE_LOCKED = 'The vault is locked or unavailable. Open Settings → Secrets before scheduling a group message.'
@@ -823,7 +824,19 @@ export function install(rt) {
   }
 
   // Resolves once secrets.json holds the current map; rejects when the write failed.
-  const persist = () => {
+  // `durable: true` turns the write into a durability barrier: the rename's
+  // directory entry must be proven flushed before the call resolves, so a
+  // caller whose ordering guarantee spans two files (the im account swap
+  // ordering credential durability before the account commit in state.json)
+  // never treats a merely-published write as a proven-durable one. A failure —
+  // a real fsync error or, on POSIX, a directory fsync that cannot even be
+  // attempted — rejects with `EDURABILITY`/`published: true`: the write IS
+  // committed atomically on disk, only its power-loss durability is unproven,
+  // so the caller must never pretend nothing was written (it rolls forward or
+  // rewrites, never assumes the file carries the pre-write content). Windows
+  // degrades to the flushed-bytes write: directory durability does not exist
+  // there at all.
+  const persist = ({ durable = false } = {}) => {
     if (blocked !== undefined) return Promise.reject(new Error(`The secrets file ${path} could not be read (${blocked}). DS Bot does not change it; fix or move the file and reload.`))
     const readOnly = rt.readOnly()
     if (readOnly !== undefined) {
@@ -887,6 +900,34 @@ export function install(rt) {
         inFlightCommitIdentity = commitId
         await replaceFile(temp, path, assertLease, { sync: useLease, onReplaced: recordPublished })
         recordPublished()
+        if (durable === true) {
+          // The barrier flushes the containing directory AFTER the atomic
+          // publish (on Windows `syncDirRequired` degrades to a documented
+          // no-op, the strongest ordering that platform offers). The write is
+          // already the truth on disk — this rejection never means "nothing
+          // was written", so it carries `published: true` exactly like the
+          // store.js durability barrier, and a cross-file ordering caller
+          // treats it as committed-but-unproven (its own protocol decides what
+          // must not proceed), never as a rollback of the file content.
+          try {
+            await syncDirRequired(home)
+          } catch (error) {
+            throw Object.assign(
+              new Error(`the secrets file is saved but its directory could not be proven durable: ${error?.cause?.message ?? error?.message ?? error}`),
+              { code: 'EDURABILITY', published: true, durable: false, cause: error },
+            )
+          }
+        } else {
+          // Ordinary writes flush the directory best-effort, exactly like the
+          // other small-file writers: the rename is already published, so a
+          // failure can never un-publish it — it only means this write may
+          // reappear or vanish after a power loss before the next flush.
+          try {
+            await syncDir(home)
+          } catch (error) {
+            rt.warn('ds-bot: the secrets file is saved but its directory could not be flushed, so a power loss before the next write may lose this change: %s', error)
+          }
+        }
         if (syncPending && readOnlyNow()) void loadSecrets()
       } catch (error) {
         if (temp !== undefined) await unlink(temp).catch(() => {})
@@ -1226,8 +1267,10 @@ export function install(rt) {
   }
 
   const groupRequestTurns = new WeakMap()
-  function cancelStoppedGroupSecretRequests(roomId, botId, { includeDirect = false, sessionId, turn } = {}) {
+  function cancelStoppedGroupSecretRequests(roomId, botId, { includeDirect = false, requestIds, workIds, sessionId, turn } = {}) {
     const db = existingWritableCoordDb()
+    const scopedRequestIds = requestIds instanceof Set ? requestIds : undefined
+    const scopedWorkIds = workIds instanceof Set ? workIds : undefined
     let canceled = false
     for (const request of rt.own(state.secretRequests, botId) ?? []) {
       if (request.roomId !== roomId || (request.status !== 'pending' && request.answerPending !== true)) continue
@@ -1235,7 +1278,11 @@ export function install(rt) {
       const wait = groupAnswerWait(db, request)
       if (wait === undefined) {
         if (!includeDirect || groupSecretSession(botId, request) === undefined) continue
-      } else if (db.getWork(wait.workId)?.status !== 'stopped') continue
+        if (scopedRequestIds !== undefined && !scopedRequestIds.has(request.id)) continue
+      } else {
+        if (scopedWorkIds !== undefined && !scopedWorkIds.has(wait.workId)) continue
+        if (db.getWork(wait.workId)?.status !== 'stopped') continue
+      }
       settle(botId, request, 'canceled')
       request.closedByStop = true
       delete request.answerPending
@@ -1267,7 +1314,7 @@ export function install(rt) {
     }
   }
 
-  async function commit(name, previous, request, onPersisted) {
+  async function commit(name, previous, request, onPersisted, { durable = false } = {}) {
     const priorTombstones = groupTombstones
     const current = secrets.get(name)
     if (previous !== undefined) {
@@ -1304,7 +1351,7 @@ export function install(rt) {
     const genBefore = reloadGeneration
     try {
       rebuildRedactor()
-      await persist()
+      await persist({ durable })
     } catch (error) {
       if (attempted !== previous && attempted?.kind === 'external') retireSecretValue(attempted)
       else if (attempted?.value !== previous?.value) trackEphemeralPlaintext(attempted?.value, name)
@@ -1757,7 +1804,7 @@ export function install(rt) {
           invalidateRefIfUnused(existing.providerId, existing.reference)
         }
       }
-      await commit(name, existing)
+      await commit(name, existing, undefined, undefined, { durable: body.durable === true })
       return secretView(secrets.get(name))
     },
     async 'secret-refresh-external'(body) {
@@ -1810,7 +1857,28 @@ export function install(rt) {
     async 'secret-delete'(body) {
       const name = normalizeName(body.name)
       const existing = secrets.get(name)
-      if (existing === undefined) throw new Error('No such key')
+      if (existing === undefined) {
+        // `ensureAbsent` is the internal rollback contract of cross-store
+        // transactions (the im account swap): the forward write can have
+        // published the key to disk and then failed its own durability
+        // barrier, which rolls the key back out of MEMORY — so at rollback
+        // time memory no longer carries it while disk still does. A plain
+        // delete would die on 'No such key' and leave the disk copy behind
+        // forever. The durable absence proof instead persists the current
+        // memory map — which does not carry the key — through the same
+        // durability barrier, so the disk copy is overwritten with its
+        // absence and the caller's intent marker may clear exactly as if
+        // the key had been deleted the ordinary way. It is never a user
+        // affordance: callers only pass it when "the key must be gone" is
+        // the goal, not "delete the key I see".
+        if (body.ensureAbsent === true) {
+          if (!SECRET_NAME.test(name)) throw new Error('A name uses capitals, digits, and underscores, and starts with a letter')
+          await persist({ durable: body.durable === true })
+          changed()
+          return true
+        }
+        throw new Error('No such key')
+      }
       if (existing.kind === 'external') {
         retireSecretValue(existing)
       }
@@ -1818,7 +1886,7 @@ export function install(rt) {
       if (existing.kind === 'external') {
         invalidateRefIfUnused(existing.providerId, existing.reference)
       }
-      await commit(name, existing)
+      await commit(name, existing, undefined, undefined, { durable: body.durable === true })
       return true
     },
   }
@@ -1919,6 +1987,8 @@ export function install(rt) {
     || rt.taskOwners?.get(id)?.roomId !== undefined || rt.pastOwners?.get(id)?.roomId !== undefined
   const executionIds = exec => [exec?.agent?.id, exec?.agent?.session?.header?.id, exec?.agent?.session?.id]
   const isGroupExecution = exec => executionIds(exec).some(isGroupSession)
+  const MAX_PARENT_SESSION_CACHE = 512
+  const parentSessionCache = new Map()
   async function executionGroup(exec) {
     const direct = executionIds(exec).find(isGroupSession)
     if (direct !== undefined) return direct
@@ -1927,7 +1997,17 @@ export function install(rt) {
     while (parent !== undefined && !seen.has(parent)) {
       if (isGroupSession(parent)) return parent
       seen.add(parent)
-      parent = (await rt.readSessionHeader?.(parent).catch(() => undefined))?.parentSession
+      if (parentSessionCache.has(parent)) {
+        parent = parentSessionCache.get(parent)
+      } else {
+        const nextParent = (await rt.readSessionHeader?.(parent).catch(() => undefined))?.parentSession
+        if (parentSessionCache.size >= MAX_PARENT_SESSION_CACHE) {
+          const oldest = parentSessionCache.keys().next().value
+          if (oldest !== undefined) parentSessionCache.delete(oldest)
+        }
+        parentSessionCache.set(parent, nextParent)
+        parent = nextParent
+      }
     }
   }
   const nativeJobShells = new Set(['bash', 'pwsh'])
@@ -2012,7 +2092,7 @@ export function install(rt) {
       if (!args.command.trim() || !args.description.trim()) throw new Error('Provide a command and description.')
       if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) throw new Error('timeoutMs must be positive.')
       const nativeTool = process.platform === 'win32' ? 'pwsh' : 'bash'
-      if (!ctx.tools.executable?.(nativeTool, exec.agent, exec.toolSet)) throw new Error('The shell is unavailable in this session.')
+      if (!lookupExecutableTool(ctx.tools, nativeTool, exec)) throw new Error('The shell is unavailable in this session.')
       const shell = serviceOf(ctx, 'shell')
       const directories = serviceOf(ctx, 'workingDirectory')
       const shellEnv = serviceOf(ctx, 'shellEnv')
@@ -2190,8 +2270,11 @@ export function install(rt) {
       const names = botId === undefined ? [] : referencedExternalNames(botId, exec.arguments.command, caseInsensitive)
       if (names.length > 0) await resolveUncachedExternalForBot(botId, undefined, names)
     }
-    const metadata = groupId === undefined ? [] : groupVaultMetadata(rt.selfOf(groupId))
+    const groupBotId = groupId === undefined ? undefined : rt.selfOf(groupId)
     const startedWith = redactionEntries
+    const startedTombstones = groupTombstones
+    const startedReqSig = groupId === undefined ? '' : secretRequestsSignature(groupBotId)
+    const metadata = groupId === undefined ? [] : groupVaultMetadata(groupBotId)
     const active = shell ? new Map(startedWith.map(entry => [entry.value, entry])) : undefined
     if (active !== undefined) activeShellRedactions.add(active)
     try {
@@ -2206,7 +2289,13 @@ export function install(rt) {
       }
       if (result === null || typeof result !== 'object') return result
       const rotated = active !== undefined && startedWith !== redactionEntries
-      const mask = groupId !== undefined ? groupVaultMask(groupId, rotated ? active.values() : redactionEntries, metadata, { storage: true })
+      const metaUnchanged = groupId !== undefined
+        && !rotated
+        && startedWith === redactionEntries
+        && startedTombstones === groupTombstones
+        && startedReqSig === secretRequestsSignature(groupBotId)
+      const mask = groupId !== undefined
+        ? groupVaultMask(groupId, rotated ? active.values() : redactionEntries, metaUnchanged ? [] : metadata, { storage: true })
         : rotated ? redactor(active.values()) : redact
       return redactDeep(result, mask ?? redactAnonymous)
     } finally {
@@ -2279,7 +2368,39 @@ export function install(rt) {
     const id = rt.originalSessionId?.(options) ?? options.sessionId
     const stream = llmInput(options, next)
     if (!isGroupSession(id)) return stream
-    const project = streamVaultText(() => groupVaultMask(id, undefined, undefined, { storage: true }))
+    const botId = rt.selfOf(id)
+    let lastEntries = null
+    let lastTombstones = null
+    let lastReqList = null
+    let lastReqLen = -1
+    let lastRev = -1
+    let lastLocked = null
+    let lastBlocked = null
+    let lastMask
+    const getStreamMask = () => {
+      const reqList = botId === undefined ? state.secretRequests : state.secretRequests?.[botId]
+      const reqLen = Array.isArray(reqList) ? reqList.length : -1
+      const rev = state.revision ?? 0
+      if (
+        lastEntries === redactionEntries
+        && lastTombstones === groupTombstones
+        && lastReqList === reqList
+        && lastReqLen === reqLen
+        && lastRev === rev
+        && lastLocked === store.locked
+        && lastBlocked === blocked
+      ) return lastMask
+      lastEntries = redactionEntries
+      lastTombstones = groupTombstones
+      lastReqList = reqList
+      lastReqLen = reqLen
+      lastRev = rev
+      lastLocked = store.locked
+      lastBlocked = blocked
+      lastMask = groupVaultMask(id, undefined, undefined, { storage: true })
+      return lastMask
+    }
+    const project = streamVaultText(getStreamMask)
     return (async function* () {
       for await (const chunk of stream) yield project(chunk)
     })()

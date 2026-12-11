@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createContext, runInContext, runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterPack } from '../scripts/after-pack.mjs'
 import { collectMacAppExecutables, deriveMachOUuid, formatUuid, LC_UUID, readMachOUuids } from '../scripts/macho-uuid.mjs'
 import { APP_ID } from '../src/legacy.mjs'
@@ -284,4 +289,76 @@ test('frameRules keeps marked rules out of the page check and leaves ordinary co
   const plain = value => JSON.parse(JSON.stringify(value))
   assert.deepEqual(plain(rules), [['.plain', '.also-plain'], ['.body-comment'], ['.stripped']], 'the comment inside a body does not skip the next rule')
   assert.deepEqual(plain(skipped), [['.lazy-only']], 'the marked rule is reported apart, not checked')
+})
+
+test('check-packed model-choice selector matches real DeepView ModelChoiceTail options and excludes setup/manage actions', async () => {
+  assert.doesNotMatch(source, /\.bt-model-chip/, 'legacy pre-DeepView .bt-model-chip selector must not survive in check-packed.mjs')
+  assert.match(source, /querySelector\('\.bt-model-choice \.bt-q-opt\[aria-label\]'\)/)
+  assert.match(source, /querySelector\('\.bt-model-choice \.bt-q-opt\[aria-label\]:not\(:disabled\)'\)/)
+
+  // Bundle ModelChoiceTail with app's single React instance so this contract test works both
+  // locally and in standalone Desktop app profile CI (where ds-bot/node_modules is absent).
+  const appDir = fileURLToPath(new URL('..', import.meta.url))
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL('../../ds-bot/src/client/model-menu.js', import.meta.url))],
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [join(appDir, 'node_modules')],
+    external: ['react', 'react-dom'],
+  })
+  const appRequire = createRequire(import.meta.url)
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: appRequire,
+    window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: { addEventListener() {}, removeEventListener() {}, body: null },
+    globalThis,
+    URL,
+    console,
+    setTimeout,
+    clearTimeout,
+  })
+  const { ModelChoiceTail } = mod.exports
+
+  const renderDock = models => renderToStaticMarkup(h(ModelChoiceTail, {
+    ctx: {
+      sessionId: 'chief',
+      actions: {
+        updateBot: async () => {},
+        openModels: () => {},
+        canSignIn: () => true,
+        signIn: () => {},
+      },
+      use: {
+        roster: sel => sel({
+          ready: true,
+          defaultModel: 'mock/test-model',
+          byId: { chief: { id: 'chief', name: 'Chief', sessionId: 'chief', model: '' } },
+          models,
+        }),
+      },
+    },
+  }))
+
+  const withModels = renderDock([
+    { ref: 'mock/test-model', name: 'Test Model', provider: 'mock', providerName: 'Mock Provider', needsKey: false },
+  ])
+  assert.match(withModels, /<section[^>]*class="[^"]*\bbt-model-choice\b[^"]*"/)
+  assert.match(withModels, /<button[^>]*class="[^"]*\bbt-q-opt\b[^"]*"[^>]*aria-label="Test Model · Mock Provider"/)
+  const manageBtn = withModels.match(/<button[^>]*bt-model-manage-opt[^>]*>/)?.[0] ?? ''
+  assert.notEqual(manageBtn, '', 'Manage models button is rendered')
+  assert.doesNotMatch(manageBtn, /\baria-label=/, 'Manage models trailing row must not match the model-option selector')
+
+  const setupOnly = renderDock([])
+  assert.match(setupOnly, /<section[^>]*class="[^"]*\bbt-model-choice\b[^"]*"/)
+  const setupBtns = setupOnly.match(/<button[^>]*class="[^"]*\bbt-q-opt\b[^"]*"[^>]*>/g) ?? []
+  assert.ok(setupBtns.length > 0, 'setup choices render as .bt-q-opt buttons when catalog is empty')
+  for (const btn of setupBtns) {
+    assert.doesNotMatch(btn, /\baria-label=/, 'setup choice buttons must not match [aria-label] model selector')
+  }
 })
