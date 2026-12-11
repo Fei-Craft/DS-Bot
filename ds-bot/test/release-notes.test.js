@@ -18,6 +18,7 @@ import {
 import {
   cleanSemver,
   compareSemver,
+  getReleaseEntry,
   pendingReleaseVersions,
   RELEASE_NOTES,
   selectReleaseNotes,
@@ -168,12 +169,79 @@ test('SemVer comparison, current-only pending version selection, and locale fall
   assert.deepEqual(pendingReleaseVersions({ current: '0.3.10+meta', lastSeenVersion: '0.3.10', releases: sample }), [])
   assert.deepEqual(pendingReleaseVersions({ current: '0.3.8', lastSeenVersion: '0.3.10', releases: sample }), [])
 
+  // Prerelease lookup falls back to base release when no exact prerelease entry exists,
+  // shows once when upgrading into the cycle, stays quiet across consecutive fallback alphas,
+  // still shows for an exact prerelease entry or promotion to stable, and ignores downgrades.
+  assert.equal(getReleaseEntry('0.3.10-alpha.4', sample)?.version, '0.3.10')
+  assert.equal(getReleaseEntry('0.3.11-alpha.1', sample), null)
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.4', lastSeenVersion: '0.3.9', releases: sample }), ['0.3.10-alpha.4'])
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.5', lastSeenVersion: '0.3.10-alpha.4', releases: sample }), [])
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10', lastSeenVersion: '0.3.10-alpha.4', releases: sample }), ['0.3.10'])
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.4', lastSeenVersion: '0.3.10', releases: sample }), [])
+  const withExactAlpha = [
+    { version: '0.3.10-alpha.5', date: '2026-11-22', notes: { en: { items: ['alpha 5 only'] } } },
+    ...sample,
+  ]
+  assert.equal(getReleaseEntry('0.3.10-alpha.5', withExactAlpha)?.version, '0.3.10-alpha.5')
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.5', lastSeenVersion: '0.3.10-alpha.4', releases: withExactAlpha }), ['0.3.10-alpha.5'])
+
   // Locale fallback: zh-TW -> zh -> en; unknown -> en.
   assert.equal(selectReleaseNotes(sample[0], 'zh-TW').locale, 'zh')
   assert.equal(selectReleaseNotes(sample[2], 'zh-TW').locale, 'en')
   assert.equal(selectReleaseNotes(sample[0], 'ja').locale, 'en')
   assert.equal(selectReleaseNotes(sample[0], 'zh-CN').locale, 'zh')
   assert.ok(RELEASE_NOTES.some(entry => entry.version === '0.3.10'))
+  assert.equal(getReleaseEntry('0.4.10-alpha.4')?.version, '0.4.10')
+})
+
+test('host: upgrading from stable to prerelease alpha claims and persists the alpha version cleanly', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-rn-alpha-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  const prevEnv = process.env.DS_BOT_APP_VERSION
+  delete process.env.DS_BOT_APP_VERSION
+  t.after(() => { if (prevEnv === undefined) delete process.env.DS_BOT_APP_VERSION; else process.env.DS_BOT_APP_VERSION = prevEnv })
+
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    lastSeenVersion: '0.4.9',
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] } },
+    rooms: {},
+    agents: {},
+    sections: [],
+    capabilities: { items: {} },
+    exchanges: [],
+    exchangeTurns: {},
+    prefs: {},
+    revision: 3,
+  }))
+
+  const started = startHost({ home: dir, appVersion: '0.4.10-alpha.4' })
+  ctx = started.ctx
+  const { rt } = started
+  const before = await rt.channelCall('state', {})
+  assert.equal(before.ok, true)
+  assert.deepEqual(before.value.releaseNotes, {
+    current: '0.4.10-alpha.4',
+    lastSeenVersion: '0.4.9',
+    pending: ['0.4.10-alpha.4'],
+  })
+
+  const claimed = await rt.channelCall('release-notes-claim', { version: '0.4.10-alpha.4' })
+  assert.equal(claimed.ok, true)
+  assert.deepEqual(claimed.value, { claimed: true, version: '0.4.10-alpha.4' })
+
+  const after = await rt.channelCall('state', {})
+  assert.deepEqual(after.value.releaseNotes, {
+    current: '0.4.10-alpha.4',
+    lastSeenVersion: '0.4.10-alpha.4',
+    pending: [],
+  })
 })
 
 // ---------------------------------------------------------------------------

@@ -7,8 +7,8 @@ import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
-import { DEEP_VIEW_CSS } from 'deep-view/react'
-import { asText, checkShownView, choiceValue, inputDefault, resolve, viewInputs, viewScope } from 'deep-view/core'
+import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
+import { asText, choiceValue, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
 import { wrapCellBoundary } from './error-boundary.js'
 import { DeepView } from './ui/deep-view.js'
@@ -19,7 +19,7 @@ export { BlueprintCard, ViewMenuList, WidgetView }
 function walkView(node, visit) {
   if (node === null || typeof node !== 'object') return
   visit(node)
-  if ((node.type === 'stack' || node.type === 'row') && Array.isArray(node.children)) {
+  if ((node.type === 'stack' || node.type === 'row' || node.type === 'tabs') && Array.isArray(node.children)) {
     for (const child of node.children) walkView(child, visit)
   }
 }
@@ -30,7 +30,7 @@ function stripPromptLine(raw) {
   return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean
 }
 
-const LABELED_NODES = new Set(['metric', 'progress', 'slider', 'number', 'choice', 'toggle', 'submit'])
+const LABELED_NODES = new Set(['metric', 'progress', 'slider', 'number', 'choice', 'toggle', 'input', 'submit', 'steps', 'flow', 'math', 'map', 'tabs'])
 
 function viewPrompt(title, view, answer = null) {
   if (typeof title === 'string' && title.trim() !== '') return title.trim()
@@ -66,7 +66,15 @@ function collectInputRows(view, sentInputs) {
       value = raw === true ? '✓' : '—'
     } else if (node.type === 'choice') {
       const options = (Array.isArray(node.options) ? node.options : []).map(option => (typeof option === 'string' ? { label: option } : option))
-      value = options.find(option => choiceValue(option) === raw)?.label ?? asText(raw)
+      if (node.multi === true && Array.isArray(raw)) {
+        value = raw.map(item => options.find(option => choiceValue(option) === item)?.label ?? asText(item)).join(', ')
+      } else {
+        value = options.find(option => choiceValue(option) === raw)?.label ?? asText(raw)
+      }
+    } else if (node.type === 'chart' && node.kind === 'scatter' && Array.isArray(raw)) {
+      value = raw.map(asText).join(', ')
+    } else if (node.type === 'math' && raw !== null && typeof raw === 'object') {
+      value = Object.entries(raw).map(([key, pair]) => `${key}=(${Array.isArray(pair) ? pair.join(', ') : asText(pair)})`).join(', ')
     } else {
       value = `${asText(raw)}${node.unit ? ` ${node.unit}` : ''}`
     }
@@ -118,7 +126,7 @@ function summarizeView(view, answer, closed) {
 
 // A settled view card (answered on the card, replied by message, or dismissed): folds
 // down to the title and outcome summary, and expands smoothly to the full read-only view.
-export function SettledView({ id, title, view, answer = null, closed }) {
+export function SettledView({ id, title, view, answer = null, closed, sessionId }) {
   const prompt = viewPrompt(title, view, closed === undefined ? answer : null)
   const summary = summarizeView(view, answer, closed)
   const hasDetail = view !== null && typeof view === 'object'
@@ -154,7 +162,7 @@ export function SettledView({ id, title, view, answer = null, closed }) {
       summary.kvRows.map((row, index) => h('div', { key: `${row.key}-${index}`, className: 'bt-q-kv-row' },
         h('span', { className: 'bt-q-kv-key' }, row.key),
         h('span', { className: 'bt-q-kv-val' }, row.value)))) : null,
-  }, h(SettledViewBody, { view, answer }))
+  }, h(SettledViewBody, { view, answer, sessionId }))
 }
 
 // A view waiting for its answer, inline at its call or in the conversation tail.
@@ -206,7 +214,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
     void runAction({ make: () => actions.dismissView(sessionId) })
   }
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : 'bt-q-inline', onFocusCapture: hold, onPointerDownCapture: hold },
-    h(BlueprintCard, { key: view.id, title: view.title ?? '', view: view.view, onSubmit, onDismiss, busy }))
+    h(BlueprintCard, { key: view.id, title: view.title ?? '', view: view.view, onSubmit, onDismiss, busy, sessionId }))
 }
 
 // The show_view call in the transcript.
@@ -215,7 +223,12 @@ export function WidgetCell({ sessionId, callId, args, done, isError, roster, act
   const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
-  const shown = skipShown ? null : checkShownView(args?.text?.('title'), args?.value?.('view'))
+  // Display-only and closed interactive cards draw from the recorded call arguments,
+  // or the persisted resolved snapshot when the call was a `view_id` + `base_revision` patch.
+  const savedResolved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId]?.[callId] : undefined
+  const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
+  const resolved = skipShown ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
+  const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })
   const interactive = !skipShown && shown.error === undefined && (shown.interactive || args?.value?.('await_reply') === true)
   const closed = interactive && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
   const phase = held ? 'held'
@@ -235,13 +248,13 @@ export function WidgetCell({ sessionId, callId, args, done, isError, roster, act
   if (interactive) {
     if (closed === undefined) return h(CellEmpty, { className: 'bt-q-gone' })
     return h('div', { ref: cellRef, className: 'bt-q-inline' },
-      h(SettledView, { title: shown.title, view: shown.view, closed }))
+      h(SettledView, { title: shown.title, view: shown.view, closed, sessionId }))
   }
-  return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(BlueprintCard, { title: shown.title, view: shown.view }))
+  return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(BlueprintCard, { title: shown.title, view: shown.view, sessionId }))
 }
 
-export function ClosedView({ title, view, closed }) {
-  return h('div', { className: 'bt-q-inline' }, h(SettledView, { title, view, closed }))
+export function ClosedView({ title, view, closed, sessionId }) {
+  return h('div', { className: 'bt-q-inline' }, h(SettledView, { title, view, closed, sessionId }))
 }
 
 // Tail renderer for views whose call the transcript does not draw inline.
@@ -274,7 +287,7 @@ export function ViewTail({ ctx }) {
     if (view === undefined && exiting) {
       return wrapCellBoundary(
         h('div', { className: 'bt-q-inline', 'data-leaving': '' },
-          h(BlueprintCard, { key: exiting.id, title: exiting.title ?? '', view: exiting.view, busy: true })),
+          h(BlueprintCard, { key: exiting.id, title: exiting.title ?? '', view: exiting.view, busy: true, sessionId })),
         { name: 'show_view', resetKey: `${sessionId}:${exiting.id}:leaving`, actions },
       )
     }

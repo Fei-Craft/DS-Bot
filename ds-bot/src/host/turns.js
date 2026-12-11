@@ -2929,17 +2929,6 @@ export function install(rt) {
             ...(source.via !== undefined ? { via: source.via } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
-        } else if (source?.kind === SOURCE_KIND && source.role === 'event' && rt.roomOf(id)) {
-          const roomId = rt.roomOf(id).id
-          const files = (Array.isArray(event.data.content) ? event.data.content : []).filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
-          queueRoomMessage(roomId, {
-            text: textOf(event.data.content),
-            ...(files.length > 0 ? { files } : {}),
-            ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
-            ...(source.eventId ? { eventId: source.eventId } : {}),
-            ...(source.sourceName ? { sourceName: source.sourceName } : {}),
-            eventSource: true,
-          })
         } else if (source?.kind === SOURCE_KIND) {
           if (Array.isArray(source.joined) && source.joined.length > 0) {
             const existingIds = new Set((entry.joined ?? []).map(item => item?.info?.exchangeId).filter(Boolean))

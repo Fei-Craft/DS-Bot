@@ -1,18 +1,19 @@
 import { useMemo, useRef, useState } from 'react'
-import { Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
+import { Image, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { ScrollView as GHScrollView } from 'react-native-gesture-handler'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { INKS } from '../../../../ds-bot/src/shared/inks.js'
 import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg'
-import { compileFormula, createScope, evaluate, isFormula, choiceValue, show } from 'deep-view/core'
+import { compileFormula, createScope, evaluate, isFormula, choiceValue, inputDefault, show } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { t } from '../../ui/i18n.ts'
 import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
-import { Markdown } from './markdown.tsx'
+import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
+import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
 
 const type = typeScale
 const SERIES = ['accent', 'green', 'magenta', 'violet', 'cyan', 'star']
@@ -115,7 +116,9 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, p, readOnly, d
 // Inputs seed the formula scope with their declared values.
 function collectInputs(blueprint: unknown, into = new Map<string, unknown>()): Map<string, unknown> {
   for (const node of walk(blueprint)) {
-    if (node?.id !== undefined && ['slider', 'number', 'choice', 'toggle'].includes(String(node.type))) into.set(String(node.id), node.value)
+    if (node?.id !== undefined && ['slider', 'number', 'choice', 'toggle', 'input'].includes(String(node.type))) {
+      into.set(String(node.id), inputDefault(node))
+    }
   }
   return into
 }
@@ -148,6 +151,54 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
     case 'stack': return <View style={{ gap: 10 }}>{kids()}</View>
     // Each cell takes an even share and wraps under the others when the card is too narrow.
     case 'row': return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>{(kids() ?? []).map((kid, i) => <View key={i} style={{ flexGrow: 1, flexBasis: 220, minWidth: 0 }}>{kid}</View>)}</View>
+    case 'tabs': return <TabsNode n={n} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
+    case 'badge': {
+      const tone = String(val(n.tone) ?? 'neutral')
+      const toneColor: Record<string, string> = { good: p.green, warn: p.star, bad: p.danger, accent: p.accent }
+      const fg = toneColor[tone] ?? p.ink2
+      return (
+        <View style={{ alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: p.hover }}>
+          <Text style={[type.caption, { color: fg, fontWeight: '500' }]}>{String(val(n.text) ?? '')}</Text>
+        </View>
+      )
+    }
+    case 'image': {
+      const src = String(n.src ?? '')
+      const alt = String(n.alt ?? '')
+      const caption = n.caption !== undefined ? String(val(n.caption) ?? '') : ''
+      return (
+        <View style={{ gap: 4 }}>
+          {/^https:\/\//i.test(src)
+            ? <Image source={{ uri: src }} accessibilityLabel={alt} style={{ width: '100%', height: 180, borderRadius: radius.item, backgroundColor: p.hover }} resizeMode="contain" />
+            : <Text style={[type.caption, { color: p.ink3 }]}>{alt || t('Open it on the computer')}</Text>}
+          {caption !== '' ? <Text style={[type.caption, { color: p.ink2 }]}>{caption}</Text> : null}
+        </View>
+      )
+    }
+    case 'steps': {
+      const items = Array.isArray(n.items) ? n.items as Record<string, unknown>[] : []
+      const dotColor: Record<string, string> = { done: p.green, active: p.accent, blocked: p.danger, pending: p.line2 }
+      return (
+        <View style={{ gap: 8 }}>
+          {items.map((item, i) => {
+            const st = String(val(item?.status) ?? 'pending')
+            const detail = item?.detail !== undefined ? String(val(item.detail) ?? '') : ''
+            const time = item?.time !== undefined ? String(val(item.time) ?? '') : ''
+            return (
+              <View key={i} style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+                <View style={{ width: 9, height: 9, borderRadius: 5, marginTop: 5, backgroundColor: dotColor[st] ?? p.line2 }} />
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={[type.small, { color: st === 'blocked' ? p.danger : st === 'pending' ? p.ink2 : p.ink, fontWeight: st === 'active' ? '600' : '500' }]}>
+                    {String(item?.label ?? '')}{time !== '' ? ` · ${time}` : ''}
+                  </Text>
+                  {detail !== '' ? <Text style={[type.caption, { color: p.ink2 }]}>{detail}</Text> : null}
+                </View>
+              </View>
+            )
+          })}
+        </View>
+      )
+    }
     case 'text': {
       const text = val(n.text)
       return text === undefined ? <Placeholder p={p} /> : <Markdown text={String(text)} p={p} textColor={n.tone === 'muted' ? p.ink2 : p.ink} />
@@ -167,13 +218,33 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
       const columns = val(n.columns), rows = val(n.rows)
       if (!Array.isArray(columns) || !Array.isArray(rows)) return <Placeholder p={p} />
       const label = (column: unknown) => column !== null && typeof column === 'object' ? String(val((column as { label?: unknown }).label) ?? (column as { key?: unknown }).key ?? '') : String(column)
-      const cell = (value: unknown) => { const out = val(value); return out === undefined ? '…' : typeof out === 'number' ? show(out) : String(out ?? '') }
+      const cell = (value: unknown) => {
+        const out = val(value)
+        if (out === undefined) return '…'
+        if (out !== null && typeof out === 'object' && !Array.isArray(out) && (out as { type?: unknown }).type === 'badge') {
+          return String((out as { text?: unknown }).text ?? '')
+        }
+        return typeof out === 'number' ? show(out) : String(out ?? '')
+      }
       return <DataTable columns={columns.map(label)} rows={rows.map(row => Array.isArray(row) ? row.map(cell) : [])} p={p} />
     }
     case 'chart': {
+      const kind = String(val(n.kind) ?? 'bar')
+      if (kind === 'scatter') {
+        const rows = Array.isArray(n.data) ? n.data as Record<string, unknown>[] : []
+        const xKey = String(n.xKey ?? 'x'), yKey = String(n.yKey ?? 'y')
+        const cols = n.colorKey ? [String(n.colorKey), xKey, yKey] : [xKey, yKey]
+        return (
+          <View style={{ gap: 6 }}>
+            <DataTable columns={cols} rows={rows.slice(0, 20).map(row => cols.map(k => String(row?.[k] ?? '')))} p={p} />
+            {n.caption !== undefined ? <Text style={[type.caption, { color: p.ink3 }]}>{String(val(n.caption) ?? '')}</Text> : null}
+          </View>
+        )
+      }
       const categories = val(n.categories), series = val(n.series)
       if (!Array.isArray(categories) || !Array.isArray(series)) return <Placeholder p={p} />
-      return <Chart kind={String(val(n.kind) ?? 'bar')} categories={categories.map(String)} series={series as { name?: string; values?: unknown[]; data?: unknown[] }[]} unit={String(val(n.unit) ?? '')} caption={n.caption !== undefined ? String(val(n.caption) ?? '') : undefined} p={p} surfaceBg={surfaceBg} />
+      const mappedKind = kind === 'sparkline' ? 'line' : (kind === 'histogram' || kind === 'waterfall') ? 'bar' : kind
+      return <Chart kind={mappedKind} categories={categories.map(String)} series={series as { name?: string; values?: unknown[]; data?: unknown[] }[]} unit={String(val(n.unit) ?? '')} caption={n.caption !== undefined ? String(val(n.caption) ?? '') : undefined} p={p} surfaceBg={surfaceBg} />
     }
     case 'progress': {
       const percent = val(n.percent)
@@ -247,25 +318,42 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
         </View>
       )
     }
-    case 'choice': {
-      const id = String(n.id), options = Array.isArray(n.options) ? n.options : []
-      const current = inputs.get(id) ?? n.value
-      const short = options.every(o => String(choiceValue(o)).length <= 12)
-      const pick = (v: unknown) => { if (!readOnly) setInputs(prev => new Map(prev).set(id, v)) }
+    case 'choice':
+      return <ChoiceNode n={n} val={val} p={p} readOnly={readOnly} inputs={inputs} setInputs={setInputs} />
+    case 'input': {
+      const id = String(n.id)
+      const value = String(inputs.get(id) ?? n.value ?? '')
+      const multiline = n.multiline === true
       return (
         <View style={{ gap: 4 }}>
           {n.label !== undefined ? <Text style={[type.caption, { color: p.ink2 }]}>{String(val(n.label) ?? '')}</Text> : null}
-          <View style={short && options.length <= 4 ? styles.segment : { gap: 4 }}>
-            {options.map((o, i) => {
-              const v = choiceValue(o), on = String(v) === String(current)
-              return (
-                <Pressable key={i} accessibilityRole="button" disabled={readOnly} onPress={() => pick(v)}
-                  style={[short && options.length <= 4 ? { flex: 1 } : null, styles.segmentRow, { borderColor: on ? p.accent : p.line, backgroundColor: on ? p.hover : 'transparent' }]}>
-                  <Text style={[type.caption, { color: on ? p.accent : p.ink2, textAlign: 'center' }]}>{String(v)}</Text>
-                </Pressable>
-              )
-            })}
-          </View>
+          <TextInput
+          maxLength={typeof n.maxLength === 'number' ? n.maxLength : undefined}
+            editable={!readOnly && n.readOnly !== true}
+            placeholder={n.placeholder !== undefined ? String(val(n.placeholder) ?? '') : undefined}
+            placeholderTextColor={p.ink3}
+            multiline={multiline}
+            value={value}
+            onChangeText={text => { if (!readOnly && n.readOnly !== true) setInputs(prev => new Map(prev).set(id, text)) }}
+            style={[styles.field, { color: p.ink, backgroundColor: p.hover, minHeight: multiline ? 72 : undefined }]}
+          />
+        </View>
+      )
+    }
+    case 'flow':
+    case 'math':
+    case 'map': {
+      const caption = n.caption !== undefined ? String(val(n.caption) ?? '') : (n.label !== undefined ? String(val(n.label) ?? '') : '')
+      const summary = n.type === 'flow'
+        ? t('{nodes} nodes · {edges} edges', { nodes: Array.isArray(n.nodes) ? n.nodes.length : 0, edges: Array.isArray(n.edges) ? n.edges.length : 0 })
+        : n.type === 'math'
+          ? t('{count} curves', { count: Array.isArray(n.curves) ? n.curves.length : 0 })
+          : t('{count} locations', { count: Array.isArray(n.locations) ? n.locations.length : 0 })
+      return (
+        <View style={[styles.callout, { backgroundColor: p.hover, borderLeftColor: p.accent, gap: 2 }]}>
+          {caption !== '' ? <Text style={[type.small, { color: p.ink, fontWeight: '500' }]}>{caption}</Text> : null}
+          <Text style={[type.caption, { color: p.ink2 }]}>{`${n.type.toUpperCase()} (${summary})`}</Text>
+          <Text style={[type.caption, { color: p.ink3 }]}>{t('Open it on the computer')}</Text>
         </View>
       )
     }
@@ -300,22 +388,133 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
   }
 }
 
+function ChoiceNode({ n, val, p, readOnly, inputs, setInputs }: {
+  n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; readOnly: boolean
+  inputs: Map<string, unknown>; setInputs: (fn: (m: Map<string, unknown>) => Map<string, unknown>) => void
+}) {
+  const id = String(n.id), options = Array.isArray(n.options) ? n.options : []
+  const multi = n.multi === true
+  const allowCustom = n.allowCustom === true
+  const declaredValues = useMemo(() => new Set(options.map(choiceValue)), [options])
+  const current = inputs.get(id) ?? inputDefault(n)
+  const [customDraft, setCustomDraft] = useState(() => initialChoiceCustomDraft(current, declaredValues, multi))
+  const short = !multi && !allowCustom && options.every(o => String(choiceValue(o)).length <= 12)
+  const pick = (v: unknown) => {
+    if (readOnly) return
+    if (multi) {
+      const list = Array.isArray(current) ? current : []
+      const next = list.includes(v) ? list.filter(item => item !== v) : [...list, v]
+      setInputs(prev => new Map(prev).set(id, next))
+    } else {
+      if (customDraft !== '') setCustomDraft('')
+      setInputs(prev => new Map(prev).set(id, v))
+    }
+  }
+  const updateCustom = (raw: string) => {
+    if (readOnly) return
+    const { draft, nextValue } = applyChoiceCustomDraft(current, raw, declaredValues, inputDefault(n), multi)
+    setCustomDraft(draft)
+    setInputs(prev => new Map(prev).set(id, nextValue))
+  }
+  return (
+    <View style={{ gap: 4 }}>
+      {n.label !== undefined ? <Text style={[type.caption, { color: p.ink2 }]}>{String(val(n.label) ?? '')}</Text> : null}
+      <View style={short && options.length <= 4 ? styles.segment : { gap: 4 }}>
+        {options.map((o, i) => {
+          const v = choiceValue(o)
+          const label = typeof o === 'object' && o !== null && 'label' in o ? String((o as { label?: unknown }).label ?? v) : String(v)
+          const on = multi ? (Array.isArray(current) && current.includes(v)) : String(v) === String(current)
+          return (
+            <Pressable key={i} accessibilityRole="button" disabled={readOnly} onPress={() => pick(v)}
+              style={[short && options.length <= 4 ? { flex: 1 } : null, styles.segmentRow, { borderColor: on ? p.accent : p.line, backgroundColor: on ? p.hover : 'transparent' }]}>
+              <Text style={[type.caption, { color: on ? p.accent : p.ink2, textAlign: 'center' }]}>{label}</Text>
+            </Pressable>
+          )
+        })}
+      </View>
+      {allowCustom ? (
+        <TextInput
+          editable={!readOnly}
+          placeholder={typeof n.customPlaceholder === 'string' ? n.customPlaceholder : t('Type your own…')}
+          placeholderTextColor={p.ink3}
+          value={customDraft}
+          onChangeText={updateCustom}
+          style={[styles.field, { color: p.ink, backgroundColor: p.hover }]}
+        />
+      ) : null}
+    </View>
+  )
+}
+
+function TabsNode({ n, val, p, surfaceBg, readOnly, inputs, setInputs, answer, done, draftKey }: {
+  n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; surfaceBg: string; readOnly: boolean
+  inputs: Map<string, unknown>; setInputs: (fn: (m: Map<string, unknown>) => Map<string, unknown>) => void
+  answer: (id: string, action: string, values: unknown) => void; done: string | null; draftKey?: string
+}) {
+  const children = Array.isArray(n.children) ? n.children as Record<string, unknown>[] : []
+  const [active, setActive] = useState(0)
+  const index = Math.min(active, Math.max(0, children.length - 1))
+  if (children.length === 0) return null
+  return (
+    <View style={{ gap: 8 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {children.map((child, i) => {
+          const on = i === index
+          const label = typeof child?.label === 'string' && child.label !== '' ? child.label : String(i + 1)
+          return (
+            <Pressable key={i} accessibilityRole="tab" accessibilityState={{ selected: on }} onPress={() => setActive(i)}
+              style={[styles.segmentRow, { borderColor: on ? p.accent : p.line, backgroundColor: on ? p.hover : 'transparent' }]}>
+              <Text style={[type.caption, { color: on ? p.accent : p.ink2, fontWeight: on ? '600' : '400' }]}>{label}</Text>
+            </Pressable>
+          )
+        })}
+      </ScrollView>
+      <Node node={children[index]} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
+    </View>
+  )
+}
+
 function OptionsNode({ n, p, readOnly, answer, draftKey }: { n: Record<string, unknown>; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; draftKey?: string }) {
-  const id = String(n.id), options = Array.isArray(n.options) ? n.options : [], multi = n.multi === true
+  const id = String(n.id), options = Array.isArray(n.options) ? n.options : [], multi = n.multi === true, allowCustom = n.allowCustom === true
   const [picked, setPicked] = usePersistentState<Set<string>>(draftKey === undefined ? undefined : `${draftKey}/picked`, () => new Set())
-  const toggle = (v: string) => setPicked(prev => { const s = new Set(prev); s.has(v) ? s.delete(v) : (multi ? s.add(v) : (s.clear(), s.add(v))); return s })
+  const [customText, setCustomText] = usePersistentState<string>(draftKey === undefined ? undefined : `${draftKey}/custom`, () => '')
+  const toggle = (v: string) => {
+    const next = toggleOptionSelection(picked, customText, v, { multi, allowCustom })
+    setPicked(next.picked)
+    if (next.customText !== customText) setCustomText(next.customText)
+  }
+  const onChangeCustom = (text: string) => {
+    const next = applyCustomOptionText(picked, text, { multi })
+    setCustomText(next.customText)
+    if (next.picked.size !== picked.size) setPicked(next.picked)
+  }
+  const effective = effectiveOptionSelection(picked, customText, { multi, allowCustom })
   return (
     <View style={{ gap: 6, marginTop: 4 }}>
       {options.map((o, i) => {
-        const v = String(choiceValue(o)), on = picked.has(v)
+        const label = typeof (o as any)?.label === 'string' && (o as any).label.trim() !== '' ? String((o as any).label) : String(choiceValue(o))
+        const description = typeof (o as any)?.description === 'string' ? String((o as any).description) : ''
+        const v = label
+        const on = picked.has(v)
         return (
-          <Pressable key={i} accessibilityRole="button" disabled={readOnly} onPress={() => multi ? toggle(v) : answer(id, 'options', { selected: [v] })}
+          <Pressable key={i} accessibilityRole="button" disabled={readOnly} onPress={() => (multi || allowCustom) ? toggle(v) : answer(id, 'options', { selected: [v] })}
             style={[styles.optionRow, { borderColor: on ? p.accent : p.line, backgroundColor: on ? p.hover : 'transparent' }]}>
-            <Text style={[type.settingsRow, { color: p.ink }]}>{v}</Text>
+            <Text style={[type.settingsRow, { color: p.ink }]}>{label}</Text>
+            {description ? <Text style={[type.settingsRow, { color: p.ink3, fontSize: 12 }]}>{description}</Text> : null}
           </Pressable>
         )
       })}
-      {multi ? <DeepViewButton label={t('Submit')} variant="primary" disabled={readOnly || picked.size === 0} p={p} fullWidth onPress={() => answer(id, 'options', { selected: [...picked] })} /> : null}
+      {allowCustom ? (
+        <TextInput
+          editable={!readOnly}
+          placeholder={typeof n.customPlaceholder === 'string' ? n.customPlaceholder : t('Type your own…')}
+          placeholderTextColor={p.ink3}
+          value={customText}
+          onChangeText={onChangeCustom}
+          style={[styles.field, { color: p.ink, backgroundColor: p.hover }]}
+        />
+      ) : null}
+      {(multi || allowCustom) ? <DeepViewButton label={t('Submit')} variant="primary" disabled={readOnly || effective.length === 0} p={p} fullWidth onPress={() => answer(id, 'options', { selected: effective })} /> : null}
     </View>
   )
 }
@@ -507,3 +706,7 @@ const styles = StyleSheet.create({
   chartTouch: { position: 'absolute', top: 0, left: 0, right: 0, height: '100%', flexDirection: 'row' },
   dismiss: { alignSelf: 'center', paddingVertical: 4 },
 })
+
+registerDeepViewFenceRenderer(({ title, root, p, sessionId }) => (
+  <ViewCard sessionId={sessionId ?? ''} title={title} root={root} p={p} readOnly displayOnly unframed />
+))

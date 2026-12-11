@@ -439,9 +439,16 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         sessionUserItems.add(userItem)
         items.push(userItem)
       } else if (source?.kind === 'schedule') {
+        // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
+        // the task": the phone transcript never renders it as a phantom routine row.
+        // Genuine [SCHEDULE REMINDER] deliveries frame their prompts as JSON fields,
+        // so this first-line test can never swallow one (same matcher the host keeps
+        // in schedules.js; this module cannot import it without a cycle).
         const text = textOf(content)
-        items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
-          text: text === '[hidden until vault unlocks]' ? text : reminderText(text), time: event.time ?? null })
+        if (!/^\[SCHEDULE CHANGE\](?:\r?\n|$)/.test(text.trimStart())) {
+          items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
+            text: text === '[hidden until vault unlocks]' ? text : reminderText(text), time: event.time ?? null })
+        }
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         // A post a running round logged shows inside that round; a member's late failure,
         // picked-up work, stopped work or finished work is an event of the round it opens.

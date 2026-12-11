@@ -22,7 +22,12 @@ import { FileRefChip, isInlineCodeFilePath, matchFileMention, parseLocalFileHref
 import { fileSizeText } from './image-cache.js'
 import { MarkdownImage, MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from './markdown-image.js'
 import { MathExpression, escapeCurrencyDollars, normalizeMathDelimiters, remarkCjkFriendlyStrong, remarkGuardCurrencyMath, serializeMathCopySelection } from './math-render.js'
+import { DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES } from 'ds-bot/deep-view/fence-languages'
+import { DeepViewFence, DeepViewHtmlFence } from './lazy-client/deep-view-fence-lazy.js'
 import { MarkdownFenceOutlet } from './slots.js'
+
+const DEEP_VIEW_FENCE_SET = new Set(DEEP_VIEW_FENCE_LANGUAGES)
+const DEEP_VIEW_HTML_FENCE_SET = new Set(DEEP_VIEW_HTML_FENCE_LANGUAGES)
 
 // Official DeepSeek Harness FishLogo geometry (@deepseek-ai/dsh-client-ui-primitives).
 export const FISH_LOGO_VIEWBOX = { width: 23.16, height: 17.04 }
@@ -398,11 +403,15 @@ function CodeBlock({ children, labels, startLine, preNode }) {
   const block = useRef(null)
   const tailState = useContext(StreamingTailContext)
   const fenceContext = useContext(MarkdownFenceContext)
+  const imageCtx = normalizeMarkdownImageContext(useContext(MarkdownImageSession))
   const { className, rawLang, isMath, codeText, meta } = extractFenceMeta(children, preNode)
+  const langLabel = rawLang ? rawLang.trim().toLowerCase() : ''
+  const isDeepViewFence = DEEP_VIEW_FENCE_SET.has(langLabel)
+  const isDeepViewHtmlFence = DEEP_VIEW_HTML_FENCE_SET.has(langLabel)
+  const isSpecialFence = isMath || isDeepViewFence || isDeepViewHtmlFence
   const isUnclosedFence = tailState !== null && tailState.unclosedFenceLine !== null && startLine === tailState.unclosedFenceLine
   const isUnclosedMath = isMath && (isUnclosedFence || (tailState !== null && tailState.unclosedMathLine !== null && startLine === tailState.unclosedMathLine))
-  const highlighted = useHighlightedCode(isMath || isUnclosedFence ? '' : codeText, isMath || isUnclosedFence ? '' : rawLang)
-  const langLabel = rawLang ? rawLang.trim().toLowerCase() : ''
+  const highlighted = useHighlightedCode(isSpecialFence || isUnclosedFence ? '' : codeText, isSpecialFence || isUnclosedFence ? '' : rawLang)
   const highlightedNodes = useMemo(() => (highlighted !== null ? renderHighlightedBlock(highlighted) : null), [highlighted])
 
   let defaultBlock
@@ -445,17 +454,38 @@ function CodeBlock({ children, labels, startLine, preNode }) {
             : children)))
   }
 
+  const streaming = Boolean(isUnclosedFence || fenceContext.streaming)
+  const resolvedSessionId = fenceContext.sessionId ?? imageCtx?.sessionId ?? undefined
+  let builtInBlock = defaultBlock
+  if (isDeepViewHtmlFence) {
+    builtInBlock = h(DeepViewHtmlFence, {
+      code: codeText,
+      language: langLabel,
+      streaming,
+    })
+  } else if (isDeepViewFence) {
+    builtInBlock = h(DeepViewFence, {
+      code: codeText,
+      language: langLabel,
+      streaming,
+      Markdown: MarkdownText,
+      sessionId: resolvedSessionId,
+      botId: imageCtx?.botId,
+      baseDir: imageCtx?.baseDir,
+    }, defaultBlock)
+  }
+
   if (langLabel !== '') {
     return h(MarkdownFenceOutlet, {
       lang: langLabel,
       code: codeText,
-      streaming: Boolean(isUnclosedFence || fenceContext.streaming),
+      streaming,
       meta,
-      sessionId: fenceContext.sessionId,
-      fallback: defaultBlock,
+      sessionId: resolvedSessionId,
+      fallback: builtInBlock,
     })
   }
-  return defaultBlock
+  return builtInBlock
 }
 
 const INLINE_CODE_URL_RE = /^https?:\/\/[^\s<>"]+$/i
