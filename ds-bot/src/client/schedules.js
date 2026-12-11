@@ -487,7 +487,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
 // A plain `start` opens the create form for that Bot or group chat; the
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
-export function SchedulesPage({ roster, actions, start }) {
+export function SchedulesPage({ roster, actions, start, onClearStart }) {
   const readOnly = Boolean(roster?.readOnly)
   const { view, error: loadError, retry } = useSchedulesState(actions)
   // "Show all" lifts the owner filter here: Settings keeps one Scheduled tasks page per
@@ -519,7 +519,7 @@ export function SchedulesPage({ roster, actions, start }) {
   const canCreate = view.available === true || view.scriptAvailable === true
   const addBar = adding ? null : h('div', { className: 'bt-actions' },
     canCreate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('New task')) : null,
-    owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwner(null) }, t('Show all')) : null)
+    owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setOwner(null); onClearStart?.() } }, t('Show all')) : null)
   return [
     !view.available && !adding ? h(AutomationOff, { key: 'off', view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
     adding && canCreate && !readOnly ? h(TaskForm, {

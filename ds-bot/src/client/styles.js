@@ -530,9 +530,13 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @media (prefers-reduced-motion:no-preference){
   .bt-settings-page[data-move=in]>:not(.bt-us){animation:bt-page-in .16s ease-out backwards}
   .bt-settings-page[data-move=out]>:not(.bt-us){animation:bt-page-out .16s ease-out backwards}
+  .bt-settings-page[data-move=down]>:not(.bt-us){animation:bt-page-down .16s ease-out backwards}
+  .bt-settings-page[data-move=up]>:not(.bt-us){animation:bt-page-up .16s ease-out backwards}
 }
 @keyframes bt-page-in{from{transform:translateX(12px)}}
 @keyframes bt-page-out{from{transform:translateX(-12px)}}
+@keyframes bt-page-down{from{transform:translateY(10px)}}
+@keyframes bt-page-up{from{transform:translateY(-10px)}}
 /* A page change as a view transition (page-transition.js): only the title, the back button,
    the head actions and guide, the tab row and the page are captured, while the rail, the dialog and
    everything behind it stay live. The old page holds the screen until the new one renders.
@@ -544,7 +548,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 :root.bt-page-move .bt-settings-head .bt-settings-actions{view-transition-name:bt-set-actions}
 :root.bt-page-move .bt-settings-head .bt-tour-trigger{view-transition-name:bt-set-guide}
 :root.bt-page-move .bt-settings-anchors{view-transition-name:bt-set-tabs}
-:root.bt-page-move :is(.bt-settings-main>.bt-settings-page,.bt-settings-usage:not([data-off])){view-transition-name:bt-set-page}
+:root.bt-page-move :is(.bt-settings-main>.bt-settings-page,.bt-settings-stage>.bt-settings-page,.bt-settings-usage:not([data-off])){view-transition-name:bt-set-page}
 :root.bt-page-move::view-transition-group(*){animation-duration:${SPRING_SHAPE.duration}ms;animation-timing-function:${SPRING_SHAPE.easing}}
 :root.bt-page-move::view-transition-group(bt-set-page){overflow:clip}
 :root.bt-page-move::view-transition-old(bt-set-title),:root.bt-page-move::view-transition-new(bt-set-title),:root.bt-page-move::view-transition-old(bt-set-actions),:root.bt-page-move::view-transition-new(bt-set-actions){width:auto;height:100%;object-fit:none}
@@ -590,6 +594,28 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-anchor:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-4px;border-radius:8px}
 .bt-settings-page>*{width:100%;max-width:760px;box-sizing:border-box}
 .bt-settings-parts{padding-top:20px}
+/* Independent sub-page stage + boundary detent flip cue for multi-tab settings domains. */
+.bt-settings-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.bt-settings-stage>.bt-settings-scroll{overscroll-behavior-y:contain}
+.bt-paged-detent{position:absolute;left:50%;z-index:4;pointer-events:none;max-width:calc(100% - 32px);display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:7px 14px 8px;border-radius:12px;border:.5px solid var(--bt-line-2);background:color-mix(in srgb,var(--bt-card) 94%,var(--bt-main));box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);transform:translateX(-50%);transition:border-color .14s ease}
+.bt-paged-detent[data-edge=bottom]{bottom:14px;animation:bt-detent-in-bottom ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-fade .12s ease-out}
+.bt-paged-detent[data-edge=top]{top:10px;animation:bt-detent-in-top ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},bt-fade .12s ease-out}
+.bt-paged-detent[data-edge=bottom][data-leaving]{animation:bt-detent-out-bottom .12s ease-out forwards}
+.bt-paged-detent[data-edge=top][data-leaving]{animation:bt-detent-out-top .12s ease-out forwards}
+.bt-paged-detent[data-ready]{border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--bt-line-2))}
+.bt-paged-detent-row{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;white-space:nowrap}
+.bt-paged-detent-ico{flex:none;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--bt-ink-2);transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},color .14s ease}
+.bt-paged-detent[data-edge=bottom][data-ready] .bt-paged-detent-ico{color:var(--bt-accent);transform:translateY(1.5px)}
+.bt-paged-detent[data-edge=top][data-ready] .bt-paged-detent-ico{color:var(--bt-accent);transform:translateY(-1.5px)}
+.bt-paged-detent-dir{flex:none;color:var(--bt-ink-2);font-weight:500}
+.bt-paged-detent-sep{flex:none;color:var(--bt-ink-3)}
+.bt-paged-detent-target{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--bt-ink);font-weight:600}
+.bt-paged-detent-track{position:relative;height:2px;border-radius:999px;background:var(--bt-line);overflow:hidden}
+.bt-paged-detent-fill{position:absolute;inset:0;border-radius:999px;background:var(--bt-accent);transform-origin:left center;transform:scaleX(var(--bt-detent-p,0));transition:transform .08s ease-out}
+@keyframes bt-detent-in-bottom{from{transform:translateX(-50%) translateY(6px) scale(.96)}}
+@keyframes bt-detent-in-top{from{transform:translateX(-50%) translateY(-6px) scale(.96)}}
+@keyframes bt-detent-out-bottom{to{opacity:0;transform:translateX(-50%) translateY(4px) scale(.97)}}
+@keyframes bt-detent-out-top{to{opacity:0;transform:translateX(-50%) translateY(-4px) scale(.97)}}
 .bt-set-part{display:flex;flex-direction:column;gap:24px}
 .bt-set-part+.bt-set-part{margin-top:12px;padding-top:32px;border-top:1px solid var(--bt-line)}
 .bt-part-head{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:0 4px;font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
@@ -1637,6 +1663,7 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-settings-head h2{font-size:20px;line-height:28px}
   .bt-settings-usage[data-off]{left:0;width:100%}
   .bt-settings-scroll{overflow-x:clip;padding:4px 16px calc(24px + env(safe-area-inset-bottom,0px))}
+  .bt-paged-detent[data-edge=bottom]{bottom:calc(12px + env(safe-area-inset-bottom,0px))}
   .bt-tour-card{width:auto;max-width:calc(100% - 24px)}
   .bt-theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bt-set-row{flex-direction:column;align-items:stretch;gap:8px}
@@ -1659,7 +1686,7 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
 @media (max-width:640px) and (pointer:coarse){
   .bt-input,.bt-bs-input,.bt-browser-address input,.bt-folder-input,.bt-secret-input,.bt-q-input,.bt-to input,.bt-palette-head input,.bt-mem-input,.bt-set-search-input{font-size:16px}
 }
-@media (prefers-reduced-motion:reduce){:root{--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}}
+@media (prefers-reduced-motion:reduce){:root{--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}.bt-paged-detent,.bt-paged-detent-ico,.bt-paged-detent-fill{animation:none;transition:none}}
 /* Windows: one backdrop-filter on the page turns all of its ClearType text to grayscale, which reads as blurry. */
 body[data-bt-effects=reduced],body[data-bt-effects=off],body[data-bt-os=windows]{--dsw-menu-backdrop-filter:none;--dsw-mask-blur:none;--dsw-specific-menu:var(--bt-main);--dsw-menu-surface-fill:var(--bt-main);--bt-glass-bg:var(--bt-card);--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
