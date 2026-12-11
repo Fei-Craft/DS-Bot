@@ -597,3 +597,120 @@ setInterval(() => {}, 1000)`)
   const capture = readCapture(hanging)
   assert.equal(lstatSync(capture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after a timeout')
 })
+
+// ---------------------------------------------------------------------------
+// Hardening regressions: symlinked parents, fd-level TOCTOU reads, staged-home
+// cleanup retries that never overwrite the probe result, and env pinning.
+
+test('Antigravity profile probe rejects symlinked profile and app directories without spawning', async t => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs elevated privileges on Windows')
+    return
+  }
+  const cli = capturingAgy(t)
+  for (const [name, arrange] of [
+    ['antigravity-acp is a symlink', (profileDir) => {
+      const real = agyProfileDir(t)
+      rmSync(join(profileDir, 'antigravity-acp'), { recursive: true, force: true })
+      symlinkSync(join(real, 'antigravity-acp'), join(profileDir, 'antigravity-acp'))
+    }],
+    ['the profile directory itself is a symlink', (profileDir) => {
+      // A shadow tree holding a perfectly valid credential layout — the symlink
+      // rejection (not the content checks) is what must stop the probe.
+      rmSync(join(profileDir, 'antigravity-acp'), { recursive: true, force: true })
+      const shadow = join(profileDir, 'shadow')
+      mkdirSync(join(shadow, 'antigravity-acp'), { recursive: true })
+      writeFileSync(join(shadow, 'antigravity-acp', 'antigravity-oauth-token'), AGY_PROFILE_TOKEN)
+      symlinkSync(shadow, join(profileDir, 'linked'))
+    }],
+  ]) {
+    const profileDir = agyProfileDir(t)
+    arrange(profileDir)
+    // The symlinked-profile case probes through the link, not the real dir.
+    const target = name.startsWith('the profile') ? join(profileDir, 'linked') : profileDir
+    rmSync(cli.capture, { force: true })
+    const view = await probeAntigravityQuota(cli.path, { profileDir: target, version: 'agy 1.5.22' })
+    assert.deepEqual(view, { status: 'unsupported', unsupportedReason: 'not-signed-in' }, `${name} must not be probed`)
+    assert.equal(existsSync(cli.capture), false, `${name} must never spawn the CLI`)
+  }
+})
+
+test('Antigravity profile probe applies the token size cap to the bytes actually read through the fd', async t => {
+  // Exactly-at-cap must pass (the pre-read fstat gate uses `size > cap` to reject),
+  // one byte over must be rejected before the CLI ever spawns. The fd read loop
+  // itself reads at most cap+1 bytes and rejects empty/overflowing content, so a
+  // file swapped or grown after the checks still cannot slip a larger token through.
+  const cli = capturingAgy(t)
+  const exactCap = '{"t":"' + 'x'.repeat(64 * 1024 - 8) + '"}'
+  assert.equal(Buffer.byteLength(exactCap), 64 * 1024)
+  const profileDir = agyProfileDir(t, { token: exactCap })
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.equal(view.status, 'ok')
+  assert.equal(readCapture(cli).token, exactCap, 'an exactly-at-cap token is staged byte-for-byte')
+
+  const overCap = exactCap + 'y'
+  writeFileSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'), overCap)
+  rmSync(cli.capture, { force: true })
+  const rejected = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22' })
+  assert.deepEqual(rejected, { status: 'unsupported', unsupportedReason: 'not-signed-in' }, 'one byte over the cap must not be probed')
+  assert.equal(existsSync(cli.capture), false, 'one byte over the cap must never spawn the CLI')
+})
+
+test('Antigravity staged-home cleanup failure never overwrites the probe result and retry finishes cleanup', async t => {
+  const cli = capturingAgy(t)
+  const profileDir = agyProfileDir(t)
+  let tmpHomeRmCalls = 0
+  const failingOnce = (target, options) => {
+    if (typeof target === 'string' && target.includes('dsb-agy-quota-') && options?.recursive === true) {
+      tmpHomeRmCalls += 1
+      if (tmpHomeRmCalls === 1) {
+        const error = new Error('staged home is busy')
+        error.code = 'EBUSY'
+        throw error
+      }
+    }
+    return rmSync(target, options)
+  }
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22', cleanupRm: failingOnce })
+  assert.equal(view.status, 'ok', 'the original probe result survives a cleanup failure')
+  assert.equal(view.groups[0].windows[0].remainingFraction, 0.8)
+  const capture = readCapture(cli)
+  await t.waitFor(() => {
+    assert.equal(lstatSync(capture.home, { throwIfNoEntry: false }), undefined, 'the unref retry loop must finish cleaning the staged HOME')
+  }, { timeout: 5_000, interval: 50 })
+  assert.ok(tmpHomeRmCalls >= 2, 'cleanup must have been retried after the first EBUSY')
+})
+
+test('Antigravity staged HOME pinning removes every case variant of the home variables', async t => {
+  const cli = fakeCli(t, 'agy-env', `import { writeFileSync } from 'node:fs'
+writeFileSync(new URL('./envcapture.json', import.meta.url), JSON.stringify({
+  homeKeys: Object.keys(process.env).filter(key => /^(home|userprofile|homedrive|homepath)$/i.test(key)).sort(),
+  home: process.env.HOME ?? null,
+  userprofile: process.env.USERPROFILE ?? null,
+  homedrive: process.env.HOMEDRIVE ?? null,
+  homepath: process.env.HOMEPATH ?? null,
+  homeOdd: process.env.hOmE ?? null,
+}))
+console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
+  const profileDir = agyProfileDir(t)
+  const polluting = process.platform === 'win32'
+    ? { USERPROFILE: 'C:\\evil', UserProfile: 'C:\\evil2', HOMEDRIVE: 'D:', homedrive: 'E:', HOMEPATH: '\\evil', HomePath: '\\evil2' }
+    // Case-insensitive extra merging folds variants in INSERTION order: a canonical
+    // HOME written before odd-case variants would end up deleted, leaking the
+    // attacker's spelling instead of the staged pin.
+    : { HOME: '/evil-canonical', hOmE: '/evil', Home: '/evil2' }
+  const callerEnv = { ...polluting }
+  const view = await probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.5.22', env: callerEnv })
+  assert.equal(view.status, 'ok')
+  const report = JSON.parse(readFileSync(join(cli.dir, 'envcapture.json'), 'utf8'))
+  const expectedKeys = process.platform === 'win32' ? ['USERPROFILE'] : ['HOME']
+  assert.deepEqual(report.homeKeys, expectedKeys, 'exactly one canonical home variable reaches the child — no case duplicates, no HOMEDRIVE/HOMEPATH drift')
+  const pinned = process.platform === 'win32' ? report.userprofile : report.home
+  assert.ok(pinned !== null && pinned.includes('dsb-agy-quota-'), 'the canonical home variable is pinned to the staged HOME')
+  assert.equal(report.homedrive, null, 'HOMEDRIVE must never reach the staged child')
+  assert.equal(report.homepath, null, 'HOMEPATH must never reach the staged child')
+  if (process.platform !== 'win32') assert.equal(report.homeOdd, null, 'odd-case HOME variants must never reach the staged child')
+  // The pin is applied to the child environment only: the caller's object and
+  // the host process environment are never mutated.
+  assert.deepEqual(callerEnv, polluting)
+})

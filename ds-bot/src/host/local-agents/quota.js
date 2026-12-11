@@ -11,7 +11,7 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -174,55 +174,174 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
 // never leak in, and the real profile directory is only ever read, never written
 // (no symlink back: a concurrent `agy acp` session rotating its token must never race
 // the probe's copy, and the copy must never write into the profile).
-// Returns the token file to copy, or undefined when the profile carries no readable
+// Reads the token bytes to copy, or undefined when the profile carries no readable
 // credential — in which case the CLI is never even spawned.
+//
+// Every filesystem decision here happens on the one fd the bytes are then read
+// from: the checks and the read can never observe different files (no TOCTOU
+// window), and the fd is closed exactly once in a `finally`. Before even opening,
+// both directory components are pinned: `profileDir` and `<profileDir>/
+// antigravity-acp` must be real directories, not symlinks, and the app's realpath
+// must resolve inside the profile's realpath — otherwise a symlinked parent could
+// make the probe copy credentials out of an entirely different account's folder.
 const ANTIGRAVITY_TOKEN_CANDIDATES = ['antigravity-oauth-token', 'acp_token.json']
 const ANTIGRAVITY_TOKEN_MAX_BYTES = 64 * 1024
 
+function realDirOrNull(dir) {
+  const stat = lstatSync(dir, { throwIfNoEntry: false })
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null
+  try {
+    return realpathSync(dir)
+  } catch {
+    return null
+  }
+}
+
+function readAntigravityToken(fd) {
+  // Bounded read through the already-open fd: exactly one byte past the cap proves
+  // oversize, anything smaller is the token. A file swapped or truncated mid-read
+  // either overflows the cap or comes back empty — both are rejected outright.
+  const chunks = []
+  let total = 0
+  const buffer = Buffer.alloc(Math.min(8192, ANTIGRAVITY_TOKEN_MAX_BYTES + 1))
+  for (;;) {
+    const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
+    if (bytesRead === 0) break
+    total += bytesRead
+    if (total > ANTIGRAVITY_TOKEN_MAX_BYTES) return undefined
+    chunks.push(Buffer.from(buffer.subarray(0, bytesRead)))
+  }
+  if (total === 0) return undefined
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total)
+}
+
 function stagedAntigravityToken(profileDir) {
   if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
+  const profileReal = realDirOrNull(profileDir)
+  if (profileReal === null) return undefined
   const appDir = join(profileDir, 'antigravity-acp')
+  const appReal = realDirOrNull(appDir)
+  if (appReal === null || appReal !== join(profileReal, 'antigravity-acp')) return undefined
   for (const name of ANTIGRAVITY_TOKEN_CANDIDATES) {
     const file = join(appDir, name)
-    const stat = lstatSync(file, { throwIfNoEntry: false })
-    if (stat === undefined) continue
-    if (!stat.isFile() || stat.size === 0 || stat.size > ANTIGRAVITY_TOKEN_MAX_BYTES) return undefined
-    return file
+    // A missing candidate falls through to the next name; a present-but-invalid
+    // one (symlink, directory, oversized, empty) disqualifies the profile.
+    if (lstatSync(file, { throwIfNoEntry: false }) === undefined) continue
+    let fd
+    try {
+      // O_NOFOLLOW refuses the open itself when the leaf is a symlink (POSIX);
+      // where the platform lacks it, the leading lstat above still rejects links,
+      // and fstat below can only describe the real file the fd points at.
+      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    } catch {
+      return undefined
+    }
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.size === 0 || stat.size > ANTIGRAVITY_TOKEN_MAX_BYTES) return undefined
+      return readAntigravityToken(fd)
+    } catch {
+      return undefined
+    } finally {
+      try { closeSync(fd) } catch {}
+    }
   }
   return undefined
 }
 
-export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version, profileDir } = {}) {
+// Deletes the staged copy of a credential best-effort before dropping the
+// throwaway HOME itself. A sync failure (Windows AV/indexer holding the tree,
+// EBUSY/EPERM) must never mask the probe's own result or error: the outer catch
+// swallows it and a bounded, unref'd retry loop finishes the cleanup in the
+// background without keeping the host alive.
+const STAGED_CLEANUP_RETRIES = 5
+const STAGED_CLEANUP_RETRY_DELAY_MS = 200
+
+function cleanupStagedHome(tmpHome, { rm = rmSync } = {}) {
+  const attempt = () => {
+    // The credential copy goes first so that even a partially-failing removal
+    // still drops the secret bytes before anything else.
+    try {
+      rm(join(tmpHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), { force: true })
+    } catch {}
+    rm(tmpHome, { recursive: true, force: true, maxRetries: STAGED_CLEANUP_RETRIES, retryDelay: 50 })
+  }
+  try {
+    attempt()
+  } catch {
+    let retriesLeft = STAGED_CLEANUP_RETRIES
+    const retry = () => {
+      try {
+        attempt()
+      } catch {
+        retriesLeft -= 1
+        if (retriesLeft <= 0) return
+        const timer = setTimeout(retry, STAGED_CLEANUP_RETRY_DELAY_MS)
+        timer.unref?.()
+      }
+    }
+    const timer = setTimeout(retry, STAGED_CLEANUP_RETRY_DELAY_MS)
+    timer.unref?.()
+  }
+}
+
+// Removes every case-spelling of `name` (plus `undefined` holes): Node copies an
+// env object verbatim, and POSIX children can receive BOTH `home` and `HOME` at
+// once — the survivor Go's os.Getenv picks is then undefined behavior. The staged
+// HOME/USERPROFILE pin only means something when no variant can override it.
+function dropEnvCaseInsensitive(env, ...names) {
+  const uppers = names.map(name => name.toUpperCase())
+  for (const key of Object.keys(env)) {
+    if (uppers.includes(key.toUpperCase())) delete env[key]
+  }
+}
+
+export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version, profileDir, cleanupRm } = {}) {
   if (latchedUnsupportedAgy.has(path)) {
     return { status: 'unsupported', unsupportedReason: 'version' }
   }
-  let tmpHome
-  const overrides = {}
+  let token
   if (profileDir !== undefined) {
-    const tokenFile = stagedAntigravityToken(profileDir)
-    if (tokenFile === undefined) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
-    try {
-      tmpHome = mkdtempSync(join(tmpdir(), 'dsb-agy-quota-'))
-      chmodSync(tmpHome, 0o700)
-      const stagedDir = join(tmpHome, '.gemini', 'antigravity-cli')
-      mkdirSync(stagedDir, { recursive: true })
-      chmodSync(join(tmpHome, '.gemini'), 0o700)
-      chmodSync(stagedDir, 0o700)
-      copyFileSync(tokenFile, join(stagedDir, 'antigravity-oauth-token'))
-      chmodSync(join(stagedDir, 'antigravity-oauth-token'), 0o600)
-    } catch {
-      if (tmpHome !== undefined) rmSync(tmpHome, { recursive: true, force: true })
-      return { status: 'error', error: 'probe-failed' }
-    }
-    // agy resolves its home through Go's os.UserHomeDir(): $HOME on POSIX,
-    // %USERPROFILE% on Windows. Overriding it here (case-insensitive collision keys
-    // are cleaned by cleanEnv) pins every credential lookup to the staged copy —
-    // with file token storage forced, the CLI never falls back to the OS keychain.
-    if (process.platform === 'win32') overrides.USERPROFILE = tmpHome
-    else overrides.HOME = tmpHome
+    token = stagedAntigravityToken(profileDir)
+    if (token === undefined) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
   }
-  const agyEnv = probeEnv({ ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...overrides })
+  let tmpHome
   try {
+    const overrides = {}
+    if (token !== undefined) {
+      // From here on the staged tree exists conceptually: staging, probing and
+      // cleanup share this one try/finally, and a staging failure is reported
+      // without ever touching the probe result — cleanup in the finally below
+      // still removes whatever partial tree was created.
+      try {
+        tmpHome = mkdtempSync(join(tmpdir(), 'dsb-agy-quota-'))
+        chmodSync(tmpHome, 0o700)
+        const stagedDir = join(tmpHome, '.gemini', 'antigravity-cli')
+        mkdirSync(stagedDir, { recursive: true })
+        chmodSync(join(tmpHome, '.gemini'), 0o700)
+        chmodSync(stagedDir, 0o700)
+        writeFileSync(join(stagedDir, 'antigravity-oauth-token'), token, { mode: 0o600 })
+      } catch {
+        return { status: 'error', error: 'probe-failed' }
+      }
+    }
+    const agyEnv = probeEnv({ ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...overrides })
+    if (tmpHome !== undefined) {
+      // agy resolves its home through Go's os.UserHomeDir(): $HOME on POSIX,
+      // %USERPROFILE% on Windows — and Go even consults %HOMEDRIVE%%HOMEPATH%
+      // when USERPROFILE is unset. The staged pin only holds when every spelling
+      // of those variables is gone: POSIX children can carry `home` and `HOME`
+      // side by side (Node copies the env object verbatim), and Windows'
+      // case-insensitive block merges duplicates unpredictably. Strip every
+      // case variant first, then write exactly one canonical key.
+      if (process.platform === 'win32') {
+        dropEnvCaseInsensitive(agyEnv, 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        agyEnv.USERPROFILE = tmpHome
+      } else {
+        dropEnvCaseInsensitive(agyEnv, 'HOME')
+        agyEnv.HOME = tmpHome
+      }
+    }
     const semver = extractSemver(version)
     const useSubcommand = semver !== '' && satisfies(semver, `>=${AGY_USAGE_SUBCOMMAND_MIN}`)
     const launch = launchOf(path, useSubcommand ? ['usage', '--json'] : ['-p', '/usage', '--output-format', 'json'])
@@ -248,8 +367,9 @@ export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TI
     return parsed
   } finally {
     // The staged token copy is a credential: it leaves the filesystem no matter how
-    // the probe ended — success, error, timeout or abort.
-    if (tmpHome !== undefined) rmSync(tmpHome, { recursive: true, force: true })
+    // the probe ended — success, error, timeout, abort or a half-built staging —
+    // and a cleanup that itself throws must never overwrite the probe's outcome.
+    if (tmpHome !== undefined) cleanupStagedHome(tmpHome, { rm: cleanupRm })
   }
 }
 
