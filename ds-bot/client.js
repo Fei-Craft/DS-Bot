@@ -121606,6 +121606,82 @@ function installBotMentionRule(userText, roster) {
   };
 }
 
+// src/client/bot-active-conversation.js
+var BOT_ACTIVE_VIEW = "ds-bot:active";
+function installBotActiveConversation({
+  uiConversation,
+  uiSession,
+  sessions: sessions2,
+  roster,
+  isAgentSession: isAgentSession2
+}) {
+  if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function") {
+    return () => {
+    };
+  }
+  let disposed = false;
+  const activated = /* @__PURE__ */ new WeakSet();
+  const isTeamSession = (sessionId) => {
+    if (typeof sessionId !== "string" || sessionId === "") return false;
+    if (typeof isAgentSession2 === "function" && isAgentSession2(sessionId)) return false;
+    const snap = roster?.getSnapshot?.();
+    return snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0;
+  };
+  const activateBinding = (binding) => {
+    if (disposed || binding === void 0 || binding === null || activated.has(binding)) return;
+    if (!isTeamSession(binding.sessionId)) return;
+    try {
+      uiConversation.binding(binding).activate(BOT_ACTIVE_VIEW);
+      activated.add(binding);
+    } catch {
+    }
+  };
+  const syncMain = () => {
+    if (disposed) return;
+    const byId = sessions2?.list?.getSnapshot?.()?.byId;
+    if (byId === void 0 || byId === null) return;
+    for (const session of Object.values(byId)) {
+      if ((session?.retainedBy?.mainView ?? 0) > 0 && isTeamSession(session.id)) {
+        const binding = sessions2.binding?.(session.id);
+        if (binding !== void 0) activateBinding(binding);
+      }
+    }
+  };
+  const disposeView = uiConversation.views.register({
+    target: BOT_ACTIVE_VIEW,
+    create: () => ({ replace: () => true, apply: () => true }),
+    isActive: () => true
+  });
+  let offProvide = () => {
+  };
+  try {
+    if (typeof uiSession?.provide === "function") {
+      offProvide = uiSession.provide({
+        resolve: (binding) => {
+          activateBinding(binding);
+          return {};
+        }
+      });
+    }
+  } catch (error) {
+    disposeView();
+    throw error;
+  }
+  const offList = typeof sessions2?.list?.subscribe === "function" ? sessions2.list.subscribe(syncMain) : () => {
+  };
+  const offRoster = typeof roster?.subscribe === "function" ? roster.subscribe(syncMain) : () => {
+  };
+  syncMain();
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    offRoster();
+    offList();
+    offProvide();
+    disposeView();
+  };
+}
+
 // src/client/queue-dock.js
 var import_react142 = require("react");
 init_i18n();
@@ -123911,6 +123987,13 @@ ${rules.join("\n")}` : rules.join("\n");
       () => installBotMentionRule(ctx.uiConversation.userText, roster),
       () => shadow("conversation.user.text.node", { key: BOT_MENTION_ID, inject: face }, BotMention)
     ] : [],
+    () => installBotActiveConversation({
+      uiConversation: ctx.uiConversation,
+      uiSession: ctx.uiSession,
+      sessions: ctx.sessions,
+      roster,
+      isAgentSession: isAgentSessionId
+    }),
     () => shadow("conversation.input.permission", { priority: BOT_PRIORITY }, Nothing),
     () => shadow("conversation.input.plan", { priority: BOT_PRIORITY }, Nothing),
     // The composer carries no model picker or run statistics; a Bot's model lives
