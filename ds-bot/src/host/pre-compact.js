@@ -397,9 +397,14 @@ export function createPreCompactionManager({ timeoutMs = PRE_COMPACT_TIMEOUT_MS 
     let waitTimer
     const racers = [entry.promise]
     // While a caller actively awaits an in-flight pre-compaction, keep the entry's
-    // timeout timer ref'd so Node 22 cannot prematurely end the event loop; restore
-    // `.unref()` in `finally` so background work never blocks process exit.
-    entry.timeoutTimer?.ref?.()
+    // timeout timer ref'd so Node 22 cannot prematurely end the event loop. Timer
+    // `.ref()`/`.unref()` are not counted operations, so concurrent waiters share one
+    // reference count: only the first waiter (0 -> 1) refs, and only the last one
+    // settling (1 -> 0) unrefs — an early abort can never strip the keep-alive the
+    // remaining waiters still need, and once everyone is gone background work never
+    // blocks process exit.
+    entry.activeWaiters = (entry.activeWaiters ?? 0) + 1
+    if (entry.activeWaiters === 1) entry.timeoutTimer?.ref?.()
     if (signal !== undefined) {
       racers.push(new Promise((resolve) => {
         onAbort = () => resolve(undefined)
@@ -414,7 +419,8 @@ export function createPreCompactionManager({ timeoutMs = PRE_COMPACT_TIMEOUT_MS 
     try {
       await Promise.race(racers)
     } finally {
-      entry.timeoutTimer?.unref?.()
+      entry.activeWaiters = Math.max(0, (entry.activeWaiters ?? 1) - 1)
+      if (entry.activeWaiters === 0) entry.timeoutTimer?.unref?.()
       if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
       if (waitTimer !== undefined) clearTimeout(waitTimer)
     }

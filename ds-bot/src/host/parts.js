@@ -791,6 +791,30 @@ export function install(rt) {
   // consumption slot active only while `condense()` commits a validated hit.
   const preCompaction = createPreCompactionManager()
   const activePreCompacts = new Map()
+  // A lifecycle invalidation must also revoke a consumption slot already handed to
+  // writeCheckpoint: the slot outlives the manager entry it was consumed from (the
+  // entry is dropped the moment it is consumed), so invalidating only entries would
+  // let a stale summary commit after a release/forget/dispose that must forbid it.
+  const revokeActivePreCompact = (sessionId) => {
+    const slot = activePreCompacts.get(sessionId)
+    if (slot !== undefined) {
+      slot.revoked = true
+      activePreCompacts.delete(sessionId)
+    }
+  }
+  {
+    const invalidateEntry = preCompaction.invalidate.bind(preCompaction)
+    const invalidateAllEntries = preCompaction.invalidateAll.bind(preCompaction)
+    preCompaction.invalidate = (sessionId, reason) => {
+      revokeActivePreCompact(sessionId)
+      return invalidateEntry(sessionId, reason)
+    }
+    preCompaction.invalidateAll = (reason) => {
+      for (const slot of activePreCompacts.values()) slot.revoked = true
+      activePreCompacts.clear()
+      invalidateAllEntries(reason)
+    }
+  }
   const routeKeyOf = route => (route?.provider && route?.model ? `${route.provider}/${route.model}` : undefined)
   const refuseCompaction = () => Promise.reject(new Error(
     'A Bot conversation makes room on its own, and read_own_chat searches all of it.'))
@@ -1784,17 +1808,21 @@ export function install(rt) {
         }
         return true
       }
-      const inputMatches = preCompactHit.mode === 'compactRegion'
-        ? true
-        : (surfaceMatchesPrefix() && (isDeepStrictEqual(head, preCompactHit.head)
-          || (() => {
-            const currentNow = selectCompactNowRange(session, measured)
-            const nonSysInput = Array.isArray(head) ? head.filter(message => message?.role !== 'system').length : -1
-            return currentNow !== null
-              && currentNow.start === preCompactHit.range.start
-              && currentNow.end === preCompactHit.range.end
-              && nonSysInput === preCompactHit.prefixSeqs.length
-          })()))
+      // The cached summary is bound to exactly one operation: its epoch, its route, and
+      // the exact head snapshot it condensed. Whatever happens between validation and
+      // this consumption — a lifecycle invalidation flipping `revoked`, the session
+      // surface gaining a message mid-commit, an epoch or route change — must send the
+      // compaction down the synchronous path on the real input instead of writing a
+      // summary of messages that are no longer the ones being replaced. Both commit
+      // paths (in-turn compactRegion and idle compactNow) re-verify identically; no
+      // non-system message count shortcut can substitute for the exact head match.
+      const liveRouteKey = routeKeyOf(route)
+      const inputMatches = preCompactHit.revoked !== true
+        && preCompactHit.epoch === contextRuntime.epochOf(session.id)
+        && preCompactHit.routeKey !== undefined
+        && preCompactHit.routeKey === liveRouteKey
+        && surfaceMatchesPrefix()
+        && isDeepStrictEqual(head, preCompactHit.head)
       if (inputMatches) {
         preCompactHit.used = true
         reusedPreCompact = true
@@ -2803,6 +2831,13 @@ export function install(rt) {
                 range: readyEntry.range,
                 prefixSeqs: readyEntry.prefixSeqs,
                 head: readyEntry.head,
+                // The operation contract the consumer must re-verify: the hit was
+                // validated against exactly this epoch and route, and only for exactly
+                // this head snapshot. `revoked` flips when any lifecycle invalidation
+                // lands between the handoff and writeCheckpoint's consumption.
+                epoch: liveEpoch,
+                routeKey: liveRouteKey,
+                revoked: false,
                 mode: canUseIdleCompactNow ? 'compactNow' : 'compactRegion',
                 used: false,
               }
@@ -2820,7 +2855,9 @@ export function install(rt) {
                 result = null
                 preCompactCommitted = false
               } finally {
-                activePreCompacts.delete(sessionId)
+                // A successor slot may already sit here (a later condense re-handed
+                // one); only our own operation's slot is ours to remove.
+                if (activePreCompacts.get(sessionId) === activeHit) activePreCompacts.delete(sessionId)
                 compactingRanges.delete(sessionId)
               }
               if (preCompactCommitted && activeHit.used === true) {

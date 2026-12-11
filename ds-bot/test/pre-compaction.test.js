@@ -909,6 +909,216 @@ test('same-epoch pre-compact failure never retry-storms, never mutates session/f
   assert.equal(regionCalls, 1)
 })
 
+test('a handoff slot whose input head mutates before writeCheckpoint consumption is refused: no cached reuse, sync summary on the real head, tail intact', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-precompact-diverge-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const events = makeEvents([
+    { type: 'system/message', data: { content: [{ type: 'text', text: 'sys' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'u1' }] } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', id: 'tc-pair', name: 'inspect_file', arguments: '{}' }] } } },
+    { type: 'tool/result', data: { message: { toolCallId: 'tc-pair', content: [{ type: 'text', text: 'PAIR_TOOL_RESULT' }] } } },
+  ])
+  const session = makeSyntheticSession(events)
+  let tokens = 82_000
+  const nodeTokens = [
+    { seq: 0, tokens: 2_000 },
+    { seq: 1, tokens: 26_000 },
+    { seq: 2, tokens: 27_000 },
+    { seq: 3, tokens: 27_000 },
+  ]
+  const compactionInputs = []
+  let compactionCalls = 0
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { return { ok: true } },
+    // Like the real engine, the input is recomputed from the surface at commit time:
+    // any message that landed between the snapshot and this point is part of it.
+    async compactRegion(_s, _e, agent, signal) {
+      await this.summarize({ messages: session.deriveMessages() }, agent, signal)
+      return { ok: true }
+    },
+    async summarize() { return { summary: [] } },
+  }
+  const ctx = fakeContext({
+    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens, nodes: nodeTokens }) } },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'v4' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 4_000 }),
+      stream(options) {
+        if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
+        compactionCalls += 1
+        compactionInputs.push(options.messages)
+        const stream = makeStream({ text: compactionCalls === 1 ? '- PRECOMPACT_STALE summary' : '- SYNC_FRESH summary' })()
+        if (compactionCalls === 1 && precompactStreamDone !== undefined) {
+          return (async function* () {
+            yield* stream
+            precompactStreamDone()
+          })()
+        }
+        return stream
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session } }),
+      page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  await rt.load()
+
+  const agent = { id: 'b2', status: 'running', inbox: { nextStep: [], nextTurn: [] }, session }
+  ctx.listeners.get('agent/created').find(l => /adoptCompaction/.test(String(l)))({ agent })
+  const preStep = ctx.listeners.get('agent/pre-step').find(l => /adoptCompaction/.test(String(l)))
+
+  // Step 2 crosses the pre-compact line: the background summary snapshots head [u1, a1tc, t1].
+  let precompactStreamDone
+  const precompactDone = new Promise(r => { precompactStreamDone = r })
+  await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await precompactDone
+  assert.equal(compactionCalls, 1, 'the background pre-compaction ran exactly once')
+
+  // A new user turn lands before the hard hit: the surface no longer matches the snapshot.
+  session.pushEvent({ seq: 4, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'LATE_USER_MESSAGE' }] } })
+  nodeTokens.push({ seq: 4, tokens: 3_000 })
+  tokens = 96_000
+
+  // Step 3 hits hard. writeCheckpoint must refuse the stale cache and summarize the real input.
+  await preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  assert.equal(compactionCalls, 2, 'a diverged input must degrade to a synchronous summary — the cached one is never reused')
+  const syncInput = compactionInputs[1]
+  assert.ok(
+    syncInput.some(message => (message.content ?? []).some(block => String(block.text ?? '').includes('LATE_USER_MESSAGE'))),
+    'the synchronous summary input carries the late message that diverged the head',
+  )
+  // The verbatim tail must never be swallowed: the tool pair stays complete and adjacent in the input.
+  const tcIdx = syncInput.findIndex(message => (message.content ?? []).some(block => block.type === 'tool-call' && block.id === 'tc-pair'))
+  const trIdx = syncInput.findIndex(message => (message.content ?? []).some(block => String(block.text ?? '').includes('PAIR_TOOL_RESULT')))
+  assert.ok(tcIdx >= 0 && trIdx === tcIdx + 1, 'tool_use/tool_result pair stays complete and adjacent in the summarized input')
+})
+
+test('a slot revoked by lifecycle invalidation before writeCheckpoint consumption is never consumed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-precompact-revoked-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const events = makeEvents([
+    { type: 'system/message', data: { content: [{ type: 'text', text: 'sys' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'u1' }] } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'a1' }] } } },
+  ])
+  const session = makeSyntheticSession(events)
+  let tokens = 82_000
+  const nodeTokens = [
+    { seq: 0, tokens: 2_000 },
+    { seq: 1, tokens: 40_000 },
+    { seq: 2, tokens: 40_000 },
+  ]
+  let compactionCalls = 0
+  let rtRef
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { return { ok: true } },
+    async compactRegion(_s, _e, agent, signal) {
+      // A volatile release lands after the handoff slot exists but before writeCheckpoint
+      // consumes it — the exact race the slot revocation must close.
+      if (rtRef !== undefined) rtRef.releaseSession('b2', { reason: 'idle-unload', force: true })
+      await this.summarize({ messages: session.deriveMessages() }, agent, signal)
+      return { ok: true }
+    },
+    async summarize() { return { summary: [] } },
+  }
+  const ctx = fakeContext({
+    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens, nodes: nodeTokens }) } },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'v4' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 4_000 }),
+      stream(options) {
+        if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
+        compactionCalls += 1
+        const stream = makeStream({ text: compactionCalls === 1 ? '- STALE_REVOKED summary' : '- SYNC_AFTER_REVOKE summary' })()
+        if (compactionCalls === 1 && precompactStreamDone !== undefined) {
+          return (async function* () {
+            yield* stream
+            precompactStreamDone()
+          })()
+        }
+        return stream
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session } }),
+      page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  rtRef = rt
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  await rt.load()
+
+  const agent = { id: 'b2', status: 'running', inbox: { nextStep: [], nextTurn: [] }, session }
+  ctx.listeners.get('agent/created').find(l => /adoptCompaction/.test(String(l)))({ agent })
+  const preStep = ctx.listeners.get('agent/pre-step').find(l => /adoptCompaction/.test(String(l)))
+
+  // Step 2 fires the background pre-compaction over the unchanged surface.
+  let precompactStreamDone
+  const precompactDone = new Promise(r => { precompactStreamDone = r })
+  await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await precompactDone
+  assert.equal(compactionCalls, 1)
+
+  // Step 3 hits hard; inside compactRegion the volatile release revokes the handoff slot.
+  tokens = 96_000
+  await preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  assert.equal(compactionCalls, 2, 'a revoked slot must degrade to a synchronous summary — its cached result is never consumed')
+})
+
+test('concurrent awaitReady waiters share one counted keep-alive: an early abort never unrefs the timer another waiter still needs (child process, no --test-force-exit)', async (t) => {
+  const { spawnSync } = await import('node:child_process')
+  // The child holds no event-loop handle of its own: the abort scheduling timer is
+  // unref'd, the run promise never settles, and only the entry's timeout timer can
+  // finish the entry. If the first waiter's early abort strips the timer's ref (the
+  // uncounted .ref()/.unref() bug), the process exits before the entry ever completes
+  // and CHILD_DONE is never printed; with counted references the loop stays alive
+  // until the timeout aborts the entry, both waiters settle, and the process exits
+  // cleanly on its own — which also proves background entries never block exit.
+  const childSource = `
+    import { createPreCompactionManager } from ${JSON.stringify(new URL('../src/host/pre-compact.js', import.meta.url).pathname)}
+    const manager = createPreCompactionManager({ timeoutMs: 120 })
+    const entry = manager.start({
+      sessionId: 's',
+      epoch: 0,
+      routeKey: 'deepseek/v4',
+      range: { start: 1, end: 2, prefixSeqs: [1, 2], prefixTokens: 2_000, head: [{ role: 'user', content: [] }] },
+      run: () => new Promise(() => {}),
+    })
+    if (!entry) { console.error('NO_ENTRY'); process.exit(2) }
+    const first = new AbortController()
+    const waiter1 = manager.awaitReady('s', { epoch: 0, routeKey: 'deepseek/v4', signal: first.signal })
+    const waiter2 = manager.awaitReady('s', { epoch: 0, routeKey: 'deepseek/v4' })
+    const abortTimer = setTimeout(() => first.abort(), 30)
+    abortTimer.unref()
+    await Promise.all([waiter1, waiter2])
+    console.log('CHILD_DONE')
+  `
+  const childPath = join(mkdtempSync(join(tmpdir(), 'dsb-waiters-')), 'child.mjs')
+  writeFileSync(childPath, childSource)
+  const result = spawnSync(process.execPath, [childPath], { timeout: 10_000, encoding: 'utf8' })
+  t.after(() => rmSync(join(childPath, '..'), { recursive: true, force: true }))
+  assert.match(result.stdout, /CHILD_DONE/, `child output: ${result.stdout} ${result.stderr}`)
+  assert.equal(result.signal, null, 'the child must exit on its own once the entry settles — never hang so long the harness kills it')
+})
+
 test('pruneToolResults invalidates pre-compaction and tail bloat rejects pre-compaction, both falling back to sync compaction', async (t) => {
   // Subtest 1: pruneToolResults modifies surface -> invalidates pre-compact -> falls back to sync compaction.
   {
