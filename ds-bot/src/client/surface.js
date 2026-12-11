@@ -1,4 +1,4 @@
-import { STORAGE } from './storage.js'
+import { SESSION_STORAGE, STORAGE } from './storage.js'
 
 // The plugin's surface mode: 'bot' paints the whole team interface over the shell,
 // 'agent' withdraws every replacement so the shell's own interface comes back.
@@ -91,4 +91,24 @@ export function readMode(storage = globalThis.localStorage) {
 
 export function writeMode(mode, storage = globalThis.localStorage) {
   try { storage.setItem(STORAGE.surface, mode) } catch { /* storage unavailable */ }
+}
+
+export function readBotSession(storage = globalThis.sessionStorage) {
+  const key = SESSION_STORAGE.botSession
+  if (!key) return null
+  try {
+    const value = storage?.getItem?.(key)
+    return typeof value === 'string' && value.length > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function writeBotSession(id, storage = globalThis.sessionStorage) {
+  const key = SESSION_STORAGE.botSession
+  if (!key) return
+  try {
+    if (typeof id === 'string' && id.length > 0) storage?.setItem?.(key, id)
+    else storage?.removeItem?.(key)
+  } catch { /* storage unavailable */ }
 }

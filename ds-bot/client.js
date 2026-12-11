@@ -29669,6 +29669,7 @@ var STORAGE = Object.freeze({
 });
 var SESSION_STORAGE = Object.freeze({
   desktopSession: "ds-bot:desktop-session",
+  botSession: "ds-bot:bot-session",
   safeAppearance: "ds-bot.safe-appearance"
 });
 var LEGACY_PREFIXES = ["dsh-bot:", "dsh-bot-team:"];
@@ -32318,6 +32319,25 @@ function readMode(storage = globalThis.localStorage) {
 function writeMode(mode, storage = globalThis.localStorage) {
   try {
     storage.setItem(STORAGE.surface, mode);
+  } catch {
+  }
+}
+function readBotSession(storage = globalThis.sessionStorage) {
+  const key = SESSION_STORAGE.botSession;
+  if (!key) return null;
+  try {
+    const value = storage?.getItem?.(key);
+    return typeof value === "string" && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+function writeBotSession(id, storage = globalThis.sessionStorage) {
+  const key = SESSION_STORAGE.botSession;
+  if (!key) return;
+  try {
+    if (typeof id === "string" && id.length > 0) storage?.setItem?.(key, id);
+    else storage?.removeItem?.(key);
   } catch {
   }
 }
@@ -123190,12 +123210,34 @@ ${rules.join("\n")}` : rules.join("\n");
     },
     reportError: (error, where) => actions.reportError(error, where)
   });
+  let lastBotSession = readBotSession();
+  const canonicalTeamId = (snapshot, sessionId) => {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return null;
+    return snapshot.byId?.[sessionId]?.id ?? snapshot.roomsById?.[sessionId]?.id ?? null;
+  };
+  const rememberBotSession = (sessionId, snapshot = roster.getSnapshot()) => {
+    const canonical = canonicalTeamId(snapshot, sessionId);
+    if (canonical === null || canonical === lastBotSession) return;
+    lastBotSession = canonical;
+    writeBotSession(canonical);
+  };
   const homeToMainBot = () => {
+    if (surface.getSnapshot().mode !== "bot") return;
     const snapshot = roster.getSnapshot();
-    if (!snapshot.ready || !snapshot.mainBotId) return;
+    if (!snapshot.ready) return;
     const main = mainView();
     if (main !== void 0 && snapshot.byId[main] === void 0 && snapshot.roomsById[main] === void 0) {
-      actions.openSession(snapshot.mainBotId);
+      const saved = lastBotSession ?? readBotSession();
+      const restored = saved ? canonicalTeamId(snapshot, saved) : null;
+      if (restored !== null) {
+        actions.openSession(restored);
+        return;
+      }
+      if (saved !== null) {
+        lastBotSession = null;
+        writeBotSession(null);
+      }
+      if (snapshot.mainBotId) actions.openSession(snapshot.mainBotId);
     }
   };
   const ensureBotHome = () => {
@@ -123257,6 +123299,8 @@ ${rules.join("\n")}` : rules.join("\n");
       },
       isAgentSession: (id) => isAgentSessionId(id),
       openTeamSession: ({ id, target, fromInbox, message }) => {
+        const snap = roster.getSnapshot();
+        rememberBotSession(canonicalTeamId(snap, id) ?? target, snap);
         ui.set((state) => state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null } : state);
         setPlain(false);
         show2(target);
@@ -123295,6 +123339,7 @@ ${rules.join("\n")}` : rules.join("\n");
           return;
         }
         if (mode === "agent") {
+          rememberBotSession(mainView());
           ui.set((state) => ({ ...state, details: null, view: "details", task: null, taskDeck: null, settings: null, palette: null, groupSearch: null, groupActivity: null, newChat: null, inbox: false, menu: null, voice: null, exchange: null, memory: null, toast: null, goalOpen: null, goalCompose: null, approvalOpen: null }));
         }
         writeMode(mode);
@@ -123963,6 +124008,7 @@ ${rules.join("\n")}` : rules.join("\n");
       const plain = isAgentSessionId(main);
       setPlain(plain);
       if (plain) dropPanels();
+      else if (surface.getSnapshot().mode === "bot") rememberBotSession(main);
       if (main === previous) return;
       const before = previous;
       previous = main;

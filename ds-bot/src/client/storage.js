@@ -29,6 +29,7 @@ export const STORAGE = Object.freeze({
 // Session-scoped browser storage keys (window.sessionStorage).
 export const SESSION_STORAGE = Object.freeze({
   desktopSession: 'ds-bot:desktop-session',
+  botSession: 'ds-bot:bot-session',
   safeAppearance: 'ds-bot.safe-appearance',
 })
 

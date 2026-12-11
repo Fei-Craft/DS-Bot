@@ -81,7 +81,7 @@ import {
   isSessionNavigationBlocked,
 } from './session-history.js'
 import { STORAGE } from './storage.js'
-import { freePriority, groupsFor, surfaceGroups, writeMode } from './surface.js'
+import { freePriority, groupsFor, readBotSession, surfaceGroups, writeBotSession, writeMode } from './surface.js'
 import './locales/all.js'
 import { installLocale, language, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
@@ -634,15 +634,40 @@ export function apply(ctx) {
     },
     reportError: (error, where) => actions.reportError(error, where),
   })
+  // Remember this window's last active team conversation by its canonical Bot or
+  // group id so returning from Classic Agent mode lands back on it (across reloads
+  // and part rollovers) rather than resetting to the Main Bot (#3686).
+  let lastBotSession = readBotSession()
+  const canonicalTeamId = (snapshot, sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+    return snapshot.byId?.[sessionId]?.id ?? snapshot.roomsById?.[sessionId]?.id ?? null
+  }
+  const rememberBotSession = (sessionId, snapshot = roster.getSnapshot()) => {
+    const canonical = canonicalTeamId(snapshot, sessionId)
+    if (canonical === null || canonical === lastBotSession) return
+    lastBotSession = canonical
+    writeBotSession(canonical)
+  }
   // Bot mode's view must hold a team conversation; an outside Session wears the
   // Bot skin without one. Runs whenever the surface is (or stays) Bot mode —
   // including a cold start, where no setSurface call ever fires.
   const homeToMainBot = () => {
+    if (surface.getSnapshot().mode !== 'bot') return
     const snapshot = roster.getSnapshot()
-    if (!snapshot.ready || !snapshot.mainBotId) return
+    if (!snapshot.ready) return
     const main = mainView()
     if (main !== undefined && snapshot.byId[main] === undefined && snapshot.roomsById[main] === undefined) {
-      actions.openSession(snapshot.mainBotId)
+      const saved = lastBotSession ?? readBotSession()
+      const restored = saved ? canonicalTeamId(snapshot, saved) : null
+      if (restored !== null) {
+        actions.openSession(restored)
+        return
+      }
+      if (saved !== null) {
+        lastBotSession = null
+        writeBotSession(null)
+      }
+      if (snapshot.mainBotId) actions.openSession(snapshot.mainBotId)
     }
   }
   const ensureBotHome = () => {
@@ -711,6 +736,8 @@ export function apply(ctx) {
       },
       isAgentSession: id => isAgentSessionId(id),
       openTeamSession: ({ id, target, fromInbox, message }) => {
+        const snap = roster.getSnapshot()
+        rememberBotSession(canonicalTeamId(snap, id) ?? target, snap)
         ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget
           ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null }
           : state))
@@ -754,6 +781,7 @@ export function apply(ctx) {
           return
         }
         if (mode === 'agent') {
+          rememberBotSession(mainView())
           ui.set(state => ({ ...state, details: null, view: 'details', task: null, taskDeck: null, settings: null, palette: null, groupSearch: null, groupActivity: null, newChat: null, inbox: false, menu: null, voice: null, exchange: null, memory: null, toast: null, goalOpen: null, goalCompose: null, approvalOpen: null }))
         }
         writeMode(mode)
@@ -1440,6 +1468,7 @@ export function apply(ctx) {
       const plain = isAgentSessionId(main)
       setPlain(plain)
       if (plain) dropPanels()
+      else if (surface.getSnapshot().mode === 'bot') rememberBotSession(main)
       if (main === previous) return
       const before = previous
       previous = main
