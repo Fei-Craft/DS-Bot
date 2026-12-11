@@ -30,10 +30,15 @@ const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
 
-// The Bot's permission preset, from the presets DeepSeek Harness offers.
+// The Bot's permission preset, from the presets DeepSeek Harness offers. A profile that
+// offers none says so here, so the section never vanishes without a trace.
 function PermissionRow({ bot, roster, actions, run }) {
   const catalog = roster.permissions
-  if (!catalog?.options?.length) return null
+  if (!catalog?.options?.length) {
+    return h('div', { className: 'bt-drawer-permission' },
+      h('div', { className: 'bt-section-title' }, t('Permissions')),
+      h('div', { className: 'bt-note' }, t('Permission presets are unavailable in this profile.')))
+  }
   return h('div', { className: 'bt-drawer-permission' },
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.

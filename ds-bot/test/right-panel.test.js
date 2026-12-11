@@ -370,3 +370,43 @@ test('the Bot status line needs the runStats action and then draws turns, speed,
   // Moving to another part clears the previous part's figures until the new read finishes.
   assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => ({ then() {} }) } }), null)
 })
+
+// #3350: a profile that offers no permission presets used to drop the whole section
+// without a trace. It stays now, with one line saying why and no made-up option.
+const NO_PRESETS = 'Permission presets are unavailable in this profile.'
+const sections = (node, className, out = []) => {
+  if (Array.isArray(node)) { for (const child of node) sections(child, className, out); return out }
+  if (node === null || typeof node !== 'object') return out
+  if (typeof node.type === 'function') return sections(node.type(node.props), className, out)
+  if (node.props?.className === className) out.push(node)
+  for (const child of node.children ?? []) sections(child, className, out)
+  return out
+}
+
+test('the drawer keeps the Permissions section and says why when no presets are offered', () => {
+  for (const permissions of [undefined, null, { options: [] }, { options: [], defaultPreset: 'workspace-write' }]) {
+    const tree = drawer('a', {}, { ...roster, permissions })
+    const [section] = sections(tree, 'bt-drawer-permission')
+    assert.ok(section, `a section for ${JSON.stringify(permissions)}`)
+    assert.match(textOf(section), /Permissions/)
+    assert.ok(textOf(section).includes(NO_PRESETS), `the note for ${JSON.stringify(permissions)}`)
+    // No preset is invented to fill the space.
+    assert.equal(textOf(section).includes('Workspace'), false)
+  }
+})
+
+test('the drawer lists the presets and no note when the profile offers them', () => {
+  const permissions = {
+    defaultPreset: 'workspace-write',
+    options: [
+      { value: 'workspace-write', name: 'Workspace' },
+      { value: 'danger-full-access', name: 'Full access' },
+      { value: 'review', name: 'Review for me' },
+    ],
+  }
+  const [section] = sections(drawer('a', {}, { ...roster, permissions }), 'bt-drawer-permission')
+  assert.ok(section)
+  assert.match(textOf(section), /Permissions/)
+  assert.match(textOf(section), /Workspace/)
+  assert.equal(textOf(section).includes(NO_PRESETS), false)
+})

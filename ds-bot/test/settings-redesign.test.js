@@ -443,6 +443,39 @@ test('group settings distinguish user mentions from admin assignments', async ()
   })
 })
 
+// #3350: the group's Permissions card stays when the profile offers no presets, with
+// the same line the Bot drawer shows, instead of vanishing.
+test('group settings keep the Permissions card and say why when no presets are offered', async () => {
+  const code = await loadBundle("export { GroupSettingsForm } from './src/client/group-settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { GroupSettingsForm } = mod.exports
+    const render = roster => harness.render(harness.React.createElement(GroupSettingsForm, {
+      room: { ...baseRoster.rooms[0], admin: 'chief', mode: 'admin' }, roster, actions: {}, run: value => value,
+    }))
+    const note = 'Permission presets are unavailable in this profile.'
+    try {
+      const without = render(baseRoster)
+      assert.match(textOf(without), /Permissions/)
+      assert.ok(textOf(without).includes(note))
+      for (const missing of [null, { defaultPreset: 'workspace-write', options: [] }]) {
+        const shaped = render({ ...baseRoster, permissions: missing })
+        assert.match(textOf(shaped), /Permissions/)
+        assert.ok(textOf(shaped).includes(note))
+      }
+      const withPresets = render({ ...baseRoster, permissions: { defaultPreset: 'workspace-write', options: [{ value: 'workspace-write', name: 'Workspace' }] } })
+      assert.match(textOf(withPresets), /Permissions/)
+      assert.equal(textOf(withPresets).includes(note), false)
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
 test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discrete domain tabs for every legacy deep link', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async () => {

@@ -2371,6 +2371,7 @@ export const DE = {
   // HOST_ZH + lines 1601-1653
   'Request failed': 'Anfrage fehlgeschlagen',
   'Permissions are not available in this DeepSeek Harness': 'Berechtigungen werden in diesem DeepSeek Harness nicht unterstützt',
+  'Permission presets are unavailable in this profile.': 'Berechtigungsvoreinstellungen sind in diesem Profil nicht verfügbar.',
   'Avatar image is too large': 'Das Avatar-Bild ist zu groß',
   'A Bot needs a name': 'Ein Bot benötigt einen Namen',
   'A Bot name cannot contain @, ` or a line break': 'Ein Bot-Name darf kein @, ` oder Zeilenumbruch enthalten',

@@ -2371,6 +2371,7 @@ export const ES = {
   // HOST_ZH merged keys
   'Request failed': 'Solicitud fallida',
   'Permissions are not available in this DeepSeek Harness': 'Los permisos no están disponibles en este DeepSeek Harness',
+  'Permission presets are unavailable in this profile.': 'Los preajustes de permisos no están disponibles en este perfil.',
   'Avatar image is too large': 'La imagen de avatar es demasiado grande',
   'A Bot needs a name': 'Un Bot necesita un nombre',
   'A Bot name cannot contain @, ` or a line break': 'El nombre de un Bot no puede contener @, ` ni saltos de línea',

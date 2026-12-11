@@ -2338,6 +2338,7 @@ export const JA = {
   "Failed": "失敗",
   "Request failed": "リクエストに失敗しました",
   "Permissions are not available in this DeepSeek Harness": "この DeepSeek Harness では権限設定を利用できません",
+  "Permission presets are unavailable in this profile.": "このプロファイルでは権限プリセットを利用できません。",
   "Avatar image is too large": "アバター画像のサイズが大きすぎます",
   "A Bot needs a name": "Bot の名前を入力してください",
   "A Bot name cannot contain @, ` or a line break": "Bot の名前に @、`、改行は含められません",

@@ -2371,6 +2371,7 @@ export const KO = {
   // Host static strings (HOST_ZH)
   'Request failed': '요청 실패',
   'Permissions are not available in this DeepSeek Harness': '이 DeepSeek Harness에서는 권한 설정을 지원하지 않습니다',
+  'Permission presets are unavailable in this profile.': '이 프로필에서는 권한 프리셋을 사용할 수 없습니다.',
   'Avatar image is too large': '아바타 이미지가 너무 큽니다',
   'A Bot needs a name': 'Bot 이름을 입력하세요',
   'A Bot name cannot contain @, ` or a line break': 'Bot 이름에는 @, ` 또는 줄바꿈을 포함할 수 없습니다',
