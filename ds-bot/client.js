@@ -38368,7 +38368,13 @@ function createFeedController({
 
 // src/client/bot-browsers.js
 var readPageScriptPromise;
-var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then((mod) => mod.READ_PAGE_SCRIPT);
+var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
+  (mod) => mod.READ_PAGE_SCRIPT,
+  (err) => {
+    readPageScriptPromise = void 0;
+    throw err;
+  }
+);
 var STORE_KEY = STORAGE.browsers;
 var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;

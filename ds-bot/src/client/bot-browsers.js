@@ -11,7 +11,10 @@ import { setEntry, sharedMap } from './shared-map.js'
 import { STORAGE } from './storage.js'
 
 let readPageScriptPromise
-const loadReadPageScript = () => (readPageScriptPromise ??= import('./read-page.js').then(mod => mod.READ_PAGE_SCRIPT))
+const loadReadPageScript = () => (readPageScriptPromise ??= import('./read-page.js').then(
+  mod => mod.READ_PAGE_SCRIPT,
+  (err) => { readPageScriptPromise = undefined; throw err },
+))
 
 const STORE_KEY = STORAGE.browsers
 // Each live guest is a renderer process; past this many across every Bot and tab,
