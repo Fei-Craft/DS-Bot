@@ -580,8 +580,9 @@ export function install(rt) {
     const botId = rt.chatOwners.get(id)
     if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
     const text = textOf(event.data?.message?.content)
-    const info = rt.live?.get(id)?.info
-    if (info?.kind === SOURCE_KIND && info.audience !== 'user' && isSilentTurnText(text)) return
+    const liveEntry = rt.live?.get(id)
+    const info = liveEntry?.info
+    if (liveEntry?.userInput !== true && info?.kind === SOURCE_KIND && info.audience !== 'user' && isSilentTurnText(text)) return
     // The fixed reply that opens a fresh part is not the Bot speaking.
     if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
   })

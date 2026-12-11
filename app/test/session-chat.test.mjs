@@ -94,7 +94,7 @@ const entryCode = `
   export { applyFrame, addPage, emptyLog, transcriptOf, writingBlocks } from '../ds-bot/src/client/session-log.js'
   export { openSessionFollow } from './ui/src/api.js'
   export { createSlotRegistry, SlotErrorBoundary, TOOL_VIEW_SLOT, CHAT_NODE_SLOT } from './ui/src/slots.js'
-  export { buildSessionRowParts, buildSessionRows, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
+  export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
   export { SessionTranscript, advanceReplyWatermark, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
@@ -266,7 +266,7 @@ const {
   applyFrame, addPage, emptyLog,
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
-  buildSessionRowParts, buildSessionRows, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
+  buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
   SessionTranscript, advanceReplyWatermark, reasoningStartFrom, useSessionFollow, Chat, createTeam,
 } = module.exports
 
@@ -3592,3 +3592,182 @@ test('Chat hides stale QueueDock rows on the exact frame session-follow steers o
     inst.unmount()
   }
 })
+
+test('#3325: transcript never hides streaming or committed assistant replies on a turn containing human user input even if exchangeTurns still lists that turn', () => {
+  const roster = {
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's-3325' }],
+    byId: { b1: { id: 'b1', name: 'Chief', sessionId: 's-3325' }, 's-3325': { id: 'b1', name: 'Chief', sessionId: 's-3325' } },
+    roomsById: {},
+    prefs: {},
+    // Both turn 5 (user + Bot relay collision) and turn 6 (pure Bot-to-Bot exchange) are listed in exchangeTurns.
+    exchangeTurns: { 's-3325': [5, 6] },
+  }
+
+  let log = emptyLog()
+  log = applyFrame(log, {
+    type: 'snapshot',
+    header: { id: 's-3325' },
+    cursor: 3,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'turn/start', seq: 1, time: 1000, data: { turn: 5 } } },
+      {
+        type: 'event',
+        event: {
+          type: 'user/message',
+          seq: 2,
+          time: 1001,
+          data: {
+            turn: 5,
+            content: [{ type: 'text', text: '[Work #W5 from Worker]\nping' }],
+            source: { kind: 'bot', role: 'request', senderSessionId: 'worker', senderName: 'Worker', exchangeId: 'x5' },
+          },
+        },
+      },
+      {
+        type: 'event',
+        event: {
+          type: 'user/message',
+          seq: 3,
+          time: 1002,
+          data: { turn: 5, content: [{ type: 'text', text: '第三十五条……修还是停' }], source: { kind: 'user' } },
+        },
+      },
+    ],
+  }).log
+
+  // Live streaming reply for turn 5 must stay visible even while roster.exchangeTurns still lists turn 5.
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { type: 'start', revision: 1, attemptId: 'att-5', turn: 5, step: 1, startedAfterSeq: 3 },
+  }).log
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { type: 'chunk', revision: 2, attemptId: 'att-5', index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+  }).log
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { type: 'chunk', revision: 3, attemptId: 'att-5', index: 1, chunk: { type: 'text-delta', index: 0, text: '修，马上补齐。' } },
+  }).log
+
+  const liveParts = buildSessionRowParts(log, { roster, sessionId: 's-3325' })
+  assert.equal(liveParts.live.length, 1, 'streaming assistant reply must not be dropped for a user-input turn')
+  assert.deepEqual(plain(liveParts.live[0].texts), ['修，马上补齐。'])
+
+  // Committed reply for turn 5 must stay visible, while pure Bot-to-Bot turn 6 stays hidden.
+  log = applyFrame(log, {
+    type: 'event',
+    event: {
+      type: 'assistant/message',
+      seq: 4,
+      time: 1005,
+      data: { turn: 5, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '修，马上补齐。' }] } },
+    },
+  }).log
+  log = applyFrame(log, { type: 'event', event: { type: 'turn/end', seq: 5, time: 1006, data: { turn: 5, reason: { kind: 'completed' } } } }).log
+  log = applyFrame(log, { type: 'event', event: { type: 'turn/start', seq: 6, time: 2000, data: { turn: 6 } } }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: {
+      type: 'user/message',
+      seq: 7,
+      time: 2001,
+      data: {
+        turn: 6,
+        content: [{ type: 'text', text: '[Work #W6 from Worker]\nprivate' }],
+        source: { kind: 'bot', role: 'request', senderSessionId: 'worker', senderName: 'Worker', exchangeId: 'x6' },
+      },
+    },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: {
+      type: 'assistant/message',
+      seq: 8,
+      time: 2002,
+      data: { turn: 6, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'internal only' }] } },
+    },
+  }).log
+  log = applyFrame(log, { type: 'event', event: { type: 'turn/end', seq: 9, time: 2003, data: { turn: 6, reason: { kind: 'completed' } } } }).log
+
+  const rows = buildSessionRows(log, { roster, sessionId: 's-3325' })
+  const assistantTexts = rows.filter(r => r.kind === 'assistant').flatMap(r => r.texts)
+  assert.deepEqual(plain(assistantTexts), ['修，马上补齐。'], 'turn 5 reply renders; pure Bot-to-Bot turn 6 remains hidden')
+
+  const facts = extractTurnFacts(log.events, { roster, sessionId: 's-3325' })
+  assert.equal(facts.turns.has(5), true, 'turn 5 is included in turn facts')
+  assert.equal(facts.closingReplies.get(5), '修，马上补齐。')
+  assert.equal(facts.turns.has(6), false, 'pure Bot-to-Bot turn 6 stays excluded from turn facts')
+})
+
+// #3325 review (Reviewer-Sec R1 P1): in a hidden Bot-triggered turn that receives human input
+// mid-turn, internal Bot rows strictly BEFORE the first human input must stay hidden on
+// history rebuild — whether or not `exchangeTurns` still lists the turn — while the human
+// input and everything after it render.
+for (const listed of [true, false]) {
+  test(`#3325 review: mixed-turn boundary hides pre-human internal Bot rows (exchangeTurns ${listed ? 'contains' : 'does not contain'} the turn)`, () => {
+    const roster = {
+      bots: [{ id: 'b1', name: 'Chief', sessionId: 's-mix' }],
+      byId: { b1: { id: 'b1', name: 'Chief', sessionId: 's-mix' }, 's-mix': { id: 'b1', name: 'Chief', sessionId: 's-mix' } },
+      roomsById: {},
+      prefs: {},
+      exchangeTurns: { 's-mix': listed ? [7] : [] },
+    }
+
+    let log = emptyLog()
+    const records = [
+      { type: 'turn/start', seq: 20, time: 1000, data: { turn: 7 } },
+      {
+        type: 'user/message', seq: 21, time: 1001,
+        data: {
+          turn: 7,
+          content: [{ type: 'text', text: '[Work #W7 from Worker]\ninternal check' }],
+          source: { kind: 'bot', role: 'request', senderSessionId: 'worker', senderName: 'Worker', exchangeId: 'x7' },
+        },
+      },
+      // Internal Bot assistant text before the human input — must NEVER render.
+      {
+        type: 'assistant/message', seq: 22, time: 1002,
+        data: { turn: 7, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '内部先核对一轮' }] } },
+      },
+      // Internal tool call/result before the human input — must NEVER render.
+      { type: 'tool/call', seq: 23, time: 1003, data: { turn: 7, step: 1, name: 'bash', callId: 'call-internal', arguments: { command: 'scan' } } },
+      { type: 'tool/result', seq: 24, time: 1004, data: { turn: 7, step: 1, message: { toolCallId: 'call-internal', content: [{ type: 'text', text: 'internal result' }], ok: true } } },
+      // First human input — the visibility boundary.
+      { type: 'user/message', seq: 25, time: 1005, data: { turn: 7, content: [{ type: 'text', text: '怎么样了' }], source: { kind: 'user' } } },
+      // Post-boundary tool call — renders.
+      { type: 'tool/call', seq: 26, time: 1006, data: { turn: 7, step: 2, name: 'bash', callId: 'call-after', arguments: { command: 'ls' } } },
+      { type: 'tool/result', seq: 27, time: 1007, data: { turn: 7, step: 2, message: { toolCallId: 'call-after', content: [{ type: 'text', text: 'ok' }], ok: true } } },
+      {
+        type: 'assistant/message', seq: 28, time: 1008,
+        data: { turn: 7, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '扫完了，给你看。' }] } },
+      },
+      { type: 'turn/end', seq: 29, time: 1009, data: { turn: 7, reason: { kind: 'completed' } } },
+    ]
+    log = applyFrame(log, {
+      type: 'snapshot',
+      header: { id: 's-mix' },
+      cursor: 29,
+      hasMore: false,
+      records: records.map(event => ({ type: 'event', event })),
+    }).log
+
+    const rows = buildSessionRows(log, { roster, sessionId: 's-mix' })
+    const assistantTexts = rows.filter(r => r.kind === 'assistant').flatMap(r => r.texts)
+    assert.deepEqual(plain(assistantTexts), ['扫完了，给你看。'],
+      `pre-human internal assistant text must stay hidden (listed: ${listed}); the post-human reply renders`)
+    const userTexts = rows.filter(r => r.kind === 'user').flatMap(r => (typeof r.text === 'string' ? [r.text] : []))
+    assert.ok(userTexts.some(text => text.includes('怎么样了')), 'the human message itself always renders')
+
+    const toolRows = rows.filter(r => r.kind === 'tool')
+    assert.equal(toolRows.some(r => r.callId === 'call-internal'), false,
+      `pre-human internal tool row must stay hidden (listed: ${listed})`)
+    assert.equal(toolRows.some(r => r.callId === 'call-after'), true,
+      'post-human tool row renders')
+
+    const facts = extractTurnFacts(log.events, { roster, sessionId: 's-mix' })
+    assert.equal(facts.turns.has(7), true, 'the mixed turn is visible in turn facts (boundary semantics)')
+    assert.equal(facts.closingReplies.get(7), '扫完了，给你看。',
+      'extractTurnFacts closing reply must be the post-human text, never the internal pre-human one')
+  })
+}
