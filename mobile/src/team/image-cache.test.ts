@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { clearAllImageCaches, fetchChatImage, fetchMarkdownImage, markdownImageCache, previewImageCache, retainImageEntry } from './image-cache.ts'
+import { clearAllImageCaches, fetchChatImage, fetchMarkdownImage, markdownImageCache, photoFromCachedImage, previewImageCache, retainImageEntry } from './image-cache.ts'
 
 test('fetchChatImage deduplicates concurrent requests, bounds concurrency to 3, and caches binary responses', async () => {
   clearAllImageCaches()
@@ -126,4 +126,21 @@ test('fetchChatImage reassembles chunked binary responses seamlessly', async () 
   const decoded = Buffer.from(uri.slice('data:image/png;base64,'.length), 'base64')
   assert.deepEqual(decoded, Buffer.from([1, 2, 3, 4, 5, 6, 7]))
   clearAllImageCaches()
+})
+
+test('photoFromCachedImage extracts Photo from native data URIs and Web off-heap Blobs', async () => {
+  const nativeEntry = { uri: 'data:image/png;base64,QUJD', mime: 'image/png', bytes: 4, objectUrl: false, at: 1 }
+  assert.deepEqual(photoFromCachedImage(nativeEntry, 'shot.png'), { mime: 'image/png', data: 'QUJD', name: 'shot.png' })
+
+  const blob = new Blob(['webp-bytes'], { type: 'image/webp' })
+  const webEntry = { uri: 'blob:http://localhost/1', mime: 'image/webp', blob, bytes: 10, objectUrl: true, at: 1 }
+  const fromBlob = photoFromCachedImage(webEntry, 'chart.webp')
+  assert.equal(fromBlob?.mime, 'image/webp')
+  assert.equal(fromBlob?.name, 'chart.webp')
+  assert.equal(fromBlob?.blob, blob)
+  assert.equal(await fromBlob?.blob?.text(), 'webp-bytes')
+
+  assert.equal(photoFromCachedImage({ uri: 'https://example.com/a.png', bytes: 0, objectUrl: false, at: 1 }), undefined)
+  assert.equal(photoFromCachedImage({ uri: 'data:image/png;base64,', bytes: 0, objectUrl: false, at: 1 }), undefined)
+  assert.equal(photoFromCachedImage(null), undefined)
 })

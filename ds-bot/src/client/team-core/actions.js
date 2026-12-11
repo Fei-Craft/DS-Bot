@@ -110,21 +110,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // A card from an earlier part reopens only after the host proves the file again against
     // the conversation the card came from: an old card never rebinds to another folder, and
     // a refusal leaves the panel as it was.
-    if (reopen) {
-      if (tab.app === 'live-preview') {
-        const opened = await call('live-preview-open', {
-          url: tab.displayPath,
-          title: tab.title,
-          appearance: tab.appearance,
-          viewport: tab.viewport,
-          zoom: tab.zoom,
-          sessionId: tab.sessionId,
-        })
-        if (opened?.ticketId) tab.ticketId = opened.ticketId
-      } else {
-        await call('side-app-open', reopenBody(tab))
-      }
-    }
+    if (reopen) await call('side-app-open', reopenBody(tab))
     const snap = roster.getSnapshot()
     const subject = subjectOf(snap, sessionId)
     let full = false
@@ -232,37 +218,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (!isSideApp(view) && view !== 'workspace') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
     },
-    toggleThreadMap: (id, force = false) => {
-      if (!id) return
-      ui.set((state) => {
-        const snap = roster.getSnapshot()
-        const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
-        const closing = !force && sameSubject && state.view === 'chat-map' && panelFolded?.('chat-map') !== true
-        if (closing) {
-          return { ...state, details: null, view: 'details', renaming: false, tab: null, panelYield: false, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}) }
-        }
-        return { ...state, inbox: false, details: id, view: 'chat-map', renaming: false, tab: null, panelYield: yieldTo(state, 'chat-map') }
-      })
-    },
-    // The Canvas, Reader and Live Preview tabs of a subject. A descriptor from a card,
-    // a tool result or an unconsumed open names the target; the host proves it again on
+    // The Canvas and Reader tabs of a subject. A descriptor from a card,
+    // a tool result or an unconsumed open names the file; the host proves it again on
     // every read. `auto` opens never move the user off the conversation they are in.
     openSideApp,
-    openLivePreview: async (sessionId, options = {}) => {
-      const url = typeof options?.url === 'string' && options.url.trim() !== '' ? options.url.trim() : 'live-preview://new'
-      const descriptor = {
-        v: 1,
-        app: 'live-preview',
-        sessionId,
-        workspaceTag: 'live-preview',
-        displayPath: url,
-        ...(typeof options?.title === 'string' && options.title.trim() !== '' ? { title: options.title.trim() } : {}),
-        ...(options?.appearance ? { appearance: options.appearance } : {}),
-        ...(options?.viewport ? { viewport: options.viewport } : {}),
-        ...(options?.zoom ? { zoom: options.zoom } : {}),
-      }
-      return await openSideApp(sessionId, descriptor, { reopen: url !== 'live-preview://new' })
-    },
     activateSideApp: (sessionId, key) => {
       ui.set((state) => {
         const subject = subjectOf(roster.getSnapshot(), sessionId)
@@ -277,9 +236,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const own = state.fileTabs?.[subject] ?? []
         const closing = own.find(tab => tab.key === key)
         if (closing === undefined) return state
-        if (closing.app === 'live-preview' && closing.ticketId) {
-          void call('live-preview-close', { ticketId: closing.ticketId }).catch(() => {})
-        }
         // Only this tab's own conversation loses its reading state.
         dropSession(key, closing.sessionId)
         const rest = closeFileTab(own, key)
@@ -505,14 +461,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     roomTodoCheck: (roomId, id, done) => after(call('room-todo', { roomId, id, done })),
     roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
     roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),
-    chatMapTodo: (payload) => {
-      const req = call('chat-map-todo', payload)
-      const touchesRoom = payload?.action === 'sync-room'
-        || payload?.action === 'clear-done'
-        || Boolean(payload?.syncedRoomTodoId)
-        || payload?.source === 'room'
-      return touchesRoom ? after(req) : req
-    },
     send: (sessionId, text, options = {}) => {
       const explicitRequestId = typeof options.requestId === 'string' && options.requestId.trim() !== ''
         ? options.requestId.trim()
@@ -1151,6 +1099,9 @@ export function createBrowserController({
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
+      browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
+      browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
+      browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
       browserTakeover: bridge.views ? async (botId) => {
         const result = await call('browser-takeover', { botId })
         await bridge.views.hold(botId, true)
@@ -1462,6 +1413,16 @@ export function assembleTeamActions({
       baseActions.toggleDetails(id, force)
       host.afterToggleDetails?.()
     },
+    ...(typeof host.afterPluginsChange === 'function'
+      ? Object.fromEntries(
+        ['pluginsInstall', 'pluginsToggle', 'pluginsRemove', 'pluginsUpdate', 'pluginsConsent', 'pluginsRetry']
+          .map(key => [key, async (...args) => {
+            const res = await baseActions[key](...args)
+            try { await host.afterPluginsChange({ action: key }) } catch { /* host reports UI plugin sync errors */ }
+            return res
+          }]),
+      )
+      : {}),
 
     openChanges: async (changes) => {
       if (changes === null || typeof changes !== 'object'

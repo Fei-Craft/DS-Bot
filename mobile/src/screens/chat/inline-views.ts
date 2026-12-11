@@ -3,7 +3,7 @@ import type { ShownView } from '../../connection.ts'
 // Controls that give a view card a frame in the chat transcript (docs/plans/2026-10-20-widget-views.md):
 // display-only views sit frameless in the conversation flow; views with local inputs or
 // reply actions carry a light card frame.
-const CONTROL_TYPES = new Set(['slider', 'number', 'choice', 'toggle', 'options', 'confirm', 'form', 'submit'])
+const CONTROL_TYPES = new Set(['slider', 'number', 'choice', 'toggle', 'input', 'options', 'confirm', 'form', 'submit'])
 
 export interface ViewLikeItem {
   kind: string
@@ -31,6 +31,7 @@ export function viewHasControls(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(viewHasControls)
   const rec = node as Record<string, unknown>
   if (typeof rec.type === 'string' && CONTROL_TYPES.has(rec.type)) return true
+  if (rec.type === 'chart' && rec.kind === 'scatter' && typeof rec.id === 'string' && rec.id !== '') return true
   if (Array.isArray(rec.children) && rec.children.some(viewHasControls)) return true
   return false
 }
@@ -117,4 +118,73 @@ export function viewReminderLabel(
 // members' cards never collide. Matches the tail card id in tail-model.ts.
 export function viewFocusKey(entry: ChatViewEntry): string {
   return `view:${entry.sessionId}:${entry.view.id ?? entry.view.callId ?? ''}`
+}
+
+export function toggleOptionSelection(
+  picked: ReadonlySet<string>,
+  customText: string,
+  value: string,
+  opts: { multi: boolean; allowCustom: boolean },
+): { picked: Set<string>; customText: string } {
+  const nextPicked = new Set(picked)
+  if (nextPicked.has(value)) nextPicked.delete(value)
+  else if (opts.multi) nextPicked.add(value)
+  else {
+    nextPicked.clear()
+    nextPicked.add(value)
+  }
+  const nextCustom = (!opts.multi && opts.allowCustom && customText !== '') ? '' : customText
+  return { picked: nextPicked, customText: nextCustom }
+}
+
+export function applyCustomOptionText(
+  picked: ReadonlySet<string>,
+  text: string,
+  opts: { multi: boolean },
+): { picked: Set<string>; customText: string } {
+  const nextPicked = (!opts.multi && text.trim() !== '' && picked.size > 0) ? new Set<string>() : new Set(picked)
+  return { picked: nextPicked, customText: text }
+}
+
+export function effectiveOptionSelection(
+  picked: ReadonlySet<string>,
+  customText: string,
+  opts: { multi: boolean; allowCustom: boolean },
+): string[] {
+  const trimmed = customText.trim()
+  if (opts.multi) {
+    return [...picked, ...(opts.allowCustom && trimmed !== '' && !picked.has(trimmed) ? [trimmed] : [])]
+  }
+  return opts.allowCustom && trimmed !== '' ? [trimmed] : [...picked]
+}
+
+export function applyChoiceCustomDraft(
+  current: unknown,
+  raw: string,
+  declaredValues: ReadonlySet<unknown>,
+  fallbackValue: unknown,
+  multi: boolean,
+): { draft: string; nextValue: unknown } {
+  const trimmed = raw.trim()
+  if (multi) {
+    const list = Array.isArray(current) ? current : []
+    const base = list.filter(item => declaredValues.has(item))
+    if (trimmed === '') return { draft: raw, nextValue: base }
+    if (declaredValues.has(trimmed)) {
+      return { draft: raw, nextValue: base.includes(trimmed) ? base : [...base, trimmed] }
+    }
+    return { draft: raw, nextValue: [...base, trimmed] }
+  }
+  return { draft: raw, nextValue: trimmed === '' ? fallbackValue : trimmed }
+}
+
+export function initialChoiceCustomDraft(
+  current: unknown,
+  declaredValues: ReadonlySet<unknown>,
+  multi: boolean,
+): string {
+  const found = multi
+    ? (Array.isArray(current) ? current.find(item => !declaredValues.has(item)) : undefined)
+    : (current !== undefined && !declaredValues.has(current) ? current : undefined)
+  return typeof found === 'string' ? found : ''
 }

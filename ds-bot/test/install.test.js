@@ -125,7 +125,6 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     // side-app.js: the write/edit diff-base capture, then the module's own cleanup.
     'on tools/execute',
     'effect ds-bot: side apps',
-    'effect ds-bot: chat-map',
     'effect ds-bot: chat index',
     'effect ds-bot: group rounds',
     'on session/event',
@@ -260,6 +259,10 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET /api/bot/fonts/ds-bot-serif-sc-medium.woff2',
     'effect ds-bot: font route ds-bot-serif-sc-bold.woff2',
     'route GET /api/bot/fonts/ds-bot-serif-sc-bold.woff2',
+    'effect ds-bot: deep-view rich asset route',
+    'route GET /api/bot/deep-view-rich.js',
+    'effect ds-bot: deep-view html frame route',
+    'route GET /api/bot/deep-view-html-frame.html',
     'effect ds-bot: session follow route',
     'route GET /api/bot/session',
     'effect ds-bot: session follows',
@@ -278,7 +281,6 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET,HEAD /api/bot/workspace-media',
     'route POST /api/bot',
     'effect ds-bot: load state',
-    'effect ds-bot: events',
     'effect ds-bot: local agents',
   ])
 })

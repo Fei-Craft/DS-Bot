@@ -46,7 +46,7 @@ function modelHint(bot, roster) {
 
 // Unified Model & local-agent card in Bot settings: same-engine picks apply immediately;
 // cross-engine picks open an inline confirmation directly beneath the row.
-export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, disabled = false, hint }) {
+export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, disabled = false, hint, drawer = false }) {
   const [staged, setStaged] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const confirmGenRef = useRef(0)
@@ -71,19 +71,25 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
       .finally(() => { if (confirmGenRef.current === mine) setConfirming(false) })
   }
   const open = staged !== null
+  const modelMenu = h(ModelMenu, {
+    bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: true,
+    onStageEngineSwitch: next => { if (!confirming) setStaged(next ?? null) },
+  })
   return h(CardBox, { title: t('Model') },
-    h('div', { className: 'bt-set-row bt-bs-row' },
-      h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-bs-label' }, engineName),
-        hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
-      h(ModelMenu, {
-        bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: true,
-        onStageEngineSwitch: next => { if (!confirming) setStaged(next ?? null) },
-      })),
+    drawer
+      ? h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-runmode-drawer-row' },
+          modelMenu,
+          hint ? h('span', { className: 'bt-set-hint bt-runmode-drawer-hint' }, hint) : null)
+      : h('div', { className: 'bt-set-row bt-bs-row' },
+          h('span', { className: 'bt-set-copy' },
+            h('span', { className: 'bt-bs-label' }, engineName),
+            hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
+          modelMenu),
     h(Collapse, { open },
-      open ? h('div', { className: 'bt-runmode' },
+      open ? h('div', { className: drawer ? 'bt-runmode bt-runmode-drawer' : 'bt-runmode' },
         h(EngineSwitchConfirm, {
           bot, roster, target: staged.target, agent: staged.agent, busy: confirming,
+          compact: drawer,
           onConfirm: confirm, onCancel: () => setStaged(null),
         })) : null))
 }
@@ -206,7 +212,7 @@ export function deleteConsequences(bot, roster) {
 // A Bot's settings as grouped cards: who it is (avatar, name, label), what it runs on
 // (model), what it does (instructions), its memory and tasks, its Main Bot role, its
 // sidebar place, and copies.
-export function BotSettingsForm({ bot, roster, actions, run }) {
+export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const readOnly = Boolean(roster?.readOnly)
   const [editing, setEditing] = useState(false)
   const [editorShown, editorLeaving] = useLinger(editing && !readOnly, 120)
@@ -259,7 +265,7 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
       h(Row, { label: t('Label'), hint: t('Optional. Shown under the name.') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
-    h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote }),
+    h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },
@@ -358,6 +364,9 @@ label.bt-bs-row{cursor:text}
 .bt-bs-input:focus{background:var(--bt-main);border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent);text-align:left}
 .bt-bs-input::placeholder{color:var(--bt-ink-3)}
 .bt-bs-stack{flex-direction:column;align-items:stretch;gap:8px}
+.bt-bs-row.bt-runmode-drawer-row{gap:6px}
+.bt-bs-row.bt-runmode-drawer-row>.bt-model-trigger{flex:none;width:100%;min-width:0;max-width:100%;box-sizing:border-box;justify-content:space-between;padding:6px 10px 6px 12px}
+.bt-runmode-drawer-hint{padding:0 2px}
 .bt-bs-area{flex:none;width:100%;min-width:0;max-width:100%;min-height:112px;height:auto;margin:0;padding:8px 11px;border:.5px solid var(--bt-line-2);background:var(--bt-card);line-height:19px;text-align:left;resize:vertical}
 .bt-bs-area:hover:not(:focus){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-bs-danger .bt-bs-label{color:var(--bt-danger)}

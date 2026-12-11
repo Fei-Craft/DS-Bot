@@ -73,7 +73,7 @@ function useSelect(source, selector) {
 
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
-export function createTeam() {
+export function createTeam({ onPluginsChange } = {}) {
   const store = createTeamStore({ extraUi: { rightPanel: null }, initialViewport: 1280 })
   const {
     roster,
@@ -711,6 +711,7 @@ export function createTeam() {
       afterClosePanel: () => ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state)),
       afterCloseOverlay: clearClosedRightPanel,
       afterToggleDetails: clearClosedRightPanel,
+      ...(typeof onPluginsChange === 'function' ? { afterPluginsChange: onPluginsChange } : {}),
       openChanges: changes => openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId),
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
         const rows = sessionQueues.getSnapshot()[sessionId] ?? []

@@ -89,6 +89,42 @@ const pidAlive = (pid) => {
   try { process.kill(pid, 0); return true } catch { return false }
 }
 
+// Engines terminate children through an async taskkill /T /F spawn on Windows:
+// close()/dispose() return before the target tree is reaped, and the child's
+// cwd still carries an open directory handle. Cleanup that removes that cwd
+// must first await the child's close event (bounded, so a wedged child never
+// stalls the suite; the fallback timer is cleared as soon as close lands).
+async function waitForChildClose(child, timeoutMs = 2_000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  await new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      child.off?.('close', finish)
+      child.off?.('error', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    child.once('close', finish)
+    child.once('error', finish)
+  })
+}
+
+// Collects every live child process an AcpEngine family can own, whichever
+// process model the route uses: engines without cwdPerProcess/sessionPerProcess
+// (usesWorkers === false, the common case — grok, the hang fixture) spawn their
+// CLI directly and keep it on `engine.child` while `engine.workers` stays an
+// empty Map; worker-based engines hold AcpEngine instances in `this.workers`,
+// each of which carries its own `.child`. Reading only `workers` silently
+// collects nothing for direct engines, so cleanup must always consult both.
+function engineChildren(engine) {
+  const children = []
+  if (engine?.child) children.push(engine.child)
+  for (const worker of engine?.workers?.values?.() ?? []) {
+    if (worker?.child) children.push(worker.child)
+  }
+  return children
+}
+
 // Sets process env keys for the length of one test and restores them exactly.
 function withProcessEnv(t, env) {
   const backup = {}
@@ -338,7 +374,6 @@ test('finding 2: the ACP engine of a named Grok route spawns without GROK_AUTH_P
   // turn of the named account silently reads and writes the GLOBAL account's
   // credentials.
   const root = mkdtempSync(join(tmpdir(), 'dsb-acctsec-acpenv-'))
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 8 }))
   const shim = writeCliShim(root, 'fake-grok-acp', FIXTURE('env-report-acp.mjs'))
   const reportFile = join(root, 'env-report.jsonl')
   const globalFake = join(root, 'global-auth-path.json')
@@ -357,7 +392,24 @@ test('finding 2: the ACP engine of a named Grok route spawns without GROK_AUTH_P
   const spec = { ...found, command: shim, commands: [shim], args: [] }
   const { AcpEngine } = await import('../src/host/local-agents/acp.js')
   const engine = new AcpEngine(`${BASE.grok}@work`, spec, { findExecutable: () => shim })
-  t.after(async () => { await engine.close?.().catch(() => {}) })
+  // The shim child runs with cwd inside root. engine.close() only fires the
+  // (asynchronous on Windows) termination, so root must not be removed before
+  // the engine child's close — or the rm races EPERM/EBUSY there. node:test
+  // runs t.after hooks in FIFO registration order, so a split rm-first /
+  // close-later hook pair would still rm first: this must be ONE hook whose
+  // try/finally waits for close and only then removes root, safe even when
+  // the test body throws before the engine ever started (engineChildren on
+  // an unstarted engine yields nothing and close() is a no-op).
+  t.after(async () => {
+    try {
+      const children = engineChildren(engine)
+      const closing = Promise.all(children.map(child => waitForChildClose(child)))
+      await engine.close?.().catch(() => {})
+      await closing
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
+    }
+  })
 
   const session = await engine.open('s-envprobe', { cwd: root })
   await engine.prompt(session, [{ type: 'text', text: 'env' }])
@@ -380,7 +432,6 @@ test('finding 3: closing a route with an active unconfirmed turn must not write 
   const { LocalAgentAdapter } = await import('../src/host/local-agents/adapter.js')
   const { AcpEngine } = await import('../src/host/local-agents/acp.js')
   const root = mkdtempSync(join(tmpdir(), 'dsb-acctsec-rollback-'))
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 8 }))
   const fixture = FIXTURE('hang-acp.mjs')
   const gate = join(root, 'turn-gate')
   const envBackup = { HANG_ACP_GATE: process.env.HANG_ACP_GATE }
@@ -393,12 +444,17 @@ test('finding 3: closing a route with an active unconfirmed turn must not write 
   const records = {
     's-victim': { route: 'local-acp-hangtest', cliSessionId: 'thr-old-account', cwd: root, model: 'default' },
   }
+  const spawnedEngines = []
   const adapter = new LocalAgentAdapter({
     rt: { warn: () => {} },
     home: root,
     customAgents: () => [{ id: 'hangtest', name: 'Hang Test', command: process.execPath, args: [fixture] }],
     findExecutable: path => path,
-    spawnEngine: (kind, route, spec) => new AcpEngine(route, spec, { findExecutable: path => path }),
+    spawnEngine: (kind, route, spec) => {
+      const engine = new AcpEngine(route, spec, { findExecutable: path => path })
+      spawnedEngines.push(engine)
+      return engine
+    },
     record: id => records[id],
     saveRecord: (id, rec) => { records[id] = rec },
     presetFor: () => 'workspace-write',
@@ -406,7 +462,30 @@ test('finding 3: closing a route with an active unconfirmed turn must not write 
     probeCwd: () => root,
     toolsFor: () => [],
   })
-  t.after(async () => { await adapter.dispose().catch(() => {}) })
+  // The fake CLI child runs with cwd = root. adapter.dispose() only fires the
+  // (asynchronous on Windows) engine termination, so root must not be removed
+  // before every spawned engine child's close — the ordering used to be
+  // rm-first/dispose-later, a guaranteed EPERM race there. node:test runs
+  // t.after hooks in FIFO registration order, so splitting this into an early
+  // rm fallback hook plus a later dispose hook would still rm first: this is
+  // ONE hook whose try/finally waits for the children and only then removes
+  // root, safe even when the body throws before anything spawned. hangtest
+  // spawns directly (usesWorkers === false), so the child lives on
+  // engine.child — which closeRoute() clears synchronously in the test body,
+  // long before this hook runs. The children are therefore captured early in
+  // the body below while the turn is still active; the engineChildren() union
+  // here only picks up anything spawned afterwards.
+  const capturedChildren = []
+  t.after(async () => {
+    try {
+      const children = [...new Set([...capturedChildren, ...spawnedEngines.flatMap(e => engineChildren(e))])]
+      const closing = Promise.all(children.map(child => waitForChildClose(child)))
+      await adapter.dispose().catch(() => {})
+      await closing
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
+    }
+  })
 
   const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
   const reading = (async () => {
@@ -421,6 +500,21 @@ test('finding 3: closing a route with an active unconfirmed turn must not write 
   // never arrives in time). The record then carries the account's thread id.
   await until(() => records['s-victim']?.cliSessionId !== undefined ? true : null, 6000, 'unconfirmed active turn holding the thread id')
   await delay(400)
+
+  // Capture the live engine children NOW, while the turn is still active:
+  // closeRoute() below clears engine.child synchronously, so anything read in
+  // the t.after hook alone would be empty and waitForChildClose would spin on
+  // nothing — the rm would be exactly as racy as before the fix. Poll briefly
+  // because the spawn can lag the moment the record gains its thread id.
+  await until(() => {
+    for (const engine of spawnedEngines) capturedChildren.push(...engineChildren(engine))
+    return capturedChildren.length > 0 ? true : null
+  }, 4000, 'spawned engine child process')
+  const liveChildren = [...new Set(capturedChildren)].filter(child => child.exitCode === null && child.signalCode === null)
+  assert.ok(
+    liveChildren.length > 0,
+    `the cleanup hook must capture at least one live child before closeRoute clears engine.child (captured ${capturedChildren.length}, live ${liveChildren.length})`,
+  )
 
   // invalidateRouteIdentity's real production ordering (index.js): close the
   // route first — the interrupted turn's rollback may write its record back
@@ -467,11 +561,15 @@ test('finding 3: a login cancelled while its exit-0 probe is in flight never bac
   // this pin needs.
   await until(() => probeEntered, 5000, 'the verification probe in flight')
   const cancelP = cancelWithRetry(manager, BASE.codex)
+  // Keep ref'd while awaited by cancelP (Node 22 exits the event loop early if only
+  // unref'd timers remain after the login child closes); cleared in finally.
   const releaser = setTimeout(() => probeRelease(), 150)
-  releaser.unref?.()
-  await cancelP
-  clearTimeout(releaser)
-  probeRelease() // idempotent safety: never leave the chain parked if the timer lost a race
+  try {
+    await cancelP
+  } finally {
+    clearTimeout(releaser)
+    probeRelease() // idempotent safety: never leave the chain parked if the timer lost a race
+  }
   await delay(500)
   const backfilled = invalidated.filter(entry => entry.outcome?.signedIn === true)
   assert.equal(backfilled.length, 0, `a cancelled login generation must never invalidate the route with signedIn:true (saw ${JSON.stringify(backfilled)})`)

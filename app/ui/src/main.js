@@ -1,4 +1,4 @@
-import { Fragment, createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
@@ -57,7 +57,8 @@ const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
 })
 
 pluginRuntime.provide('slots', slots)
-pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useState, useEffect, useMemo, useCallback, useRef }))
+pluginRuntime.provide('locale', appLocale)
+pluginRuntime.provide('react', Object.freeze({ createElement: h, Fragment, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore }))
 pluginRuntime.use({
   id: 'ds-bot.builtin-tool-views',
   name: 'Built-in tool views',
@@ -117,7 +118,21 @@ void initialSystemLanguage.then(async () => {
   ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
   // Start the team store immediately before first render (without blocking FCP) so
   // already-prefetched state and session streams connect without waiting for post-paint useEffect.
-  const team = createTeam()
+  const team = createTeam({
+    onPluginsChange: ({ action } = {}) => import('./ui-plugin-loader.js')
+      .then(async (mod) => {
+        const meta = action === 'pluginsRetry'
+          ? await mod.reloadExternalUiPlugins?.(pluginRuntime)
+          : await mod.syncExternalUiPlugins?.(pluginRuntime)
+        if (typeof meta?.error === 'string' && meta.error.trim() !== '') {
+          noteClientError('ui-plugin-loader', new Error(meta.error))
+        }
+      })
+      .catch((err) => {
+        console.error('ds-bot: failed to sync external UI plugins', err)
+        noteClientError('ui-plugin-loader', err)
+      }),
+  })
   let prestartedStop = team.start()
   const safetyTimer = setTimeout(() => {
     if (prestartedStop) {

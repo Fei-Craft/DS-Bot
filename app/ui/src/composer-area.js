@@ -1,3 +1,4 @@
+import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
@@ -434,12 +435,30 @@ function filesFromClipboard(clipboardData) {
   return extractDroppedFiles(clipboardData)
 }
 
-// What the Bot views' voice/quote/paste helpers ask of a composer:
-// where the caret is, text insertion at caret, and focusing the textarea.
-function useInput(field, textRef, setText, setCaret, onEdit, insertQuote) {
+// What the Bot views' voice/quote/paste/deep-view helpers ask of a composer:
+// where the caret is, replacing or inserting text, persisting draft, and focusing the textarea.
+function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft) {
   return useMemo(() => ({
     insertQuote,
     captureInsertion: () => (field.current ? { start: field.current.selectionStart, end: field.current.selectionEnd } : null),
+    setDraft: (value) => {
+      const nextText = String(value ?? '')
+      const nextCaret = nextText.length
+      onEdit?.()
+      textRef.current = nextText
+      setText(nextText)
+      setCaret?.(nextCaret)
+      const restore = () => {
+        const node = field.current
+        if (!node) return
+        node.focus?.()
+        node.setSelectionRange?.(nextCaret, nextCaret)
+      }
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+      else restore()
+      return true
+    },
+    persistDraft: () => persistDraft?.(),
     insertText: (value, at) => {
       const current = textRef.current ?? ''
       const start = Math.max(0, Math.min(at?.start ?? current.length, current.length))
@@ -460,7 +479,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote) {
       else restore()
       return true
     },
-  }), [field, textRef, setText, setCaret, onEdit, insertQuote])
+  }), [field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft])
 }
 
 const draftQuotesByChat = new Map()
@@ -787,7 +806,25 @@ export const Composer = memo(function Composer({
     else focusComposer()
     return true
   }, [persistCurrentQuotes])
-  const inputActions = useInput(field, textRef, setText, setCaret, noteTextEdit, insertQuote)
+  const persistCurrentDraft = useCallback(() => {
+    const scopeId = draftScopeIdRef.current
+    if (!scopeId || hydratedChatRef.current !== scopeId) return
+    writeDraft({
+      chatId: scopeId,
+      part: sessionIdRef.current,
+      text: textRef.current ?? '',
+      quotes: quotesRef.current ?? [],
+      files: (attachmentsRef.current ?? []).map(item => ({
+        kind: item.isImage ? 'image' : 'file',
+        file: item.file,
+        ...(item.pastedText ? { pastedText: item.pastedText } : {}),
+      })),
+    })
+  }, [])
+  const inputActions = useInput(field, textRef, setText, setCaret, noteTextEdit, insertQuote, persistCurrentDraft)
+  useEffect(() => { setDeepViewInputActions(inputActions); return () => setDeepViewInputActions(undefined) }, [inputActions])
+  useEffect(() => { setDeepViewDraftSnapshot(text, 'plain') }, [text, chatKey])
+  useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
   useEffect(() => {
     if (!insertQuoteRef) return undefined
     insertQuoteRef.current = insertQuote
