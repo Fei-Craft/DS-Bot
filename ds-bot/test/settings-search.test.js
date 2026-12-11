@@ -206,7 +206,11 @@ test('searchHits finds real granular settings across pages in both Chinese and E
     ['字号', 'font-size', 'appearance', 'font-size'],
     ['字体大小', 'font-size', 'appearance', 'font-size'],
     ['修改字体大小', 'font-size', 'appearance', 'font-size'],
+    ['把字体调大', 'font-size', 'appearance', 'font-size'],
+    ['字太小', 'font-size', 'appearance', 'font-size'],
     ['深色模式', 'color-mode', 'appearance', 'color-mode'],
+    ['黑色主题', 'color-mode', 'appearance', 'color-mode'],
+    ['改语言', 'language', 'general', 'language'],
     ['界面字体', 'ui-font', 'appearance', 'ui-font'],
     ['代码字体', 'code-font', 'appearance', 'code-font'],
     ['显示思考过程', 'show-thinking', 'appearance', 'show-thinking'],
@@ -408,6 +412,8 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
     '[data-setting="show-thinking"]': makeTarget(920),
     '[data-setting="color-sidebar"]': makeTarget(540),
     '[data-setting="memory-limit-group"]': makeTarget(780),
+    '[data-setting="shortcut:terminal"]': makeTarget(460),
+    '[data-setting="shortcut\\:terminal"]': makeTarget(460),
   }
   const actions = {
     openSettings: (page) => { currentPage = page },
@@ -498,6 +504,26 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   const advBtn = findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'advanced')[0]
   assert.equal(advBtn?.props?.['aria-expanded'], true, 'General Advanced auto-expanded when picking Group memory size')
   assert.ok(focusedAttrs.some(entry => entry.top === 780), 'memory-limit-group anchor received data-search-focus highlight')
+
+  // Picking a shortcut hit while ShortcutsPage has an active local filter clears the filter and highlights the row.
+  currentPage = 'shortcuts'
+  tree = draw()
+  const filterInput = () => findAll(tree, n => n.type === 'input' && typeof n.props?.className === 'string' && n.props.className.includes('bt-sc-search'))[0]
+  assert.ok(filterInput(), 'ShortcutsPage filter input rendered')
+  filterInput().props.onChange({ target: { value: 'zzzz-hide-all' } })
+  tree = draw()
+  assert.equal(filterInput().props.value, 'zzzz-hide-all')
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-search')[0].props.onClick()
+  tree = draw()
+  input().props.onChange({ target: { value: '打开终端' } })
+  tree = draw()
+  const termHit = findAll(tree, n => n.type === 'button' && n.props?.role === 'option' && textOf(n).includes('打开终端'))[0]
+  assert.ok(termHit, 'Open terminal shortcut hit rendered')
+  termHit.props.onClick()
+  tree = draw()
+  tree = draw()
+  assert.equal(filterInput().props.value, '', 'picking shortcut hit resets ShortcutsPage local filter')
+  assert.ok(focusedAttrs.some(entry => entry.top === 460), 'shortcut:terminal anchor received data-search-focus highlight')
   } finally {
     if (hadDocument) globalThis.document = prevDocument
     else delete globalThis.document

@@ -48,7 +48,7 @@ function labelForDef(def, classic = false) {
   return def.labelVars ? t(key, def.labelVars) : t(key)
 }
 
-export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, Row, store = shortcutsStore }) {
+export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, Row, store = shortcutsStore, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store)
   const mac = isMacPlatform()
   const classic = surfaceMode === 'agent'
@@ -61,6 +61,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
   const hasGroupSearch = !classic
 
   const [query, setQuery] = useState('')
+  useEffect(() => { if (resetFilterToken) setQuery('') }, [resetFilterToken])
   const [recordingId, setRecordingId] = useState(null)
   const [notice, setNotice] = useState(null) // { id, kind: 'conflict' | 'error', conflict?, binding?, fromReset?, message? }
   const recordingRef = useRef(null)

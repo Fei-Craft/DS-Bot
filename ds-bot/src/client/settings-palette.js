@@ -49,7 +49,7 @@ export const SEARCH_ENTRIES = [
 
   // Appearance
   { id: 'appearance', label: 'Appearance', group: 'Appearance', page: 'appearance', icon: 'appearance', isPage: true, keywords: 'theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表' },
-  { id: 'color-mode', label: 'Color mode', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'color-mode', requiresOwnWindowOrDshItem: 'appearance', keywords: 'dark light system mode night theme appearance 深色 浅色 暗黑 亮色 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 跟随系统 颜色模式 明暗' },
+  { id: 'color-mode', label: 'Color mode', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'color-mode', requiresOwnWindowOrDshItem: 'appearance', keywords: 'dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗' },
   { id: 'theme-picker', label: 'Theme', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'theme-picker', keywords: 'theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code' },
   { id: 'accent', label: 'Accent', group: 'Appearance', section: 'Theme', page: 'appearance', icon: 'appearance', settingId: 'accent', keywords: 'accent color highlight primary tint swatch 强调色 主题色 高亮色 配色' },
   { id: 'colors-bg', label: 'Background color', group: 'Appearance', section: 'Colors', page: 'appearance', icon: 'appearance', settingId: 'color-bg', keywords: 'background color canvas theme colors 背景颜色 背景色 底色 配色' },
@@ -62,7 +62,7 @@ export const SEARCH_ENTRIES = [
   { id: 'colors-derive', label: 'Derive from 2 colors', group: 'Appearance', section: 'Colors', page: 'appearance', icon: 'appearance', settingId: 'colors-derive', keywords: 'derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题' },
   { id: 'ui-font', label: 'Interface font', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'ui-font', keywords: 'font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体' },
   { id: 'code-font', label: 'Code font', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'code-font', keywords: 'code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体' },
-  { id: 'font-size', label: 'Font size', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'font-size', requiresOwnWindowOrDshItem: 'font-size', keywords: 'font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放' },
+  { id: 'font-size', label: 'Font size', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'font-size', requiresOwnWindowOrDshItem: 'font-size', keywords: 'font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小' },
   { id: 'line-height', label: 'Line height', group: 'Appearance', section: 'Text', page: 'appearance', icon: 'appearance', settingId: 'line-height', requiresOwnWindow: true, keywords: 'line height spacing leading text 行高 行距 文字间距' },
   { id: 'density', label: 'Density', group: 'Appearance', page: 'appearance', icon: 'appearance', settingId: 'density', keywords: 'density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距' },
   { id: 'window-background', label: 'Window background', group: 'Appearance', page: 'appearance', icon: 'appearance', settingId: 'window-background', keywords: 'background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度' },
@@ -210,7 +210,7 @@ const PER_KIND = 6
 const MAX_SETTING_HITS = 16
 
 const CJK_RE = /[\u4e00-\u9fff]/
-const ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我)?(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|禁用|取消|停用|查看|配置|换一下|换个|改一下|调一下|调大|调小)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|开关|功能|选项|一下)$/g
+const ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|禁用|取消|停用|查看|配置|换一下|换个|改一下|调一下|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|开关|功能|选项|一下)$/g
 
 const normalize = text => String(text ?? '')
   .toLowerCase()

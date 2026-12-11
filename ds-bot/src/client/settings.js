@@ -576,6 +576,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const [paletteFailures, setPaletteFailures] = useState(0)
   const [advancedToken, setAdvancedToken] = useState(0)
   const [moreColorsToken, setMoreColorsToken] = useState(0)
+  const [shortcutsResetToken, setShortcutsResetToken] = useState(0)
   const [settingFocusToken, setSettingFocusToken] = useState(0)
   const [searchSpot, setSearchSpot] = useState(null)
   const highlightedRef = useRef({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null })
@@ -786,6 +787,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       setAdvancedToken(token => token + 1)
     }
     if (hit.expandColorsMore) setMoreColorsToken(token => token + 1)
+    if (hit.page === 'shortcuts' && hit.settingId) setShortcutsResetToken(token => token + 1)
     if (hit.settingId) {
       pendingSettingRef.current = { page: hit.page, settingId: hit.settingId, highlighted: false }
       setSettingFocusToken(token => token + 1)
@@ -945,6 +947,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     if (raw === 'color-mode') return safeQuery('[data-item="appearance"]')
     if (raw === 'svc-voice') return safeQuery('[data-setting="svc-tts"]')
     if (raw === 'cloud-sign-in') return safeQuery('.bt-dsh-section')
+    if (raw === 'ws-results-per-search' || raw === 'ws-rate-limit' || raw === 'ws-send-original' || raw === 'ws-search-billing') {
+      return safeQuery('[data-setting="ws-search-provider"]')
+    }
+    if (raw === 'ws-fetch-billing') return safeQuery('[data-setting="ws-fetch-provider"]')
     return null
   }
   const scrollToSetting = () => {
@@ -1283,7 +1289,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const partPage = (key) => {
     switch (key) {
       case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: advancedToken })
-      case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', Section: SetSection, Row: SetRow })
+      case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', Section: SetSection, Row: SetRow, resetFilterToken: shortcutsResetToken })
       case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
       case 'local-agents': return h(LocalAgentsPage, { run, Section: SetSection, Row: SetRow, readOnly: Boolean(roster?.readOnly) })
       // A preset opens the page afresh each time search offers it.
