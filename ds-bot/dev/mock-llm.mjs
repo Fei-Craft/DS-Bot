@@ -75,6 +75,7 @@ const WATCH = process.env.MOCK_WATCH ?? ''
 const REJECT_IMAGES = process.env.MOCK_REJECT_IMAGES === '1'
 // MOCK_LOG_TOOLS=1 records the request's tool names, to compare two Sessions' tool views.
 const LOG_TOOLS = process.env.MOCK_LOG_TOOLS === '1'
+const BOOT_ID = Date.now().toString(36)
 let seq = 0
 
 const textOf = content => typeof content === 'string' ? content
@@ -148,6 +149,85 @@ function decide(body) {
     const pairs = messages.filter(message => message.role === 'assistant'
       && textBlocks(message.content).some(value => value.startsWith('Side note:'))).length
     return [text(`Side note: ${pairs} earlier pair(s) seen.`)]
+  }
+  if (last?.role === 'user' && textBlocks(last.content).some(value => value.startsWith('ds-bot/chat-map\n') || value === 'ds-bot/chat-map')) {
+    const rawPrompt = textBlocks(last.content).join('\n')
+    const parsedTurns = []
+    for (const block of rawPrompt.split(/\n(?=\[P\d+ T\d+\])/)) {
+      const m = /^\[P(\d+) T(\d+)\]\n([\s\S]*)$/.exec(block.trim())
+      if (!m) continue
+      const partIndex = Number(m[1])
+      const turn = Number(m[2])
+      const body = m[3]
+      const userLine = /^User:\s*(.+)$/m.exec(body)?.[1]?.trim() ?? ''
+      const asstLine = /^Assistant(?:\s*\([^)]*\))?:\s*(.+)$/m.exec(body)?.[1]?.trim() ?? ''
+      parsedTurns.push({ partIndex, turn, userLine, asstLine })
+    }
+    if (parsedTurns.length === 0) {
+      return [text(JSON.stringify({ origin: { title: 'Empty', summary: '', turn: 1 }, branches: [], nodes: [], todos: [] }))]
+    }
+    const fenceIdx = rawPrompt.search(/^<<<+ transcript$/m)
+    const sampleText = fenceIdx >= 0
+      ? rawPrompt.slice(fenceIdx)
+      : parsedTurns.map(entry => `${entry.userLine} ${entry.asstLine}`).join(' ')
+    const isZh = /[\u4e00-\u9fff]/.test(sampleText)
+    const clip = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
+    const first = parsedTurns[0]
+    const nodes = []
+    const branches = [{ id: 'main', label: isZh ? '主线推进' : 'Main thread', status: 'active' }]
+    const todos = []
+    const branchCue = /^(?:btw\b|by the way\b|side note\b|quick question\b|off[- ]?topic\b|顺便|对了|另外|题外话|插一句|先看下|换个话题)/i
+    const mergeCue = /^(?:back to\b|anyway\b|returning to\b|resuming\b|回到|说回|继续刚才|拉回来|回归)/i
+    let mainTail = 'n1'
+    let activeBranch = null
+    let branchSeq = 0
+    for (let i = 0; i < parsedTurns.length; i += 1) {
+      const item = parsedTurns[i]
+      const id = `n${i + 1}`
+      const isLast = i === parsedTurns.length - 1
+      const title = clip((item.userLine || item.asstLine || `Turn ${item.turn}`).replace(/^(?:顺便问一下|顺便看下|顺便|对了|另外|回到刚才的?|回到之前的?|回到|继续刚才的?|btw[,:]?\s*|back to\s*)/i, '').replace(/^[，,：:\s]+/, ''), 42)
+      const summary = clip(item.asstLine || item.userLine || '', 88)
+      if (i === 0) {
+        nodes.push({ id, title, summary, kind: 'origin', status: isLast ? 'active' : 'done', branchId: 'main', parentId: null, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
+      } else if (!activeBranch && branchCue.test(item.userLine)) {
+        branchSeq += 1
+        const bid = `b${branchSeq}`
+        activeBranch = { id: bid, label: clip(title, 24), status: 'open', forkFromNodeId: mainTail, mergeIntoNodeId: null, tail: id }
+        branches.push(activeBranch)
+        nodes.push({ id, title, summary, kind: 'branch', status: isLast ? 'active' : 'done', branchId: bid, parentId: mainTail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
+      } else if (activeBranch && mergeCue.test(item.userLine)) {
+        activeBranch.status = 'merged'
+        activeBranch.mergeIntoNodeId = id
+        nodes.push({ id, title, summary, kind: 'merge', status: isLast ? 'active' : 'done', branchId: 'main', parentId: mainTail, mergeFromBranchId: activeBranch.id, mergeFromNodeId: activeBranch.tail, turn: item.turn, endTurn: null, partIndex: item.partIndex })
+        mainTail = id
+        activeBranch = null
+      } else if (activeBranch && branchCue.test(item.userLine)) {
+        const tailNode = nodes.find(n => n.id === activeBranch.tail)
+        if (tailNode) tailNode.status = 'open'
+        branchSeq += 1
+        const bid = `b${branchSeq}`
+        activeBranch = { id: bid, label: clip(title, 24), status: 'open', forkFromNodeId: mainTail, mergeIntoNodeId: null, tail: id }
+        branches.push(activeBranch)
+        nodes.push({ id, title, summary, kind: 'branch', status: isLast ? 'active' : 'done', branchId: bid, parentId: mainTail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
+      } else if (activeBranch) {
+        nodes.push({ id, title, summary, kind: 'branch', status: isLast ? 'active' : 'done', branchId: activeBranch.id, parentId: activeBranch.tail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
+        activeBranch.tail = id
+      } else {
+        nodes.push({ id, title, summary, kind: /(?:拍板|定下来|决定|结论|decided|agreed|settled)/i.test(`${item.userLine} ${item.asstLine}`) ? 'decision' : 'step', status: isLast ? 'active' : 'done', branchId: 'main', parentId: mainTail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
+        mainTail = id
+      }
+      const todoMatch = /(?:TODO[:：]\s*|待办[:：]\s*|遗留[:：]\s*|稍后|别忘了|记得|follow[- ]?up[:：]?\s*)(.+)/i.exec(`${item.userLine}\n${item.asstLine}`)
+      if (todoMatch?.[1]) {
+        todos.push({ text: clip(todoMatch[1].replace(/[。！!.]+$/, '').trim(), 96), done: false, nodeId: id, turn: item.turn })
+      }
+    }
+    const cleanBranches = branches.map(({ tail: _tail, ...rest }) => rest)
+    return [text(JSON.stringify({
+      origin: { title: nodes[0].title, summary: clip(first.userLine || first.asstLine, 140), turn: first.turn },
+      branches: cleanBranches,
+      nodes,
+      todos,
+    }))]
   }
   const me = /You are (.+?), a Bot on the user's team/.exec(system)?.[1] ?? 'Bot'
   const isMain = system.includes('You are the Main Bot')
@@ -489,6 +569,13 @@ function decide(body) {
   const secretAsk = /^要密钥(?:[ \t]+([A-Za-z][\w]*))?/m.exec(userText)
   if (secretAsk && tools.has('request_secret')) {
     return [text('这件事要用一个密钥，我先看看有没有。'), tool('request_secret', { name: secretAsk[1] ?? 'DEMO_TOKEN', purpose: '测试' })]
+  }
+  const dmShell = ['pwsh', 'bash'].find(name => tools.has(name))
+  if (/^要提权$/.test(userText) && dmShell) {
+    return [text('这一步要写工作区外的文件，我申请一次提权。'), tool(dmShell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: '需要写入工作区外的临时测试文件', sandbox_permissions: 'danger-full-access' })]
+  }
+  if (/^要改文件提权$/.test(userText) && tools.has('write')) {
+    return [text('我需要修改工作区外的配置文件。'), tool('write', { file_path: '/tmp/dsb-approval-preview/config.json', content: '{"ok":true}\n', justification: '更新外部测试配置', sandbox_permissions: 'danger-full-access' })]
   }
   // Group management in a Bot's own chat, in a fixed command form the tests use.
   let order
@@ -878,7 +965,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })

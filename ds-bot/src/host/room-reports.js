@@ -749,7 +749,7 @@ export function createRoomReports(rt, deps) {
         renderedText,
         ...(target ? { sessionId: target } : {}),
         ...(long?.files ? { files: long.files } : {}),
-        ...(long?.length !== undefined ? { length: long.length } : {}),
+        ...(long?.length !== undefined ? { length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
         ...(safeOrigin !== undefined ? { imOrigin: safeOrigin } : {}),
         ...(work ? { work } : {}),
         source: {
@@ -820,7 +820,7 @@ export function createRoomReports(rt, deps) {
       role: 'report',
       roomId: room.id,
       text: body,
-      ...(long?.length === undefined ? {} : { files: long.files, length: long.length }),
+      ...(long?.length === undefined ? {} : { files: long.files, length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) }),
       replyTo: reportKey,
       ...(work ? { work } : {}),
     }).catch(error => rt.warn('ds-bot: group report to %s failed: %s', report.name, error))

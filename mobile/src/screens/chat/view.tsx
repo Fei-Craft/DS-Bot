@@ -7,31 +7,61 @@ import { INKS } from '../../../../ds-bot/src/shared/inks.js'
 import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg'
 import { compileFormula, createScope, evaluate, isFormula, choiceValue, show } from 'deep-view/core'
 import { t } from '../../ui/i18n.ts'
+import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
+import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
 
 const type = typeScale
 const SERIES = ['accent', 'green', 'magenta', 'violet', 'cyan', 'star']
 
-// A node value is either literal or `{ '=': 'formula' }` resolved against the
-// view's inputs and `let`s. A formula that fails under the current values shows
-// a placeholder only where it sits, like the desktop's errored cell.
-// `root` is the blueprint's root node (stack, options, form, …), as the computer stores it.
-export function ViewCard({ sessionId, id, title, root, p, readOnly, displayOnly, bare, unframed, onSettled }: {
+// A show_view card, split the way every card on the phone is split: the blueprint
+// body renders the content and the answer/dismiss interactions, and DeepViewCard
+// owns the frame. A pending card and a transcript card with controls take the
+// active frame; a display-only transcript view flows unframed like the Bot's text.
+export function ViewCard({ sessionId, id, draftId, title, root, p, readOnly, displayOnly, unframed, indent, onSettled }: {
   sessionId: string
   id?: string
+  // Names the draft of a card that has no view id, such as a past one in the transcript.
+  draftId?: string
   title?: string
   root: unknown
   p: Palette
   readOnly?: boolean
   displayOnly?: boolean
-  bare?: boolean
+  unframed?: boolean
+  indent?: boolean
+  onSettled?: () => void
+}) {
+  return (
+    <DeepViewCard variant={unframed === true ? 'unframed' : 'active'} indent={indent === true} title={title} p={p}>
+      <ViewBlueprintBody sessionId={sessionId} id={id} draftId={draftId} root={root} p={p} readOnly={readOnly} displayOnly={displayOnly} unframed={unframed} onSettled={onSettled} />
+    </DeepViewCard>
+  )
+}
+
+// A node value is either literal or `{ '=': 'formula' }` resolved against the
+// view's inputs and `let`s. A formula that fails under the current values shows
+// a placeholder only where it sits, like the desktop's errored cell.
+// `root` is the blueprint's root node (stack, options, form, …), as the computer stores it.
+// The body is frameless so the Needs-you inbox can render the same content inline.
+export function ViewBlueprintBody({ sessionId, id, draftId, root, p, readOnly, displayOnly, unframed, onSettled }: {
+  sessionId: string
+  id?: string
+  draftId?: string
+  root: unknown
+  p: Palette
+  readOnly?: boolean
+  displayOnly?: boolean
   unframed?: boolean
   onSettled?: () => void
 }) {
-  const [inputs, setInputs] = useState<Map<string, unknown>>(() => collectInputs(root))
+  const identity = id ?? draftId
+  const draftKey = identity === undefined ? undefined : `view:${sessionId}:${identity}`
+  const drafts = useDrafts()
+  const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => collectInputs(root))
   const [lets] = useState<Map<string, unknown>>(() => collectLets(root))
   const [done, setDone] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -57,7 +87,7 @@ export function ViewCard({ sessionId, id, title, root, p, readOnly, displayOnly,
     setFailed(null)
     const sent = { ...(values as Record<string, unknown>), ...(inputs.size > 0 ? { inputs: Object.fromEntries(inputs) } : {}) }
     call('view-reply', { sessionId, viewId: id, action: component, values: sent })
-      .then(() => { void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); setFailed(null); setDone(component); onSettled?.() })
+      .then(() => { void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); clearDrafts(drafts, draftKey); setFailed(null); setDone(component); onSettled?.() })
       .catch((failure: { message?: string }) => setFailed(failure?.message ?? String(failure)))
       .finally(() => { busyRef.current = false; setBusy(false) })
   }
@@ -67,18 +97,16 @@ export function ViewCard({ sessionId, id, title, root, p, readOnly, displayOnly,
     setBusy(true)
     setFailed(null)
     void call('dismiss-view', { sessionId })
-      .then(() => { setDone('dismiss'); onSettled?.() })
+      .then(() => { clearDrafts(drafts, draftKey); setDone('dismiss'); onSettled?.() })
       .catch((failure: { message?: string }) => setFailed(failure?.message ?? String(failure)))
       .finally(() => { busyRef.current = false; setBusy(false) })
   }
-  const containerStyle = bare === true ? null : unframed === true ? styles.unframed : [styles.card, { backgroundColor: p.card, borderColor: p.line }]
   const surfaceBg = unframed === true ? p.main : p.card
   return (
-    <View style={containerStyle}>
-      {bare !== true && title ? <Text style={[unframed === true ? type.small : type.settingsRow, { color: unframed === true ? p.ink2 : p.ink, fontWeight: '600' }]}>{title}</Text> : null}
-      <Node node={root} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly === true || busy || done !== null} inputs={inputs} setInputs={setInputs} answer={answer} done={done} />
+    <View>
+      <Node node={root} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly === true || busy || done !== null} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
       {done === null && readOnly !== true && displayOnly !== true ? <Pressable accessibilityRole="button" disabled={busy} onPress={dismiss} style={[styles.dismiss, busy ? { opacity: 0.4 } : null]}><Text style={[type.caption, { color: p.ink3 }]}>{t('Dismiss')}</Text></Pressable> : null}
-      {failed !== null ? <Text style={[type.caption, { color: p.danger, marginTop: 4 }]}>{failed}</Text> : null}
+      {failed !== null ? <Text accessibilityRole="alert" style={[type.caption, { color: p.danger, marginTop: 4 }]}>{failed}</Text> : null}
       {done !== null && done !== 'dismiss' ? <Text style={[type.caption, { color: p.green, marginTop: 4 }]}>{t('Done')}</Text> : null}
     </View>
   )
@@ -108,14 +136,14 @@ function* walk(node: unknown): Generator<Record<string, unknown>> {
   if (Array.isArray(rec.options)) for (const opt of rec.options) yield* walk(opt)
 }
 
-function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, done }: {
+function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, done, draftKey }: {
   node: unknown; val: (v: unknown) => unknown; p: Palette; surfaceBg: string; readOnly: boolean
   inputs: Map<string, unknown>; setInputs: (fn: (m: Map<string, unknown>) => Map<string, unknown>) => void
-  answer: (id: string, action: string, values: unknown) => void; done: string | null
+  answer: (id: string, action: string, values: unknown) => void; done: string | null; draftKey?: string
 }) {
   if (node === null || typeof node !== 'object') return null
   const n = node as Record<string, unknown>
-  const kids = () => (Array.isArray(n.children) ? n.children.map((c, i) => <Node key={i} node={c} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} />) : null)
+  const kids = () => (Array.isArray(n.children) ? n.children.map((c, i) => <Node key={i} node={c} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />) : null)
   switch (n.type) {
     case 'stack': return <View style={{ gap: 10 }}>{kids()}</View>
     // Each cell takes an even share and wraps under the others when the card is too narrow.
@@ -251,27 +279,30 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
       )
     }
     case 'options':
-      return <OptionsNode n={n} p={p} readOnly={readOnly} answer={answer} />
+      return <OptionsNode n={n} p={p} readOnly={readOnly} answer={answer} draftKey={draftKey} />
     case 'confirm': {
       const id = String(n.id)
       return (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-          <Pressable accessibilityRole="button" disabled={readOnly} onPress={() => answer(id, 'confirm', { confirmed: false })} style={[styles.choice, { backgroundColor: p.hover }]}><Text style={[type.settingsRow, { color: p.ink2, textAlign: 'center' }]}>{String(val(n.cancelLabel) ?? t('Cancel'))}</Text></Pressable>
-          <Pressable accessibilityRole="button" disabled={readOnly} onPress={() => answer(id, 'confirm', { confirmed: true })} style={[styles.choice, { backgroundColor: p.accent }]}><Text style={[type.settingsRow, { color: p.accentInk, textAlign: 'center', fontWeight: '600' }]}>{String(val(n.confirmLabel) ?? t('Confirm'))}</Text></Pressable>
+          <DeepViewButton label={String(val(n.cancelLabel) ?? t('Cancel'))} variant="secondary" disabled={readOnly} p={p}
+            onPress={() => answer(id, 'confirm', { confirmed: false })} />
+          <DeepViewButton label={String(val(n.confirmLabel) ?? t('Confirm'))} variant="primary" disabled={readOnly} p={p}
+            onPress={() => answer(id, 'confirm', { confirmed: true })} />
         </View>
       )
     }
     case 'form':
-      return <FormNode n={n} val={val} p={p} readOnly={readOnly} answer={answer} />
+      return <FormNode n={n} val={val} p={p} readOnly={readOnly} answer={answer} draftKey={draftKey} />
     case 'submit':
-      return <Pressable accessibilityRole="button" disabled={readOnly} onPress={() => answer(String(n.id), 'submit', {})} style={[styles.submit, { backgroundColor: p.accent, marginTop: 4 }]}><Text style={[type.settingsRow, { color: p.accentInk, textAlign: 'center' }]}>{String(val(n.label) ?? t('Submit'))}</Text></Pressable>
+      return <DeepViewButton label={String(val(n.label) ?? t('Submit'))} variant="primary" disabled={readOnly} p={p} fullWidth
+        onPress={() => answer(String(n.id), 'submit', {})} />
     default: return null
   }
 }
 
-function OptionsNode({ n, p, readOnly, answer }: { n: Record<string, unknown>; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void }) {
+function OptionsNode({ n, p, readOnly, answer, draftKey }: { n: Record<string, unknown>; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; draftKey?: string }) {
   const id = String(n.id), options = Array.isArray(n.options) ? n.options : [], multi = n.multi === true
-  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [picked, setPicked] = usePersistentState<Set<string>>(draftKey === undefined ? undefined : `${draftKey}/picked`, () => new Set())
   const toggle = (v: string) => setPicked(prev => { const s = new Set(prev); s.has(v) ? s.delete(v) : (multi ? s.add(v) : (s.clear(), s.add(v))); return s })
   return (
     <View style={{ gap: 6, marginTop: 4 }}>
@@ -284,14 +315,14 @@ function OptionsNode({ n, p, readOnly, answer }: { n: Record<string, unknown>; p
           </Pressable>
         )
       })}
-      {multi ? <Pressable accessibilityRole="button" disabled={readOnly || picked.size === 0} onPress={() => answer(id, 'options', { selected: [...picked] })} style={[styles.submit, { backgroundColor: picked.size === 0 ? p.hover : p.accent }]}><Text style={[type.settingsRow, { color: picked.size === 0 ? p.ink3 : p.accentInk, textAlign: 'center' }]}>{t('Submit')}</Text></Pressable> : null}
+      {multi ? <DeepViewButton label={t('Submit')} variant="primary" disabled={readOnly || picked.size === 0} p={p} fullWidth onPress={() => answer(id, 'options', { selected: [...picked] })} /> : null}
     </View>
   )
 }
 
-function FormNode({ n, val, p, readOnly, answer }: { n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void }) {
+function FormNode({ n, val, p, readOnly, answer, draftKey }: { n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; draftKey?: string }) {
   const id = String(n.id), fields = Array.isArray(n.fields) ? n.fields : []
-  const [values, setValues] = useState<Record<string, string>>({})
+  const [values, setValues] = usePersistentState<Record<string, string>>(draftKey === undefined ? undefined : `${draftKey}/form`, () => ({}))
   return (
     <View style={{ gap: 8, marginTop: 4 }}>
       {fields.map((f: Record<string, unknown>, i: number) => (
@@ -302,9 +333,8 @@ function FormNode({ n, val, p, readOnly, answer }: { n: Record<string, unknown>;
           style={[styles.field, { color: p.ink, backgroundColor: p.hover }]} />
         </View>
       ))}
-      <Pressable accessibilityRole="button" disabled={readOnly} onPress={() => answer(id, 'form', { fields: values })} style={[styles.submit, { backgroundColor: p.accent }]}>
-        <Text style={[type.settingsRow, { color: p.accentInk, textAlign: 'center' }]}>{String(val(n.submitLabel) ?? t('Submit'))}</Text>
-      </Pressable>
+      <DeepViewButton label={String(val(n.submitLabel) ?? t('Submit'))} variant="primary" disabled={readOnly} p={p} fullWidth
+        onPress={() => answer(id, 'form', { fields: values })} />
     </View>
   )
 }
@@ -410,7 +440,7 @@ function Chart({ kind, categories, series, unit, caption, p, surfaceBg }: { kind
       {menu ? (
         <View style={{ flexDirection: 'row', gap: 16, marginTop: 6 }}>
           <Text accessibilityRole="button" style={[type.small, { color: p.accent }]} onPress={() => { setAsTable(true); setMenu(false) }}>{t('View as table')}</Text>
-          <Text accessibilityRole="button" style={[type.small, { color: p.accent }]} onPress={() => { void Clipboard.setStringAsync([table.columns.join(','), ...table.body.map(r => r.map(v => v ?? '').join(','))].join('\n')); setMenu(false) }}>{t('Copy data (CSV)')}</Text>
+          <Text accessibilityRole="button" style={[type.small, { color: p.accent }]} onPress={() => { void Clipboard.setStringAsync([table.columns.join(','), ...table.body.map(r => r.map(v => v ?? '').join(','))].join('\n')); setMenu(false) }}>{t('Copy as CSV')}</Text>
         </View>
       ) : null}
     </View>
@@ -466,18 +496,14 @@ function DataTable({ columns, rows, p }: { columns: string[]; rows: unknown[][];
 }
 
 const styles = StyleSheet.create({
-  card: { alignSelf: 'stretch', width: '100%', borderRadius: radius.card, borderWidth: 1, padding: 14, gap: 10, marginVertical: 4 },
-  unframed: { alignSelf: 'stretch', width: '100%', gap: 10, marginVertical: 6 },
   track: { height: 6, borderRadius: 3 },
   knob: { position: 'absolute', top: 4, width: 14, height: 14, borderRadius: 7, marginLeft: -7 },
   callout: { borderLeftWidth: 3, borderRadius: radius.item, padding: 8 },
   segment: { flexDirection: 'row', gap: 4 },
-  segmentRow: { borderWidth: 1, borderRadius: radius.input, paddingVertical: 7, paddingHorizontal: 10 },
-  optionRow: { borderWidth: 1, borderRadius: radius.option, paddingVertical: 10, paddingHorizontal: 12 },
-  submit: { borderRadius: radius.pill, minHeight: 42, paddingVertical: 10, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
-  choice: { flex: 1, minWidth: 110, minHeight: 42, borderRadius: radius.pill, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  segmentRow: { borderWidth: 1, borderRadius: radius.input, paddingVertical: 7, paddingHorizontal: 10, minHeight: 44, justifyContent: 'center' },
+  optionRow: { borderWidth: 1, borderRadius: radius.option, paddingVertical: 10, paddingHorizontal: 12, minHeight: 44, justifyContent: 'center' },
   field: { borderRadius: radius.input, paddingHorizontal: 10, paddingVertical: 8, fontSize: 15 },
-  stepper: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  stepper: { width: 44, height: 44, borderRadius: radius.input, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   chartTouch: { position: 'absolute', top: 0, left: 0, right: 0, height: '100%', flexDirection: 'row' },
   dismiss: { alignSelf: 'center', paddingVertical: 4 },
 })

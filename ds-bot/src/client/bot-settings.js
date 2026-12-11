@@ -7,6 +7,7 @@ import { lookOf, BotMark } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
+import { CodeModeMenu, codeModeHint } from './code-mode-menu.js'
 import { EngineSwitchConfirm } from './agent-cards.js'
 import { botEngineOf } from './agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
@@ -21,6 +22,7 @@ import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.
 import { ChatBackgroundSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { BotConnectors } from './bot-connectors.js'
 import { InlineText, SettingCard as Card, SettingRow, Switch, SwitchRow } from './ui/controls.js'
@@ -149,7 +151,7 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
   }, [tab, bot, room])
   const hasPhoto = Boolean(look.image)
   const glide = useGlide(tab, { syncKey: `${t('Bot')}:${t('Upload')}:${t('Library')}` })
-  return h('div', { ref, className: 'bt-avedit', role: 'dialog', 'aria-label': t('Avatar editor'), 'data-leaving': leaving || undefined },
+  return h(Dialog, { variant: 'anchored', dismiss: 'none', dialogRef: ref, leaving, label: t('Avatar editor'), className: 'bt-avedit' },
     h('div', { className: 'bt-avedit-top' },
       h('div', { ref: glide.box, role: 'tablist', 'aria-label': t('Avatar source'), className: 'bt-avedit-tabs' },
         h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),
@@ -211,6 +213,7 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
   const [confirming, setConfirming] = useState(false)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
+  const [savingCodeMode, setSavingCodeMode] = useState(false)
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -232,6 +235,11 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
     if (next === undefined || savingPreset) return
     setSavingPreset(true)
     void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
+  }
+  const saveCodeMode = (next) => {
+    if (readOnly || savingCodeMode) return
+    setSavingCodeMode(true)
+    void Promise.resolve(save({ codeMode: next })).finally(() => setSavingCodeMode(false))
   }
   const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
@@ -264,6 +272,16 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
         h(AgentPresetMenu, {
           value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
           disabled: readOnly || savingPreset, onPick: savePreset,
+        }))) : null,
+    !botEngineOf(bot) ? h(Card, { title: t('Code mode') },
+      h('div', { className: 'bt-set-row bt-bs-row' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-bs-label' }, t('Code mode')),
+          h('span', { className: 'bt-set-hint' }, codeModeHint(bot.codeMode))),
+        h(CodeModeMenu, {
+          value: bot.codeMode,
+          disabled: readOnly || savingCodeMode,
+          onPick: saveCodeMode,
         }))) : null,
     h(BotConnectors, { bot, roster, actions, run, Card, disabled: readOnly }),
     h(Card, { title: t('Working folder') },
