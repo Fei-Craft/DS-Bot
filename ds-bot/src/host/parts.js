@@ -874,6 +874,8 @@ export function install(rt) {
     adoptedEngines.add(engine)
   }
   ctx.effect(() => () => {
+    preCompaction.invalidateAll('disposed')
+    activePreCompacts.clear()
     for (const engine of adoptedEngines) {
       for (const [key, method] of Object.entries(engine[ORIGINAL_COMPACT] ?? {})) {
         delete engine[key]
@@ -883,10 +885,6 @@ export function install(rt) {
     }
     adoptedEngines.clear()
   }, 'ds-bot: Bot compaction')
-  ctx.effect(() => () => {
-    preCompaction.invalidateAll('disposed')
-    activePreCompacts.clear()
-  }, 'ds-bot: background pre-compaction')
   ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm). Route switches and external
