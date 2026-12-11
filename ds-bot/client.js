@@ -1128,7 +1128,7 @@ var init_zh = __esm({
       "Settings pages": "设置页面",
       "Advanced settings": "高级设置",
       "Back to models": "返回模型",
-      "Open Plugins": "打开插件页",
+      "Open Plugins": "打开扩展页",
       "Open settings": "打开设置",
       "Open settings file": "打开配置文件",
       "Could not open the settings file": "无法打开配置文件",
@@ -1365,6 +1365,7 @@ var init_zh = __esm({
       Archive: "归档",
       "Session actions": "会话操作",
       Plugins: "插件",
+      Extensions: "扩展",
       "Plain dsh session": "原生 dsh 会话",
       "just now": "刚刚",
       "{n} min": "{n} 分钟",
@@ -2220,7 +2221,7 @@ var init_zh = __esm({
       Unit: "单位",
       "Create task": "创建任务",
       "Turn on Automation tasks in DSH": "在 DSH 里打开「自动化任务」",
-      "Switch on Automation tasks on the Plugins page in Settings.": "在设置的插件页启用「自动化任务」。",
+      "Switch on Automation tasks on the Extensions page in Settings.": "在设置的扩展页启用「自动化任务」。",
       "Scheduled tasks are off": "定时任务已关闭",
       "Turn on scheduled tasks to run prompts automatically on a schedule.": "开启后，Bot 会按设定时间自动运行任务。",
       "Turn on scheduled tasks": "开启定时任务",
@@ -5412,6 +5413,7 @@ var init_ja = __esm({
       "Archive": "アーカイブ",
       "Session actions": "セッションの操作",
       "Plugins": "プラグイン",
+      "Extensions": "拡張機能",
       "Plain dsh session": "標準の dsh セッション",
       "just now": "たった今",
       "{n} min": "{n} 分",
@@ -6239,7 +6241,7 @@ var init_ja = __esm({
       "Unit": "単位",
       "Create task": "タスクを作成",
       "Turn on Automation tasks in DSH": "DSH で「自動化タスク」をオンにしてください",
-      "Switch on Automation tasks on the Plugins page in Settings.": "設定のプラグインページで「自動化タスク」を有効にしてください。",
+      "Switch on Automation tasks on the Extensions page in Settings.": "設定の拡張機能ページで「自動化タスク」を有効にしてください。",
       "Scheduled tasks are off": "定期タスクはオフになっています",
       "Turn on scheduled tasks to run prompts automatically on a schedule.": "定期タスクをオンにすると、設定したスケジュールで自動的に実行されます。",
       "Turn on scheduled tasks": "定期タスクをオンにする",
@@ -10005,6 +10007,7 @@ var init_ko = __esm({
       Archive: "보관",
       "Session actions": "세션 작업",
       "Plugins": "플러그인",
+      Extensions: "확장",
       "Plain dsh session": "기본 dsh 세션",
       "just now": "방금",
       "{n} min": "{n}분",
@@ -10850,7 +10853,7 @@ var init_ko = __esm({
       Unit: "단위",
       "Create task": "작업 만들기",
       "Turn on Automation tasks in DSH": 'DSH에서 "자동화 작업" 켜기',
-      "Switch on Automation tasks on the Plugins page in Settings.": '설정의 플러그인 페이지에서 "자동화 작업"을 활성화하세요.',
+      "Switch on Automation tasks on the Extensions page in Settings.": '설정의 확장 페이지에서 "자동화 작업"을 활성화하세요.',
       "Scheduled tasks are off": "예약 작업이 꺼져 있습니다",
       "Turn on scheduled tasks to run prompts automatically on a schedule.": "예약 작업을 켜면 정해진 일정에 따라 자동으로 작업을 실행합니다.",
       "Turn on scheduled tasks": "예약 작업 켜기",
@@ -14619,6 +14622,7 @@ var init_es = __esm({
       Archive: "Archivar",
       "Session actions": "Acciones de sesión",
       "Plugins": "Complementos",
+      "Extensions": "Extensiones",
       "Plain dsh session": "Sesión nativa de dsh",
       "just now": "ahora mismo",
       "{n} min": "{n} min",
@@ -15464,7 +15468,7 @@ var init_es = __esm({
       Unit: "Unidad",
       "Create task": "Crear tarea",
       "Turn on Automation tasks in DSH": "Activa las Tareas de automatización en DSH",
-      "Switch on Automation tasks on the Plugins page in Settings.": "Activa las Tareas de automatización en la página de Plugins en Ajustes.",
+      "Switch on Automation tasks on the Extensions page in Settings.": "Activa las Tareas de automatización en la página de Extensiones en Ajustes.",
       "Scheduled tasks are off": "Las tareas programadas están desactivadas",
       "Turn on scheduled tasks to run prompts automatically on a schedule.": "Activa las tareas programadas para ejecutar instrucciones automáticamente según un horario.",
       "Turn on scheduled tasks": "Activar tareas programadas",
@@ -19209,6 +19213,7 @@ var init_fr = __esm({
       "Archive": "Archiver",
       "Session actions": "Actions de session",
       "Plugins": "Plugins",
+      "Extensions": "Extensions",
       "Plain dsh session": "Session dsh standard",
       "just now": "à l’instant",
       "{n} min": "{n} min",
@@ -20036,7 +20041,7 @@ var init_fr = __esm({
       "Unit": "Unité",
       "Create task": "Créer la tâche",
       "Turn on Automation tasks in DSH": "Activer les « Tâches d’automatisation » dans DSH",
-      "Switch on Automation tasks on the Plugins page in Settings.": "Activez « Tâches d’automatisation » sur la page Extensions dans les Paramètres.",
+      "Switch on Automation tasks on the Extensions page in Settings.": "Activez « Tâches d’automatisation » sur la page Extensions dans les Paramètres.",
       "Scheduled tasks are off": "Les tâches planifiées sont désactivées",
       "Turn on scheduled tasks to run prompts automatically on a schedule.": "Activez les tâches planifiées pour exécuter automatiquement des consignes selon un calendrier.",
       "Turn on scheduled tasks": "Activer les tâches planifiées",
@@ -23802,6 +23807,7 @@ var init_de = __esm({
       Archive: "Archivieren",
       "Session actions": "Sitzungsaktionen",
       "Plugins": "Plugins",
+      "Extensions": "Erweiterungen",
       "Plain dsh session": "Native dsh-Sitzung",
       "just now": "gerade eben",
       "{n} min": "{n} Min.",
@@ -24647,7 +24653,7 @@ var init_de = __esm({
       Unit: "Einheit",
       "Create task": "Aufgabe erstellen",
       "Turn on Automation tasks in DSH": "„Automatisierungsaufgaben“ in DSH aktivieren",
-      "Switch on Automation tasks on the Plugins page in Settings.": "Aktiviere „Automatisierungsaufgaben“ auf der Seite „Plugins“ in den Einstellungen.",
+      "Switch on Automation tasks on the Extensions page in Settings.": "Aktiviere „Automatisierungsaufgaben“ auf der Seite „Erweiterungen“ in den Einstellungen.",
       "Scheduled tasks are off": "Geplante Aufgaben sind deaktiviert",
       "Turn on scheduled tasks to run prompts automatically on a schedule.": "Aktiviere geplante Aufgaben, um Aufträge automatisch nach Zeitplan auszuführen.",
       "Turn on scheduled tasks": "Geplante Aufgaben aktivieren",
@@ -70776,7 +70782,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
     { className: "bt-set-card bt-task-off" },
     (0, import_react47.createElement)("span", { className: "bt-task-off-mark" }, (0, import_react47.createElement)(ClockIcon)),
     (0, import_react47.createElement)("span", { className: "bt-task-off-title" }, t("Turn on Automation tasks in DSH")),
-    (0, import_react47.createElement)("span", { className: "bt-set-hint" }, t("Switch on Automation tasks on the Plugins page in Settings.")),
+    (0, import_react47.createElement)("span", { className: "bt-set-hint" }, t("Switch on Automation tasks on the Extensions page in Settings.")),
     (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "data-tour": "open-plugins", onClick: () => actions.openSettings("dsh", "plugins") }, t("Open Plugins"))
   );
 }
@@ -70884,7 +70890,7 @@ function BotSchedules({ bot, roster, actions }) {
           (0, import_react47.createElement)("span", { className: "bt-set-copy" }, (0, import_react47.createElement)(
             "span",
             { className: "bt-set-hint" },
-            pending ? t("Starting scheduled tasks…") : restartRequired ? t("Restart DS Bot for scheduled tasks to take effect.") : canEnable || lockedDisabled ? t("Scheduled tasks are off") : view.reason === "error" ? t("Scheduled tasks failed to start") : t("Switch on Automation tasks on the Plugins page in Settings.")
+            pending ? t("Starting scheduled tasks…") : restartRequired ? t("Restart DS Bot for scheduled tasks to take effect.") : canEnable || lockedDisabled ? t("Scheduled tasks are off") : view.reason === "error" ? t("Scheduled tasks failed to start") : t("Switch on Automation tasks on the Extensions page in Settings.")
           )),
           pending || restartRequired || lockedDisabled ? null : canEnable ? (0, import_react47.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: enabling || readOnly, onClick: enable }, enabling ? t("Turning on…") : t("Turn on scheduled tasks")) : view.reason === "error" ? (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("schedules", bot.id) }, t("Scheduled tasks")) : (0, import_react47.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("dsh", "plugins") }, t("Open Plugins"))
         ),
@@ -70902,7 +70908,7 @@ function ScheduleSummary({ bot, actions }) {
   const view = useSchedules(actions);
   const hasAnyService = view?.available === true || view?.scriptAvailable === true || (view?.tasks?.length ?? 0) > 0;
   const tasks = hasAnyService ? view.tasks.filter((task) => task.botId === bot.id && task.status === "active") : [];
-  const offLabel = view?.pending ? t("Starting scheduled tasks…") : view?.restartRequired ? t("Restart DS Bot for scheduled tasks to take effect.") : view?.canEnable || view?.reason === "disabled" ? t("Scheduled tasks are off") : view?.reason === "error" ? t("Scheduled tasks failed to start") : t("Switch on Automation tasks on the Plugins page in Settings.");
+  const offLabel = view?.pending ? t("Starting scheduled tasks…") : view?.restartRequired ? t("Restart DS Bot for scheduled tasks to take effect.") : view?.canEnable || view?.reason === "disabled" ? t("Scheduled tasks are off") : view?.reason === "error" ? t("Scheduled tasks failed to start") : t("Switch on Automation tasks on the Extensions page in Settings.");
   return (0, import_react47.createElement)(
     "div",
     null,
@@ -82849,7 +82855,7 @@ function PluginsButton({ actions }) {
   if (!actions.hasPlugins?.()) return null;
   return (0, import_react67.createElement)(
     "button",
-    { type: "button", className: "bt-account", "aria-label": t("Plugins"), title: t("Plugins"), onClick: () => actions.openPlugins() },
+    { type: "button", className: "bt-account", "aria-label": t("Extensions"), title: t("Extensions"), onClick: () => actions.openPlugins() },
     (0, import_react67.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react67.createElement)(PlugIcon))
   );
 }
@@ -101039,13 +101045,12 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const keyless = uniq((view?.providers ?? []).filter((provider) => provider.key && !provider.key.configured && usersOf(provider, roster).length > 0).map((provider) => provider.name));
   const providers = uniq(usable.map((entry) => entry.providerName ?? entry.ref.split("/")[0])).filter((name) => !keyless.includes(name));
   const local = (roster.bots ?? []).filter((bot) => isLocalRoute(modelRefOf(bot))).length;
-  const connectors = roster.connectors ?? {};
-  const mail = connectors.mail?.accounts ?? [];
-  const apps = (connectors.connectors ?? []).filter((app) => app.id !== "mail" && app.state !== "off");
   const im = roster.im?.connections ?? [];
   const phone = roster.phone ?? {};
   const phoneOnline = Boolean(phone.on && phone.status === "online" && (phone.phones ?? []).some((entry) => entry.connected));
-  const connected = mail.length + apps.length + im.length + (phoneOnline ? 1 : 0);
+  const api = roster.api ?? {};
+  const apiRunning = Boolean(api.enabled && api.status === "running");
+  const connected = im.length + (phoneOnline ? 1 : 0) + (apiRunning ? 1 : 0);
   const capabilities = roster.capabilities ?? [];
   const secrets = roster.secrets ?? [];
   const tasks = (schedules?.tasks ?? []).filter((task) => task.status === "active");
@@ -101065,18 +101070,16 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
     ),
     (0, import_react100.createElement)(
       Tile,
-      { icon: icons.connectors, title: t("Connect"), onOpen: () => navigate("connectors"), value: connected, unit: t("connected") },
+      { icon: icons.connectors, title: t("Connect"), onOpen: () => navigate("im"), value: connected, unit: t("connected") },
       phone.on ? (0, import_react100.createElement)(Chip, { tone: phoneOnline ? "ok" : null }, t("Phone")) : null,
       uniq(im.map((conn) => t(platformOf(conn.platform).name))).slice(0, 2).map((name) => (0, import_react100.createElement)(Chip, { key: `im:${name}` }, name)),
-      apps.slice(0, 2).map((app) => (0, import_react100.createElement)(Chip, { key: app.id }, app.name)),
-      mail.length > 0 ? (0, import_react100.createElement)(Chip, null, t("Mailbox")) : null
+      api.enabled ? (0, import_react100.createElement)(Chip, { tone: apiRunning ? "ok" : null }, t("API")) : null
     ),
     (0, import_react100.createElement)(
       Tile,
       { icon: icons.capabilities, title: t("Tools"), onOpen: () => navigate("computer"), value: capabilities.length, unit: t("capabilities") },
       roster.browser ? (0, import_react100.createElement)(Chip, null, t("Browser")) : null,
       roster.computer?.enabled ? (0, import_react100.createElement)(Chip, null, t("Computer use")) : null,
-      (roster.plugins?.installedCount ?? 0) > 0 ? (0, import_react100.createElement)(Chip, { tone: roster.plugins?.pendingRestart ? "warn" : null }, t("Plugins")) : null,
       secrets.length > 0 ? (0, import_react100.createElement)(Chip, null, t("Secrets {count}", { count: secrets.length })) : null
     ),
     (0, import_react100.createElement)(Tile, {
@@ -101169,16 +101172,16 @@ var SEARCH_ENTRIES = [
   { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", keywords: "main bot create private 主bot 新建 隐私" },
   { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", keywords: "room members admin 群聊 群组 成员" },
   { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", keywords: "cron timer automation 定时任务 周期" },
-  { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", keywords: "github mail email notion figma linear slack 连接器 邮箱 应用" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 聊天软件" },
-  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", keywords: "mobile app qr relay android ios remote 手机 二维码 远控 配对" },
-  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", keywords: "token port client external agent mcp api 端口 令牌" },
+  { id: "connectors", label: "Connectors", group: "Extensions", page: "connectors", icon: "connectors", keywords: "github mail email notion figma linear slack extension plugin 连接器 邮箱 应用 扩展 插件" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 聊天软件 互联" },
+  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", keywords: "mobile app qr relay android ios remote 手机 二维码 远控 配对 互联" },
+  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", keywords: "token port client external agent mcp api 端口 令牌 互联" },
   { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能" },
   { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
   { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
   { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", keywords: "shared mcp skill pack 能力 技能 包" },
   { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", keywords: "encrypt passphrase password keys 密钥 加密 口令" },
-  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "plugins", label: "Plugins", group: "Extensions", page: "plugins", icon: "plugins", keywords: "plugin extension connector browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 连接器 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", keywords: "tokens cost stats chart 用量 统计 消耗" },
   { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
   { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
@@ -101252,7 +101255,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
       kind: "setting",
       title: t(entry.label),
       meta: t("Plugins"),
-      haystack: `${entry.label} ${t(entry.label)} plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}`.toLowerCase()
+      haystack: `${entry.label} ${t(entry.label)} extensions plugins advanced ${t("Extensions")} ${t("Plugins")} ${t("Advanced")} ${entry.keywords}`.toLowerCase()
     })) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
@@ -103045,7 +103048,7 @@ var NAV_GROUPS = [
     id: "connect",
     label: "Connect",
     icon: "connectors",
-    pages: [["connectors", "Connectors"], ["im", "IM"], ["phone", "Phone"], ["api", "API"]],
+    pages: [["im", "IM"], ["phone", "Phone"], ["api", "API"]],
     section: "main"
   },
   {
@@ -103055,7 +103058,14 @@ var NAV_GROUPS = [
     pages: [["computer", "Computer use"], ["browser", "Browser"], ["web-search", "Web search"], ["capabilities", "Capabilities"], ["secrets", "Secrets"]],
     section: "main"
   },
-  { id: "plugins", label: "Plugins", icon: "plugins", pages: [["plugins", "Plugins"]], section: "main" },
+  {
+    id: "plugins",
+    label: "Extensions",
+    icon: "plugins",
+    pages: [["connectors", "Connectors"], ["plugins", "Plugins"]],
+    tabbed: true,
+    section: "main"
+  },
   { id: "usage", label: "Usage", icon: "usage", pages: [["usage", "Usage"]], section: "main" },
   {
     id: "about",
@@ -103065,7 +103075,7 @@ var NAV_GROUPS = [
     section: "last"
   }
 ];
-var GROUP_ALIASES = { team: "bots", connect: "connectors", tools: "computer", guide: "overview" };
+var GROUP_ALIASES = { team: "bots", connect: "im", tools: "computer", extensions: "connectors", guide: "overview" };
 var MERGED_SECTIONS = /* @__PURE__ */ new Set(["general", "models", "plugins", "web-search", "engine-diagnostics", "account"]);
 var DIAGNOSTIC_TARGETS = /* @__PURE__ */ new Set(["shell", "agent-loop", "subagent", "inventory"]);
 var LOOK_ITEMS = ["appearance", "font-size"];
@@ -103845,8 +103855,8 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   (0, import_react104.useEffect)(() => {
     if (!tour || tour.mode === "full") return;
     const owner = groups.find((group) => group.pages.some(([key]) => key === tour.mode));
-    if (section || owner?.id !== activeGroup?.id || depth > 0) setTour(null);
-  }, [tour, shown, section, depth]);
+    if (section || owner?.id !== activeGroup?.id || depth > 0 || tabbed && tour.mode !== shown) setTour(null);
+  }, [tour, shown, section, depth, tabbed]);
   const userScrolled = (0, import_react104.useRef)(false);
   const pendingAdvancedScroll = (0, import_react104.useRef)(false);
   const heading = (0, import_react104.useRef)(null);

@@ -674,7 +674,8 @@ test('one Settings: DS Bot\'s grouped pages (with Account promoted), then DSH\'s
   assert.equal(labels.filter(label => label === 'Account').length, 1)
   assert.equal(labels.filter(label => label === 'General').length, 1)
   assert.equal(labels.filter(label => label === 'Models').length, 1)
-  assert.equal(labels.filter(label => label === 'Plugins').length, 1)
+  assert.equal(labels.filter(label => label === 'Extensions').length, 1)
+  assert.equal(labels.filter(label => label === 'Plugins').length, 0)
   assert.equal(labels[0], 'Overview')
 })
 

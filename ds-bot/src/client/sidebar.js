@@ -2035,12 +2035,12 @@ function useLandOnMainBot(roster, useSessions, actions) {
   }, [plan.key, canLand, canOpenSession])
 }
 
-// The Plugins icon beside the foot's account gear: it opens the shell's plugin
+// The Extensions icon beside the foot's account gear: it opens the shell's plugin
 // manager panel. Wherever that panel's navigation face is absent — such as a
 // profile the peer may not list bundles in — nothing renders.
 export function PluginsButton({ actions }) {
   if (!actions.hasPlugins?.()) return null
-  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Plugins'), title: t('Plugins'), onClick: () => actions.openPlugins() },
+  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Extensions'), title: t('Extensions'), onClick: () => actions.openPlugins() },
     h('span', { className: 'bt-you', 'aria-hidden': true }, h(PlugIcon)))
 }
 

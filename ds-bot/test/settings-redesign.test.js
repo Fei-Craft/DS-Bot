@@ -480,7 +480,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(textOf(findAll(home, n => n.type === 'h2')[0]), 'Overview')
     const nav = findAll(home, n => n.type === 'nav' && n.props?.className === 'bt-settings-nav')[0]
     const labels = findAll(nav, n => n.props?.className === 'bt-settings-label').map(textOf)
-    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Tools', 'Plugins', 'Usage', 'About DS Bot'])
+    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Tools', 'Extensions', 'Usage', 'About DS Bot'])
     // Team shows its count; About shows an update when one is out.
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-count')[0]), '2')
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-chip')[0]), 'Update')
@@ -510,7 +510,6 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       ['bots', 'Team', 'Bots'],
       ['groups', 'Team', 'Group chats'],
       ['schedules', 'Team', 'Scheduled tasks'],
-      ['connectors', 'Connect', 'Connectors'],
       ['im', 'Connect', 'IM'],
       ['phone', 'Connect', 'Phone'],
       ['api', 'Connect', 'API'],
@@ -617,7 +616,10 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
 
     desktopSlotCalls.length = 0
     const diagTree = renderPage('plugins', 'diagnostics:shell', { dsh: desktopDshStub })
-    assert.equal(textOf(findAll(diagTree, n => n.type === 'h2')[0]), 'Plugins')
+    assert.equal(textOf(findAll(diagTree, n => n.type === 'h2')[0]), 'Extensions')
+    const diagTablist = findAll(diagTree, n => n.props?.role === 'tablist' && n.props?.className === 'bt-settings-anchors')[0]
+    assert.deepEqual(findAll(diagTablist, n => n.type === 'button').map(textOf), ['Connectors', 'Plugins'])
+    assert.equal(textOf(findAll(diagTablist, n => n.props?.['aria-selected'] === true)[0]), 'Plugins')
     const diagCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'engine-diagnostics')
     assert.ok(diagCall, 'Plugins renders engine-diagnostics slot')
     assert.equal(diagCall.props.subTarget, 'shell')
@@ -625,7 +627,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
 
     desktopSlotCalls.length = 0
     const legacyDiagTree = renderPage('dsh', 'plugins:agent-loop', { dsh: desktopDshStub })
-    assert.equal(textOf(findAll(legacyDiagTree, n => n.type === 'h2')[0]), 'Plugins')
+    assert.equal(textOf(findAll(legacyDiagTree, n => n.type === 'h2')[0]), 'Extensions')
     const legacyDiagCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'engine-diagnostics')
     assert.equal(legacyDiagCall?.props?.subTarget, 'agent-loop')
 
@@ -2088,9 +2090,10 @@ test('readOnly roster disables mutating controls across all Settings pages while
       assert.equal(findAll(groupForm, n => n.type === 'button' && textOf(n).includes('Delete group'))[0]?.props?.disabled, true)
       assert.equal(findAll(groupForm, n => n.type === 'button' && n.props?.className === 'bt-gs-who')[0]?.props?.disabled, undefined, 'Member chat navigation stays enabled')
 
-      // Connect & Tools pages: mutating controls disabled while search/filter/show stay enabled.
-      const conn = await open('connectors')
-      assert.equal(findAll(conn.tree, n => n.type === 'button' && textOf(n).includes('Custom'))[0]?.props?.disabled, true)
+      // Extensions, Connect & Tools pages: mutating controls disabled while search/filter/show stay enabled.
+      const ext = await open('connectors')
+      assert.equal(findAll(ext.tree, n => n.type === 'button' && textOf(n).includes('Custom'))[0]?.props?.disabled, true)
+      const conn = await open('im')
       assert.equal(findAll(conn.tree, n => n.type === 'button' && textOf(n) === 'Allow')[0]?.props?.disabled, true, 'IM Allow disabled')
       assert.equal(findAll(conn.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Phone access')[0]?.props?.disabled, true)
 
@@ -2430,6 +2433,127 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
       )
     } finally {
       desktopHarness.unmount()
+    }
+  })
+})
+
+test('Connect focuses on interconnection (IM/Phone/API) while Connectors and Plugins share tabbed Extensions across nav, aliases, Overview, and search', async () => {
+  const code = await loadBundle(`
+    export { SettingsDialog } from './src/client/settings.js'
+    export { searchHits } from './src/client/settings-palette.js'
+  `)
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog, searchHits } = mod.exports
+    const opened = []
+    const roster = {
+      ...baseRoster,
+      connectors: {
+        mail: { accounts: [{ id: 'm1', provider: 'gmail', address: 'a@example.com' }] },
+        connectors: [{ id: 'github', name: 'GitHub', state: 'ready' }],
+      },
+      im: {
+        platforms: ['telegram'],
+        connections: [{ id: 'im1', platform: 'telegram', enabled: true, botId: 'chief', requests: [] }],
+      },
+      phone: { on: true, status: 'online', phones: [{ id: 'p1', connected: true }] },
+      api: { enabled: true, status: 'running', host: '127.0.0.1', port: 17830, baseUrl: 'http://127.0.0.1:17830', tokens: [] },
+      plugins: { installedCount: 2, pendingRestart: true },
+    }
+    const actions = {
+      openSettings: (page, id = null) => opened.push([page, id]),
+      closeSettings: () => {},
+      setPrefs: () => Promise.resolve(),
+      providers: () => Promise.resolve({ available: true, revision: 1, providers: [], addable: [] }),
+      schedules: () => Promise.resolve({ available: true, tasks: [] }),
+      pluginsList: () => Promise.resolve({ available: true, managerAvailable: true, plugins: [] }),
+    }
+    const renderPage = (page, id = null, extraProps = {}) => {
+      harness.unmount()
+      return harness.render(harness.React.createElement(SettingsDialog, {
+        page, id, roster, actions, useUpdate: sel => sel({}), ...extraProps,
+      }))
+    }
+    try {
+      // 1. Connect group contains only IM, Phone, and API (no Connectors) and alias `connect` lands on `im`.
+      const connectTree = renderPage('connect')
+      assert.equal(textOf(findAll(connectTree, n => n.type === 'h2')[0]), 'Connect')
+      const connectAnchors = findAll(connectTree, n => n.type === 'nav' && n.props?.className === 'bt-settings-anchors')[0]
+      assert.deepEqual(findAll(connectAnchors, n => n.type === 'button').map(textOf), ['IM', 'PhoneBeta', 'API'])
+      assert.deepEqual(findAll(connectTree, n => n.props?.className === 'bt-set-part').map(n => n.props['data-part']), ['im', 'phone', 'api'])
+      assert.equal(textOf(findAll(connectAnchors, n => n.props?.['aria-current'] === 'location')[0]), 'IM')
+
+      // 2. Extensions groups Connectors and Plugins as discrete tabs; `extensions` and `connectors` open Connectors tab, `plugins` opens Plugins tab.
+      for (const [routePage, expectedTab] of [['extensions', 'Connectors'], ['connectors', 'Connectors'], ['plugins', 'Plugins']]) {
+        const tree = renderPage(routePage)
+        assert.equal(textOf(findAll(tree, n => n.type === 'h2')[0]), 'Extensions')
+        const currentNav = findAll(tree, n => n.type === 'button' && n.props?.['aria-current'] === 'page')[0]
+        assert.equal(textOf(findAll(currentNav, n => n.props?.className === 'bt-settings-label')[0]), 'Extensions')
+        // Restart-required warning dot remains visible on the Extensions rail item.
+        assert.equal(findAll(currentNav, n => n.props?.['aria-label'] === 'Restart required').length, 1)
+        const tablist = findAll(tree, n => n.props?.role === 'tablist' && n.props?.className === 'bt-settings-anchors')[0]
+        assert.ok(tablist, `${routePage} renders Extensions tablist`)
+        assert.deepEqual(findAll(tablist, n => n.type === 'button').map(textOf), ['Connectors', 'Plugins'])
+        assert.equal(textOf(findAll(tablist, n => n.props?.['aria-selected'] === true)[0]), expectedTab)
+        assert.equal(findAll(tree, n => n.props?.className === 'bt-set-part').length, 0, 'tabbed Extensions must not stack Connectors and Plugins on one scroll page')
+      }
+
+      // Keyboard navigation switches between Connectors and Plugins tabs.
+      const connTabTree = renderPage('connectors')
+      const tablist = findAll(connTabTree, n => n.props?.role === 'tablist' && n.props?.className === 'bt-settings-anchors')[0]
+      opened.length = 0
+      tablist.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} })
+      assert.deepEqual(opened, [['plugins', null]])
+
+      // Engine plugins sub-route drills down cleanly from Plugins tab and returns to `plugins`.
+      const dshStub = {
+        sections: [{ id: 'plugins', label: 'Plugins' }],
+        items: [],
+        renderSlot: () => null,
+      }
+      const engineTree = renderPage('plugins', 'dsh', { dsh: dshStub })
+      assert.equal(textOf(findAll(engineTree, n => n.type === 'h2')[0]), 'Engine plugins')
+      assert.equal(findAll(engineTree, n => n.props?.role === 'tablist').length, 0, 'Engine plugins subpage hides Extensions tabs')
+      const backBtn = findAll(engineTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back to Plugins')[0]
+      assert.ok(backBtn)
+      opened.length = 0
+      backBtn.props.onClick()
+      assert.deepEqual(opened, [['plugins', null]])
+
+      // 3. Overview Connect tile counts only IM + online Phone + running API (excludes Connectors & Mail) and navigates to `im`;
+      //    Tools tile no longer shows a misplaced Plugins chip.
+      const overviewTree = renderPage('overview')
+      const tiles = findAll(overviewTree, n => n.type === 'button' && n.props?.className === 'bt-ov-tile')
+      const connectTile = tiles.find(tile => textOf(findAll(tile, n => n.props?.className === 'bt-ov-tile-title')[0]) === 'Connect')
+      assert.ok(connectTile)
+      assert.equal(textOf(findAll(connectTile, n => n.props?.className === 'bt-ov-value')[0]), '3connected')
+      const connectChips = findAll(connectTile, n => n.props?.className === 'bt-ov-chip').map(textOf)
+      assert.deepEqual(connectChips, ['Phone', 'Telegram', 'API'])
+      opened.length = 0
+      connectTile.props.onClick()
+      assert.deepEqual(opened, [['im', null]])
+
+      const toolsTile = tiles.find(tile => textOf(findAll(tile, n => n.props?.className === 'bt-ov-tile-title')[0]) === 'Tools')
+      assert.ok(toolsTile)
+      const toolsChips = findAll(toolsTile, n => n.props?.className === 'bt-ov-chip').map(textOf)
+      assert.equal(toolsChips.includes('Plugins'), false, 'Tools Overview tile must not carry Plugins chip now that Plugins lives in Extensions')
+
+      // 4. Settings search groups Connectors & Plugins under Extensions, and IM/Phone/API under Connect.
+      const connHit = searchHits('connectors', { roster }).find(hit => hit.id === 'connectors')
+      assert.equal(connHit?.page, 'connectors')
+      assert.equal(connHit?.meta, 'Extensions')
+      const plugHit = searchHits('plugins', { roster }).find(hit => hit.id === 'plugins')
+      assert.equal(plugHit?.page, 'plugins')
+      assert.equal(plugHit?.meta, 'Extensions')
+      const interconnectHits = searchHits('互联', { roster }).map(hit => hit.id)
+      assert.ok(interconnectHits.includes('im') && interconnectHits.includes('phone') && interconnectHits.includes('api'))
+      assert.equal(interconnectHits.includes('connectors'), false)
+    } finally {
+      harness.unmount()
     }
   })
 })

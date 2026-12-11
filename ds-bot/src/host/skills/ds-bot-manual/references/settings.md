@@ -14,7 +14,6 @@ Open **Settings** from the sidebar. Settings opens on **Overview** and groups do
 | Team → Bots | Bot profile, model, folder, instructions, memory, privacy and access | User; supported profile fields also via Bot tools |
 | Team → Group chats | Group membership and settings | User; Main Bot or group admin via supported tools (folder and sidebar-section changes are Main Bot only) |
 | Team → Scheduled tasks | Scheduled prompts for Bots and groups | User; a Bot can create tasks with the available tools for its own chat or current group |
-| Connect → Connectors | Service accounts, custom servers and mail | User sign-in; Bot can request a connection |
 | Connect → IM | Messaging platform connections | User |
 | Connect → Phone | Phone and browser remote access, pairing and device revocation | User |
 | Connect → API | Unified local API gateway (`/v1/*`, `/mcp`, optional OpenAI compat) and scoped tokens | User |
@@ -22,6 +21,8 @@ Open **Settings** from the sidebar. Settings opens on **Overview** and groups do
 | Tools → Browser | Browser access information and website action grants | User |
 | Tools → Capabilities | Shared MCP servers, skills and feature packs (Always / Catalog / Off per Bot) | User or Bot; local commands require user approval |
 | Tools → Secrets | Credentials, scope and optional encryption at rest | User; Bot can request credentials securely |
+| Extensions → Connectors | Service accounts, custom servers and mail | User sign-in; Bot can request a connection |
+| Extensions → Plugins | Browser and general plugin catalog, installation, enablement and engine diagnostics | User |
 | Usage | Token usage by time, Bot and model | User reads |
 | About DS Bot | Application version, updates and links | User reads |
 | About DS Bot → Feedback | Report a problem and export diagnostics | User |
