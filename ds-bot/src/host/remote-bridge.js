@@ -334,7 +334,9 @@ function screenRequest(req, url, cfg) {
   if (!loopbackPeer || relayMarkers) {
     return { status: 403, body: { error: 'forbidden', message: 'The bridge answers credential-free only for same-machine loopback clients; configure remoteBridgeToken for anything else.' } }
   }
-  if (presented !== '') {
+  // Any Authorization header without a configured token is a configuration
+  // mistake on the caller's side — not just Bearer ones.
+  if (authorization !== '') {
     return { status: 400, body: { error: 'token-without-config', message: 'No remoteBridgeToken is configured; drop the Authorization header.' } }
   }
   return undefined
@@ -344,9 +346,10 @@ export function createBridgeHandler(rt) {
   return async function bridgeHandler(req, res) {
     try {
       // A malformed request URL (not starting with "/", control chars) is a client
-      // mistake, not a host failure: answer 400 instead of the generic 500.
+      // mistake, not a host failure: answer 400 instead of the generic 500. A
+      // leading "//" is a protocol-relative URL and rejected with the same brush.
       const rawUrl = String(req.url ?? '/')
-      if (!rawUrl.startsWith('/')) {
+      if (!rawUrl.startsWith('/') || rawUrl.startsWith('//')) {
         writeJson(res, 400, { error: 'bad-request', message: 'The bridge only answers same-origin paths.' })
         return
       }
