@@ -763,6 +763,52 @@ test('image endpoint passes throughSeq from resolveAgent to sessionController.pa
   await stop()
 })
 
+test('image endpoint finds a spliced-only image in the claim-to-commit window and bounds the scan by the agents seq', async () => {
+  const { ctx, call, history, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const photo = await ctx.get('attachments').saveImage({ data: Buffer.from('spliced png'), mediaType: 'image/png', width: 2, height: 2 })
+  // Only the spliced record carries the image: the inbox was already claimed
+  // (nothing queued) and no user/message event is committed yet.
+  history[sessionId] = [
+    {
+      seq: 298,
+      time: 298,
+      type: 'agent/inbox/spliced',
+      data: {
+        target: 'next-step',
+        inserted: [{
+          id: 'msg-298',
+          role: 'user',
+          source: { kind: 'user' },
+          content: [{ type: 'image', attachment: photo }],
+        }],
+      },
+    },
+  ]
+  const pageRequests = []
+  const origPage = ctx.sessionController.page
+  ctx.sessionController.page = async (req, signal) => {
+    pageRequests.push(req)
+    return origPage(req, signal)
+  }
+  // The session is live only through the agents service (seq 299 -> throughSeq 298).
+  const prevGet = ctx.get
+  ctx.get = name => (name === 'agents'
+    ? { get: id => (id === sessionId ? { session: { id, seq: 299 }, inbox: { nextTurn: [], nextStep: [] } } : undefined) }
+    : prevGet(name))
+  try {
+    const got = await call('image', { sessionId, attachmentId: photo.attachmentId, preview: true })
+    assert.equal(got.ok, true, `spliced-only image must resolve in the claim window: ${JSON.stringify(got)}`)
+    assert.equal(got.value.mime, 'image/png')
+    assert.equal(Buffer.from(got.value.data, 'base64').toString(), 'spliced png')
+    assert.equal(pageRequests[0]?.throughSeq, 298, 'throughSeqOf must fall back to agents.get(id).session.seq')
+  } finally {
+    ctx.get = prevGet
+    await stop()
+  }
+})
+
 test('chat with steps folds the turn tool calls into a steps row after its last text', async () => {
   const { call, history, stop } = start()
   const { chief } = await team(call)

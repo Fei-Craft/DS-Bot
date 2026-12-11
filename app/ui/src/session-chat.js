@@ -970,6 +970,8 @@ function CopyTextButton({ text, className = 'bt-tool' }) {
   }, copied ? h(CheckIcon) : h(CopyIcon))
 }
 
+const IMG_RETRY_DELAYS = [400, 1200, 3000]
+
 function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const name = attachment?.name || t('Image')
   const direct = attachment?.previewUrl ?? null
@@ -978,13 +980,25 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const cacheKey = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:p`
   const cached = !direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null
   const [loaded, setLoaded] = useState(cached)
+  const [attempt, setAttempt] = useState(0)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
   const src = direct ?? loaded
 
+  // A reused row (same domKey/key) must not keep a dead preview: a new cacheKey
+  // resets to its own cached URL, and a failed first load retries with bounded
+  // backoff — the host may still be inside its claim-to-commit window.
+  const imgErrorRef = useRef(null)
+  useEffect(() => {
+    setLoaded(!direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null)
+    setAttempt(0)
+    imgErrorRef.current = null
+  }, [cacheKey, direct, sessionId, attachmentId])
+
   useEffect(() => {
     if (direct || !sessionId || !attachmentId) return undefined
     let alive = true
+    let timer
     let release = () => {}
     const bind = (url) => {
       release()
@@ -992,18 +1006,27 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
       setLoaded(url)
     }
     const hit = imageCache.get(cacheKey)
-    if (hit) {
+    if (hit && hit !== imgErrorRef.current) {
       bind(hit)
       return () => { alive = false; release() }
     }
-    void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true }).then((url) => {
-      if (alive && url) bind(url)
-    })
-    return () => { alive = false; release() }
-  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey])
+    const tryLoad = (n) => {
+      void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true }).then((url) => {
+        if (!alive) return
+        if (url) { bind(url); return }
+        if (n < IMG_RETRY_DELAYS.length) timer = setTimeout(() => { if (alive) tryLoad(n + 1) }, IMG_RETRY_DELAYS[n])
+      })
+    }
+    tryLoad(0)
+    return () => { alive = false; clearTimeout(timer); release() }
+  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey, attempt])
 
   if (!src) {
-    return h('span', { className: 'bt-ufile', title: name },
+    const retryable = !direct && !!sessionId && !!attachmentId
+    return h(retryable ? 'button' : 'span', {
+      ...(retryable ? { type: 'button', onClick: () => setAttempt(a => a + 1) } : {}),
+      className: 'bt-ufile', title: name,
+    },
       h('span', { className: 'dsb-ufile-icon', 'aria-hidden': true }, h(ImageIcon)),
       h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
   }
@@ -1023,7 +1046,10 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
         event.stopPropagation()
         setCtxMenu({ x: event.clientX, y: event.clientY })
       },
-    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy' })),
+    }, h('img', {
+      className: 'dsb-uimg', src, alt: name, loading: 'lazy',
+      onError: () => { imgErrorRef.current = src; setLoaded(null); setAttempt(a => a + 1) },
+    })),
     h(ImageContextMenu, { menu: ctxMenu, src, loadFull, filename: downloadName, onClose: () => setCtxMenu(null) }),
     h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, downloadName, onClose: () => setZoomed(false) }))
 }

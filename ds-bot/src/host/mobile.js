@@ -998,7 +998,9 @@ export function install(rt) {
   }
 
   const throughSeqOf = async (targetId) => {
-    const live = ctx.sessions?.get?.(targetId)
+    // A session held only in the live agents map may not be in ctx.sessions yet;
+    // fall back to its agent session so the scan bound is not read off stale disk.
+    const live = ctx.sessions?.get?.(targetId) ?? serviceOf(ctx, 'agents')?.get?.(targetId)?.session
     const rawLive = live?.seq
     if (typeof rawLive === 'number' && Number.isSafeInteger(rawLive) && rawLive >= 0) return rawLive - 1
     if (rt.readSessionSeq !== undefined) {
@@ -1015,6 +1017,14 @@ export function install(rt) {
     const out = []
     if (Array.isArray(event?.data?.content)) out.push(...event.data.content)
     if (Array.isArray(event?.data?.message?.content)) out.push(...event.data.message.content)
+    // The claim-to-commit window: the message is already claimed out of the inbox
+    // (so the inbox scan above misses it) but its `user/message` event is not on
+    // disk yet. Its image block still rides the `agent/inbox/spliced` record.
+    if (event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted)) {
+      for (const item of event.data.inserted) {
+        if (Array.isArray(item?.content)) out.push(...item.content)
+      }
+    }
     return out
   }
 

@@ -3652,3 +3652,122 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   visible.isConnected = false
   assert.equal(computeAnchorDrift(anchor, scroller), 0)
 })
+
+test('UserImageThumb retries failed preview loads with backoff, then by click, and cleans timers on unmount', async () => {
+  const roster = {
+    bots: [{ id: 'b1', name: 'Chief', color: 'blue' }],
+    byId: { b1: { id: 'b1', name: 'Chief', color: 'blue' } },
+    rooms: [], roomsById: {}, prefs: {}, exchangeTurns: {},
+  }
+  const makeLog = (attachmentId) => applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 'b1', cwd: '/repo' },
+    cursor: 1,
+    hasMore: false,
+    records: [{
+      type: 'event',
+      event: {
+        seq: 1,
+        time: 1000,
+        type: 'user/message',
+        data: {
+          source: { kind: 'user' },
+          content: [{ type: 'image', attachment: { attachmentId, name: 'photo.png', width: 10, height: 10 } }],
+        },
+      },
+    }],
+  }).log
+  const imgs = tree => all(tree, n => n.type === 'img' && n.props?.className === 'dsb-uimg')
+  const placeholders = tree => all(tree, n => n.type === 'button' && n.props?.className === 'bt-ufile')
+
+  // Controllable timers: record delays, fire manually.
+  const realSetTimeout = sandbox.setTimeout
+  const realClearTimeout = sandbox.clearTimeout
+  const pending = []
+  sandbox.setTimeout = (fn, ms) => { const entry = { fn, ms, cleared: false }; pending.push(entry); return entry }
+  sandbox.clearTimeout = (entry) => { if (entry) entry.cleared = true }
+  const fireNext = () => { const entry = pending.shift(); assert.ok(entry, 'expected a scheduled retry timer'); assert.equal(entry.cleared, false); entry.fn() }
+
+  const prevCall = sandbox.__testCall
+  let failCount = 0
+  let calls = 0
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint !== 'image') return {}
+    calls += 1
+    if (calls <= failCount) return null
+    return { mime: 'image/png', data: 'iVBORw0KGgo=' }
+  }
+  try {
+    // Phase 1: first load fails, the 400ms backoff retry succeeds.
+    failCount = 1
+    calls = 0
+    let inst = mount(SessionTranscript, { log: makeLog('att-retry-auto'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    assert.equal(imgs(tree).length, 0, 'failed first load keeps the placeholder')
+    assert.equal(placeholders(tree).length, 1, 'placeholder is a clickable retry button')
+    assert.equal(pending[0]?.ms, 400, 'first backoff is 400ms')
+    fireNext()
+    await tick()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, 'backoff retry renders the thumbnail')
+    assert.equal(calls, 2)
+    // onError falls back to the placeholder and re-arms the load. The fake
+    // renderer's setState is synchronous, so render once to flush the handler,
+    // then again after the promise settles.
+    imgs(tree)[0].props.onError()
+    inst.render()
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, `onError retry immediately reloads the thumbnail (calls=${calls} pending=${pending.length} placeholders=${placeholders(tree).length})`)
+    inst.unmount()
+
+    // Phase 2: all bounded retries fail (1 + 3 attempts), then a click retries.
+    failCount = 4
+    calls = 0
+    pending.length = 0
+    inst = mount(SessionTranscript, { log: makeLog('att-retry-click'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    inst.render()
+    await tick()
+    tree = inst.render()
+    for (const delay of [400, 1200, 3000]) {
+      assert.equal(pending[0]?.ms, delay, `backoff ${delay}ms scheduled`)
+      fireNext()
+      await tick()
+      tree = inst.render()
+    }
+    assert.equal(calls, 4, 'bounded retries exhausted after 1 + 3 attempts')
+    assert.equal(imgs(tree).length, 0)
+    assert.equal(pending.length, 0, 'no further automatic retry is scheduled')
+    failCount = 4 // next call (5th) succeeds
+    placeholders(tree)[0].props.onClick()
+    inst.render()
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, `clicking the exhausted placeholder retries and renders (calls=${calls} pending=${pending.length})`)
+    assert.equal(calls, 5)
+    inst.unmount()
+
+    // Phase 3: unmount with a pending retry timer clears it without errors.
+    failCount = 99
+    calls = 0
+    pending.length = 0
+    inst = mount(SessionTranscript, { log: makeLog('att-retry-unmount'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    inst.render()
+    await tick()
+    assert.equal(pending.length, 1, 'a retry timer is pending before unmount')
+    const entry = pending[0]
+    inst.unmount()
+    assert.equal(entry.cleared, true, 'unmount clears the pending retry timer')
+    await tick()
+    inst.render()
+    assert.equal(calls, 1, 'no load fires after unmount')
+  } finally {
+    sandbox.setTimeout = realSetTimeout
+    sandbox.clearTimeout = realClearTimeout
+    sandbox.__testCall = prevCall
+  }
+})
