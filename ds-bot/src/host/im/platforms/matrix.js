@@ -803,7 +803,11 @@ export default {
           info: { mimetype: uploaded.mediaType, size: uploaded.size },
         },
       })
-      return { messageId: trimmed(sent?.event_id) }
+      const id = trimmed(sent?.event_id)
+      // A media send without an event id was not delivered: an empty message id
+      // would let the host record it as sent, so it fails like a text send.
+      if (id === '') throw Object.assign(new Error('Matrix answered a media send without an event id'), { retryable: true })
+      return { messageId: id }
     }
 
     return {

@@ -22,6 +22,8 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     redirects: {},
     noClientMedia: false,
     emptySend: false,
+    emptyEdit: false,
+    emptyMediaSend: false,
     batches: [],
     waiting: [],
     failures: [],
@@ -83,10 +85,19 @@ function fakeMatrix({ userId = USER_ID } = {}) {
       }
       if (segments[3] === 'rooms' && segments[5] === 'send') {
         session.sentCount += 1
+        let body = {}
+        try { body = JSON.parse(String(call.body ?? '{}')) } catch { body = {} }
+        const isEdit = body?.['m.relates_to']?.rel_type === 'm.replace'
+        const isMedia = body?.msgtype === 'm.image' || body?.msgtype === 'm.file'
         if (session.emptySend === true) {
           // A gateway that answers 200 with no body at all.
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end('')
+          return
+        }
+        if ((isEdit && session.emptyEdit === true) || (isMedia && session.emptyMediaSend === true)) {
+          // A gateway that answers 200 with JSON but no event id.
+          respond(res, 200, {})
           return
         }
         respond(res, 200, { event_id: `$sent-${session.sentCount}` })
@@ -778,6 +789,65 @@ test('send refuses a 200 answer with no body instead of reporting an empty messa
     )
     const sendCall = api.calls.find(call => call.segments.includes('send'))
     assert.ok(sendCall, 'the send was attempted')
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a media send without an event id fails instead of reporting an empty message id', async () => {
+  const api = await fakeMatrix()
+  api.emptyMediaSend = true
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    await assert.rejects(
+      handle.sendImage({ key: ROOM }, { data: Buffer.from('png'), mediaType: 'image/png' }),
+      error => error?.retryable === true,
+      'a media send needs an event id, exactly like a text send',
+    )
+  } finally { handle.stop(); await api.close() }
+})
+
+test('an edit without an event id fails instead of looking applied', async () => {
+  const api = await fakeMatrix()
+  api.emptyEdit = true
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    await assert.rejects(
+      handle.edit({ key: ROOM }, '$sent-1', { text: 'the answer' }),
+      error => error?.retryable === true,
+      'an edit that never got an event id was not written',
+    )
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a cold first sync reads state only for the configured room', async () => {
+  const api = await fakeMatrix()
+  const runtime = makeRuntime({})
+  const got = []
+  const handle = matrix.connect({ ...fields, roomId: ROOM }, envFor(api.api, runtime), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    api.push({
+      next_batch: 'cold-1',
+      rooms: {
+        join: {
+          [ROOM]: {
+            state: { events: crewState },
+            timeline: { events: [textEvent('$in', 'yes', { mentions: { user_ids: [USER_ID] } })] },
+          },
+          '!other:example.test': {
+            state: { events: [{ type: 'm.room.name', state_key: '', content: { name: 'Other' } }] },
+            timeline: { events: [textEvent('$out', 'no', { mentions: { user_ids: [USER_ID] } })] },
+          },
+        },
+      },
+    })
+    await until(() => runtime.data.since === 'cold-1')
+    const stateCalls = api.calls.filter(call => call.segments[5] === 'state')
+    assert.equal(stateCalls.length, 1, 'the cold sync reads state for the configured room only')
+    assert.equal(stateCalls[0].segments[4], ROOM)
+    assert.deepEqual(Object.keys(runtime.data.rooms ?? {}), [ROOM])
+    assert.deepEqual(got, [], 'the priming sync still answers no backlog')
   } finally { handle.stop(); await api.close() }
 })
 
