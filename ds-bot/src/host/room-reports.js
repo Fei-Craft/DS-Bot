@@ -68,25 +68,44 @@ export function createRoomReports(rt, deps) {
   const isBotPendingPost = post => post !== undefined
     && ((post.botId !== undefined && post.stopped !== true) || post.goal === 'nudge' || post.goal === 'resume')
 
-  const noteRoomRelayQueued = (roomId, exchangeId, reportId) => {
+  const noteRoomRelayQueued = (roomId, exchangeId, reportId, goalCheckId) => {
     if (typeof roomId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') return
     let map = queuedRelays.get(roomId)
     if (map === undefined) queuedRelays.set(roomId, map = new Map())
-    map.set(exchangeId, reportId)
+    const relay = { reportId, goalCheckId }
+    map.set(exchangeId, relay)
+    if (goalCheckId !== undefined) return () => queuedRelays.get(roomId)?.get(exchangeId) === relay
+  }
+  const hasQueuedGoalCheck = (roomId, goalId) => {
+    for (const relay of queuedRelays.get(roomId)?.values() ?? []) {
+      if (relay.goalCheckId === goalId) return true
+    }
+    return false
   }
   const hasQueuedRelayForReport = (roomId, report) => {
     const map = queuedRelays.get(roomId)
     if (map === undefined) return false
-    for (const rid of map.values()) {
+    for (const { reportId: rid } of map.values()) {
       if (rid !== undefined && (rid === report.id || (report.sub !== undefined && rid === report.sub))) return true
     }
     return false
   }
-  const roomRelayTaken = (roomId, exchangeId) => {
+  const roomRelayTaken = (roomId, exchangeId, { refundGoalCheck = false } = {}) => {
     const map = queuedRelays.get(roomId)
-    if (map === undefined) return
+    const relay = map?.get(exchangeId)
+    if (relay === undefined) return
     map.delete(exchangeId)
     if (map.size === 0) queuedRelays.delete(roomId)
+    if (refundGoalCheck) {
+      const goal = rt.roomOf(roomId)?.goal
+      if (goal?.id === relay.goalCheckId && goal?.nudges > 0) {
+        goal.nudges = Math.max(0, goal.nudges - 1)
+        goal.revision += 1
+        goal.updatedAt = Date.now()
+        saveSoon()
+      }
+    }
+    return relay
   }
   const enterLate = (roomId) => inFlightLate.set(roomId, (inFlightLate.get(roomId) ?? 0) + 1)
   const leaveLate = (roomId) => {
@@ -968,14 +987,20 @@ export function createRoomReports(rt, deps) {
   const beginWithdrawingRelay = (exchangeId) => { if (typeof exchangeId === 'string' && exchangeId !== '') withdrawingRelays.add(exchangeId) }
   const endWithdrawingRelay = (exchangeId) => { withdrawingRelays.delete(exchangeId) }
 
-  function roomRelayDiscarded(source, sessionId) {
+  function roomRelayDiscarded(source, sessionId, { cleanPart = false } = {}) {
     if (typeof source?.roomId !== 'string') return
     if (typeof source.exchangeId === 'string' && withdrawingRelays.has(source.exchangeId)) return
     const room = rt.roomOf(source.roomId)
-    if (sessionId !== undefined && room !== undefined && sessionId !== rt.sessionOfRoom(room)) return
-    if (Object.values(rt.state.switching ?? {}).some(entry => entry?.roomId === source.roomId && entry.botId === undefined)) return
-    if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
-    roomRelayTaken(source.roomId, source.exchangeId)
+    // A committed clean part drops held goal relays. Other switches may still
+    // move them, so an inbox discard alone cannot tell us they were lost.
+    if (!cleanPart) {
+      if (sessionId !== undefined && room !== undefined && sessionId !== rt.sessionOfRoom(room)) return
+      if (Object.values(rt.state.switching ?? {}).some(entry => entry?.roomId === source.roomId && entry.botId === undefined)) return
+      if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
+    }
+    const isGoal = source.role === 'goal'
+    const relay = roomRelayTaken(source.roomId, source.exchangeId, { refundGoalCheck: isGoal && source.goal === 'nudge' })
+    if (isGoal && relay === undefined) return
     if (typeof source.reportId === 'string') {
       const report = getReportById(source.reportId)
       if (report?.status === 'queued') {
@@ -1007,6 +1032,7 @@ export function createRoomReports(rt, deps) {
     isStoppedRelay,
     isBotPendingPost,
     noteRoomRelayQueued,
+    hasQueuedGoalCheck,
     roomRelayTaken,
     roomRelayDiscarded,
     enterLate,
