@@ -5496,8 +5496,9 @@ export function install(rt) {
     return { wokenCount: 1, usedFirstPost: custom !== undefined }
   }
 
-  async function exitMemberRoomCalls(room, botId, { round, signal, member = rt.botOf(botId), outcome = 'stopped', firstPost } = {}) {
-    const works = listActiveRoomWorks(room.id, { botId }).filter(isCallWork)
+  async function exitMemberRoomCalls(room, botId, { round, signal, member = rt.botOf(botId), outcome = 'stopped', firstPost, workIds } = {}) {
+    const works = listActiveRoomWorks(room.id, { botId })
+      .filter(work => isCallWork(work) && (workIds === undefined || workIds.has(work.workId)))
     let wokenCount = 0
     let usedFirstPost = false
     for (let i = 0; i < works.length; i += 1) {
@@ -9993,6 +9994,23 @@ export function install(rt) {
     held.delete(sessionId)
   }
 
+  async function finishStoppedRoomMember(roomId, botId, workIds) {
+    const room = rt.roomOf(roomId)
+    const member = rt.botOf(botId)
+    if (room === undefined || member === undefined) return
+    const { usedFirstPost } = await exitMemberRoomCalls(room, botId, {
+      member,
+      workIds,
+      outcome: 'stopped',
+      firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
+    })
+    if (!usedFirstPost) {
+      say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
+      await rt.save()
+    }
+  }
+  rt.finishStoppedRoomMember = finishStoppedRoomMember
+
   const snapshotMemberStopScope = (room, botId, entryRound) => {
     const sessionId = rt.own(room?.sessions, botId)
     const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
@@ -10098,6 +10116,12 @@ export function install(rt) {
       secretRequestIds: targetSecretRequestIds,
     } = target
     const turnRunning = targetTurn !== undefined && targetTurn !== rt.effortReplayTurn?.(sessionId)
+    const part = scope === undefined && sessionId !== undefined ? rt.inTurnPartSwitch?.(sessionId) : undefined
+    const switchHasWaiter = part !== undefined
+      && [...part.exchangeIds].some(exchangeId => rt.roomWaiters.get(exchangeId)?.sessionId === sessionId)
+    const roomCallIds = wake && part !== undefined ? [...targetWorkIds] : undefined
+    const stoppedPart = scope !== undefined ? scope.stoppedPart
+      : sessionId === undefined ? undefined : rt.cancelPartWork?.(sessionId, { roomCallIds })
     const stoppedReplay = sessionId !== undefined && rt.cancelEffortReplay?.(sessionId)
     const hasOpenWork = targetWorkIds.size > 0
     const isSameTargetTurn = () => {
@@ -10144,7 +10168,7 @@ export function install(rt) {
           })
         }
         if (goalParkSave !== undefined) await goalParkSave
-        return false
+        return stoppedPart !== undefined
       }
       await rt.save()
       if (sessionId !== undefined) await rt.stopSubagents?.(sessionId, { flushOnly: true })
@@ -10168,7 +10192,8 @@ export function install(rt) {
         try {
           const agent = await rt.resolveAgent(sessionId)
           if (isSameTargetTurn()) {
-            const info = rt.live.get(sessionId)?.info
+            const entry = rt.live.get(sessionId)
+            const info = entry?.info
             if (
               !wake
               && info?.role === 'ask_back'
@@ -10178,7 +10203,9 @@ export function install(rt) {
               writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
             }
             const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
-            agent.cancel({ kind: 'user' })
+            rt.cancelPartWork?.(sessionId)
+            const keepInbox = entry?.stoppedSwitchExchanges !== undefined
+            agent.cancel({ kind: 'user' }, keepInbox ? { keepInbox: true } : undefined)
             const inboxAfter = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
             if (inboxBefore > 0 && inboxAfter < inboxBefore) {
               markSessionInboxDirty(agent.session)
@@ -10232,16 +10259,8 @@ export function install(rt) {
     }
     if (wake) {
       const closedPrivate = closePrivateRequests()
-      if (!takenOverByNewTurn) {
-        const { usedFirstPost } = await exitMemberRoomCalls(room, botId, {
-          member,
-          outcome: 'stopped',
-          firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
-        })
-        if (!usedFirstPost) {
-          say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
-          await rt.save()
-        }
+      if (!takenOverByNewTurn && (!switchHasWaiter || !part.cancelled)) {
+        await finishStoppedRoomMember(roomId, botId)
       } else if (closedPrivate) {
         await rt.save()
       }
@@ -10780,7 +10799,12 @@ export function install(rt) {
     const entryLiveRoomAgent = ctx.get?.('agents')?.get?.(roomSid)
     const entryMemberTargets = room.members
       .map(botId => ({ botId, scope: snapshotMemberStopScope(room, botId, entryRound) }))
-      .filter(item => item.scope.active)
+      .map(({ botId, scope }) => {
+        const stoppedPart = scope.sessionId === undefined ? undefined : rt.cancelPartWork?.(scope.sessionId)
+        return { botId, scope: { ...scope, stoppedPart } }
+      })
+      .filter(item => item.scope.active || item.scope.stoppedPart !== undefined)
+    const stoppedRoomPart = roomSid !== undefined && rt.cancelPartSwitch?.(roomSid) === true
     const entryWorkIds = new Set(listActiveRoomWorks(room.id).map(w => w.workId))
     const needsColdBoundary = !entryHadLiveSession
       && typeof rt.readSessionEvidence === 'function'
@@ -11025,7 +11049,7 @@ export function install(rt) {
     const memberResults = await Promise.allSettled(
       entryMemberTargets.map(({ botId, scope }) => stopMemberWork(room.id, botId, { wake: false, scope })),
     )
-    let stopped = false
+    let stopped = stoppedRoomPart
     const failedMemberIds = new Set()
     for (let i = 0; i < memberResults.length; i += 1) {
       const result = memberResults[i]

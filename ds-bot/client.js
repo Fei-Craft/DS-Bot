@@ -28107,7 +28107,7 @@ function runStatsOf(values) {
   }
   return shown;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, isPreparingPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -28134,6 +28134,7 @@ var init_text = __esm({
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
     HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
     currentPart = (bot) => bot.sessionId ?? bot.id;
+    isPreparingPart = (doing) => doing?.checking === true || doing?.switching === true;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
     stripHeader = (text) => text.replace(HEADER, "");
@@ -80158,7 +80159,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live2.speaking;
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
-    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : "", entry.since, entry.switching === true] : [];
+    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : "", entry.since, isPreparingPart(entry)] : [];
   }))) ?? "[]");
   if (replies.length === 0 && pending.length === 0) {
     return broken ? (0, import_react63.createElement)("div", { className: "bt-group-replies" }, (0, import_react63.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react63.createElement)(CellEmpty);
@@ -108986,6 +108987,7 @@ function memberWorkCount({ room: room2, bot, roomWork = [], roomApprovalsRaw = [
 
 // src/client/member-status.js
 var import_react114 = require("react");
+init_text();
 init_i18n();
 var NO_WORK3 = { bots: {}, rooms: {}, approvals: [] };
 var NO_COMPUTER2 = { asks: {} };
@@ -109012,7 +109014,7 @@ function busyMembers(room2, work, roster, computer = NO_COMPUTER2) {
   return [...busy.filter((entry) => entry.state === "ask"), ...busy.filter((entry) => entry.state === "work")].map((entry) => ({ ...entry, bot: roster.byId[entry.id] }));
 }
 var dockMembers = (busy) => busy.filter((entry) => !(entry.state === "work" && entry.here && entry.doing.speaking === true));
-var workState = (doing) => doing?.switching ? "thinking" : toolState(doing?.tool ?? "");
+var workState = (doing) => isPreparingPart(doing) ? "thinking" : toolState(doing?.tool ?? "");
 function botGroupWork(botId, work, roster) {
   return Object.entries(work.rooms ?? {}).flatMap(([roomId, entries3]) => {
     const entry = entries3.find((item) => item.botId === botId);
@@ -109067,7 +109069,7 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
       count: expandable2 ? items.length : null,
       ariaLabel,
       faces: items.slice(0, FACES_MAX2).map((entry) => ({ bot: entry.bot, ask: entry.state === "ask", state: workState(entry.doing) })),
-      activity: !expandable2 && first2.state === "work" && first2.here ? { roomId: room2.id, botId: first2.bot.id, since: first2.doing?.since, switching: first2.doing?.switching === true } : void 0
+      activity: !expandable2 && first2.state === "work" && first2.here ? { roomId: room2.id, botId: first2.bot.id, since: first2.doing?.since, switching: isPreparingPart(first2.doing) } : void 0
     };
   }
   const bot = roster?.byId?.[sessionId];
@@ -109110,7 +109112,7 @@ function MemberWorkIslandPod({
   const openMember = (entry) => {
     onClose?.();
     if (entry.state === "work" && entry.here && typeof actions.openGroupActivity === "function") {
-      actions.openGroupActivity(model.room.id, entry.bot.id, entry.doing?.since, entry.doing?.switching === true);
+      actions.openGroupActivity(model.room.id, entry.bot.id, entry.doing?.since, isPreparingPart(entry.doing));
     } else {
       actions.showDetails?.(model.room.id);
     }
@@ -110380,6 +110382,7 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
 var import_react117 = require("react");
 var import_react_dom22 = require("react-dom");
 init_i18n();
+init_text();
 var speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var desktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
@@ -110387,6 +110390,26 @@ var desktopShell = () => {
 };
 var browserDictationUsable = () => speechApi() !== void 0 && !desktopShell();
 var keepComposerFocus = (event) => event.preventDefault();
+function ComposerPartStop({ sessionId, useRoster, useWork, actions }) {
+  const roster = useRoster((value) => value);
+  const bot = roster.byId[sessionId];
+  const room2 = roster.roomsById[sessionId];
+  const stoppingAvailable = useWork((work) => {
+    if (work.turns?.[sessionId] !== void 0) return false;
+    const canStop = (entry2) => entry2?.checking === true || entry2?.switching === true && entry2.cancellable !== false;
+    if (room2 !== void 0) return work.rooms?.[room2.id]?.some(canStop) === true;
+    const entry = work.bots?.[bot?.id];
+    return entry?.roomId === void 0 && canStop(entry);
+  });
+  const owner = room2 ?? bot;
+  if (roster.readOnly || owner === void 0 || currentPart(owner) !== sessionId || !stoppingAvailable) return null;
+  const label = t("Stop");
+  const stop = () => {
+    const operation = room2 === void 0 ? actions.stopChat(bot.id) : actions.stopRoomWork(room2.id);
+    void Promise.resolve(operation).catch((error) => actions.reportError(error, "stop"));
+  };
+  return (0, import_react117.createElement)("button", { type: "button", className: "bt-icon-btn", title: label, "aria-label": label, onMouseDown: keepComposerFocus, onClick: stop }, (0, import_react117.createElement)(StopIcon));
+}
 var WORD_EDGE = /[\p{L}\p{N}]/u;
 var NON_SPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 function spacedDictation(text, beforeChar = "", afterChar = "") {
@@ -112871,7 +112894,7 @@ function GroupActivityDialog({ selection, room: room2, bot, actions, useWork, us
   const pinned = { roomId, botId, handle: snapshot?.handle };
   const scopedActions = {
     ...actions,
-    stopMemberWork: () => call("session-group-activity-stop", pinned),
+    stopMemberWork: () => call("session-group-activity-stop", { ...pinned, handle: snapshot?.stopHandle ?? pinned.handle }),
     answerApproval: (id, choice) => call("session-group-activity-answer", { ...pinned, id, choice })
   };
   const approvals = canAct && snapshot?.status === "approval" && entry?.state === "ask" ? entry.approvals.filter((item) => snapshot.approvalIds.includes(item.id)).map((item) => ({ ...item, alwaysAllow: void 0 })) : [];
@@ -116249,7 +116272,7 @@ function MemberRow({ member, entry, room: room2, roster, actions }) {
       (0, import_react133.createElement)(
         "button",
         { type: "button", className: "bt-member-open", title: label, onClick: () => {
-          if (activity) activity(room2.id, member.id, entry.doing?.since, entry.doing?.switching === true);
+          if (activity) activity(room2.id, member.id, entry.doing?.since, isPreparingPart(entry.doing));
           else actions.openSession(member.id);
         } },
         (0, import_react133.createElement)(BotMark, { bot: member, size: 32, state: markOf(entry) }),
@@ -123956,6 +123979,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.left", { id: "bot-draft", order: -120, inject: face }, DraftKeeper),
     () => shadow("conversation.input.left", { id: "bot-paste", order: -110, inject: face }, PasteGuard),
     () => shadow("conversation.input.left", { id: "bot-plus", order: -100, inject: face }, ComposerPlus),
+    () => shadow("conversation.input.right", { id: "bot-part-stop", order: 90, inject: face }, ComposerPartStop),
     () => shadow("conversation.input.right", { id: "bot-voice", order: 100, inject: face }, ComposerVoice),
     // Blocking question & approval interactions render in the conversation tail via
     // `PluginTail`; suppress DSH's own composer takeover while keeping the composer visible.

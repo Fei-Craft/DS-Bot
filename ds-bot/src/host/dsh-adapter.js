@@ -902,9 +902,17 @@ export function install(rt) {
     const decision = await (rt.projectScheduledStep?.(id, proposed, step, agent) ?? proposed)
     // A schedule gate may collapse a noise-only batch into a reject, which carries no
     // messages at all: it must pass through untouched, exactly like a reject from next().
-    if (decision?.kind === 'reject' || step !== 1 || id === undefined) return decision
+    if (decision?.kind === 'reject' || id === undefined) return decision
     const gated = gateCoordinationStep(id, step, messages, decision)
-    if (gated !== undefined) return gated
+    if (gated !== undefined) {
+      // An empty opening step ends the driver before its next inbox read.
+      if (step === 1 && gated.kind === 'reject') {
+        void agent.whenIdle?.().then(() => { if (!disposed) rt.redriveInbox?.(agent) })
+          .catch(error => rt.warn?.('ds-bot: waking queued input after stale coordination on %s failed: %s', id, error))
+      }
+      return gated
+    }
+    if (step !== 1) return decision
     if (!decision.messages.some(isWakingPreStepMessage) || (Array.isArray(messages) && !messages.some(isWakingPreStepMessage))) {
       return decision
     }
@@ -2114,23 +2122,23 @@ export function install(rt) {
   // Last pre-model gate for coordination-owned input. A queue race must never execute a
   // continuation or stale auto-retry after its work was paused/cancelled or superseded.
   const gateCoordinationStep = (sessionId, step, claimed, decision) => {
-    if (step !== 1 || !Array.isArray(claimed) || decision?.kind !== 'enter') return undefined
+    if (decision?.kind !== 'enter') return undefined
     const isCoordMessage = message => message?.source?.coordDirectContinuation === true
       && typeof message?.source?.coordWorkId === 'string'
       && message.source.coordWorkId !== ''
-    const isCoordRetryMessage = message => message?.source?.retried === true
+    const isClaimedCoordMessage = message => isWakingPreStepMessage(message)
       && typeof message?.source?.coordWorkId === 'string'
       && message.source.coordWorkId !== ''
       && typeof message?.source?.coordClaimToken === 'string'
       && message.source.coordClaimToken !== ''
-    const coordMessages = claimed.filter(isCoordMessage)
-    const coordRetryMessages = claimed.filter(isCoordRetryMessage)
-    if (coordMessages.length === 0 && coordRetryMessages.length === 0) return undefined
+    const coordMessages = step === 1 && Array.isArray(claimed) ? claimed.filter(isCoordMessage) : []
+    if (coordMessages.length === 0 && !decision.messages.some(isClaimedCoordMessage)) return undefined
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb)) return undefined
 
-    const isStaleCoordRetry = (message) => {
-      if (!isCoordRetryMessage(message)) return false
+    const isStaleCoordInput = (message) => {
+      // Opening direct continuations also check their durable binding and may adopt it.
+      if (!isClaimedCoordMessage(message) || (step === 1 && isCoordMessage(message))) return false
       const src = message.source
       const work = coordDb.getWork(src.coordWorkId)
       if (!work || work.status !== 'running') return true
@@ -2141,12 +2149,20 @@ export function install(rt) {
       return false
     }
 
-    if (coordMessages.length === 0) {
-      if (!coordRetryMessages.some(isStaleCoordRetry)) return undefined
-      const messages = decision.messages.filter(message => !isStaleCoordRetry(message))
+    const stale = new Set(decision.messages.filter(isStaleCoordInput))
+    // Ordinary stale input must not produce a clock-only opening. Preserve
+    // the existing empty-batch contract of the direct-continuation gate.
+    const emptyStep = () => step === 1 && stale.size > 0 ? { kind: 'reject' } : { kind: 'enter', messages: [] }
+    const filteredStep = messages => {
       if (messages.length === decision.messages.length) return undefined
-      if (messages.some(message => message?.source?.kind !== 'runtime-context')) return { ...decision, messages }
-      return { kind: 'enter', messages: [] }
+      const hasInput = stale.size === 0
+        ? messages.some(message => message?.source?.kind !== 'runtime-context')
+        : messages.some(message => isWakingPreStepMessage(message) || (step > 1 && claimed?.includes(message)))
+      return hasInput ? { ...decision, messages } : emptyStep()
+    }
+    if (coordMessages.length === 0) {
+      if (stale.size === 0) return undefined
+      return filteredStep(decision.messages.filter(message => !stale.has(message)))
     }
 
     const pendingMatches = (workRow, src) => pendingContinuationsOf(workRow).some(item =>
@@ -2232,7 +2248,7 @@ export function install(rt) {
 
     const remainingValidCounts = new Map(validCounts)
     const messages = decision.messages.filter((message) => {
-      if (isStaleCoordRetry(message)) return false
+      if (stale.has(message)) return false
       if (!isCoordMessage(message)) return true
       sawCoordInDecision = true
       const key = preStepContinuationKey(sessionId, message.source)
@@ -2243,11 +2259,8 @@ export function install(rt) {
       }
       return false
     })
-    if (!sawCoordInDecision && validCounts.size === 0) return { kind: 'enter', messages: [] }
-    const removedAny = messages.length !== decision.messages.length
-    if (!removedAny) return undefined
-    if (messages.some(message => message?.source?.kind !== 'runtime-context')) return { ...decision, messages }
-    return { kind: 'enter', messages: [] }
+    if (!sawCoordInDecision && validCounts.size === 0) return emptyStep()
+    return filteredStep(messages)
   }
 
   const watchBusySessionsForIdle = () => {
@@ -3260,19 +3273,18 @@ export function install(rt) {
     }
 
     if (event.type === 'turn/ended' || event.type === 'turn/yielded' || event.type === 'turn/failed' || event.type === 'turn/aborted') {
-      clearPreStepAcceptedContinuations(sessionId)
-      if (Number.isInteger(event.turn)) {
-        const prev = latestObservedTurn.get(sessionId)
-        if (prev === undefined || event.turn >= prev.turn) {
-          latestObservedTurn.set(sessionId, { turn: event.turn, active: false })
+      const latest = latestObservedTurn.get(sessionId)
+      const olderTurn = Number.isInteger(event.turn) && latest !== undefined && event.turn < latest.turn
+      const fallbackYield = olderTurn ? undefined : fallbackYieldedSessions.get(sessionId)
+      if (!olderTurn) {
+        clearPreStepAcceptedContinuations(sessionId)
+        if (Number.isInteger(event.turn)) latestObservedTurn.set(sessionId, { turn: event.turn, active: false })
+        if (fallbackYield !== undefined) {
+          fallbackYieldedSessions.delete(sessionId)
+          if (Number.isInteger(event.turn)) recentFallbackYieldTurns.set(sessionId, event.turn)
         }
+        pendingFallbackNoteAcks.delete(sessionId)
       }
-      const fallbackYield = fallbackYieldedSessions.get(sessionId)
-      if (fallbackYield !== undefined) {
-        fallbackYieldedSessions.delete(sessionId)
-        if (Number.isInteger(event.turn)) recentFallbackYieldTurns.set(sessionId, event.turn)
-      }
-      pendingFallbackNoteAcks.delete(sessionId)
 
       // Snapshot this turn's committed delivery evidence, then clear it: the turn is over, so
       // its evidence must never grant ownership or cancellation authority for LATER turns.
@@ -3282,9 +3294,17 @@ export function install(rt) {
         && turnObservedUserMessages.get(sessionId)?.has(event.turn) === true
       clearTurnDeliveryEvidence(sessionId, event.turn)
 
-      const initialActive = pruneStaleActiveClaim(sessionId, { turnEnded: true })
+      const initialActive = olderTurn ? activeClaims.get(sessionId) : pruneStaleActiveClaim(sessionId, { turnEnded: true })
       let active = initialActive
-      if (active) {
+      const parkedSwitchClaim = event.type === 'turn/aborted'
+        && event.parkedClaimSources?.some(source => matchesActiveRetryDelivery(source, initialActive)) === true
+      // Cancelled-switch cleanup can finish after the next turn is already live.
+      // An older terminal event needs ownership evidence before touching that claim.
+      if (olderTurn && active !== undefined && !parkedSwitchClaim && !infoMatchesClaim(event.info, active)
+        && !exactTurnDeliveryEvidence(sessionId, event, active.deliveryKey, turnEvidence)) active = undefined
+      // Stopping a parked claim needs the exact generation, even when a user
+      // opened the turn. This is cancellation authority, not input admission.
+      if (active && !parkedSwitchClaim) {
         const exact = exactTurnDeliveryEvidence(sessionId, event, active.deliveryKey, turnEvidence)
         // `info` is the message that OPENED this turn (never a steered/joined one): when it
         // names this exact coordDb work AND matches its claim generation (`coordClaimToken` /
@@ -3479,14 +3499,12 @@ export function install(rt) {
         return
       }
       clearTurnDeliveryEvidence(sessionId, event.turn)
-      activeClaims.delete(sessionId)
-      if (activeWorkClaims.get(active.workId) === sessionId) activeWorkClaims.delete(active.workId)
-      retryHeldAdoptions(sessionId)
+      if (!releaseClaimRecord(sessionId, active)) retryHeldAdoptions(sessionId)
       void scanPendingDirectContinuations()
 
       const work = coordDb.getWork(active.workId)
       if (!work) return
-      if (event.type === 'turn/aborted' && event.cancelCause === 'disposed') {
+      if (event.type === 'turn/aborted' && (event.cancelCause === 'disposed' || event.preserveWork === true)) {
         return
       }
       // If a running work was paused/held while its DSH turn was in flight, releasing the
@@ -3507,7 +3525,7 @@ export function install(rt) {
         return
       }
       const isYielded = event.type === 'turn/yielded' || fallbackYield !== undefined || event.reasonKind === 'yielded'
-      const deliveryCommitted = event.hadUserMessage === true
+      const deliveryCommitted = (event.hadUserMessage === true && !parkedSwitchClaim)
         || event.verifiedConsumed === true
         || sourceClaimsDeliveryKey(event.info, active.deliveryKey)
         || sourceClaimsDeliveryKey(event.source, active.deliveryKey)
@@ -4329,6 +4347,7 @@ export function install(rt) {
         if (agent) {
           // A turn can commit or be replaced while subagents stop or the session loads.
           const stillOwnsExecutionOnSession = directAuthority || ownsLiveCommittedTurn()
+          if (stillOwnsExecutionOnSession) rt.cancelPartSwitch?.(sessionId)
           if (stillOwnsExecutionOnSession && agent.status === 'running' && typeof agent.cancel === 'function') {
             const turn = rt.live?.get?.(sessionId)?.turn
             try {

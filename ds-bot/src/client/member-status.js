@@ -3,6 +3,7 @@ import { BotMark, RoomAvatar, colorOf, toolState } from './mark.js'
 import { inkText } from './inks.js'
 import { ChevronDownIcon, ChevronRightIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
+import { isPreparingPart } from './text.js'
 import { SPRING_TAP, spring } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
 import { IslandPanel, IslandPod, useIslandExit } from './ui/island.js'
@@ -51,7 +52,7 @@ export function busyMembers(room, work, roster, computer = NO_COMPUTER) {
 // The capsule leaves out the round's current speaker, which its round shows.
 const dockMembers = busy => busy.filter(entry => !(entry.state === 'work' && entry.here && entry.doing.speaking === true))
 
-export const workState = doing => (doing?.switching ? 'thinking' : toolState(doing?.tool ?? ''))
+export const workState = doing => (isPreparingPart(doing) ? 'thinking' : toolState(doing?.tool ?? ''))
 
 // The groups a Bot is at work in.
 export function botGroupWork(botId, work, roster) {
@@ -121,7 +122,7 @@ export function memberWorkIslandModel({ sessionId, roster, work = NO_WORK, compu
       ariaLabel,
       faces: items.slice(0, FACES_MAX).map(entry => ({ bot: entry.bot, ask: entry.state === 'ask', state: workState(entry.doing) })),
       activity: !expandable && first.state === 'work' && first.here
-        ? { roomId: room.id, botId: first.bot.id, since: first.doing?.since, switching: first.doing?.switching === true }
+        ? { roomId: room.id, botId: first.bot.id, since: first.doing?.since, switching: isPreparingPart(first.doing) }
         : undefined,
     }
   }
@@ -168,7 +169,7 @@ export function MemberWorkIslandPod({
   const openMember = (entry) => {
     onClose?.()
     if (entry.state === 'work' && entry.here && typeof actions.openGroupActivity === 'function') {
-      actions.openGroupActivity(model.room.id, entry.bot.id, entry.doing?.since, entry.doing?.switching === true)
+      actions.openGroupActivity(model.room.id, entry.bot.id, entry.doing?.since, isPreparingPart(entry.doing))
     } else {
       actions.showDetails?.(model.room.id)
     }

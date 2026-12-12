@@ -232,6 +232,21 @@ test('a Bot\'s own chat shows the groups it is at work in, unless its own chat r
   assert.equal(pod('b', multiAway), null)
 })
 
+test('the island opens a group context check as pending activity', () => {
+  const work = { bots: {}, rooms: { r1: [{ botId: 'a', since: 12, checking: true }] }, approvals: [] }
+  const single = pod('r1', work)
+  assert.deepEqual(plain(single.calls), [['activity', 'r1', 'a', 12, true]])
+
+  const expanded = pod('r1', {
+    ...work,
+    rooms: { r1: [...work.rooms.r1, { botId: 'b', since: 20, tool: 'read' }] },
+  }, { open: true })
+  const rows = findAll(expanded.tree, node => node.props?.className === 'bt-mw-island-btn')
+  assert.equal(rows.length, 2)
+  rows[0].props.onClick()
+  assert.deepEqual(plain(expanded.calls), [['toggle'], ['close'], ['activity', 'r1', 'a', 12, true]])
+})
+
 test('the island pod says what a member does in its call\'s own words, and that it moves to a fresh conversation', () => {
   const label = doing => pod('r1', { bots: {}, rooms: { r1: [{ botId: 'a', since: 1, ...doing }] }, approvals: [] }).label
   assert.equal(label({ tool: 'pwsh', note: 'Download Ghidra 12.1.4 and check its hash.' }), 'Anvil · Download Ghidra 12.1.4 and check its hash…')
