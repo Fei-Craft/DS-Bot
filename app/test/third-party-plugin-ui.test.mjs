@@ -937,3 +937,163 @@ test('ctx.theme.getTheme() stays accurate and referentially stable when Mutation
 
   mod.resetExternalUiPluginsForTest()
 })
+
+test('re-entrant mode listener DOM switch + eager getTheme() preserves batch order and mid-dispatch disposal cancels remaining listeners', async () => {
+  const runTwoFlushScenario = async (readEagerly) => {
+    const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+    const slots = mod.createSlotRegistry()
+    const runtime = mod.createPluginRuntime({ slots })
+    let capturedCtx = null
+    const log = []
+
+    const paint = (mode) => {
+      if (mode === 'dark') fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+      else fakeDoc.body.removeAttribute('data-ds-dark-theme')
+      fakeDoc.documentElement.dataset.dsThemeSource = mode
+    }
+
+    const dshLoader = mod.createDshClientLoader({
+      targetGlobal: sandbox,
+      scriptLoader: async () => {
+        sandbox.__ModuleLoader__.load({
+          id: 'dsh-reentrant-probe',
+          factory: () => ({
+            apply(ctx) {
+              capturedCtx = ctx
+            },
+          }),
+        })
+      },
+    })
+
+    await mod.syncExternalUiPlugins(runtime, {
+      dshLoader,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          plugins: [{
+            id: 'dsh:dsh-reentrant-probe',
+            name: 'Reentrant Probe',
+            source: 'dsh-bundle',
+            kind: 'dsh-client',
+            packageName: 'dsh-reentrant-probe',
+            url: '/api/ui-plugins/files/dsh%3Adsh-reentrant-probe/client.js',
+            assetsBase: '/api/ui-plugins/files/dsh%3Adsh-reentrant-probe/',
+          }],
+        }),
+      }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    capturedCtx.theme.mode.subscribe(() => {
+      const mode = capturedCtx.theme.getSnapshot()
+      log.push(`mode:${mode}`)
+      if (mode === 'dark') {
+        paint('light')
+        if (readEagerly) capturedCtx.theme.getTheme()
+      }
+    })
+    capturedCtx.on('theme/change', (snap) => {
+      log.push(`theme:${snap.revision}:${snap.active.id}:${capturedCtx.theme.getSnapshot()}`)
+    })
+
+    paint('dark')
+    fakeDoc.flushMutations()
+    fakeDoc.flushMutations()
+    mod.resetExternalUiPluginsForTest()
+    return log
+  }
+
+  const withoutEagerRead = await runTwoFlushScenario(false)
+  const withEagerRead = await runTwoFlushScenario(true)
+  assert.deepEqual(withoutEagerRead, [
+    'mode:dark',
+    'theme:1:dark:dark',
+    'mode:light',
+    'theme:2:light:light',
+  ])
+  assert.deepEqual(withEagerRead, withoutEagerRead)
+
+  // Mid-dispatch disposal cancels remaining listeners on both mode and theme/change,
+  // and post-dispose ctx.on() registrations never attach to the retired event bus.
+  for (const disposeFrom of ['mode', 'theme']) {
+    const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: true })
+    const slots = mod.createSlotRegistry()
+    const runtime = mod.createPluginRuntime({ slots })
+    let capturedCtx = null
+    const calls = []
+
+    const dshLoader = mod.createDshClientLoader({
+      targetGlobal: sandbox,
+      scriptLoader: async () => {
+        sandbox.__ModuleLoader__.load({
+          id: 'dsh-dispose-probe',
+          factory: () => ({
+            apply(ctx) {
+              capturedCtx = ctx
+            },
+          }),
+        })
+      },
+    })
+
+    await mod.syncExternalUiPlugins(runtime, {
+      dshLoader,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          plugins: [{
+            id: 'dsh:dsh-dispose-probe',
+            name: 'Dispose Probe',
+            source: 'dsh-bundle',
+            kind: 'dsh-client',
+            packageName: 'dsh-dispose-probe',
+            url: '/api/ui-plugins/files/dsh%3Adsh-dispose-probe/client.js',
+            assetsBase: '/api/ui-plugins/files/dsh%3Adsh-dispose-probe/',
+          }],
+        }),
+      }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    capturedCtx.theme.subscribe(() => {
+      calls.push('mode-1')
+      if (disposeFrom === 'mode') runtime.dispose()
+    })
+    capturedCtx.theme.subscribe(() => {
+      calls.push('mode-2')
+    })
+    capturedCtx.on('theme/change', () => {
+      calls.push('theme-1')
+      if (disposeFrom === 'theme') runtime.dispose()
+    })
+    capturedCtx.on('theme/change', () => {
+      calls.push('theme-2')
+    })
+
+    fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+    fakeDoc.documentElement.dataset.dsThemeSource = 'dark'
+    fakeDoc.flushMutations()
+
+    if (disposeFrom === 'mode') {
+      assert.deepEqual(calls, ['mode-1'], 'disposing from mode listener 1 cancels mode listener 2 and theme/change')
+    } else {
+      assert.deepEqual(calls, ['mode-1', 'mode-2', 'theme-1'], 'disposing from theme listener 1 cancels theme listener 2')
+    }
+
+    let staleCalled = 0
+    const off = capturedCtx.on('theme/change', () => { staleCalled += 1 })
+    off()
+    capturedCtx.emit('theme/change', capturedCtx.theme.getTheme())
+    assert.equal(staleCalled, 0, 'ctx.on() after dispose does not retain listeners')
+
+    let staleStillNotCalled = 0
+    capturedCtx.on('theme/change', () => { staleStillNotCalled += 1 })
+    capturedCtx.emit('theme/change', capturedCtx.theme.getTheme())
+    assert.equal(staleStillNotCalled, 0, 'ctx.on() on disposed context ignores registration even without calling disposer')
+
+    mod.resetExternalUiPluginsForTest()
+  }
+})

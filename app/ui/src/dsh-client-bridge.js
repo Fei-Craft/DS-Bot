@@ -188,18 +188,25 @@ function assertRpcTarget(channel, endpoint) {
 function createStaticObservable(initial) {
   const listeners = new Set()
   let value = initial
+  let closed = false
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
+      if (closed || typeof listener !== 'function') return () => {}
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     set(next) {
-      if (Object.is(value, next)) return
+      if (closed || Object.is(value, next)) return
       value = next
       for (const listener of Array.from(listeners)) {
+        if (closed || !listeners.has(listener)) continue
         try { listener() } catch { /* ignore */ }
       }
+    },
+    dispose() {
+      closed = true
+      listeners.clear()
     },
   }
 }
@@ -385,10 +392,15 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
   const sync = () => {
     if (disposed) return
     refresh()
-    mode.set(currentMode)
-    if (disposed || notifiedRevision === revision) return
-    notifiedRevision = revision
-    onChange?.(snapshot)
+    // Capture the batch state before notifying mode listeners so a re-entrant DOM
+    // mutation + eager getTheme() read cannot consume this batch's revision or skip
+    // the next observer delivery.
+    const batchMode = currentMode
+    const batchSnapshot = snapshot
+    mode.set(batchMode)
+    if (disposed || notifiedRevision >= batchSnapshot.revision) return
+    notifiedRevision = batchSnapshot.revision
+    onChange?.(batchSnapshot)
   }
 
   const getTheme = () => {
@@ -422,6 +434,7 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
       disposed = true
       observer?.disconnect()
       observer = null
+      mode.dispose()
     },
   }
 }
@@ -640,6 +653,7 @@ export function createDshClientLoader({
       const set = eventBus.get(event)
       if (!set) return
       for (const listener of Array.from(set)) {
+        if (!set.has(listener)) continue
         runIsolated(`event:${String(event)}`, listener, ...args)
       }
     }
@@ -736,13 +750,18 @@ export function createDshClientLoader({
       },
       on: (event, listener) => {
         if (typeof listener !== 'function') return () => {}
-        let set = eventBus.get(event)
-        if (!set) {
-          set = new Set()
-          eventBus.set(event, set)
-        }
-        set.add(listener)
-        return ctx.effect(() => () => { set.delete(listener) })
+        return ctx.effect(() => {
+          let set = eventBus.get(event)
+          if (!set) {
+            set = new Set()
+            eventBus.set(event, set)
+          }
+          set.add(listener)
+          return () => {
+            set.delete(listener)
+            if (set.size === 0 && eventBus.get(event) === set) eventBus.delete(event)
+          }
+        })
       },
       once: (event, listener) => {
         if (typeof listener !== 'function') return () => {}
