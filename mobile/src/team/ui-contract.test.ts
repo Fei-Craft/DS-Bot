@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote } from '../screens/chat/settled.ts'
+import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote } from '../screens/chat/settled.ts'
 import { setLang, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 
@@ -40,6 +40,18 @@ test('handoffTitleOf decodes host browser_handoff answer reasons in both languag
   assert.equal(handoffTitleOf('confirmation'), 'Confirmation needed')
   assert.equal(handoffTitleOf('other'), 'Your turn in the browser')
   setLang('system')
+})
+
+test('a settled confirmation keeps its recorded body and answer inputs', () => {
+  const view = { type: 'stack', children: [
+    { type: 'text', text: 'Review the release before publishing.' },
+    { type: 'confirm', id: 'publish', confirmLabel: 'Publish' },
+  ] }
+  const inputs = { rollout: 50 }
+  assert.deepEqual(settledViewReplies({
+    views: [{ id: 'approval', title: 'Release approval', view }],
+    answers: [{ id: 'approval', action: 'publish', values: { confirmed: true, inputs } }],
+  }), [{ id: 'approval', title: 'Release approval', view, detail: 'Publish', inputs }])
 })
 
 test('roomTitle localizes only the host-generated You prefix', () => {

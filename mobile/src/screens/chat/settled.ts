@@ -1,4 +1,6 @@
 import { t } from '../../ui/i18n.ts'
+import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import type { ChatItem } from './items.tsx'
 
 export interface SettledQuestionData {
   id?: string
@@ -53,6 +55,17 @@ export function settledQuestionPicks(
     }),
     ...(custom !== '' ? [{ label: custom, letter: String.fromCharCode(65 + options.length) }] : []),
   ]
+}
+
+export function settledViewReplies(item: Pick<ChatItem, 'views' | 'answers'>) {
+  return (item.views ?? []).map((entry, index) => {
+    const answer = item.answers?.find(candidate => candidate.id === entry.id) ?? item.answers?.[index]
+    return {
+      ...entry,
+      detail: answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : '',
+      inputs: answer?.values?.inputs,
+    }
+  })
 }
 
 export function handoffTitleOf(reason?: string): string {

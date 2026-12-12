@@ -48,11 +48,12 @@ export function ViewCard({ sessionId, id, draftId, title, root, p, readOnly, dis
 // a placeholder only where it sits, like the desktop's errored cell.
 // `root` is the blueprint's root node (stack, options, form, …), as the computer stores it.
 // The body is frameless so the Needs-you inbox can render the same content inline.
-export function ViewBlueprintBody({ sessionId, id, draftId, root, p, readOnly, displayOnly, unframed, onSettled }: {
+export function ViewBlueprintBody({ sessionId, id, draftId, root, initialInputs, p, readOnly, displayOnly, unframed, onSettled }: {
   sessionId: string
   id?: string
   draftId?: string
   root: unknown
+  initialInputs?: Record<string, unknown>
   p: Palette
   readOnly?: boolean
   displayOnly?: boolean
@@ -62,7 +63,11 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, p, readOnly, d
   const identity = id ?? draftId
   const draftKey = identity === undefined ? undefined : `view:${sessionId}:${identity}`
   const drafts = useDrafts()
-  const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => collectInputs(root))
+  const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => {
+    const defaults = collectInputs(root)
+    for (const [id, value] of Object.entries(initialInputs ?? {})) defaults.set(id, value)
+    return defaults
+  })
   const [lets] = useState<Map<string, unknown>>(() => collectLets(root))
   const [done, setDone] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
