@@ -279,7 +279,13 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    the top edge, its own surface under the buttons, and the band over it still drags the
    window. Where the chrome top already clears the title bar the band is 0. */
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
-html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
+/* A pane that reaches the window top carries a real child for the drag band. The host marks the
+   body's direct children no-drag with an ID in the selector, which outweighs anything we could put
+   on the pane itself, and an app-region on a ::before is not counted at all - a child is the one
+   form that both escapes that rule and is collected. The band is the pane's own top padding. */
+html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);pointer-events:none}
+html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)>.bt-caption-drag{position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag;app-region:drag;z-index:1}
+html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)[data-leaving]>.bt-caption-drag{display:none}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:

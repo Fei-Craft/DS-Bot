@@ -26,6 +26,7 @@ import { currentPart, previewOf } from './text.js'
 import { t } from './i18n.js'
 import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
 import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
+import { CaptionDrag } from './caption-drag.js'
 
 export { InboxEntry, InboxIcon, inboxItems, waitLineOf, waitsOf }
 
@@ -703,6 +704,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   }, [tab, shown.length])
 
   return h('div', { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
+    h(CaptionDrag),
     h(OptionKeyGuard),
     h(Dialog, { variant: 'sheet', local: true, ariaModal: Boolean(modal), focusTrap: false, dialogRef: paneRef, label: t('Inbox'), onClose: () => actions.closeInbox?.(), className: 'bt-ib-page', dataAttrs: { onKeyDown: onKey, onFocusCapture } },
       h('div', { className: 'bt-ib-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, announcement),
