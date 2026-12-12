@@ -6632,7 +6632,9 @@ export function install(rt) {
       }
     } else if (index < parts.length - 1) {
       for (const item of items) {
-        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post' || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
+        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post'
+          || item.view !== undefined || item.views !== undefined
+          || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
           item.sessionId = part.sessionId
         }
       }

@@ -66676,7 +66676,11 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react40.createElement)(SettledView, { title: shown.title, view: shown.view, closed, sessionId })
     );
   }
-  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title: shown.title, view: shown.view, sessionId }));
+  return (0, import_react40.createElement)(TranscriptView, { cellRef, title: shown.title, view: shown.view, sessionId });
+}
+function TranscriptView({ cellRef, title, view, sessionId }) {
+  if (view === null || typeof view !== "object" || Array.isArray(view)) return (0, import_react40.createElement)(CellEmpty);
+  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title, view, sessionId }));
 }
 function ClosedView({ title, view, closed, sessionId }) {
   return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { title, view, closed, sessionId }));
@@ -66741,7 +66745,7 @@ function AnsweredView({ node }) {
   if (view === null || typeof view !== "object" || view.view === void 0) return (0, import_react40.createElement)(CellEmpty);
   const answers = Array.isArray(payload.answers) ? payload.answers : [];
   const answer = answers.find((entry) => entry?.id === view.id) ?? answers[0] ?? null;
-  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer }));
+  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer, sessionId: data.sessionId }));
 }
 function AnsweredReply({ node }) {
   const data = node?.data ?? {};
@@ -79172,7 +79176,6 @@ var MemoBubbles = memo(Bubbles, void 0, "Bubbles");
 var MemoRelayEvent = memo(RelayEvent, void 0, "RelayEvent");
 var fallbackBotCache = /* @__PURE__ */ new WeakMap();
 var wholeLoaderCache = /* @__PURE__ */ new WeakMap();
-var viewArgsCache = /* @__PURE__ */ new WeakMap();
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row);
   if (!cached || cached.id !== id || cached.name !== name || cached.color !== color) {
@@ -79198,18 +79201,6 @@ function stableWhole(row, actions) {
       }
     };
     wholeLoaderCache.set(row, cached);
-  }
-  return cached.value;
-}
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row);
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: (name) => name === "title" ? row.title : void 0, value: (name) => name === "view" ? row.view : void 0 }
-    };
-    viewArgsCache.set(row, cached);
   }
   return cached.value;
 }
@@ -79252,10 +79243,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return cardBoundary("answer", (0, import_react63.createElement)(AnsweredReply, { key, node: { data: row } }));
     // A question or view card closed without an answer on it.
     case "closed":
-      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }));
+      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }));
     // A display-only view replays from the blueprint the host kept on the call.
     case "view":
-      return cardBoundary("view", (0, import_react63.createElement)(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }));
+      return cardBoundary("view", (0, import_react63.createElement)(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }));
     case "bot": {
       const partSessionId = row.sessionId ?? sessionId;
       const reactionId = hasUi ? botReactionIdentity({
@@ -109545,8 +109536,8 @@ function findCleanHistoryAnchor(scope, ownHost) {
   }
   const scroller = scope.querySelector("[data-bt-scroll]");
   if (!scroller) return null;
-  const column = scroller.querySelector("[data-bt-column]");
-  if (!column || hasForeignEarlier(column)) return null;
+  const column = scroller.querySelector("[data-bt-column]") ?? scroller;
+  if (hasForeignEarlier(column)) return null;
   return { parent: column, before: column.firstChild };
 }
 function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMountedChange }) {

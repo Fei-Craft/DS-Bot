@@ -80,8 +80,8 @@ function findCleanHistoryAnchor(scope, ownHost) {
   }
   const scroller = scope.querySelector('[data-bt-scroll]')
   if (!scroller) return null
-  const column = scroller.querySelector('[data-bt-column]')
-  if (!column || hasForeignEarlier(column)) return null
+  const column = scroller.querySelector('[data-bt-column]') ?? scroller
+  if (hasForeignEarlier(column)) return null
   return { parent: column, before: column.firstChild }
 }
 

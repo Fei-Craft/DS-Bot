@@ -80,11 +80,27 @@ test('a view row renders as a view card from its blueprint', () => {
     { kind: 'bot', text: 'done', time: 3 * MINUTE },
   ]
   const rows = [...ChatRows({ items, sessionId: 'b', roster, actions: {} })]
-  assert.deepEqual(shape(rows), ['EarlierUser', 'WidgetCell', 'bot:done'])
+  assert.deepEqual(shape(rows), ['EarlierUser', 'TranscriptView', 'bot:done'])
   // The card draws the blueprint, not nothing: run the cell and look inside.
   const cell = rows[1]
   const rendered = cell.type(cell.props)
   assert.equal(rendered.props.className, 'bt-q-inline')
+})
+
+test('an earlier table retains its persisted blueprint when a newer call reuses its id', () => {
+  const view = { type: 'table', columns: [{ key: 'status', label: 'Status' }], rows: [['Ready']] }
+  const unrelated = { title: 'New card', view: { type: 'confirm', id: 'confirm' }, interactive: true }
+  const [cell] = ChatRows({
+    items: [{ kind: 'view', title: 'Milestones', view, callId: 'call_0', sessionId: 'older' }],
+    sessionId: 'b',
+    roster: { ...roster, resolvedViews: { b: { call_0: unrelated } } },
+    actions: {},
+  })
+  const rendered = cell.type(cell.props)
+  assert.equal(rendered.props.className, 'bt-q-inline')
+  assert.equal(rendered.children[0].props.title, 'Milestones')
+  assert.equal(rendered.children[0].props.view, view)
+  assert.equal(rendered.children[0].props.sessionId, 'older')
 })
 
 test('with the clock, a time separator sits above the first entry and after each pause of half an hour', () => {

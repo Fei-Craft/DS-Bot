@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote } from '../screens/chat/settled.ts'
+import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledFormFieldValue, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
 import { setLang, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 
@@ -40,6 +40,44 @@ test('handoffTitleOf decodes host browser_handoff answer reasons in both languag
   assert.equal(handoffTitleOf('confirmation'), 'Confirmation needed')
   assert.equal(handoffTitleOf('other'), 'Your turn in the browser')
   setLang('system')
+})
+
+test('a settled confirmation keeps its recorded body and answer inputs', () => {
+  const view = { type: 'stack', children: [
+    { type: 'text', text: 'Review the release before publishing.' },
+    { type: 'confirm', id: 'publish', confirmLabel: 'Publish' },
+  ] }
+  const inputs = { rollout: 50 }
+  const answer = { id: 'approval', action: 'publish', values: { confirmed: true, inputs } }
+  assert.deepEqual(settledViewReplies({
+    views: [{ id: 'approval', title: 'Release approval', view }],
+    answers: [answer],
+  }), [{ id: 'approval', title: 'Release approval', view, detail: 'Publish', answer }])
+})
+
+test('settled forms and options replay complete values only on the answered node', () => {
+  const note = 'Please confirm the release notes. '.repeat(10).trim()
+  const form = { type: 'form', id: 'release', fields: [{ id: 'note', label: 'Note', multiline: true }] }
+  const options = { type: 'options', id: 'lanes', options: [{ label: 'Ship now' }], multi: true, allowCustom: true }
+  const selected = ['Ship now', 'After approval']
+  const [formReply, optionsReply] = settledViewReplies({
+    views: [{ id: 'form', title: 'Release', view: form }, { id: 'pick', title: 'Pick a lane', view: options }],
+    answers: [{ id: 'pick', action: options.id, values: { selected } }, { id: 'form', action: form.id, values: { fields: { note } } }],
+  })
+  assert.equal(settledViewValues(formReply.answer, form.id)?.fields?.note, note)
+  assert.deepEqual(settledViewValues(optionsReply.answer, options.id)?.selected, selected)
+  assert.equal(settledViewValues(optionsReply.answer, form.id), undefined)
+})
+
+test('a settled form leaves an unsubmitted field blank even when the blueprint has a default', () => {
+  const view = { type: 'form', id: 'release', fields: [{ id: 'note', value: 'Draft release' }, { id: 'owner', value: 'Team' }] }
+  const [reply] = settledViewReplies({
+    views: [{ id: 'form', title: 'Release', view }],
+    answers: [{ id: 'form', action: view.id, values: { fields: { owner: 'Release manager' } } }],
+  })
+  const fields = settledViewValues(reply.answer, view.id)?.fields
+  assert.ok(fields)
+  assert.deepEqual(view.fields.map(field => settledFormFieldValue(fields, field.id)), ['', 'Release manager'])
 })
 
 test('roomTitle localizes only the host-generated You prefix', () => {
