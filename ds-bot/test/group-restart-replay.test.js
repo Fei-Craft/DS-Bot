@@ -1713,7 +1713,7 @@ test('pruned/duplicate legacy cold-reconstructed rows and lifecycle events stay 
     members: [admin.id],
     sessions: { [admin.id]: 'm-b1-14' },
     seen: { [admin.id]: 4 },
-    seq: 8,
+    seq: 9,
     // Simulate a state.json room.log whose tail was overwritten by v0.4.11 cold-reconstructed dirty rows.
     log: [
       { seq: 5, who: 'User', text: 'Legacy alpha token-needle', rpcId: 'rpc-dup-1', messageId: 'msg-dup-1', eventSeq: 10, eventSession: roomSid, originTime: tOld, dispatch: 'pending', time: tOld + 86_400_000 },
@@ -1747,6 +1747,8 @@ test('pruned/duplicate legacy cold-reconstructed rows and lifecycle events stay 
   rt.ledger.append(book, { event: 'dispatched', targetSeq: 7, all: true, time: tOld + 86_400_205 })
   // seq 8: genuine modern user message (must remain visible everywhere).
   rt.ledger.append(book, { seq: 8, who: 'User', text: 'Fresh modern token-needle', rpcId: 'rpc-mod-8', messageId: 'msg-mod-8', eventSeq: 30, eventSession: roomSid, session: true, time: tOld + 90_000_000 })
+  // seq 9: structured goal notice carrying `event: 'start'` + `kind: 'notice'` (must NOT be mistaken for a ledger lifecycle event).
+  rt.ledger.append(book, { seq: 9, who: 'DS Bot', kind: 'notice', reason: 'goal', event: 'start', title: 'Launch', stage: 1, count: 2, next: 'Build', text: 'Goal started', time: tOld + 90_000_100 })
   await rt.ledger.written(book)
 
   const roomEvents = [
@@ -1769,21 +1771,22 @@ test('pruned/duplicate legacy cold-reconstructed rows and lifecycle events stay 
   const searchRedacted = rt.groupSearch(room.id, 'redacted-needle')
   assert.deepEqual(searchRedacted.results.map(h => h.seq), [3], 'groupSearch must exclude superseded skipped redacted cold rows')
 
-  // 2. groupLinesAfter(roomId) with undefined `since` (approval-review) must exclude all event records and all dirty rows (seq 5, 6, 7).
+  // 2. groupLinesAfter(roomId) with undefined `since` (approval-review) must exclude all ledger lifecycle events and dirty rows (seq 5, 6, 7), while preserving structured goal notices (seq 9).
   const allAfter = await rt.groupLinesAfter(room.id)
-  assert.equal(allAfter.some(line => line.event !== undefined), false, 'groupLinesAfter(undefined) must never return ledger lifecycle events')
-  assert.deepEqual(allAfter.map(line => line.seq), [1, 2, 3, 4, 8], 'groupLinesAfter(undefined) must hide legacy cold duplicates')
+  assert.equal(allAfter.some(line => !Number.isInteger(line.seq)), false, 'groupLinesAfter(undefined) must never return ledger lifecycle events')
+  assert.deepEqual(allAfter.map(line => line.seq), [1, 2, 3, 4, 8, 9], 'groupLinesAfter(undefined) must hide legacy cold duplicates while keeping goal notices')
 
-  // 3. groupLinesAfter(roomId, 4) (memory-review cursor after seq 4) must see ONLY seq 8, never seq 5..7.
+  // 3. groupLinesAfter(roomId, 4) (memory-review cursor after seq 4) must see ONLY seq 8 & 9, never seq 5..7.
   const deltaAfter = await rt.groupLinesAfter(room.id, 4)
-  assert.deepEqual(deltaAfter.map(line => line.seq), [8], 'memory-review cursor must not re-ingest legacy cold duplicates')
+  assert.deepEqual(deltaAfter.map(line => line.seq), [8, 9], 'memory-review cursor must not re-ingest legacy cold duplicates')
 
-  // 4. groupLine must hide dirty seq 5, 6, 7 while still returning real seq 1, 3, 8.
+  // 4. groupLine must hide dirty seq 5, 6, 7 while still returning real seq 1, 3, 8, and goal notice seq 9.
   assert.equal(await rt.groupLine(room.id, 5), undefined)
   assert.equal(await rt.groupLine(room.id, 6), undefined)
   assert.equal(await rt.groupLine(room.id, 7), undefined)
   assert.equal((await rt.groupLine(room.id, 1))?.seq, 1)
   assert.equal((await rt.groupLine(room.id, 8))?.seq, 8)
+  assert.equal((await rt.groupLine(room.id, 9))?.event, 'start')
 
   // 5. searchGroupLog (read_group_chat query) must hide dirty seq 5, 6, 7.
   const botSearchToken = await rt.searchGroupLog(room.id, 'token-needle')
@@ -1801,7 +1804,7 @@ test('pruned/duplicate legacy cold-reconstructed rows and lifecycle events stay 
   const latestOut = await readTool.execute({ group: room.name }, { agent: { id: admin.sessionId } })
   assert.ok(latestOut.includes('Alpha reply') && latestOut.includes('Fresh modern token-needle'), `read_group_chat latest should restore real room.log tail: ${latestOut}`)
   assert.equal(latestOut.includes('already-replayed'), false, `read_group_chat latest must not show dirty duplicate rows: ${latestOut}`)
-  assert.deepEqual(room.log.map(line => line.seq), [1, 2, 3, 4, 8], 'room.log must strip legacy cold duplicates and backfill real tail')
+  assert.deepEqual(room.log.map(line => line.seq), [1, 2, 3, 4, 8, 9], 'room.log must strip legacy cold duplicates and backfill real tail')
 
   // 7. rowsView / groupRows must also exclude un-superseded dirty duplicate seq 7.
   const rows = rt.groupRows(room.id, 1, 8)
