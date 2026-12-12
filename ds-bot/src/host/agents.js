@@ -32,7 +32,7 @@ export function install(rt) {
     return agent
   }
 
-  async function createAgentSession(agentId, workspaceId, agentPreset, workDir) {
+  async function createAgentSession(agentId, workspaceId, agentPreset, workDir, signal) {
     writeCheck()
     const agent = record(agentId)
     // A known workspace id or explicit working directory wins; anything else gets the team's own.
@@ -54,6 +54,7 @@ export function install(rt) {
     const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
       ? agentPreset.trim()
       : undefined
+    signal?.throwIfAborted()
     const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({
       workspaceId: target,
       ...(preset ? { agentPreset: preset } : {}),
@@ -61,6 +62,99 @@ export function install(rt) {
     agent.sessions.push(sessionId)
     await rt.save()
     return sessionId
+  }
+
+  const opening = new Map()
+  async function openAgentSession(agentId, preferredId, signal) {
+    signal?.throwIfAborted()
+    let task = opening.get(agentId)
+    if (task === undefined || task.controller.signal.aborted) {
+      const controller = new AbortController()
+      const pending = { controller, callers: 0, promise: null }
+      pending.promise = selectAgentSession(agentId, preferredId, controller.signal).finally(() => {
+        if (opening.get(agentId) === pending) opening.delete(agentId)
+      })
+      opening.set(agentId, pending)
+      task = pending
+    }
+    task.callers += 1
+    if (signal === undefined) return task.promise
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason)
+        task.callers -= 1
+        if (task.callers === 0) task.controller.abort(signal.reason)
+      }
+      const finish = (complete, value) => {
+        signal.removeEventListener('abort', onAbort)
+        complete(value)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      task.promise.then(value => finish(resolve, value), error => finish(reject, error))
+    })
+  }
+
+  async function selectAgentSession(agentId, preferredId, signal) {
+    let ids = [...record(agentId).sessions].reverse()
+    const preferred = ids.indexOf(preferredId)
+    if (preferred > 0) ids.unshift(...ids.splice(preferred, 1))
+    const persistence = ctx.get?.('sessionPersistence')
+    const sessions = ctx.get?.('sessions')
+    const agents = ctx.get?.('agents')
+    const missing = new Set()
+    let sessionId
+    let lookupError
+    while (ids.length > 0) {
+      for (const id of ids) {
+        signal.throwIfAborted()
+        try {
+          if (sessions?.get?.(id) !== undefined || agents?.get?.(id)?.session !== undefined
+            || await storedSessionMayExist(persistence, id, signal)) {
+            sessionId = id
+            break
+          }
+          missing.add(id)
+        } catch (error) {
+          lookupError ??= error
+        }
+      }
+      if (sessionId !== undefined || lookupError !== undefined) break
+      // A new or adopted Session can arrive while storage checks are pending.
+      ids = record(agentId).sessions.filter(id => !missing.has(id)).reverse()
+    }
+    signal.throwIfAborted()
+    let created = false
+    if (sessionId === undefined) {
+      if (lookupError !== undefined) throw lookupError
+      sessionId = await createAgentSession(agentId, undefined, undefined, undefined, signal)
+      created = true
+    }
+    if (!signal.aborted && missing.size > 0 && rt.readOnly() === undefined) {
+      try {
+        await forgetMissingSessions(record(agentId), missing)
+      } catch (error) {
+        // The chosen Session is usable even if this host cannot tidy its list.
+        ctx.logger.warn('[ds-bot] could not remove missing DSH Agent sessions', error)
+      }
+    }
+    return { sessionId, ...(created ? { created } : {}) }
+  }
+
+  async function storedSessionMayExist(persistence, sessionId, signal) {
+    // stat is header-only and also sees unflushed creates. JSONL can return
+    // undefined for an unreadable header, so confirm misses with a read handle.
+    if (typeof persistence?.stat !== 'function' || await persistence.stat(sessionId, { signal }) !== undefined
+      || typeof persistence.open !== 'function') return true
+    signal.throwIfAborted()
+    let handle
+    try {
+      handle = await persistence.open(sessionId, 'read', { signal })
+    } catch (error) {
+      if (error?.name === 'SessionPersistenceNotFoundError' && error.sessionId === sessionId) return false
+      throw error
+    }
+    await handle.close()
+    return true
   }
 
   async function forkAgentSession(sessionId, { atSeq } = {}) {
@@ -153,37 +247,36 @@ export function install(rt) {
     rt.releaseSession?.(sessionId, { reason: 'agent-archived' })
   }
 
-  // A permanent delete by another plugin leaves a reference whose Session can never
-  // be opened or archived again. The session manager reports a completed physical
-  // delete on its own event (not a dsh teardown signal: a plain close or unload is
-  // not a deletion), and this window drops the reference so the sidebar loses it
-  // too. Without such a plugin the listener never runs; an older dangling reference
-  // is still cleared by the archive action above.
+  async function forgetMissingSessions(agent, missing) {
+    const before = agent.sessions
+    const keep = before.filter(id => !missing.has(id))
+    if (keep.length === before.length) return
+    agent.sessions = keep
+    try {
+      await rt.save({ required: true })
+    } catch (error) {
+      // Save may already have dropped these ids from the ownership index.
+      if (state.agents[agent.id] === agent) {
+        for (const [position, id] of before.entries()) {
+          if (missing.has(id) && !agent.sessions.includes(id)) {
+            agent.sessions.splice(Math.min(position, agent.sessions.length), 0, id)
+          }
+        }
+      }
+      rt.indexAgents()
+      throw error
+    }
+  }
+
+  // This event reports a finished physical delete. A Session close or unload
+  // leaves the stored Session and its Agent ownership intact.
   ctx.on('session-manager/session-deleted', async ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     await rt.load()
     const agent = Object.values(state.agents).find(item => item.sessions?.includes(sessionId))
     if (agent === undefined) return
     writeCheck()
-    const position = agent.sessions.indexOf(sessionId)
-    agent.sessions = agent.sessions.filter(id => id !== sessionId)
-    try {
-      // The deletion already happened elsewhere, so the reference must not come
-      // back after a restart: this write has to land.
-      await rt.save({ required: true })
-    } catch (error) {
-      // The write did not land: keep the reference so the archive action or a
-      // later attempt can still clear it, rather than forgetting it in this window.
-      // The failed save had already re-indexed the state without this Session, so
-      // rebuild the Agent index after putting the reference back: until the next
-      // save or adopt, rt.agentOf must still see an owned Agent Session, or every
-      // window treats it as a Session no Agent owns.
-      if (state.agents[agent.id] === agent && !agent.sessions.includes(sessionId)) {
-        agent.sessions.splice(Math.min(position, agent.sessions.length), 0, sessionId)
-      }
-      rt.indexAgents()
-      throw error
-    }
+    await forgetMissingSessions(agent, new Set([sessionId]))
   })
 
   async function renameAgentSession(agentId, sessionId, title) {
@@ -229,5 +322,5 @@ export function install(rt) {
     for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
 
-  Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, forkAgentSession, removeAgent })
+  Object.assign(rt, { agentOf, agentById, addAgent, createAgentSession, openAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, forkAgentSession, removeAgent })
 }

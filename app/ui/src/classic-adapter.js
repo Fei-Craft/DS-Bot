@@ -43,6 +43,7 @@ export function createClassicAdapter({
   // Remember positions in both modes so switching Bot <-> Classic preserves each side.
   let lastTeamSession = null
   let lastAgentSession = null
+  const agentOpenInFlight = new Map()
   const agentNewInFlight = new Map()
   const pendingAgentSession = new Map()
   let classicSeq = 0
@@ -231,10 +232,20 @@ export function createClassicAdapter({
     const actions = getActions()
     const agent = roster.getSnapshot().agentsById?.[agentId]
     if (agent === undefined) return undefined
-    const latest = latestAgentSession(agentId)
-    if (latest === undefined) return actions.newAgentSession(agentId)
-    actions.openAgentSession(latest)
-    return latest
+    const seq = nav.bumpNavSeq()
+    const request = singleFlight(agentOpenInFlight, agentId, () => call('agent-open', {
+      agentId, sessionId: latestAgentSession(agentId),
+    }))
+    return after(request).then(({ sessionId, created }) => {
+      if (created && sessions.getSnapshot().byId[sessionId] === undefined) {
+        pendingAgentSession.set(agentId, sessionId)
+        editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
+      }
+      if (nav.actions.navSeq() === seq) actions.openAgentSession(sessionId)
+      return sessionId
+    }).catch((error) => {
+      if (nav.actions.navSeq() === seq) actions.reportError(error, 'open-session')
+    })
   }
 
   const newAgentSession = async (agentId, options = {}) => {
