@@ -8,7 +8,7 @@
 // The gateway takes a WebSocket on its root path only (/wss answers 403) and
 // matches Connection / Upgrade case-sensitively, so the socket comes from `ws`:
 // Node's built-in WebSocket sends those header names in lowercase.
-import { createDecipheriv, randomBytes } from 'node:crypto'
+import { createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes } from './media.js'
 import { retryDelay } from './retry.js'
@@ -30,6 +30,10 @@ const PASSIVE_REPLY_TTL_MS = 5 * 60_000
 const PASSIVE_REPLY_MARGIN_MS = 30_000
 const SUBSCRIBE_TIMEOUT_MS = 15_000
 const SEND_TIMEOUT_MS = 15_000
+const UPLOAD_CHUNK_BYTES = 512 * 1024
+const OUTBOUND_IMAGE_MIN_BYTES = 6
+const OUTBOUND_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+const OUTBOUND_IMAGE_MIMES = new Set(['image/jpeg', 'image/png'])
 // The liveness check the gateway expects, as @wecom/aibot-node-sdk runs it: once
 // the subscription lands, a { cmd: 'ping' } frame every 30s, answered by a
 // receipt { headers: { req_id }, errcode: 0 } that carries no cmd. A half-open
@@ -66,6 +70,9 @@ const socketError = (error) => {
 
 export default {
   id: 'wecom',
+  imageMinBytes: OUTBOUND_IMAGE_MIN_BYTES,
+  imageMaxBytes: OUTBOUND_IMAGE_MAX_BYTES,
+  imageMimes: OUTBOUND_IMAGE_MIMES,
 
   // The subscription itself is the credential check: a bad bot id or secret
   // fails the aibot_subscribe response.
@@ -149,6 +156,7 @@ export default {
     // timeout/ambiguous failure poisoned that req_id, and never across a socket
     // session — a reconnect clears them all.
     const lastReqId = new Map()
+    const replyRefs = new WeakMap()
     const retiredReqIds = new Set()
     let passiveDisabled = false
     const serializePassive = createChatQueue()
@@ -193,8 +201,10 @@ export default {
       const at = receivedAt ?? Date.now()
       const expiresAt = at + PASSIVE_REPLY_TTL_MS - PASSIVE_REPLY_MARGIN_MS
       if (expiresAt <= Date.now()) return
-      lastReqId.set(key, { reqId, at, expiresAt })
+      const held = { reqId, at, expiresAt }
+      lastReqId.set(key, held)
       while (lastReqId.size > LAST_REQ_ID_MAX) lastReqId.delete(lastReqId.keys().next().value)
+      return held
     }
     const passiveReqId = (key) => {
       if (passiveDisabled) return undefined
@@ -238,7 +248,9 @@ export default {
     }
     const rejectPending = (error) => {
       for (const list of pending.values()) {
-        for (const held of list) held.reject(error)
+        for (const held of list) {
+          held.reject(held.imagePublication ? Object.assign(new Error(error.message), { unknown: true }) : error)
+        }
       }
       pending.clear()
     }
@@ -306,23 +318,23 @@ export default {
     // gateway routes nothing before the subscription lands, so an open but
     // unsubscribed socket counts as not connected — a send then would be refused
     // by the gateway instead of retried here.
-    const transmit = (packet) => {
-      if (stopped || stopping.signal.aborted) throw stoppedError()
-      if (socket?.readyState !== 1 || !subscribed) throw new Error('WeCom socket is not connected')
-      socket.send(JSON.stringify(packet))
-    }
-    const request = (cmd, body, reqId, { retireOnAmbiguous = false } = {}) => {
+    const request = (cmd, body, reqId, { retireOnAmbiguous = false, imagePublication = false } = {}) => {
       const req_id = reqId ?? nextReqId()
       // The frame goes out before the wait is registered: a socket that cannot
       // send rejects at once instead of stalling on a 15s answer that never comes.
+      if (stopped || stopping.signal.aborted) throw stoppedError()
+      if (socket?.readyState !== 1 || !subscribed) throw new Error('WeCom socket is not connected')
+      const frame = JSON.stringify({ cmd, headers: { req_id }, body })
       try {
-        transmit({ cmd, headers: { req_id }, body })
+        socket.send(frame)
       } catch (error) {
         if (retireOnAmbiguous) retireReqId(req_id)
+        if (retireOnAmbiguous || imagePublication) error.unknown = true
         throw error
       }
       return new Promise((resolve, reject) => {
         const entry = {
+          imagePublication,
           timer: undefined,
           resolve: (value) => { clearTimeout(entry.timer); resolve(value) },
           reject: (error) => { clearTimeout(entry.timer); reject(error) },
@@ -354,8 +366,13 @@ export default {
       // socket's req_id on the new one, and aibot_respond_msg would go nowhere.
       // The message itself is still delivered — replies to it take the active
       // aibot_send_msg instead.
+      let replyRef
       if (session.isCurrentSession?.() !== false) {
-        rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id), session.receivedAt)
+        const held = rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id), session.receivedAt)
+        if (held !== undefined) {
+          replyRef = {}
+          replyRefs.set(replyRef, { ...held, chatKey: key, generation })
+        }
       }
       const direct = body.chattype === 'single'
       // Groups only count when the bot was @-ed: the text keeps the mention.
@@ -402,6 +419,7 @@ export default {
       // logged but the message itself still lands in the core.
       if (stopped) return
       await handlers.onMessage({
+        replyRef,
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
@@ -432,8 +450,8 @@ export default {
       const previous = socket
       socket = undefined
       subscribed = false
-      // The session behind the old socket is gone: its callback req_ids no longer
-      // answer, and a send waiting on it is retried rather than stalled 15s.
+      // Callback req_ids from the old socket cannot be used on its replacement.
+      // A pending image publication may already have arrived, unlike an upload.
       clearSessionReqIds()
       rejectPending(new Error('WeCom socket closed before send was acknowledged'))
       terminateSocket(previous, 4001, 'reconnect')
@@ -528,7 +546,7 @@ export default {
           }
           // Never report ready before the current socket's aibot_subscribe receipt
           // succeeds — otherwise heartbeats/unrelated errcode:0 frames mask a dead
-          // subscription while transmit() rejects every outbound reply.
+          // subscription while request() rejects every outbound reply.
           if (subscribed) {
             reconnectAttempt = 0
             lastError = undefined
@@ -625,7 +643,107 @@ export default {
       }
     }
 
+    const imageReplyReqId = (chatKey, replyRef) => {
+      const held = replyRefs.get(replyRef)
+      const now = Date.now()
+      if (held !== undefined && held.chatKey === chatKey && held.generation === generation && !passiveDisabled &&
+        !retiredReqIds.has(held.reqId) && held.at <= now && now < held.expiresAt) return held.reqId
+      return passiveReqId(chatKey)
+    }
+
+    // The core retries the same image object. Resume acknowledged chunks only
+    // on the socket that started the upload; a new socket starts a fresh one.
+    const uploads = new WeakMap()
+    const sendImage = async (chat, image, replyRef) => {
+      if (stopped) throw stoppedError()
+      const bytes = Buffer.isBuffer(image.data) ? image.data : Buffer.from(image.data)
+      if (bytes.length < OUTBOUND_IMAGE_MIN_BYTES) throw Object.assign(new Error('Image too small for WeCom'), { permanent: true })
+      if (bytes.length > OUTBOUND_IMAGE_MAX_BYTES) throw Object.assign(new Error('Image too large for WeCom'), { permanent: true })
+      if (!OUTBOUND_IMAGE_MIMES.has(image.mediaType)) throw Object.assign(new Error('WeCom images must be JPEG or PNG'), { permanent: true })
+      if (socket?.readyState !== 1 || !subscribed) throw new Error('WeCom socket is not connected')
+      const target = socket
+      const ensureCurrent = () => {
+        if (stopped) throw new Error('WeCom connection stopped before the send was acknowledged')
+        if (socket !== target || !subscribed) throw new Error('WeCom socket closed before send was acknowledged')
+      }
+      const uploadRequest = (cmd, body) => {
+        ensureCurrent()
+        return request(cmd, body)
+      }
+      let upload = uploads.get(image)
+      if (upload?.socket !== target) {
+        upload = { socket: target, nextChunk: 0 }
+        uploads.set(image, upload)
+      }
+      try {
+        if (upload.id === undefined) {
+          const started = await uploadRequest('aibot_upload_media_init', {
+            type: 'image', filename: image.name || 'image.png', total_size: bytes.length,
+            total_chunks: Math.ceil(bytes.length / UPLOAD_CHUNK_BYTES),
+            md5: createHash('md5').update(bytes).digest('hex'),
+          })
+          if (typeof started?.upload_id !== 'string' || started.upload_id.trim() === '') {
+            throw new Error('WeCom image upload did not return an upload_id')
+          }
+          upload.id = started.upload_id
+        }
+        if (upload.mediaId === undefined) {
+          for (let offset = upload.nextChunk * UPLOAD_CHUNK_BYTES; offset < bytes.length; offset += UPLOAD_CHUNK_BYTES) {
+            await uploadRequest('aibot_upload_media_chunk', {
+              upload_id: upload.id, chunk_index: upload.nextChunk,
+              base64_data: bytes.subarray(offset, offset + UPLOAD_CHUNK_BYTES).toString('base64'),
+            })
+            upload.nextChunk += 1
+          }
+          const finished = await uploadRequest('aibot_upload_media_finish', { upload_id: upload.id })
+          if (typeof finished?.media_id !== 'string' || finished.media_id.trim() === '') {
+            upload.id = undefined
+            upload.nextChunk = 0
+            throw new Error('WeCom image upload did not return a media_id')
+          }
+          upload.mediaId = finished.media_id
+        }
+      } catch (error) {
+        // An uncertain upload may be restarted: none of its frames publishes to
+        // the chat, and we cannot assume an unacknowledged chunk is reusable.
+        if (error?.unknown === true || error?.permanent === true || socket !== target) uploads.delete(image)
+        if (error?.unknown === true) {
+          throw Object.assign(new Error('WeCom did not answer the image upload'), { phase: 'upload' })
+        }
+        error.phase = 'upload'
+        throw error
+      }
+      const body = { msgtype: 'image', image: { media_id: upload.mediaId } }
+      try {
+        for (;;) {
+          ensureCurrent()
+          const reqId = imageReplyReqId(chat.key, replyRef)
+          if (reqId === undefined) {
+            const result = await request('aibot_send_msg', { ...body, chatid: chat.key }, undefined, { imagePublication: true })
+            uploads.delete(image)
+            return { messageId: String(result?.msgid ?? '') }
+          }
+          const sent = await serializePassive(reqId, async () => {
+            ensureCurrent()
+            if (imageReplyReqId(chat.key, replyRef) !== reqId) return undefined
+            const result = await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true, imagePublication: true })
+            return { messageId: String(result?.msgid ?? '') }
+          })
+          if (sent !== undefined) {
+            uploads.delete(image)
+            return sent
+          }
+        }
+      } catch (error) {
+        if (error.unknown === true || error.permanent === true || socket !== target) uploads.delete(image)
+        if (error.unknown === true) error.noReplay = true
+        error.phase = 'publication'
+        throw error
+      }
+    }
+
     return {
+      sendImage,
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
@@ -668,11 +786,8 @@ export default {
         clearTimeout(subscribeTimer)
         subscribeTimer = undefined
         clearSessionReqIds()
-        // An interrupted send is indistinguishable from a socket close: its frame
-        // may or may not have left. The rejection stays retryable — without the
-        // stopped marker the core hands it to the replacement runner on a
-        // settings save or keeps it for Try again — and the delivered-chunk
-        // ledger means only the one unacknowledged chunk can ever repeat.
+        // Keep the text rejection retryable across runner changes; the chunk
+        // ledger limits a replay to the unacknowledged chunk.
         rejectPending(new Error('WeCom connection stopped before the send was acknowledged'))
         subscribed = false
         const previous = socket

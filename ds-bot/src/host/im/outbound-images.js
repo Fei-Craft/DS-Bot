@@ -492,7 +492,7 @@ const cleanRewrittenText = (text) => text
 // Resolves local image references via `resolveImage(path)` and local deliverable
 // document links via `resolveFile(path)`, strips successfully resolved tags from
 // the reply text, and replaces unresolved ones with a visible failure note.
-export async function prepareOutboundReply(body, { resolveImage, maxBytes, resolveFile, maxFileBytes }) {
+export async function prepareOutboundReply(body, { resolveImage, minBytes = 1, maxBytes, imageMimes = RASTER_MIMES, resolveFile, maxFileBytes }) {
   const source = String(body ?? '')
   const images = typeof resolveImage === 'function' ? extractLocalMarkdownImages(source) : []
   const files = typeof resolveFile === 'function' ? extractLocalMarkdownFiles(source) : []
@@ -526,10 +526,12 @@ export async function prepareOutboundReply(body, { resolveImage, maxBytes, resol
           const got = await resolveImage(link.path)
           const mediaType = String(got?.mime ?? '').toLowerCase()
           const data = typeof got?.bytes === 'string' ? Buffer.from(got.bytes, 'base64') : undefined
-          if (!RASTER_MIMES.has(mediaType)) {
+          if (!imageMimes.has(mediaType)) {
             outcome = { ok: false, kind: link.kind, reason: `Unsupported IM image format (${mediaType || 'unknown'})` }
           } else if (data === undefined || data.byteLength === 0) {
             outcome = { ok: false, kind: link.kind, reason: 'Empty image' }
+          } else if (data.byteLength < minBytes) {
+            outcome = { ok: false, kind: link.kind, reason: `Image under the IM platform's ${minBytes}-byte minimum` }
           } else if (maxBytes !== undefined && data.byteLength > maxBytes) {
             outcome = { ok: false, kind: link.kind, reason: `Image over the IM platform's ${maxBytes}-byte limit` }
           } else {
