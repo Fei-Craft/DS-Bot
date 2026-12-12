@@ -1281,3 +1281,127 @@ test('a throwing unregistration during detach warns and never leaks a rejection'
   assert.equal(skillsMap.has('guide'), false)
   assert.deepEqual(rejections, [])
 })
+
+test('list_capabilities exposes peer Bot MCPs, skills, packs, session skills, and capability details while enforcing privacy', async t => {
+  const sessionSkills = new Map([
+    ['worker', [
+      { name: 'guide', description: 'Duplicate mounted skill' },
+      { name: 'prove-it-works', description: 'Duplicate loaded catalog skill' },
+      { name: 'workspace-lint', description: 'Run project linter' },
+    ]],
+  ])
+  const state = team()
+  state.bots.diary = { id: 'diary', sessionId: 'diary', name: 'Diary', capabilities: [], private: true, createdAt: 4 }
+  const env = await setup({
+    state,
+    beforeLoad: ({ ctx }) => {
+      ctx.sessionSkillCatalog = {
+        list: async ({ sessionId }) => ({ skills: sessionSkills.get(sessionId) ?? [] }),
+      }
+    },
+  })
+  t.after(() => env.dispose())
+  const { rt, mounts, skills } = env
+  const list = (args, id) => rt.teamTools.find(d => d.name === 'list_capabilities').execute(args, { agent: { id } })
+
+  await rt.capabilitySave({
+    name: 'echo',
+    kind: 'mcp',
+    description: 'Echo HTTP MCP',
+    transport: 'streamable-http',
+    url: 'https://mcp.example.test/secret-path?token=raw-leak',
+    headers: { Authorization: 'Bearer super-secret-header' },
+  }, { ui: true })
+  await rt.capabilitySave({ name: 'guide', kind: 'skill', description: 'Review checklist', content: 'Always verify edge cases.' }, { ui: true })
+  await rt.capabilitySave({ name: 'bundle', kind: 'pack', description: 'Worker toolkit', items: ['echo', 'guide'] }, { ui: true })
+
+  await rt.changeCapabilityAttachment('attach', { name: 'bundle', bot: 'Worker' }, 'chief')
+  await rt.changeCapabilityAttachment('attach', { name: 'verified-work', bot: 'Worker', mode: 'catalog' }, 'chief')
+  await rt.changeCapabilityAttachment('attach', { name: 'echo' }, 'chief')
+  await rt.changeCapabilityAttachment('attach', { name: 'echo' }, 'diary')
+  await rt.changeCapabilityAttachment('attach', { name: 'verified-work', mode: 'catalog' }, 'diary')
+
+  // Mount live agents so runtime statuses and loaded catalog packs show up.
+  const workerAgent = testAgent('worker', mounts, skills)
+  rt.resolveAgent = async id => (id === 'worker' ? workerAgent : { session: { id } })
+  await created(env)({ agent: workerAgent })
+  assert.match(await rt.usePack('worker', 'verified-work'), /prove-it-works: ready/)
+
+  // 1. Whole-team listing shows peer attachments (direct + via pack) and catalog holders, never private Bot.
+  const teamView = await list({}, 'chief')
+  assert.match(teamView, /- echo \(mcp\) — Echo HTTP MCP; http; attached to you, Worker \(via bundle\)/)
+  assert.match(teamView, /- guide \(skill\) — Review checklist; attached to Worker \(via bundle\)/)
+  assert.match(teamView, /- bundle \(pack\) — Worker toolkit; includes echo \(mcp\), guide \(skill\); attached to Worker \(ready\)/)
+  assert.match(teamView, /- verified-work \(pack\)[^\n]*; in catalog: Worker/)
+  assert.doesNotMatch(teamView, /Diary/)
+
+  // 2. Inspecting a specific peer Bot shows its attached items, runtime status, loaded catalog pack, and deduplicated session skills.
+  const workerView = await list({ bot: 'Worker' }, 'chief')
+  assert.match(workerView, /^Capabilities for Worker:/)
+  assert.match(workerView, /Attached \(always on\):\n- bundle \(pack\) — Worker toolkit; includes echo \(mcp\), guide \(skill\) \(ready\)/)
+  assert.match(workerView, /In catalog \(use_pack\):\n- verified-work \(pack\)[^\n]*; loaded in chat/)
+  assert.match(workerView, /Session skills \(workspace \/ host\):\n- workspace-lint — Run project linter/)
+  assert.doesNotMatch(workerView, /Duplicate mounted skill|Duplicate loaded catalog skill/)
+
+  // 3. A Bot with no capabilities gets a clean empty message.
+  assert.equal(await list({ bot: 'Helper' }, 'chief'), 'Capabilities for Helper:\nNone attached or in catalog.')
+
+  // 4. Inspecting a capability by name returns instructions for skills and safe origin-only endpoint for HTTP MCP (no secret/query/path leak).
+  const skillDetail = await list({ name: 'guide' }, 'chief')
+  assert.match(skillDetail, /Capability: guide \(skill\)/)
+  assert.match(skillDetail, /Attached to: Worker \(via bundle\)/)
+  assert.match(skillDetail, /Instructions:\nAlways verify edge cases\./)
+
+  const mcpDetail = await list({ name: 'echo' }, 'chief')
+  assert.match(mcpDetail, /Transport: streamable-http/)
+  assert.match(mcpDetail, /Endpoint: https:\/\/mcp\.example\.test(?:\n|$)/)
+  assert.doesNotMatch(mcpDetail, /secret-path|raw-leak|super-secret-header|Diary/)
+
+  // 5. Inspecting with both bot and name scopes attachment status to that Bot.
+  const scopedDetail = await list({ bot: 'Worker', name: 'echo' }, 'chief')
+  assert.match(scopedDetail, /Attached to: Worker \(via bundle\)/)
+  assert.doesNotMatch(scopedDetail, /Attached to: you/)
+
+  // 6. Unknown Bot or unknown capability returns a clear message; private Bot is blocked for others but allowed for self.
+  assert.match(await list({ bot: 'Ghost' }, 'chief'), /No Bot named Ghost\. Team:/)
+  assert.equal(await list({ name: 'missing' }, 'chief'), 'No capability named missing.')
+  assert.equal(await list({ bot: 'Diary' }, 'chief'), 'Diary is a private Bot; other Bots cannot inspect its capabilities.')
+  assert.equal(await list({ bot: 'Diary', name: 'echo' }, 'chief'), 'Diary is a private Bot; other Bots cannot inspect its capabilities.')
+  const diarySelf = await list({ bot: 'Diary' }, 'diary')
+  assert.match(diarySelf, /^Capabilities for Diary \(you\):/)
+  assert.match(diarySelf, /- echo \(mcp\)/)
+  assert.match(diarySelf, /- verified-work \(pack\)/)
+
+  // 7. Non-HTTP URLs render safely as (invalid URL), stdio MCP omits command path, peer MCP error strings are not leaked,
+  //    direct + catalog-pack holders both show up, and a Bot turned private mid-lookup is never leaked.
+  rt.state.capabilities.items.badurl = { name: 'badurl', kind: 'mcp', description: 'Bad', transport: 'streamable-http', url: 'file:///etc/passwd', headers: {}, approved: true }
+  assert.match(await list({ name: 'badurl' }, 'chief'), /Endpoint: \(invalid URL\)/)
+
+  await rt.capabilitySave(mcp('local-bin', '/opt/private/bin/secret-server'), { ui: true })
+  const stdioDetail = await list({ name: 'local-bin' }, 'chief')
+  assert.match(stdioDetail, /Transport: stdio \(allowed\)/)
+  assert.doesNotMatch(stdioDetail, /secret-server|\/opt\/private/)
+
+  // Peer MCP error details stay hidden from other Bots (only state is shown), while self still sees its own error.
+  await rt.capabilitySave({ name: 'broken-mcp', kind: 'mcp', description: 'Broken', transport: 'streamable-http', url: 'https://broken.example.test/mcp', headers: { Authorization: 'Bearer $DSH_SECRET_MISSING_KEY' } }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'broken-mcp', bot: 'Worker' }, 'chief')
+  await rt.reconcileCapabilities()
+  const peerBroken = await list({ bot: 'Worker' }, 'chief')
+  assert.match(peerBroken, /- broken-mcp \(mcp\)[^\n]*\(error\)(?:\n|$)/)
+  assert.doesNotMatch(peerBroken, /MISSING_KEY|missing or unavailable/)
+  const selfBroken = await list({ bot: 'Worker' }, 'worker')
+  assert.match(selfBroken, /- broken-mcp \(mcp\)[^\n]*\(error: Secret MISSING_KEY/)
+
+  // Direct always-on attachment plus a catalog pack containing the same item reports both.
+  await rt.changeCapabilityAttachment('attach', { name: 'bundle', bot: 'Chief', mode: 'catalog' }, 'chief')
+  const bothModes = await list({ name: 'echo' }, 'chief')
+  assert.match(bothModes, /Attached to: you/)
+  assert.match(bothModes, /In catalog: you \(via bundle\)/)
+
+  const originalList = env.ctx.sessionSkillCatalog.list
+  env.ctx.sessionSkillCatalog.list = async (req) => {
+    rt.state.bots.worker.private = true
+    return originalList(req)
+  }
+  assert.equal(await list({ bot: 'Worker' }, 'chief'), 'Worker is a private Bot; other Bots cannot inspect its capabilities.')
+})
