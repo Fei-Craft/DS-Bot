@@ -83,6 +83,8 @@ Options go in the profile's `cordis.patch.yml`, under the `bot` entry. All of th
     home: /path/to/bot-data         # where the team is saved; default $DSH_HOME/bot
     checkRatio: 0.8                 # share of the model's usable window where the steward decides
     # checkTokens: 380000           # optional absolute token cap on the check line; unset follows the model's window
+    # preCompact: true              # background read-only checkpoint pre-compaction past the check line; false turns it off
+    # preCompactRatio: 1.0          # share of the check line (0, 1] where background pre-compaction starts; default 1.0
     browser: true                   # force the Bot browser on or off; default on in Desktop and the desktop app only
     memory: true                    # false turns memory off: no memory tools, section or panel
     memoryReview: true              # false leaves memory to the Bots' own bot_remember calls

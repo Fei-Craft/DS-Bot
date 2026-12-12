@@ -39,6 +39,14 @@ import {
   unmarkPrefixReusableCompaction,
 } from './cache-prefix.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
+import {
+  createPreCompactionManager,
+  evaluatePreCompactHit,
+  resolvePreCompactLine,
+  resolvePreCompactRatio,
+  selectCompactNowRange,
+  selectPreCompactRange,
+} from './pre-compact.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { serviceOf } from './services.js'
@@ -779,6 +787,35 @@ export function install(rt) {
   // The retained-tail range of DS Bot's own in-turn compaction, tracked separately so
   // it is priced by route tokens without being mistaken for a model-switch range.
   const compactingRanges = new Map()
+  // Volatile Plan-A background pre-compaction state per sessionId and the scoped
+  // consumption slot active only while `condense()` commits a validated hit.
+  const preCompaction = createPreCompactionManager()
+  const activePreCompacts = new Map()
+  // A lifecycle invalidation must also revoke a consumption slot already handed to
+  // writeCheckpoint: the slot outlives the manager entry it was consumed from (the
+  // entry is dropped the moment it is consumed), so invalidating only entries would
+  // let a stale summary commit after a release/forget/dispose that must forbid it.
+  const revokeActivePreCompact = (sessionId) => {
+    const slot = activePreCompacts.get(sessionId)
+    if (slot !== undefined) {
+      slot.revoked = true
+      activePreCompacts.delete(sessionId)
+    }
+  }
+  {
+    const invalidateEntry = preCompaction.invalidate.bind(preCompaction)
+    const invalidateAllEntries = preCompaction.invalidateAll.bind(preCompaction)
+    preCompaction.invalidate = (sessionId, reason) => {
+      revokeActivePreCompact(sessionId)
+      return invalidateEntry(sessionId, reason)
+    }
+    preCompaction.invalidateAll = (reason) => {
+      for (const slot of activePreCompacts.values()) slot.revoked = true
+      activePreCompacts.clear()
+      invalidateAllEntries(reason)
+    }
+  }
+  const routeKeyOf = route => (route?.provider && route?.model ? `${route.provider}/${route.model}` : undefined)
   const refuseCompaction = () => Promise.reject(new Error(
     'A Bot conversation makes room on its own, and read_own_chat searches all of it.'))
   const isBotTarget = (target) => {
@@ -791,12 +828,14 @@ export function install(rt) {
   // than the backend writing one of its own.
   async function condenseRange(target, run, { forSwitch = false, range } = {}) {
     const sessionId = target.session.id
+    preCompaction.invalidate(sessionId, forSwitch ? 'model-switch-compact' : 'compact-range')
     condensing.add(sessionId)
     if (forSwitch) switchRanges.set(sessionId, range)
     try {
       const result = await run()
       if (result !== null && result !== undefined) {
         contextRuntime.bumpEpoch(sessionId, forSwitch ? 'model-switch-compact' : 'compact-range')
+        preCompaction.invalidate(sessionId, 'compact-range-done')
         rt.renewMemory?.(sessionId)
       }
       return result
@@ -859,6 +898,8 @@ export function install(rt) {
     adoptedEngines.add(engine)
   }
   ctx.effect(() => () => {
+    preCompaction.invalidateAll('disposed')
+    activePreCompacts.clear()
     for (const engine of adoptedEngines) {
       for (const [key, method] of Object.entries(engine[ORIGINAL_COMPACT] ?? {})) {
         delete engine[key]
@@ -870,9 +911,21 @@ export function install(rt) {
   }, 'ds-bot: Bot compaction')
   ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
   // Every written answer feeds the per-route prefix-retention evidence that decides
-  // when a wakeup counts as cold (see isSessionPrefixWarm).
+  // when a wakeup counts as cold (see isSessionPrefixWarm). Route switches and external
+  // surface mutations also invalidate any in-flight or ready pre-compaction entry.
   ctx.on('session/event', (session, event) => {
     if (event?.type === 'assistant/message') observeCacheRetention(session)
+    else if (event?.type === 'request/header') {
+      const nextKey = routeKeyOf(event.data?.header?.config)
+      const existing = preCompaction.get(session.id)
+      if (existing !== undefined && nextKey !== undefined && existing.routeKey !== nextKey) {
+        preCompaction.invalidate(session.id, 'route-changed')
+      }
+    } else if (event?.type === 'compaction/summary' || event?.type === 'compaction/prune') {
+      if (preCompaction.get(session.id) !== undefined) {
+        preCompaction.invalidate(session.id, event.type)
+      }
+    }
   })
 
   // A Bot's own chat, or its Session in one group, or the group's own Session
@@ -1865,8 +1918,45 @@ export function install(rt) {
       }
       if (seen === wanted && wanted > 0) rangeTokens = total
     }
-    const prompt = tail.length === 0 ? CHECKPOINT_PROMPT : `${CHECKPOINT_PROMPT}\n\n${checkpointTailNote(tail)}`
-    const written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, prefixPreserved })
+    const preCompactHit = activePreCompacts.get(session.id)
+    let written
+    let reusedPreCompact = false
+    const surfaceMatchesPrefix = () => {
+      const surfaceNodes = session?.surface?.nodes
+      if (preCompactHit === undefined || !Array.isArray(surfaceNodes) || !Array.isArray(preCompactHit.prefixSeqs) || preCompactHit.prefixSeqs.length === 0) return false
+      const firstIdx = session.eventAt?.(surfaceNodes[0])?.type === 'system/message' ? 1 : 0
+      if (surfaceNodes.length - firstIdx < preCompactHit.prefixSeqs.length) return false
+      for (let i = 0; i < preCompactHit.prefixSeqs.length; i += 1) {
+        if (surfaceNodes[firstIdx + i] !== preCompactHit.prefixSeqs[i]) return false
+      }
+      return true
+    }
+    if (preCompactHit !== undefined && !preCompactHit.used) {
+      // The cached summary is bound to exactly one operation: its epoch, its route, and
+      // the exact head snapshot it condensed. Whatever happens between validation and
+      // this consumption — a lifecycle invalidation flipping `revoked`, the session
+      // surface gaining a message mid-commit, an epoch or route change — must send the
+      // compaction down the synchronous path on the real input instead of writing a
+      // summary of messages that are no longer the ones being replaced. Both commit
+      // paths (in-turn compactRegion and idle compactNow) re-verify identically; no
+      // non-system message count shortcut can substitute for the exact head match.
+      const liveRouteKey = routeKeyOf(route)
+      const inputMatches = preCompactHit.revoked !== true
+        && preCompactHit.epoch === contextRuntime.epochOf(session.id)
+        && preCompactHit.routeKey !== undefined
+        && preCompactHit.routeKey === liveRouteKey
+        && surfaceMatchesPrefix()
+        && isDeepStrictEqual(head, preCompactHit.head)
+      if (inputMatches) {
+        preCompactHit.used = true
+        reusedPreCompact = true
+        written = preCompactHit.result
+      }
+    }
+    if (!reusedPreCompact) {
+      const prompt = tail.length === 0 ? CHECKPOINT_PROMPT : `${CHECKPOINT_PROMPT}\n\n${checkpointTailNote(tail)}`
+      written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, prefixPreserved })
+    }
     const place = placeOf(session.id)
     const lines = await contextLines(session).catch(() => undefined)
     const number = place === undefined ? 1
@@ -1880,6 +1970,24 @@ export function install(rt) {
       includeRecent: !forSwitch && tail.length <= 1,
       tailText,
     })
+    if (reusedPreCompact) {
+      // The awaits above are exactly the window a lifecycle invalidation needs to land
+      // after validation: a part switch, a release, a route change or an external
+      // surface mutation in there must not commit the cached summary. Re-verify the
+      // same contract one last time; a stale hit drops back to summarizing the real
+      // head synchronously (which aborts normally when the signal is already aborted).
+      const stillValid = activePreCompacts.get(session.id) === preCompactHit
+        && preCompactHit.revoked !== true
+        && preCompactHit.epoch === contextRuntime.epochOf(session.id)
+        && preCompactHit.routeKey === routeKeyOf(route)
+        && surfaceMatchesPrefix()
+        && isDeepStrictEqual(head, preCompactHit.head)
+      if (!stillValid) {
+        reusedPreCompact = false
+        const prompt = tail.length === 0 ? CHECKPOINT_PROMPT : `${CHECKPOINT_PROMPT}\n\n${checkpointTailNote(tail)}`
+        written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, prefixPreserved })
+      }
+    }
     const checkpoint = (summary, kept, more, recent = [], tools = []) => checkpointText({ number: checkpointCount(input.messages) + 1, summary, kept, more, recent, tools })
     const redact = rt.groupVaultMask?.(agent.id) ?? (value => value)
     let summary = redact(written?.summary ?? NO_SUMMARY)
@@ -2116,6 +2224,136 @@ export function install(rt) {
     }
     rt.warn('ds-bot: the checkpoint for %s carries no summary; the switch goes ahead without one: %s', session.id, last?.message ?? last)
     return undefined
+  }
+
+  // Single-shot read-only background pre-compaction summary on the warm conversation
+  // prefix. Never mutates session state, failure ledgers, learned ceilings, or retry loops.
+  async function summarizePreCompactOnce({ sessionId, route, head, tools, toolHistory, maxTokens, signal }) {
+    const callOptions = {
+      ...route,
+      provider: route.provider,
+      model: route.model,
+      messages: [...head, { role: 'user', content: [{ type: 'text', text: CHECKPOINT_PROMPT }] }],
+      ...(toolHistory !== undefined ? { toolHistory } : {}),
+      ...(tools !== undefined ? { tools } : {}),
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+      sessionId,
+      purpose: 'compaction',
+      signal,
+    }
+    markPrefixReusableCompaction(callOptions)
+    let assembler
+    try {
+      assembler = await (rt.assembleLlm
+        ? rt.assembleLlm(callOptions)
+        : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+    } finally {
+      unmarkPrefixReusableCompaction(callOptions)
+    }
+    if (signal?.aborted) return undefined
+    const finish = assembler?.finish
+    if (finish === undefined || finish.kind === 'error' || finish.kind === 'aborted' || finish.kind === 'tool-calls') {
+      return undefined
+    }
+    const rawOutput = assembler.blocks()
+    const summary = rawOutput.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
+    if (summary === '') return undefined
+    if (finish.kind === 'max-tokens' && summary.length < CHECKPOINT_PARTIAL_MIN) return undefined
+    return {
+      summary,
+      rawOutput,
+      provider: route.provider,
+      model: route.model,
+      usage: assembler.usage,
+    }
+  }
+
+  // Non-blocking Plan-A trigger: starts at most one read-only background summary per
+  // (sessionId, epoch) once past `preCompactLine`, snapshotting all inputs synchronously.
+  function maybeStartPreCompact(agent, { lines, route, measured } = {}) {
+    const session = agent?.session
+    const sessionId = session?.id
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    if (readOnly() || localPart(session)) return false
+    const engine = engineOf(agent)
+    if (engine === undefined || typeof engine.compactRegion !== 'function') return false
+    if (switches.has(sessionId) || condensing.has(sessionId) || checking.has(sessionId)) return false
+    const preCompactLine = resolvePreCompactLine(lines, {
+      preCompact: config.preCompact,
+      preCompactRatio: config.preCompactRatio,
+    })
+    if (preCompactLine === undefined) return false
+    const effectiveMeasured = measured ?? measureOf(session)
+    const tokens = effectiveMeasured?.totalTokens
+    if (!Number.isFinite(tokens) || tokens < preCompactLine) return false
+    const header = session.requestHeader?.()
+    const headerRoute = header?.config
+    const effectiveRoute = route?.provider && route?.model ? route : headerRoute
+    const routeKey = routeKeyOf(effectiveRoute)
+    if (routeKey === undefined) return false
+    const headerRouteKey = routeKeyOf(headerRoute)
+    if (headerRouteKey !== undefined && headerRouteKey !== routeKey) {
+      preCompaction.invalidate(sessionId, 'route-changed')
+      return false
+    }
+    const epoch = contextRuntime.epochOf(sessionId)
+    if (!preCompaction.canStart(sessionId, epoch)) return false
+    // Plan A zero-waste gate: if model-free tool-result pruning alone would drop the
+    // part back below lines.check (and is cache-positive), checkContext will defer
+    // pruning instead of spending a checkpoint LLM call — never waste a background call.
+    const pruner = prunerOf(agent)
+    if (pruner !== undefined) {
+      const dry = estimatePrunableSavings(session, pruner)
+      if (dry !== undefined
+        && dry.count > 0
+        && tokens - dry.saved < lines.check
+        && shouldPruneForCache({
+          warm: isSessionPrefixWarm(session),
+          tokens,
+          target: lines.check,
+          usable: lines.usable,
+          saved: dry.saved,
+          invalidatedSuffix: dry.invalidatedSuffix,
+          count: dry.count,
+        })) {
+        return false
+      }
+    }
+    const range = selectPreCompactRange(session, effectiveMeasured)
+    if (range === null) return false
+    const baseRoute = headerRouteKey === routeKey ? headerRoute : effectiveRoute
+    const routeSnapshot = { ...baseRoute, provider: effectiveRoute.provider, model: effectiveRoute.model }
+    const toolsSnapshot = Array.isArray(header?.tools) ? [...header.tools] : undefined
+    const toolHistorySnapshot = typeof session.toolHistory === 'function' ? session.toolHistory() : undefined
+    const maxTokens = routeSnapshot.maxTokens
+    const started = preCompaction.start({
+      sessionId,
+      epoch,
+      routeKey,
+      range,
+      run: signal => summarizePreCompactOnce({
+        sessionId,
+        route: routeSnapshot,
+        head: range.head,
+        tools: toolsSnapshot,
+        toolHistory: toolHistorySnapshot,
+        maxTokens,
+        signal,
+      }),
+    })
+    if (started !== null) {
+      ctx.logger.info(
+        'ds-bot: started background pre-compaction for %s (epoch %d, seqs %d..%d, %d prefix tokens at %d / line %d)',
+        sessionId,
+        epoch,
+        range.start,
+        range.end,
+        range.prefixTokens,
+        tokens,
+        preCompactLine,
+      )
+    }
+    return started !== null
   }
 
   // The steward's call: the latest messages of this part, and nothing of the Bot's
@@ -2433,6 +2671,7 @@ export function install(rt) {
             count += olderOutcome.pruned.length
             charsRemoved += olderOutcome.charsRemoved
             if (count > 0) {
+              preCompaction.invalidate(agent.session.id, 'pruned')
               await ctx.sessions.flush(agent.session)
               const afterOlder = tokensOf(agent.session)
               if (target === undefined || (afterOlder !== undefined && afterOlder < target)) {
@@ -2449,6 +2688,7 @@ export function install(rt) {
       count += extra
       charsRemoved += outcome?.charsRemoved ?? 0
       if (count === 0) return { pruned: 0, before, after: before }
+      preCompaction.invalidate(agent.session.id, 'pruned')
       await ctx.sessions.flush(agent.session)
       const after = tokensOf(agent.session)
       ctx.logger.info('ds-bot: pruned %d oversized tool result(s) in %s (%d -> %d tokens, %d chars removed)', count, agent.id, before ?? -1, after ?? -1, charsRemoved)
@@ -2480,62 +2720,185 @@ export function install(rt) {
   // maintenance pass targeting below the check line, whose checkpoint carries recent
   // verbatim exchanges and tool activity. True when the part ended up below its target
   // line, false when it did not (it then moves on), undefined when a turn got in first.
-  async function condense(agent, lines, { inTurn, signal, outcome }) {
-    if (localPart(agent.session)) return condenseLocal(agent, lines, signal)
+  async function condense(agent, lines, { inTurn, signal, outcome, target: explicitTarget }) {
+    if (localPart(agent.session)) {
+      preCompaction.invalidate(agent.session.id, 'local-condense')
+      return condenseLocal(agent, lines, signal)
+    }
     const engine = engineOf(agent)
     const before = tokensOf(agent.session)
     const sessionId = agent.session.id
-    const target = inTurn ? lines.hard : lines.check
+    const target = Number.isFinite(explicitTarget) && explicitTarget > 0 ? explicitTarget : (inTurn ? lines.hard : lines.check)
     const formatError = error => (error?.cause ? `${error} (cause: ${error.cause?.message ?? error.cause})` : error)
     condensing.add(sessionId)
     try {
       // Through the service itself, past DS Bot's own wrapper: only a call on the
       // service gives the engine its own context, with the services it injects.
       let result = null
-      if (inTurn) {
-        const retainTokens = calibratedRetainTokens({
-          usable: lines.usable,
-          check: lines.check,
-          session: agent.session,
-          meter: ctx.get?.('tokenMeter'),
-          fallbackMessageTokens,
-        })
-        const range = typeof engine.compactRegion === 'function'
-          ? selectRetainedRange(agent.session, measureOf(agent.session), retainTokens)
-          : null
-        if (range !== null) {
-          let fellBack = false
-          try {
-            compactingRanges.set(sessionId, range)
-            try {
-              result = await engine.compactRegion(range.start, range.end, agent, signal)
-            } finally {
-              compactingRanges.delete(sessionId)
-            }
-          } catch (regionError) {
-            if (signal?.aborted) throw regionError
-            fellBack = true
-            rt.warn('ds-bot: retained-tail condense for %s fell back to overflow compaction: %s', agent.id, formatError(regionError))
-            result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
+      let preCompactCommitted = false
+      const epoch = contextRuntime.epochOf(sessionId)
+      const currentRoute = agent.session?.requestHeader?.()?.config
+      const routeKey = routeKeyOf(currentRoute)
+
+      // Try consuming a matching background pre-compaction before starting any new LLM call.
+      if (routeKey !== undefined && typeof engine?.compactRegion === 'function') {
+        const existing = preCompaction.get(sessionId)
+        if (existing !== undefined) {
+          const readyEntry = existing.status === 'running'
+            ? await preCompaction.awaitReady(sessionId, {
+                epoch,
+                routeKey,
+                signal,
+                ...(inTurn ? {} : { maxWaitMs: NOTE_TIMEOUT_MS }),
+              })
+            : existing
+          if (signal?.aborted) {
+            preCompaction.invalidate(sessionId, 'condense-aborted')
+            return inTurn ? false : undefined
           }
-          const afterRetained = tokensOf(agent.session)
-          if (!fellBack && result !== null && afterRetained !== undefined && afterRetained >= target) {
-            await pruneToolResults(agent, { inTurn: true, signal })
-            const afterTailPrune = tokensOf(agent.session)
-            if (afterTailPrune === undefined || afterTailPrune >= target) {
+          const liveEpoch = contextRuntime.epochOf(sessionId)
+          const liveRouteKey = routeKeyOf(agent.session?.requestHeader?.()?.config)
+          const measured = measureOf(agent.session)
+          const meter = ctx.get?.('tokenMeter')
+          const estimateCheckpointTokens = (summaryText) => {
+            if (typeof meter?.estimateMessage === 'function') {
+              return meter.estimateMessage(createUserMessage({ content: [{ type: 'text', text: summaryText }] }))
+            }
+            return estimateTokens(summaryText)
+          }
+          const hit = readyEntry === undefined
+            ? { ok: false, reason: 'missing' }
+            : evaluatePreCompactHit({
+                entry: readyEntry,
+                session: agent.session,
+                measurement: measured,
+                epoch: liveEpoch,
+                routeKey: liveRouteKey,
+                target,
+                estimateCheckpointTokens,
+              })
+          if (hit.ok) {
+            // Consume immediately so a single pre-compaction entry can never be reused twice.
+            preCompaction.invalidate(sessionId, 'consumed')
+            const compactNowRange = inTurn ? null : selectCompactNowRange(agent.session, measured)
+            const canUseIdleCompactNow = !inTurn
+              && compactNowRange !== null
+              && compactNowRange.start === readyEntry.range.start
+              && compactNowRange.end === readyEntry.range.end
+            if (inTurn || canUseIdleCompactNow) {
+              const activeHit = {
+                result: readyEntry.result,
+                range: readyEntry.range,
+                prefixSeqs: readyEntry.prefixSeqs,
+                head: readyEntry.head,
+                // The operation contract the consumer must re-verify: the hit was
+                // validated against exactly this epoch and route, and only for exactly
+                // this head snapshot. `revoked` flips when any lifecycle invalidation
+                // lands between the handoff and writeCheckpoint's consumption.
+                epoch: liveEpoch,
+                routeKey: liveRouteKey,
+                revoked: false,
+                mode: canUseIdleCompactNow ? 'compactNow' : 'compactRegion',
+                used: false,
+              }
+              activePreCompacts.set(sessionId, activeHit)
+              compactingRanges.set(sessionId, readyEntry.range)
               try {
-                result = await engine.compactIfNeeded(agent, 'context-overflow', signal) ?? result
-              } catch (followUpError) {
-                if (signal?.aborted) throw followUpError
-                rt.warn('ds-bot: follow-up overflow compaction for %s failed after retained-tail commit: %s', agent.id, formatError(followUpError))
+                result = canUseIdleCompactNow
+                  ? await engine.compactNow(agent, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS))
+                  : await engine.compactRegion(readyEntry.range.start, readyEntry.range.end, agent, signal)
+                preCompactCommitted = result !== null && result !== undefined
+              } catch (preError) {
+                if (signal?.aborted) throw preError
+                if (!inTurn && (preError?.code === 'busy' || preError?.code === 'cancelled')) throw preError
+                rt.warn('ds-bot: pre-compaction commit for %s failed; falling back to sync compaction: %s', agent.id, formatError(preError))
+                result = null
+                preCompactCommitted = false
+              } finally {
+                // A successor slot may already sit here (a later condense re-handed
+                // one); only our own operation's slot is ours to remove.
+                if (activePreCompacts.get(sessionId) === activeHit) activePreCompacts.delete(sessionId)
+                compactingRanges.delete(sessionId)
+              }
+              if (preCompactCommitted && activeHit.used === true) {
+                ctx.logger.info(
+                  'ds-bot: %s hit background pre-compaction (seqs %d..%d, %d tail node(s) kept verbatim, zero LLM calls)',
+                  agent.id,
+                  readyEntry.range.start,
+                  readyEntry.range.end,
+                  hit.tailNodeCount,
+                )
+              }
+              if (preCompactCommitted && inTurn) {
+                const afterPre = tokensOf(agent.session)
+                if (afterPre !== undefined && afterPre >= target) {
+                  await pruneToolResults(agent, { inTurn: true, target, signal })
+                  const afterTailPrune = tokensOf(agent.session)
+                  if (afterTailPrune === undefined || afterTailPrune >= target) {
+                    try {
+                      result = await engine.compactIfNeeded(agent, 'context-overflow', signal) ?? result
+                    } catch (followUpError) {
+                      if (signal?.aborted) throw followUpError
+                      rt.warn('ds-bot: follow-up overflow compaction for %s failed after pre-compaction commit: %s', agent.id, formatError(followUpError))
+                    }
+                  }
+                }
               }
             }
+          } else {
+            preCompaction.invalidate(sessionId, `miss:${hit.reason}`)
           }
-        } else {
-          result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
         }
       } else {
-        result = await engine.compactNow(agent, AbortSignal.timeout(NOTE_TIMEOUT_MS))
+        preCompaction.invalidate(sessionId, 'condense-start')
+      }
+
+      if (!preCompactCommitted) {
+        if (inTurn) {
+          const retainTokens = calibratedRetainTokens({
+            usable: lines.usable,
+            check: lines.check,
+            session: agent.session,
+            meter: ctx.get?.('tokenMeter'),
+            fallbackMessageTokens,
+          })
+          const range = typeof engine.compactRegion === 'function'
+            ? selectRetainedRange(agent.session, measureOf(agent.session), retainTokens)
+            : null
+          if (range !== null) {
+            let fellBack = false
+            try {
+              compactingRanges.set(sessionId, range)
+              try {
+                result = await engine.compactRegion(range.start, range.end, agent, signal)
+              } finally {
+                compactingRanges.delete(sessionId)
+              }
+            } catch (regionError) {
+              if (signal?.aborted) throw regionError
+              fellBack = true
+              rt.warn('ds-bot: retained-tail condense for %s fell back to overflow compaction: %s', agent.id, formatError(regionError))
+              result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
+            }
+            const afterRetained = tokensOf(agent.session)
+            if (!fellBack && result !== null && afterRetained !== undefined && afterRetained >= target) {
+              await pruneToolResults(agent, { inTurn: true, signal })
+              const afterTailPrune = tokensOf(agent.session)
+              if (afterTailPrune === undefined || afterTailPrune >= target) {
+                try {
+                  result = await engine.compactIfNeeded(agent, 'context-overflow', signal) ?? result
+                } catch (followUpError) {
+                  if (signal?.aborted) throw followUpError
+                  rt.warn('ds-bot: follow-up overflow compaction for %s failed after retained-tail commit: %s', agent.id, formatError(followUpError))
+                }
+              }
+            }
+          } else {
+            result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
+          }
+        } else {
+          result = await engine.compactNow(agent, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS))
+        }
       }
       if (result === null) return false
     } catch (error) {
@@ -2548,6 +2911,7 @@ export function install(rt) {
     }
     // The prefix cache starts over anyway, so advance the context epoch and renew memory.
     contextRuntime.bumpEpoch(sessionId, 'dsh-checkpoint')
+    preCompaction.invalidate(sessionId, 'condensed')
     rt.renewMemory(sessionId)
     const after = tokensOf(agent.session) ?? before
     partBase.set(agent.id, after)
@@ -2898,9 +3262,14 @@ export function install(rt) {
   const inFlightRouteEpoch = new Map()
   const rememberInFlightRoute = (sessionId, route) => {
     if (typeof sessionId !== 'string' || sessionId === '' || !route?.provider || !route?.model) return
+    const nextRouteKey = `${route.provider}/${route.model}`
+    const existingPre = preCompaction.get(sessionId)
+    if (existingPre !== undefined && existingPre.routeKey !== nextRouteKey) {
+      preCompaction.invalidate(sessionId, 'route-changed')
+    }
     const epoch = contextRuntime.captureRouteEpoch?.(route)
     if (epoch !== undefined) {
-      inFlightRouteEpoch.set(sessionId, { key: `${route.provider}/${route.model}`, epoch })
+      inFlightRouteEpoch.set(sessionId, { key: nextRouteKey, epoch })
     }
   }
   // Turns a route stopped at its window, in a row, per part: nothing written, or a
@@ -4323,6 +4692,7 @@ export function install(rt) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
     const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    preCompaction.invalidate(agent.id, 'switch')
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5509,6 +5879,7 @@ export function install(rt) {
         if (cutoff !== undefined) {
           const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
           if (Number.isFinite(offloaded) && offloaded > 0) {
+            preCompaction.invalidate(agent.id, 'cold-image-offload')
             const afterImages = tokensOf(agent.session)
             if (afterImages !== undefined) {
               tokens = afterImages
@@ -5562,7 +5933,29 @@ export function install(rt) {
       && config.checkTokens < Math.min(Math.floor(lines.usable * effectiveRatio), lines.hard)
     const midTurnSoft = capIsBinding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
-    if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
+    if (lines !== undefined && tokens !== undefined && tokens < midTurnSoft) {
+      if (!readOnly()) {
+        const preCompactRatio = resolvePreCompactRatio(config.preCompactRatio)
+        // Under default Plan A (preCompactRatio === 1.0), only trigger in multi-step
+        // tool turns (payload.step > 1): at step 1 the waking user message is not yet
+        // on the surface, so pre-compacting a plain 1-step turn can never match idle
+        // compactNow and would waste an LLM call.
+        if (payload.step > 1 || preCompactRatio < 1) {
+          const preCompactLine = resolvePreCompactLine(lines, {
+            preCompact: config.preCompact,
+            preCompactRatio,
+          })
+          if (preCompactLine !== undefined && tokens >= preCompactLine) {
+            const stepRoute = payload.modelSelection?.provider && payload.modelSelection?.model
+              ? payload.modelSelection
+              : agent.session?.requestHeader?.()?.config
+            maybeStartPreCompact(agent, { lines, route: stepRoute })
+          }
+        }
+      }
+      return next()
+    }
+    if (lines === undefined || tokens === undefined || !grown(agent.id, tokens, lines) || readOnly()) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
@@ -5581,7 +5974,7 @@ export function install(rt) {
         return next()
       }
       const condensed = canCompact
-        && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+        && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false }, target: midTurnSoft })
       if (!condensed && skipPruneForWarmCache) {
         const fallback = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
         if (fallback.pruned > 0) {
@@ -5627,7 +6020,12 @@ export function install(rt) {
       hardPreStepBackoff.delete(agent.id)
     }
     const outcome = { overflow: false }
-    if (await decide(agent, { midTurn: payload.step > 1 }) === 'compact' && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome })) return next()
+    const hardDecision = await decide(agent, { midTurn: payload.step > 1 })
+    if (hardDecision === 'compact') {
+      if (await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome })) return next()
+    } else {
+      preCompaction.invalidate(agent.id, 'steward-switch')
+    }
     // Safety valve: if warm-cache gating skipped pruning expecting condense to run
     // on the hot prefix, but condense declined or failed, fall back to pruning before
     // forcing a part switch or risking a provider overflow.
@@ -5659,6 +6057,7 @@ export function install(rt) {
   // `messages` left the inbox for this step, so persist and flush them back into the
   // old inbox immediately before starting the switch so a crash never drops them.
   async function switchBeforeStep(agent, payload, options) {
+    preCompaction.invalidate(agent.id, 'switch-before-step')
     // A switch may have started while the checks above awaited.
     const running = switches.get(agent.id)
     if (running !== undefined) return joinSwitch(agent, running, payload)
@@ -6037,6 +6436,16 @@ export function install(rt) {
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
         autoSwitchChains.delete(agent.id)
+        const preCompactRatio = resolvePreCompactRatio(config.preCompactRatio)
+        if (preCompactRatio < 1) {
+          const preCompactLine = resolvePreCompactLine(lines, {
+            preCompact: config.preCompact,
+            preCompactRatio,
+          })
+          if (preCompactLine !== undefined && tokens >= preCompactLine) {
+            maybeStartPreCompact(agent, { lines, measured })
+          }
+        }
       }
       return
     }
@@ -6088,12 +6497,15 @@ export function install(rt) {
         return
       }
       const outcome = { overflow: false }
-      if (await decide(agent, { midTurn: false }) === 'compact') {
+      const decision = await decide(agent, { midTurn: false })
+      if (decision === 'compact') {
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
         if (condensed !== false) {
           roomRetry.delete(agent.id)
           return
         }
+      } else {
+        preCompaction.invalidate(agent.id, 'steward-switch')
       }
       await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow })
     } finally {
@@ -7207,6 +7619,7 @@ export function install(rt) {
   // again later, so persisted context generation state and switch/backoff evidence stay.
   const releaseVolatilePartRuntime = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    preCompaction.invalidate(sessionId, 'volatile-release')
     rt.forgetCacheAffinity?.(sessionId)
     inFlightRouteEpoch.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)
@@ -7217,6 +7630,7 @@ export function install(rt) {
   }
   const forgetSessionPartsPermanently = (sessionId, { keepLocalAgentBinding = false } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    preCompaction.invalidate(sessionId, 'forgotten')
     contextRuntime.forget(sessionId)
     rt.forgetCacheAffinity?.(sessionId)
     // Only permanent Bot/task retirements or full Agent disposal delete the persisted CLI
