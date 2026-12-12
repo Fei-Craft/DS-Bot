@@ -2160,6 +2160,7 @@ export function install(rt) {
     const releaseInboundSeen = () => {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
     }
+    let imAdmissionRefs
     const checkPriorImAdmission = async () => {
       if (inboundKey === '' || typeof rt.findAdmittedForSend !== 'function') return false
       const targetRef = target?.botId ?? target?.roomId
@@ -2266,6 +2267,9 @@ export function install(rt) {
         if (await confirmCandidate(priorRequestId)) return true
       }
       if (deferredError !== undefined) throw deferredError
+      // The final check in sendUser must cover the same current and former
+      // bindings. Without these refs it falls back to every Bot and room.
+      imAdmissionRefs = relevantRefs
       return false
     }
     try {
@@ -2429,7 +2433,7 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
+        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode, imAdmissionRefs, callerSupplied: inboundKey !== '' })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
