@@ -68,6 +68,7 @@ function activeNumericWindows(quotaView) {
 
 // Extracts the earliest blocking reset time from an already-fetched quota snapshot.
 function quotaResetAfterExhaustionMs(quotaView, nowMs) {
+  if (quotaView?.stale === true || quotaView?.creditsAvailable === true) return null
   const windows = activeNumericWindows(quotaView)
   let earliest = null
   for (const win of windows) {
