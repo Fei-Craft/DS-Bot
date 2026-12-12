@@ -439,3 +439,77 @@ test('stopRoomWork permanently stops an armed and in-flight member-receipt retry
     `stopRoomWork must permanently halt scheduled retry timer ticks (room snapshots grew from ${snapshotsAfterResolve} to ${getRoomSnapshotCalls()})`,
   )
 })
+
+test('new activity behind an exhausted ledger head resumes retries and drains held posts (#3726)', async (t) => {
+  for (const path of ['group_relay', 'joinRound', 'holdForNextRound']) {
+    await t.test(path, async (t) => {
+      const { rt, warnings } = await createColdRoomHarness(t)
+      const room = rt.roomOf('r1')
+      const book = 'group-r1'
+      rt.ledger.append(book, { seq: 1, who: 'User', text: 'old request', rpcId: 'old', dispatch: 'pending', time: 100 })
+      await rt.ledger.written(book)
+      room.seq = 1
+      let readable = false
+      let reads = 0
+      rt.readSessionEvidence = async (sid) => {
+        if (sid === 'r1') return { status: 'ok', persisted: true, events: [] }
+        reads += 1
+        if (!readable) return { status: 'error', error: new Error('session observation was aborted') }
+        // The member had already received the head before the crash.
+        return { status: 'ok', persisted: true, events: [{
+          seq: 1, type: 'user/message', time: 101,
+          data: { source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [1] } },
+        }] }
+      }
+      const delivered = []
+      rt.deliver = async (args) => {
+        delivered.push(args.text)
+        setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+        return { ok: true }
+      }
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      await rt.recoverPendingRoomLedgerDispatches(room)
+      await flushTimersAndMicrotasks(t, 20)
+      assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+      const paused = reads
+      await flushTimersAndMicrotasks(t, 2)
+      assert.equal(reads, paused)
+
+      const text = 'fresh request'
+      if (path === 'holdForNextRound') {
+        // The round closes while the external post waits for its ledger write.
+        rt.roomProgress.set('round', { roomId: room.id, slots: [], nudge() {} })
+        const post = rt.postToRoom(room, rt.botOf('a'), text, { externalPost: true, route: { kind: 'call', to: ['b'] } })
+        rt.roomProgress.delete('round')
+        await post
+      } else {
+        if (path === 'joinRound') {
+          // The opening round fails while the relay is waiting for it.
+          rt.roomProgress.set('round', {
+            roomId: room.id, starting: true, slots: [],
+            get ready() {
+              rt.roomProgress.delete('round')
+              return Promise.resolve()
+            },
+          })
+        }
+        rt.roomInbox.set(room.id, [{ text, rpcId: 'fresh' }])
+        await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: { id: room.id }, callId: 'relay' })
+      }
+      assert.deepEqual(delivered, [])
+      await flushTimersAndMicrotasks(t, 1, 200)
+      assert.ok(reads > paused, 'new activity must restart the retry timer')
+      assert.deepEqual(delivered, [])
+      readable = true
+      await flushTimersAndMicrotasks(t, 1, 400)
+      for (let i = 0; i < 400 && (delivered.length === 0 || rt.roomProgress.size > 0); i += 1) await loopTurn()
+      assert.equal(rt.roomProgress.size, 0)
+      const settled = reads
+      await flushTimersAndMicrotasks(t, 2)
+      assert.equal(reads, settled, 'a drained queue must stay idle')
+      assert.ok(rt.ledger.records(book).some(row => row.event === 'dispatched' && row.targetSeq === 1))
+      assert.equal(delivered.length, 1)
+      assert.ok(delivered[0].includes(text))
+    })
+  }
+})
