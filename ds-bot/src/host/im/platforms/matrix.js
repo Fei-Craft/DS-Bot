@@ -2,14 +2,18 @@
 // The since cursor and the event ids already delivered are kept in the connection
 // runtime, so a reconnect resumes where it stopped and a redelivery is dropped.
 import { chunkMarkdown } from '../format.js'
-import { FILE_LIMIT, IMAGE_LIMIT, detectImageMediaType, readCappedBytes, readJson } from './media.js'
+import { FILE_LIMIT, IMAGE_LIMIT, detectImageMediaType, discardBody, readCappedBytes, readJson } from './media.js'
 import { retryDelay, retryWait } from './retry.js'
 
 const CLIENT_API = '/_matrix/client/v3'
+const MEDIA_CLIENT_API = '/_matrix/client/v1/media'
 const MEDIA_API = '/_matrix/media/v3'
-// One Matrix event has to stay under the server's 64 KiB event size; the body is
-// only part of it, so the text budget leaves room for the envelope.
-const TEXT_LIMIT = 30000
+// A Matrix event must stay under the server's 64 KiB PDU limit, which counts the
+// UTF-8 bytes of the whole event (body, envelope, signature and hashes), so the
+// body budget leaves room and is measured in bytes, not characters.
+const TEXT_BYTE_LIMIT = 40 * 1024
+// An edit carries the same body twice (body and m.new_content.body).
+const EDIT_BYTE_LIMIT = TEXT_BYTE_LIMIT / 2
 const SYNC_TIMEOUT_MS = 30000
 const SYNC_DEADLINE_MS = SYNC_TIMEOUT_MS + 20000
 const CALL_TIMEOUT_MS = 60000
@@ -17,6 +21,9 @@ const CALL_TIMEOUT_MS = 60000
 const MAX_SEEN_EVENTS = 400
 const MATRIX_USER_ID = /^@[^\s:]+:[^\s/]+$/
 const MATRIX_ROOM_ID = /^![^\s:]+:[^\s/]+$/
+const MATRIX_SERVER_NAME = /^[A-Za-z0-9._\-:[\]]+$/
+const MATRIX_MEDIA_ID = /^[A-Za-z0-9_-]+$/
+const MEDIA_FILE_NAME = /^[A-Za-z0-9._-]{1,200}$/
 const TEXT_TYPES = new Set(['m.text', 'm.notice', 'm.emote'])
 const MEDIA_TYPES = new Set(['m.image', 'm.file', 'm.audio', 'm.video'])
 // A sender whose localpart says it is another bot or agent. Matrix has no
@@ -34,6 +41,8 @@ const localpartOf = userId => String(userId).slice(1).split(':')[0]
 
 const isAutomatedSender = (sender, selfUserId, extra) =>
   sender === selfUserId || AUTOMATED_LOCALPART.test(localpartOf(sender)) || extra.has(sender)
+
+const permanent = (message) => Object.assign(new Error(message), { permanent: true })
 
 // The client name a Matrix homeserver prints for us; also the txn id prefix.
 const txnId = () => `dsbot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -61,15 +70,115 @@ const errorOf = (response, body) => {
     const retryAfter = Number(response.headers?.get?.('retry-after'))
     if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000
   }
+  // The host's IM queue reads `retryAfter` in seconds; a whole second is the
+  // smallest wait that still honors the server's request.
+  if (Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0) {
+    error.retryAfter = Math.max(1, Math.ceil(error.retryAfterMs / 1000))
+  }
   error.permanent = body?.errcode === 'M_UNKNOWN_TOKEN'
     || (response.status >= 400 && response.status < 500 && response.status !== 429)
   return error
 }
 
+// IPv4 / IPv6 ranges a media redirect must never point at: a homeserver that
+// bounces a download to an internal address is the SSRF shape this refuses.
+const isPrivateHost = (hostname) => {
+  const host = String(hostname ?? '').replace(/^\[|\]$/g, '').toLowerCase()
+  if (host === '') return true
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (v4 === null) return false
+  const [a, b] = [Number(v4[1]), Number(v4[2])]
+  return a === 0 || a === 10 || a === 127
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127)
+}
+
+// An mxc:// URL names one media id on one server. Both parts go into a request
+// path, so each is checked against its own charset and the two dot names are
+// refused: encodeURIComponent leaves `..` intact.
+const parseMxc = (url) => {
+  const match = /^mxc:\/\/([^/]+)\/([^/]+)$/.exec(trimmed(url))
+  if (match === null) throw permanent('the media address is not an mxc:// URL')
+  const serverName = match[1]
+  const mediaId = match[2]
+  if (!MATRIX_SERVER_NAME.test(serverName) || serverName === '.' || serverName === '..') {
+    throw permanent('the media server name is invalid')
+  }
+  if (!MATRIX_MEDIA_ID.test(mediaId) || mediaId === '.' || mediaId === '..') {
+    throw permanent('the media id is invalid')
+  }
+  return { serverName, mediaId }
+}
+
+/* -------------------------------------------------------------------------- */
+/* UTF-8 byte budgets                                                         */
+/* -------------------------------------------------------------------------- */
+
+const byteLength = text => Buffer.byteLength(String(text ?? ''), 'utf8')
+
+// The longest prefix of `text` that fits `maxBytes`, never inside a code point,
+// and cut back to the last line break when that keeps most of the room.
+function prefixByBytes(text, maxBytes) {
+  let bytes = 0
+  let cut = 0
+  for (const char of text) {
+    const size = Buffer.byteLength(char, 'utf8')
+    if (bytes + size > maxBytes) break
+    bytes += size
+    cut += char.length
+  }
+  if (cut === 0 && text !== '') cut = String.fromCodePoint(text.codePointAt(0)).length
+  const line = text.lastIndexOf('\n', cut - 1)
+  return line > 0 && line + 1 >= Math.floor(cut / 2) ? line + 1 : cut
+}
+
+function suffixByBytes(text, maxBytes) {
+  let bytes = 0
+  let start = text.length
+  const chars = Array.from(text)
+  for (let at = chars.length - 1; at >= 0; at -= 1) {
+    const size = Buffer.byteLength(chars[at], 'utf8')
+    if (bytes + size > maxBytes) break
+    bytes += size
+    start -= chars[at].length
+  }
+  return text.slice(start)
+}
+
+// One body split into events that each fit `maxBytes`. Markdown structure is kept
+// where `chunkMarkdown` can keep it, then a chunk that is still too many bytes
+// (CJK text: three bytes a character) is cut on a byte budget.
+function chunkByBytes(text, maxBytes) {
+  const out = []
+  for (const piece of chunkMarkdown(String(text ?? ''), 30000)) {
+    let rest = piece
+    while (byteLength(rest) > maxBytes) {
+      const cut = prefixByBytes(rest, maxBytes)
+      out.push(rest.slice(0, cut))
+      rest = rest.slice(cut)
+    }
+    if (rest !== '') out.push(rest)
+  }
+  return out
+}
+
+/* -------------------------------------------------------------------------- */
+/* HTTP                                                                       */
+/* -------------------------------------------------------------------------- */
+
 // One Client-Server API request. `raw` sends media bytes instead of JSON.
-async function request(env, base, token, path, { method = 'GET', body, raw, contentType, timeoutMs = CALL_TIMEOUT_MS, signal } = {}) {
-  const headers = { authorization: `Bearer ${token}` }
-  const init = { method, headers, signal: signal ?? AbortSignal.timeout(timeoutMs) }
+// Redirects are an error for API calls; media downloads ask for them explicitly
+// and follow at most one hop without the authorization header (#3706).
+async function request(env, base, token, path, { method = 'GET', body, raw, contentType, timeoutMs = CALL_TIMEOUT_MS, signal, redirect = 'error', auth = true } = {}) {
+  const headers = {}
+  if (auth) headers.authorization = `Bearer ${token}`
+  const init = { method, headers, redirect, signal: signal ?? AbortSignal.timeout(timeoutMs) }
   if (raw !== undefined) {
     headers['content-type'] = contentType || 'application/octet-stream'
     init.body = raw
@@ -137,34 +246,57 @@ export default {
     const recent = Array.isArray(runtime.get()?.seenEventIds) ? runtime.get().seenEventIds.filter(id => typeof id === 'string') : []
     const seen = new Set(recent)
     const savedRooms = runtime.get()?.rooms
-    const rooms = new Map(savedRooms !== null && typeof savedRooms === 'object' ? Object.entries(savedRooms) : [])
+    const rooms = new Map(
+      savedRooms !== null && typeof savedRooms === 'object'
+        ? Object.entries(savedRooms).map(([roomId, meta]) => [roomId, { title: meta?.title, kind: meta?.kind, members: new Set(), stateLoaded: false }])
+        : [],
+    )
+    const directRooms = new Set(Array.isArray(runtime.get()?.directRooms) ? runtime.get().directRooms.filter(id => MATRIX_ROOM_ID.test(trimmed(id))) : [])
+    let directLoaded = false
     const skippedRooms = new Set()
     const encryptedRooms = new Set()
-    const reportedEncrypted = new Set()
+    // A room the adapter cannot read is a state of the connection, not a one-off
+    // notice: the ready status that follows the same sync must not hide it.
+    let stickyError
 
     const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
 
+    // The runtime file keeps the name and the direct/group decision only: the
+    // member set is re-read from the room state on every connection and would
+    // make the file grow with a large room.
+    const saveRooms = () => runtime.set({ rooms: Object.fromEntries([...rooms].slice(-50).map(([roomId, meta]) => [roomId, { title: meta.title, kind: meta.kind }])) })
+    const saveDirect = () => runtime.set({ directRooms: [...directRooms] })
+
+    // One request whose abort bookkeeping covers the body read as well: a stop()
+    // while the response body is still streaming must end it, so the caller gets
+    // `done()` back and calls it only after consuming the body.
     const call = async (path, options = {}) => {
       const abort = new AbortController()
       inFlight.add(abort)
       if (stopped) abort.abort(stoppedError())
-      const outer = options.signal
-      const signal = outer === undefined ? abort.signal : AbortSignal.any([outer, abort.signal])
+      const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : CALL_TIMEOUT_MS
+      const signals = [abort.signal, AbortSignal.timeout(timeoutMs)]
+      if (options.signal !== undefined) signals.push(options.signal)
+      const signal = AbortSignal.any(signals)
       try {
-        return await request({ fetch: fetchImpl }, base, token, path, { ...options, signal })
+        const response = await request({ fetch: fetchImpl }, base, token, path, { ...options, signal })
+        return { response, signal, done: () => inFlight.delete(abort) }
       } catch (error) {
+        inFlight.delete(abort)
         if (stopped) throw stoppedError()
         throw error
-      } finally {
-        inFlight.delete(abort)
       }
     }
 
     const json = async (path, options) => {
-      const response = await call(path, options)
-      const { value } = await readJson(response, { allowInvalid: true })
-      if (!response.ok) throw errorOf(response, value)
-      return value
+      const { response, done } = await call(path, options)
+      try {
+        const { value } = await readJson(response, { allowInvalid: true })
+        if (!response.ok) throw errorOf(response, value)
+        return value
+      } finally {
+        done()
+      }
     }
 
     const markSeen = (eventId) => {
@@ -177,39 +309,85 @@ export default {
 
     const rememberCursor = (nextBatch) => runtime.set({ since: nextBatch })
 
+    const kindOfRoom = roomId => (directRooms.has(roomId) ? 'direct' : 'group')
+
+    // `m.direct` is the account data that says which rooms are direct chats; the
+    // member count is not a substitute (a two-person room is not necessarily one).
+    const applyDirect = (roomsById) => {
+      if (roomsById === null || typeof roomsById !== 'object') return
+      const ids = Array.isArray(roomsById['']) ? roomsById[''] : []
+      directRooms.clear()
+      for (const id of ids) if (MATRIX_ROOM_ID.test(trimmed(id))) directRooms.add(trimmed(id))
+      directLoaded = true
+      saveDirect()
+      for (const [roomId, meta] of rooms) rooms.set(roomId, { ...meta, kind: kindOfRoom(roomId) })
+      saveRooms()
+    }
+
+    const loadDirect = async () => {
+      try {
+        const data = await json(`${CLIENT_API}/user/${encodeURIComponent(selfUserId)}/account_data/m.direct`)
+        applyDirect(data)
+      } catch (error) {
+        if (error?.stopped || stopped) throw error
+        // A homeserver without the account data answers 404 M_NOT_FOUND. A
+        // network failure stays retryable: guessing here would misread a group.
+        if (error?.permanent !== true) throw error
+        applyDirect({ '': [] })
+      }
+    }
+
     const rememberRoom = (roomId, meta) => {
       const current = rooms.get(roomId) ?? {}
       const next = { ...current, ...meta }
       rooms.set(roomId, next)
-      runtime.set({ rooms: Object.fromEntries([...rooms].slice(-50).map(([id, value]) => [id, value])) })
+      saveRooms()
       return next
     }
 
-    // The room name and the joined members come from the room state; the sync
-    // answer only carries it on the first connection, so a resumed one asks once
-    // and keeps the answer in the runtime file.
-    const roomMeta = async (roomId) => {
-      let meta = rooms.get(roomId)
-      if (meta !== undefined) return meta
+    // Apply the membership and name a state delta carries. `join` adds a member,
+    // every other membership removes it, so a leave/ban seen in a later sync
+    // keeps the set equal to the room's real membership.
+    const applyState = (roomId, events) => {
+      const meta = rooms.get(roomId) ?? {}
+      const members = new Set(meta.members ?? [])
+      let title = meta.title
+      for (const event of events) {
+        if (event?.type === 'm.room.member' && typeof event.state_key === 'string') {
+          if (event.content?.membership === 'join') members.add(event.state_key)
+          else members.delete(event.state_key)
+        } else if (event?.type === 'm.room.name') {
+          const name = trimmed(event.content?.name)
+          title = name === '' ? title : name
+        } else if (event?.type === 'm.room.canonical_alias' && (title === undefined || title === '')) {
+          title = trimmed(event.content?.alias) || title
+        } else if (event?.type === 'm.room.encryption') {
+          encryptedRooms.add(roomId)
+        }
+      }
+      return rememberRoom(roomId, {
+        title: title || roomId,
+        members,
+        kind: kindOfRoom(roomId),
+      })
+    }
+
+    // The first time a room is seen its full state is read once: a join answer
+    // only carries a delta on later syncs, so the member set and the direct/group
+    // decision cannot come from it alone (#3706).
+    const ensureRoom = async (roomId) => {
+      const meta = rooms.get(roomId)
+      if (meta?.stateLoaded === true) return meta
       try {
         const state = await json(`${CLIENT_API}/rooms/${encodeURIComponent(roomId)}/state`)
-        const events = Array.isArray(state) ? state : []
-        const title = stateTitleOf(events) || roomId
-        const members = new Set()
-        for (const event of events) {
-          if (event?.type === 'm.room.member' && event?.content?.membership === 'join') members.add(trimmed(event.state_key))
-          if (event?.type === 'm.room.encryption') encryptedRooms.add(roomId)
-        }
-        meta = rememberRoom(roomId, { title, members: members.size, kind: kindOf(title, members.size, roomId) })
+        applyState(roomId, Array.isArray(state) ? state : [])
+        return rememberRoom(roomId, { stateLoaded: true, kind: kindOfRoom(roomId) })
       } catch (error) {
         if (error?.stopped || stopped) throw error
-        // A room the bot cannot read state for is not a reason to stop the sync.
-        // A refusal is remembered; a network failure keeps the batch retryable.
         if (error?.permanent !== true) throw error
         env.log?.warn?.('ds-bot im: matrix room state for %s unreadable: %s', roomId, reason(error))
-        meta = rememberRoom(roomId, { title: roomId, members: 0, kind: 'group' })
+        return rememberRoom(roomId, { title: rooms.get(roomId)?.title || roomId, stateLoaded: true, kind: kindOfRoom(roomId) })
       }
-      return meta
     }
 
     const skipRoom = (roomId) => {
@@ -218,18 +396,69 @@ export default {
       env.log?.warn?.('ds-bot im: matrix skipped room %s (roomId is set, so only that room is read)', roomId)
     }
 
-    const downloadMedia = async (mxc, limit) => {
-      const match = /^mxc:\/\/([^/]+)\/(.+)$/.exec(mxc)
-      if (match === null) throw Object.assign(new Error('the media address is not an mxc:// URL'), { permanent: true })
-      const path = `${MEDIA_API}/download/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}`
-      const response = await call(path, { timeoutMs: CALL_TIMEOUT_MS })
-      if (!response.ok) {
-        const { value } = await readJson(response, { allowInvalid: true })
-        throw errorOf(response, value)
+    // The authenticated client-server media endpoint is the current one; the old
+    // unauthenticated v3 path stays as the fallback for homeservers that list the
+    // new route under M_UNRECOGNIZED.
+    const mediaPaths = (serverName, mediaId, fileName) => {
+      const base = `${MEDIA_CLIENT_API}/download/${encodeURIComponent(serverName)}/${encodeURIComponent(mediaId)}`
+      const named = fileName !== undefined && MEDIA_FILE_NAME.test(fileName) ? `${base}/${encodeURIComponent(fileName)}` : base
+      return [named, `${MEDIA_API}/download/${encodeURIComponent(serverName)}/${encodeURIComponent(mediaId)}`]
+    }
+
+    const downloadMedia = async (mxc, limit, fileName) => {
+      const { serverName, mediaId } = parseMxc(mxc)
+      const [primary, legacy] = mediaPaths(serverName, mediaId, fileName)
+      const first = await call(primary, { redirect: 'manual' })
+      try {
+        let response = first.response
+        if (response.status === 404) {
+          const { value } = await readJson(response, { allowInvalid: true })
+          if (trimmed(value?.errcode) === 'M_UNRECOGNIZED') {
+            const second = await call(legacy, { redirect: 'manual' })
+            try {
+              response = second.response
+              return await consumeMedia(response, second.signal, limit)
+            } finally {
+              second.done()
+            }
+          }
+        }
+        return await consumeMedia(response, first.signal, limit)
+      } finally {
+        first.done()
       }
-      const got = await readCappedBytes(response, limit)
+    }
+
+    // A media download may be answered with a redirect to object storage. The
+    // target must be a public http(s) address, and the hop is made without the
+    // access token: the homeserver's credential must not travel to a third party.
+    const consumeMedia = async (response, signal, limit) => {
+      let answer = response
+      if (answer.status >= 300 && answer.status < 400) {
+        const location = answer.headers?.get?.('location')
+        await discardBody(answer)
+        if (typeof location !== 'string' || trimmed(location) === '') throw permanent('the media redirect has no target')
+        let target
+        try {
+          target = new URL(location, `${base}/`)
+        } catch {
+          throw permanent('the media redirect target is not a URL')
+        }
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') throw permanent('the media redirect target is not http(s)')
+        if (isPrivateHost(target.hostname)) throw permanent('the media redirect points at a private address')
+        answer = await request({ fetch: fetchImpl }, '', '', target.href, { redirect: 'manual', auth: false, signal })
+        if (answer.status >= 300 && answer.status < 400) {
+          await discardBody(answer)
+          throw permanent('the media redirect redirected again')
+        }
+      }
+      if (!answer.ok) {
+        const { value } = await readJson(answer, { allowInvalid: true })
+        throw errorOf(answer, value)
+      }
+      const got = await readCappedBytes(answer, limit)
       if (got.overLimit || got.bytes === undefined) {
-        throw Object.assign(new Error(`exceeds the ${Math.round(limit / (1024 * 1024))} MB download limit`), { permanent: true })
+        throw permanent(`exceeds the ${Math.round(limit / (1024 * 1024))} MB download limit`)
       }
       return got.bytes
     }
@@ -244,7 +473,7 @@ export default {
       const name = String(content.filename ?? content.body ?? msgtype)
       const label = msgtype === 'm.image' ? 'image' : 'file'
       try {
-        const bytes = await downloadMedia(url, msgtype === 'm.image' ? IMAGE_LIMIT : FILE_LIMIT)
+        const bytes = await downloadMedia(url, msgtype === 'm.image' ? IMAGE_LIMIT : FILE_LIMIT, name)
         const mediaType = msgtype === 'm.image' ? detectImageMediaType(bytes) : undefined
         if (mediaType !== undefined) images.push({ mediaType, data: bytes.toString('base64') })
         else files.push({ name, data: bytes })
@@ -278,11 +507,36 @@ export default {
       return /^[\s,，、:：]+/.test(stripped) ? stripped.replace(/^[\s,，、:：]+/, '') : stripped
     }
 
+    // A reply names the message it answers under m.relates_to.m.in_reply_to; the
+    // plain reply has no rel_type, and a thread reply keeps the relation under
+    // rel_type m.thread with the same m.in_reply_to object.
     const quoteOf = (event) => {
       const relation = event?.content?.['m.relates_to']
-      if (relation?.rel_type !== 'm.in_reply_to') return undefined
-      const id = trimmed(relation.event_id)
+      if (relation === null || typeof relation !== 'object') return undefined
+      const replyTo = relation['m.in_reply_to']
+      if (replyTo === null || typeof replyTo !== 'object') return undefined
+      const id = trimmed(replyTo.event_id)
       return id === '' ? undefined : { ids: [id] }
+    }
+
+    // Older clients repeat the quoted message at the top of the body as a "> "
+    // block whose first line is "> <@user:server> …". The host already shows the
+    // quote, so the fallback is removed before anything reads the text.
+    const stripReplyFallback = (text) => {
+      if (!text.startsWith('>')) return text
+      const lines = text.split('\n')
+      let at = 0
+      while (at < lines.length && lines[at].startsWith('>')) at += 1
+      if (at === 0) return text
+      if (lines[at] === '') at += 1
+      return lines.slice(at).join('\n')
+    }
+
+    const noticeEncrypted = (roomId) => {
+      encryptedRooms.add(roomId)
+      stickyError = 'This Matrix room is encrypted (E2EE); DS Bot cannot read it'
+      handlers.onStatus({ state: 'error', error: stickyError })
+      env.log?.warn?.('ds-bot im: matrix room %s is encrypted and cannot be read', roomId)
     }
 
     const handleEvent = async (roomId, event) => {
@@ -298,12 +552,7 @@ export default {
         return
       }
       if (encryptedRooms.has(roomId) || event.type === 'm.room.encrypted') {
-        encryptedRooms.add(roomId)
-        if (!reportedEncrypted.has(roomId)) {
-          reportedEncrypted.add(roomId)
-          handlers.onStatus({ state: 'error', error: 'This Matrix room is encrypted (E2EE); DS Bot cannot read it' })
-          env.log?.warn?.('ds-bot im: matrix room %s is encrypted and cannot be read', roomId)
-        }
+        if (stickyError === undefined) noticeEncrypted(roomId)
         markSeen(eventId)
         return
       }
@@ -322,73 +571,47 @@ export default {
         markSeen(eventId)
         return
       }
-      const meta = await roomMeta(roomId)
-      const kind = meta.kind ?? 'group'
+      const meta = await ensureRoom(roomId)
+      const kind = meta.kind ?? kindOfRoom(roomId)
       // An edit arrives as another m.room.message that replaces an earlier one:
       // reading it as a new message would start a second turn for the same text.
       if (content['m.relates_to']?.rel_type === 'm.replace') {
         markSeen(eventId)
         return
       }
+      const quote = quoteOf(event)
       const raw = String(content.body ?? '')
-      const mentioned = kind === 'group' ? mentionOf(content, raw, sender) : false
+      const body = quote === undefined ? raw : stripReplyFallback(raw)
+      const mentioned = kind === 'group' ? mentionOf(content, body, sender) : false
       // An unmentioned group message is dropped by the host, so its media is never
       // fetched: a download that keeps failing must not hold the cursor.
       const media = kind === 'group' && !mentioned ? { images: [], files: [], notes: [] } : await mediaOf(content, msgtype)
-      const body = kind === 'group' && mentioned ? stripMention(raw) : raw
+      const text = kind === 'group' && mentioned ? stripMention(body) : body
       const message = {
         chat: { key: roomId, kind, title: meta.title || roomId },
         sender: { id: sender, name: sender },
-        text: [body, ...media.notes].filter(Boolean).join('\n'),
+        text: [text, ...media.notes].filter(Boolean).join('\n'),
         images: media.images,
         files: media.files,
         mentioned,
         messageId: eventId,
       }
-      const quote = quoteOf(event)
       if (quote !== undefined) message.quote = quote
       await handlers.onMessage(message)
       markSeen(eventId)
     }
 
-    const applyRoomState = (roomId, join) => {
-      const events = Array.isArray(join?.state?.events) ? join.state.events : []
-      if (events.length === 0) return
-      const title = stateTitleOf(events) || rooms.get(roomId)?.title || roomId
-      const members = new Set()
-      for (const event of events) {
-        if (event?.type === 'm.room.member' && event?.content?.membership === 'join') members.add(trimmed(event.state_key))
-        if (event?.type === 'm.room.encryption') encryptedRooms.add(roomId)
-      }
-      const previous = rooms.get(roomId)
-      const memberCount = Math.max(members.size, previous?.members ?? 0)
-      rememberRoom(roomId, { title, members: memberCount, kind: kindOf(title, memberCount, roomId) })
-    }
-
-    const syncOnce = async () => {
-      const since = trimmed(runtime.get()?.since)
-      const params = new URLSearchParams({ timeout: String(SYNC_TIMEOUT_MS) })
-      if (since !== '') params.set('since', since)
-      params.set('filter', JSON.stringify({ room: { timeline: { limit: 50, types: ['m.room.message', 'm.room.encrypted'] } } }))
-      const answer = await json(`${CLIENT_API}/sync?${params}`, { timeoutMs: SYNC_DEADLINE_MS })
-      const next = trimmed(answer?.next_batch)
-      if (next === '') throw Object.assign(new Error('Matrix answered a sync without next_batch'), { retryable: true })
-      // A connection that has never read a room gets the server's recent backlog:
-      // answering it would replay an old conversation as if it just arrived, so
-      // the first sync only records where the room stands now.
-      if (since === '') {
-        rememberCursor(next)
-        return { primed: true }
-      }
+    const syncRooms = async (answer) => {
       for (const [roomId, join] of Object.entries(answer?.rooms?.join ?? {})) {
-        applyRoomState(roomId, join)
+        await ensureRoom(roomId)
+        applyState(roomId, Array.isArray(join?.state?.events) ? join.state.events : [])
         const events = Array.isArray(join?.timeline?.events) ? join.timeline.events : []
         for (const event of events) {
-          if (stopped) return { primed: false }
+          if (stopped) return false
           try {
             await handleEvent(roomId, event)
           } catch (error) {
-            if (error?.stopped || stopped) return { primed: false }
+            if (error?.stopped || stopped) return false
             if (error?.permanent === true) {
               env.log?.warn?.('ds-bot im: matrix event %s can never be delivered, skipping: %s', trimmed(event?.event_id), reason(error))
               markSeen(trimmed(event?.event_id))
@@ -398,6 +621,38 @@ export default {
           }
         }
       }
+      for (const roomId of Object.keys(answer?.rooms?.leave ?? {})) {
+        if (rooms.delete(roomId)) saveRooms()
+      }
+      return true
+    }
+
+    const syncOnce = async () => {
+      const since = trimmed(runtime.get()?.since)
+      const params = new URLSearchParams({ timeout: String(SYNC_TIMEOUT_MS) })
+      if (since !== '') params.set('since', since)
+      params.set('filter', JSON.stringify({ room: { timeline: { limit: 50, types: ['m.room.message', 'm.room.encrypted'] } } }))
+      const answer = await json(`${CLIENT_API}/sync?${params}`, { timeoutMs: SYNC_DEADLINE_MS })
+      const next = trimmed(answer?.next_batch)
+      if (next === '') {
+        throw Object.assign(new Error('Matrix answered a sync without next_batch'), { retryable: true })
+      }
+      for (const event of answer?.account_data?.events ?? []) {
+        if (event?.type === 'm.direct') applyDirect(event.content)
+      }
+      // A connection that has never read a room gets the server's recent backlog:
+      // answering it would replay an old conversation as if it just arrived, so
+      // the first sync only records the rooms and where they stand now, then the
+      // cursor. The room state is read here, not by the first message.
+      if (since === '') {
+        for (const roomId of Object.keys(answer?.rooms?.join ?? {})) await ensureRoom(roomId)
+        for (const roomId of Object.keys(answer?.rooms?.leave ?? {})) rooms.delete(roomId)
+        saveRooms()
+        rememberCursor(next)
+        return { primed: true }
+      }
+      const complete = await syncRooms(answer)
+      if (!complete) return { primed: false }
       // The cursor moves only after every event of the batch was handled: a crash
       // before this line re-reads the batch, and the seen ids drop what landed.
       rememberCursor(next)
@@ -414,9 +669,14 @@ export default {
             selfUserId = trimmed(who?.user_id)
             if (selfUserId === '') throw new Error('Matrix did not say who this token belongs to')
           }
+          if (!directLoaded) await loadDirect()
           await syncOnce()
           attempt = 0
-          if (!ready) {
+          if (stickyError !== undefined) {
+            // The error must survive the ready status of the same sync: the host
+            // keeps only the latest state, so ready would hide it forever.
+            handlers.onStatus({ state: 'error', error: stickyError })
+          } else if (!ready) {
             ready = true
             handlers.onStatus({ state: 'ready', account: { id: selfUserId, name: selfUserId } })
           } else {
@@ -438,7 +698,7 @@ export default {
     void poll()
 
     const send = async (chat, { text }) => {
-      const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
+      const chunks = chunkByBytes(text, TEXT_BYTE_LIMIT)
       const parts = []
       let messageId
       for (const chunk of chunks) {
@@ -455,7 +715,7 @@ export default {
 
     const upload = async (chat, file) => {
       const bytes = Buffer.isBuffer(file?.data) ? file.data : Buffer.from(file?.data ?? [])
-      if (bytes.byteLength === 0) throw Object.assign(new Error('Empty file'), { permanent: true })
+      if (bytes.byteLength === 0) throw permanent('Empty file')
       const name = String(file?.name ?? 'upload')
       const mediaType = String(file?.mediaType ?? 'application/octet-stream')
       const uploaded = await json(`${MEDIA_API}/upload?filename=${encodeURIComponent(name)}`, {
@@ -512,34 +772,18 @@ export default {
   },
 }
 
-// The name a room carries: its own name first, then its main alias.
-function stateTitleOf(events) {
-  for (const type of ['m.room.name', 'm.room.canonical_alias']) {
-    const event = events.find(item => item?.type === type)
-    const value = trimmed(type === 'm.room.name' ? event?.content?.name : event?.content?.alias)
-    if (value !== '') return value
-  }
-  return ''
-}
-
-// A named room is a group; an unnamed room with at most two members is a direct
-// chat. Matrix has no direct flag on the room itself.
-function kindOf(title, members, roomId) {
-  if (title !== '' && title !== roomId) return 'group'
-  return members > 2 ? 'group' : 'direct'
-}
-
 // The body an edit has to write. `send` spreads a long reply over several events
 // and answers with the last one, so the edit belongs to that event's own chunk;
-// a settled card arrives as the card plus the answer that came after it.
+// a settled card arrives as the card plus the answer that came after it. The
+// edit's budget is halved because the text is sent twice.
 function editedText(text, sentLength) {
   const whole = String(text ?? '')
-  if (sentLength === undefined || sentLength >= whole.length) return chunkMarkdown(whole, TEXT_LIMIT).at(-1) ?? ''
+  if (sentLength === undefined || sentLength >= whole.length) return chunkByBytes(whole, EDIT_BYTE_LIMIT).at(-1) ?? ''
   const cut = Math.max(0, sentLength)
   const sent = whole.slice(0, cut)
   const tail = whole.slice(cut)
-  const room = TEXT_LIMIT - Array.from(tail).length
-  if (room <= 0) return Array.from(tail).slice(-TEXT_LIMIT).join('')
-  const head = chunkMarkdown(sent, TEXT_LIMIT).at(-1) ?? ''
-  return Array.from(head).slice(0, room).join('') + tail
+  const room = EDIT_BYTE_LIMIT - byteLength(tail)
+  if (room <= 0) return suffixByBytes(tail, EDIT_BYTE_LIMIT)
+  const head = chunkByBytes(sent, EDIT_BYTE_LIMIT).at(-1) ?? ''
+  return head.slice(0, prefixByBytes(head, room)) + tail
 }

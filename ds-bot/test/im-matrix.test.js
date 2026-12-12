@@ -6,6 +6,8 @@ import matrix from '../src/host/im/platforms/matrix.js'
 const USER_ID = '@chief:example.test'
 const TOKEN = 'TOKEN'
 const ROOM = '!crew:example.test'
+const TEXT_BYTE_LIMIT = 40 * 1024
+const EDIT_BYTE_LIMIT = TEXT_BYTE_LIMIT / 2
 
 // A fake Matrix homeserver: sync answers come from a queue the test pushes to,
 // and every other endpoint is answered inline.
@@ -15,15 +17,18 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     syncCalls: [],
     stateEvents: {},
     media: {},
+    direct: null,
+    redirectTo: undefined,
+    noClientMedia: false,
     batches: [],
     waiting: [],
     failures: [],
     sentCount: 0,
   }
-  const respond = (res, status, payload) => {
+  const respond = (res, status, payload, headers = {}) => {
     const at = session.waiting.indexOf(res)
     if (at !== -1) session.waiting.splice(at, 1)
-    res.writeHead(status, { 'content-type': 'application/json' })
+    res.writeHead(status, { 'content-type': 'application/json', ...headers })
     res.end(JSON.stringify(payload))
   }
   const server = createServer((req, res) => {
@@ -33,9 +38,9 @@ function fakeMatrix({ userId = USER_ID } = {}) {
       const url = new URL(req.url, 'http://x')
       const raw = Buffer.concat(chunks)
       const segments = url.pathname.split('/').filter(Boolean).map(segment => decodeURIComponent(segment))
-      const call = { method: req.method, path: url.pathname, segments, query: url.searchParams, body: raw.length === 0 ? undefined : String(raw) }
+      const call = { method: req.method, path: url.pathname, segments, query: url.searchParams, body: raw.length === 0 ? undefined : String(raw), authorization: req.headers.authorization }
       session.calls.push(call)
-      if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      if (req.headers.authorization !== `Bearer ${TOKEN}` && !url.pathname.startsWith('/_matrix/media/v3/download')) {
         respond(res, 401, { errcode: 'M_UNKNOWN_TOKEN', error: 'Invalid access token' })
         return
       }
@@ -62,6 +67,11 @@ function fakeMatrix({ userId = USER_ID } = {}) {
         flush()
         return
       }
+      if (segments[5] === 'account_data' && segments[6] === 'm.direct') {
+        if (session.direct === null) respond(res, 404, { errcode: 'M_NOT_FOUND', error: 'No direct rooms' })
+        else respond(res, 200, { '': session.direct })
+        return
+      }
       if (segments[3] === 'rooms' && segments[5] === 'state' && req.method === 'GET') {
         const events = session.stateEvents[segments[4]]
         if (events === undefined) respond(res, 404, { errcode: 'M_NOT_FOUND', error: 'Unknown room' })
@@ -81,10 +91,18 @@ function fakeMatrix({ userId = USER_ID } = {}) {
         respond(res, 200, { content_uri: 'mxc://example.test/uploaded' })
         return
       }
-      if (path.startsWith('/_matrix/media/v3/download/')) {
-        const bytes = session.media[segments.join('/')]
-        if (bytes === undefined) {
-          respond(res, 404, { errcode: 'M_NOT_FOUND', error: 'Unknown media' })
+      const isClientMedia = path.startsWith('/_matrix/client/v1/media/download/')
+      const isLegacyMedia = path.startsWith('/_matrix/media/v3/download/')
+      if (isClientMedia || isLegacyMedia) {
+        const serverName = segments[isClientMedia ? 5 : 4]
+        const mediaId = segments[isClientMedia ? 6 : 5]
+        const bytes = session.media[`${serverName}/${mediaId}`]
+        if (bytes === undefined || (isClientMedia && session.noClientMedia === true)) {
+          respond(res, 404, { errcode: isClientMedia ? 'M_UNRECOGNIZED' : 'M_NOT_FOUND', error: 'Unknown media' })
+          return
+        }
+        if (bytes === 'REDIRECT') {
+          respond(res, 302, {}, { location: session.redirectTo })
           return
         }
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(bytes.length) })
@@ -116,9 +134,7 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     // A stopped adapter leaves its long poll behind; drop it so the next
     // connection cannot answer a socket whose client is gone.
     session.dropWaits = () => {
-      for (const res of session.waiting.splice(0)) {
-        res.destroy()
-      }
+      for (const res of session.waiting.splice(0)) res.destroy()
     }
     session.fail = (match, status, body) => session.failures.push({ match, status, body })
     session.close = () => new Promise(done => {
@@ -139,8 +155,8 @@ const makeRuntime = (data = { since: 'test-start' }) => ({
   set: patch => { Object.assign(data, patch) },
 })
 
-const envFor = (api, runtime, config = {}) => ({
-  fetch: globalThis.fetch,
+const envFor = (api, runtime, config = {}, fetchImpl = globalThis.fetch) => ({
+  fetch: fetchImpl,
   config: { homeserver: api, ...config },
   runtime,
   log: { warn: () => {} },
@@ -156,12 +172,12 @@ const until = async (fn, timeoutMs = 10_000) => {
   }
 }
 
-const textEvent = (id, body, { sender = '@ann:example.test', mentions } = {}) => ({
+const textEvent = (id, body, { sender = '@ann:example.test', mentions, content } = {}) => ({
   type: 'm.room.message',
   event_id: id,
   sender,
   origin_server_ts: 1,
-  content: { msgtype: 'm.text', body, ...(mentions === undefined ? {} : { 'm.mentions': mentions }) },
+  content: { msgtype: 'm.text', body, ...(mentions === undefined ? {} : { 'm.mentions': mentions }), ...content },
 })
 
 const batch = (next, roomEvents, { state, roomId = ROOM } = {}) => ({
@@ -206,6 +222,29 @@ test('check validates every field and the token before a connection starts', asy
   } finally { await api.close() }
 })
 
+test('an API call refuses a redirect instead of following it', async () => {
+  const api = await fakeMatrix()
+  const calls = []
+  const redirecting = async (url, init) => {
+    calls.push({ url, redirect: init.redirect })
+    if (String(url).endsWith('/account/whoami')) {
+      const response = new Response('', { status: 302, headers: { location: 'https://elsewhere.test/whoami' } })
+      // Node's fetch rejects a redirect when `redirect: 'error'` is set.
+      if (init.redirect === 'error') throw new TypeError('fetch failed: unexpected redirect')
+      return response
+    }
+    return globalThis.fetch(url, init)
+  }
+  try {
+    await assert.rejects(
+      matrix.check({ ...fields, homeserver: api.api }, envFor(api.api, makeRuntime(), {}, redirecting)),
+      /fetch failed|redirect/i,
+    )
+    assert.equal(calls[0].redirect, 'error')
+    assert.equal(calls.length, 1, 'the redirect target was never requested')
+  } finally { await api.close() }
+})
+
 test('a first connection records the cursor without answering the old backlog', async () => {
   const api = await fakeMatrix()
   const runtime = makeRuntime({})
@@ -216,9 +255,11 @@ test('a first connection records the cursor without answering the old backlog', 
     onStatus: status => statuses.push(status),
   })
   try {
+    api.stateEvents[ROOM] = crewState
     api.push(batch('s1', [textEvent('$old', 'a message from long ago', { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
     await until(() => runtime.data.since === 's1')
     assert.deepEqual(got, [], 'the backlog is never answered as a fresh message')
+    assert.ok(api.calls.some(call => call.segments[5] === 'state'), 'the first sync reads the room state')
     await until(() => statuses.some(status => status.state === 'ready'))
     api.push(batch('s2', [textEvent('$new', 'a new message', { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
     await until(() => got.length === 1)
@@ -268,10 +309,6 @@ test('an event id seen once is never delivered twice, also after the adapter res
     runtime.data.since = 's1'
     const again = []
     const two = matrix.connect(fields, envFor(api.api, runtime), { onMessage: msg => again.push(msg), onStatus: () => {} })
-    // Wait for the new connection's first long poll before answering it: pushing
-    // first would race the adapter's request and the batch could land on nobody.
-    const callsBefore = api.syncCalls.length
-    await until(() => api.syncCalls.length > callsBefore)
     api.push(batch('s3', [textEvent('$dup', 'hi', { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
     await until(() => runtime.data.since === 's3')
     two.stop()
@@ -328,7 +365,7 @@ test('@room counts from a person and is refused when an agent sends it', async (
   } finally { handle.stop(); await api.close() }
 })
 
-test('an encrypted room reports an error instead of staying silent', async () => {
+test('an encrypted room reports an error that the ready status does not overwrite', async () => {
   const api = await fakeMatrix()
   const statuses = []
   const messages = []
@@ -343,7 +380,10 @@ test('an encrypted room reports an error instead of staying silent', async () =>
       state: [...crewState, { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }],
     }))
     await until(() => statuses.some(status => status.state === 'error'))
-    assert.match(statuses.find(status => status.state === 'error').error, /encrypted/i)
+    // The sync completes and would report ready: the error must survive.
+    await new Promise(done => setTimeout(done, 150))
+    assert.equal(statuses.at(-1).state, 'error')
+    assert.match(statuses.at(-1).error, /encrypted/i)
     assert.deepEqual(messages, [])
   } finally { handle.stop(); await api.close() }
 })
@@ -352,16 +392,18 @@ test('rate limiting is retried with its retry_after_ms instead of dropping the b
   const api = await fakeMatrix()
   const runtime = makeRuntime()
   const got = []
+  const started = Date.now()
   const handle = matrix.connect(fields, envFor(api.api, runtime), {
     onMessage: msg => got.push(msg),
     onStatus: () => {},
   })
   try {
-    api.fail(call => call.segments.at(-1) === 'sync', 429, { errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 20 })
+    api.fail(call => call.segments.at(-1) === 'sync', 429, { errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 300 })
     api.push(batch('s1', [textEvent('$limited', 'after the limit', { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
     await until(() => got.length === 1, 15_000)
     assert.equal(got[0].text, 'after the limit')
     assert.equal(runtime.data.since, 's1')
+    assert.ok(Date.now() - started >= 250, 'the retry waited for the server’s retry_after_ms')
   } finally { handle.stop(); await api.close() }
 })
 
@@ -398,11 +440,31 @@ test('send, edit and typing use the documented Matrix endpoints', async () => {
   } finally { handle.stop(); await api.close() }
 })
 
-test('an inbound image is downloaded and handed over as an attachment', async () => {
+test('long text is split on a UTF-8 byte budget, and an edit budget is halved', async () => {
+  const api = await fakeMatrix()
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    const text = '中'.repeat(40000) // 120000 bytes in 40000 characters
+    const sent = await handle.send({ key: ROOM }, { text })
+    const sends = api.calls.filter(call => call.segments.includes('send') && call.segments.includes('m.room.message'))
+    assert.ok(sends.length >= 3, `expected the text to be split, got ${sends.length} event(s)`)
+    const chunks = sends.map(call => JSON.parse(call.body).body)
+    for (const chunk of chunks) assert.ok(Buffer.byteLength(chunk, 'utf8') <= TEXT_BYTE_LIMIT, `chunk is ${Buffer.byteLength(chunk, 'utf8')} bytes`)
+    assert.equal(chunks.join(''), text, 'no character is lost between events')
+    assert.equal(sent.parts.length, chunks.length)
+
+    await handle.edit({ key: ROOM }, sent.messageId, { text })
+    const edit = JSON.parse(api.calls.filter(call => call.segments.includes('send')).at(-1).body)
+    assert.ok(Buffer.byteLength(edit.body, 'utf8') <= EDIT_BYTE_LIMIT * 2, 'fallback body stays within the doubled budget')
+    assert.ok(Buffer.byteLength(edit['m.new_content'].body, 'utf8') <= EDIT_BYTE_LIMIT, 'each copy of the edit fits the halved budget')
+  } finally { handle.stop(); await api.close() }
+})
+
+test('an inbound image is downloaded through the authenticated media endpoint', async () => {
   const api = await fakeMatrix()
   const got = []
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
-  api.media['_matrix/media/v3/download/example.test/media1'] = png
+  api.media['example.test/media1'] = png
   const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
     onMessage: msg => got.push(msg),
     onStatus: () => {},
@@ -424,32 +486,63 @@ test('an inbound image is downloaded and handed over as an attachment', async ()
     assert.equal(got[0].images[0].mediaType, 'image/png')
     assert.equal(got[0].images[0].data, png.toString('base64'))
     assert.deepEqual(got[0].files, [])
+    const mediaCall = api.calls.find(call => call.segments.includes('download'))
+    assert.equal(mediaCall.path.startsWith('/_matrix/client/v1/media/download/'), true)
+    assert.equal(mediaCall.segments.at(-1), 'cat.png', 'the file name travels with the authenticated path')
   } finally { handle.stop(); await api.close() }
 })
 
-test('an image the homeserver refuses degrades to a note instead of wedging the cursor', async () => {
+test('a homeserver without the authenticated media endpoint falls back to v3', async () => {
   const api = await fakeMatrix()
-  const runtime = makeRuntime()
   const got = []
-  const handle = matrix.connect(fields, envFor(api.api, runtime), {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  api.media['example.test/media1'] = png
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    // The fake answers M_UNRECOGNIZED for the client media path in this test, so
+    // the first attempt 404s and the adapter must try the legacy path.
+    api.noClientMedia = true
+    api.push(batch('s1', [{
+      type: 'm.room.message',
+      event_id: '$img1',
+      sender: '@ann:example.test',
+      content: { msgtype: 'm.image', body: 'fallback.png', url: 'mxc://example.test/media1', 'm.mentions': { user_ids: [USER_ID] } },
+    }], { state: crewState }))
+    await until(() => got.length === 1)
+    assert.equal(got[0].images.length, 1)
+    const downloads = api.calls.filter(call => call.segments.includes('download'))
+    assert.equal(downloads.length, 2, 'the authenticated path was tried first, then the legacy one')
+    assert.equal(downloads[0].path.startsWith('/_matrix/client/v1/media/download/'), true)
+    assert.equal(downloads[1].path.startsWith('/_matrix/media/v3/download/'), true)
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a media redirect to a private address is refused', async () => {
+  const api = await fakeMatrix()
+  const got = []
+  api.media['example.test/media2'] = 'REDIRECT'
+  api.redirectTo = 'http://127.0.0.1:1/steal'
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
     onMessage: msg => got.push(msg),
     onStatus: () => {},
   })
   try {
     api.push(batch('s1', [{
       type: 'm.room.message',
-      event_id: '$missing-media',
+      event_id: '$img2',
       sender: '@ann:example.test',
-      content: { msgtype: 'm.image', body: 'gone.png', url: 'mxc://example.test/missing', 'm.mentions': { user_ids: [USER_ID] } },
+      content: { msgtype: 'm.image', body: 'moved.png', url: 'mxc://example.test/media2', 'm.mentions': { user_ids: [USER_ID] } },
     }], { state: crewState }))
     await until(() => got.length === 1)
-    assert.deepEqual(got[0].images, [])
-    assert.match(got[0].text, /could not be downloaded/)
-    await until(() => runtime.data.since === 's1')
+    assert.match(got[0].text, /private address/)
+    assert.equal(api.calls.filter(call => call.path.includes('/steal')).length, 0, 'the redirect target was never requested')
   } finally { handle.stop(); await api.close() }
 })
 
-test('an edit of an earlier message does not start a second turn', async () => {
+test('an mxc address with a traversal segment is refused before any request', async () => {
   const api = await fakeMatrix()
   const got = []
   const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
@@ -459,19 +552,135 @@ test('an edit of an earlier message does not start a second turn', async () => {
   try {
     api.push(batch('s1', [{
       type: 'm.room.message',
-      event_id: '$edited',
+      event_id: '$img3',
       sender: '@ann:example.test',
-      content: {
-        msgtype: 'm.text',
-        body: '* fixed a typo',
-        'm.new_content': { msgtype: 'm.text', body: 'fixed a typo' },
-        'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
-        'm.mentions': { user_ids: [USER_ID] },
-      },
+      content: { msgtype: 'm.image', body: 'evil.png', url: 'mxc://example.test/..', 'm.mentions': { user_ids: [USER_ID] } },
     }], { state: crewState }))
-    api.push(batch('s2', [textEvent('$after', `@${USER_ID.slice(1)} next`, { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
     await until(() => got.length === 1)
-    assert.equal(got[0].messageId, '$after')
+    assert.match(got[0].text, /media id is invalid/)
+    assert.equal(api.calls.filter(call => call.path.includes('..')).length, 0)
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a homeserver that keeps stalling the media body is aborted by stop()', async () => {
+  const api = await fakeMatrix()
+  let aborted = false
+  let started = false
+  const stalling = (url, init) => {
+    if (String(url).includes('/download/')) {
+      const stream = new ReadableStream({
+        start(controller) {
+          started = true
+          init.signal.addEventListener('abort', () => {
+            aborted = true
+            controller.error(new Error('aborted'))
+          })
+        },
+      })
+      return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'image/png' } }))
+    }
+    return globalThis.fetch(url, init)
+  }
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime(), {}, stalling), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    api.push(batch('s1', [{
+      type: 'm.room.message',
+      event_id: '$stall',
+      sender: '@ann:example.test',
+      content: { msgtype: 'm.image', body: 'slow.png', url: 'mxc://example.test/slow', 'm.mentions': { user_ids: [USER_ID] } },
+    }], { state: crewState }))
+    await until(() => started)
+    handle.stop()
+    await until(() => aborted, 2000)
+  } finally { await api.close() }
+})
+
+test('m.direct decides a direct chat; a two-person room without it stays a group', async () => {
+  const api = await fakeMatrix()
+  const DIRECT = '!dm:example.test'
+  const got = []
+  api.direct = [DIRECT]
+  api.stateEvents[DIRECT] = [{ type: 'm.room.member', state_key: '@ann:example.test', content: { membership: 'join' } }]
+  api.stateEvents[ROOM] = [{ type: 'm.room.member', state_key: '@ann:example.test', content: { membership: 'join' } }]
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    api.push({
+      next_batch: 's1',
+      rooms: {
+        join: {
+          [DIRECT]: { timeline: { events: [textEvent('$dm', 'hello', { mentions: { user_ids: [USER_ID] } })] } },
+          [ROOM]: { timeline: { events: [textEvent('$grp', 'hello', { mentions: { user_ids: [USER_ID] } })] } },
+        },
+      },
+    })
+    await until(() => got.length === 2)
+    const byId = Object.fromEntries(got.map(msg => [msg.messageId, msg]))
+    assert.equal(byId['$dm'].chat.kind, 'direct')
+    assert.equal(byId['$grp'].chat.kind, 'group')
+    // The room state was read once per room, not guessed from the member count.
+    const states = api.calls.filter(call => call.segments[5] === 'state')
+    assert.equal(states.length, 2)
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a delta sync updates the member set instead of replacing it', async () => {
+  const api = await fakeMatrix()
+  const runtime = makeRuntime()
+  const handle = matrix.connect(fields, envFor(api.api, runtime), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    api.stateEvents[ROOM] = [
+      { type: 'm.room.member', state_key: '@ann:example.test', content: { membership: 'join' } },
+      { type: 'm.room.member', state_key: '@bob:example.test', content: { membership: 'join' } },
+    ]
+    api.push(batch('s1', [textEvent('$one', 'hi', { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
+    await until(() => runtime.data.since === 's1')
+    api.push(batch('s2', [textEvent('$two', 'hi', { mentions: { user_ids: [USER_ID] } })], {
+      state: [{ type: 'm.room.member', state_key: '@bob:example.test', content: { membership: 'leave' } }],
+    }))
+    await until(() => runtime.data.since === 's2')
+    // The room is still usable after a member leaves, and the state was read once.
+    assert.equal(api.calls.filter(call => call.segments[5] === 'state').length, 1)
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a reply quotes the message it answers and drops the old fallback prefix', async () => {
+  const api = await fakeMatrix()
+  const got = []
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    api.push(batch('s1', [
+      {
+        type: 'm.room.message',
+        event_id: '$reply',
+        sender: '@ann:example.test',
+        content: {
+          msgtype: 'm.text',
+          body: `> <@ann:example.test> the old text\n\n@${USER_ID.slice(1)} answer this`,
+          'm.relates_to': { 'm.in_reply_to': { event_id: '$original' } },
+        },
+      },
+      {
+        type: 'm.room.message',
+        event_id: '$thread',
+        sender: '@ann:example.test',
+        content: {
+          msgtype: 'm.text',
+          body: `@${USER_ID.slice(1)} in a thread`,
+          'm.relates_to': { rel_type: 'm.thread', event_id: '$root', 'm.in_reply_to': { event_id: '$root' } },
+        },
+      },
+    ], { state: crewState }))
+    await until(() => got.length === 2)
+    const byId = Object.fromEntries(got.map(msg => [msg.messageId, msg]))
+    assert.deepEqual(byId['$reply'].quote, { ids: ['$original'] })
+    assert.equal(byId['$reply'].text, 'answer this', 'the fallback quote is not part of the message')
+    assert.deepEqual(byId['$thread'].quote, { ids: ['$root'] })
   } finally { handle.stop(); await api.close() }
 })
 

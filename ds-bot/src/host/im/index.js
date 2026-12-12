@@ -455,9 +455,13 @@ export function install(rt) {
     // WITHOUT mutating the in-memory copy: the account swap's cursor reset is
     // atomic exactly because no write that executes before it can ever see —
     // and persist — the cleared state, so a failed reset leaves the disk
-    // carrying the old account's cursor exactly as it was.
+    // carrying the old account's cursor exactly as it was. A cursor a platform
+    // names differently (`since` for Matrix) and the account-scoped room lists
+    // go too: replaying the old account's cursor with the new credentials was a
+    // permanent 400 after a swap (#3706).
+    const clearedKeys = new Set(['offset', 'cursor', 'since', 'rooms', 'directRooms'])
     const runtime = clearRuntimeKeys === true
-      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor'))
+      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => !clearedKeys.has(key)))
       : held.data.runtime
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
