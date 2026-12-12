@@ -135,6 +135,9 @@ export class EventQueue {
     if (this.events.length > 0) return Promise.resolve(this.events.shift())
     return new Promise(resolve => this.waiters.push(resolve))
   }
+  drain() {
+    return this.events.splice(0)
+  }
 }
 
 function rpcErrorText(message) {
