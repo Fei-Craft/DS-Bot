@@ -293,14 +293,6 @@ export class LocalAgentAdapter extends LlmAdapter {
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
     const current = this.modelEpochOf(route)
     if (epoch !== undefined && epoch !== current) return false
-    const scoped = this.specOf(route)?.modelScopedThoughtLevels
-    const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
-    if (scoped && cwd !== undefined) this.modelCatalogCwds.set(route, cwd)
-    // An OpenCode session only knows its own levels; its update cannot replace a catalog probe.
-    if (epoch === undefined && !(scoped && sameWorkspace && this.probes.has(route))) {
-      this.bumpModelEpoch(route)
-      this.probes.delete(route)
-    }
     const listed = (models ?? []).filter(model => model.id !== 'default')
       .map(model => ({
         provider: route,
@@ -312,6 +304,21 @@ export class LocalAgentAdapter extends LlmAdapter {
         // xhigh first). The list is normalized here, once, at the intake.
         ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
       }))
+    // An empty answer is "the CLI could not read its catalog yet", not "this route
+    // serves no models" (#3671): a CLI that fails its remote catalog fetch still
+    // completes the handshake, and caching the `[]` would make probeModels
+    // short-circuit on `cache !== undefined`, keeping every model switch on the
+    // route failing until the cache is dropped. Both live callers already ignore
+    // empty updates; the probe path is the one that can publish one.
+    if (listed.length === 0) return false
+    const scoped = this.specOf(route)?.modelScopedThoughtLevels
+    const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
+    if (scoped && cwd !== undefined) this.modelCatalogCwds.set(route, cwd)
+    // An OpenCode session only knows its own levels; its update cannot replace a catalog probe.
+    if (epoch === undefined && !(scoped && sameWorkspace && this.probes.has(route))) {
+      this.bumpModelEpoch(route)
+      this.probes.delete(route)
+    }
     this.modelCache.set(route, listed)
     if (scoped && cwd !== undefined && epoch === undefined) this.workspaceModelProbes.get(route)?.delete(`${cwd}\u0000default`)
     // Only the selected model's live options are authoritative; other entries

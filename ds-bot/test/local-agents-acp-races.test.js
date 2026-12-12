@@ -1077,3 +1077,43 @@ test('a thinking-only reply from an older session never reverts newly discovered
     }
   }
 })
+
+// #3671: a CLI that cannot reach its remote catalog still completes the handshake
+// with no model option and no models, then rejects every model switch. That is a
+// transient catalog outage, not a bad Bot setting.
+const openAgainstEmptyCatalog = (models) => async (t) => {
+  const { engine, worker, cwd } = sharedWorker()
+  t.after(() => engine.close())
+  const rejectedSwitch = () => Object.assign(new Error('Unknown model ID: gemini-4-neon'), { code: -32602 })
+  const peer = {
+    async request(method, params) {
+      if (method === 'session/set_model') throw rejectedSwitch()
+      if (method === 'session/set_config_option' && params.configId === 'model') throw rejectedSwitch()
+      return {}
+    },
+  }
+  worker.ensure = async () => peer
+  worker.startPeer = async () => peer
+  worker.peer = peer
+  worker.newSession = async () => ({
+    sessionId: 'acp-catalog',
+    configOptions: [{ id: 'mode', category: 'mode', currentValue: 'ask', options: [{ value: 'ask' }] }],
+    ...(models === undefined ? {} : { models: { availableModels: models } }),
+  })
+  try {
+    await engine.open('target', { cwd, preset: undefined, model: 'gemini-4-neon', ephemeral: false })
+  } catch (error) {
+    return error
+  }
+  return assert.fail('opening must reject when the CLI cannot switch to the model')
+}
+
+test('a switch rejected by an empty model catalog is transient, not a settings error (#3671)', async t => {
+  const rejected = await openAgainstEmptyCatalog([])(t)
+  assert.equal(rejected.code, 'LOCAL_AGENT_BUSY')
+})
+
+test('a switch rejected while the catalog listed models stays a model error (#3671)', async t => {
+  const rejected = await openAgainstEmptyCatalog([{ modelId: 'alpha', name: 'Alpha' }])(t)
+  assert.equal(rejected.code, 'LOCAL_AGENT_MODEL')
+})

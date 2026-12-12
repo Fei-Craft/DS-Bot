@@ -427,3 +427,22 @@ test('invalidateListed resets the shared catalog for the whole family and a re-p
   const catalog = await adapter.probeModels('local-acp-agyfake')
   assert.deepEqual(catalog.map(model => model.id), ['default', 'fake-large', 'fake-small', 'fake-carbon', 'fake-gpt-medium'])
 })
+
+test('an empty discovery result never pins the model cache (#3671)', async (t) => {
+  const adapter = makeAgyAdapter({ args: [] })
+  t.after(() => adapter.dispose())
+  const route = 'local-acp-agyfake'
+
+  // A CLI that could not read its remote catalog answers the handshake with `[]`.
+  // Caching that would make probeModels short-circuit on `cache !== undefined`, so
+  // the route stays model-less until dropModelCache() runs.
+  assert.equal(adapter.recordDiscoveredModels(route, []), false)
+  assert.equal(adapter.modelCache.get(route), undefined)
+
+  // A real catalog still caches, and a later empty answer keeps it rather than
+  // overwriting it with `[]`.
+  assert.equal(adapter.recordDiscoveredModels(route, [{ id: 'fake-small' }, { id: 'default' }]), true)
+  assert.deepEqual(adapter.modelCache.get(route).map(model => model.id), ['fake-small'])
+  assert.equal(adapter.recordDiscoveredModels(route, []), false)
+  assert.deepEqual(adapter.modelCache.get(route).map(model => model.id), ['fake-small'])
+})
