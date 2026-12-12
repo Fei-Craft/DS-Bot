@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../shared/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
-import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
+import { AGENT_PRESET_UNUSABLE, ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -428,7 +428,7 @@ export function install(rt) {
   async function sessionPreset(wanted) {
     const effective = await effectivePreset(wanted)
     if (effective === undefined) return {}
-    if (!effective.usable) throw new Error(effective.problem)
+    if (!effective.usable) throw Object.assign(new Error(effective.problem), { code: AGENT_PRESET_UNUSABLE })
     return { agentPreset: effective.id }
   }
   // What a Bot's live parts are expected to run. An explicit pick resolves strictly
@@ -919,6 +919,7 @@ export function install(rt) {
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
     const presetBefore = bot.agentPreset
+    const presetDefaultBefore = bot.agentPresetDefault
     if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined && !rt.isMain(actorId)) {
       throw new Error(`Only the user or a Main Bot can move ${bot.name} between sidebar sections`)
     }
@@ -1035,6 +1036,7 @@ export function install(rt) {
     const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
+    const modelBefore = bot.model
     let modelChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
@@ -1129,10 +1131,12 @@ export function install(rt) {
     // A Session keeps the preset it was made with, so a new pick moves the Bot's own
     // chat and each of its group Sessions on to a fresh part at their next idle moment;
     // the earlier parts stay readable and input that arrives meanwhile moves along.
-    if (presetId !== undefined && presetId !== (presetBefore ?? null)) {
-      clearPresetWarnings(bot.id)
-      void rt.applyBotPreset?.(bot)
-        .catch(error => rt.warn('ds-bot: %s does not move on to a part on its new agent preset: %s', bot.name, error))
+    const presetChanged = bot.agentPreset !== presetBefore || bot.agentPresetDefault !== presetDefaultBefore
+    const routeChanged = bot.model !== modelBefore
+    if (presetChanged) clearPresetWarnings(bot.id)
+    if (presetChanged || routeChanged) {
+      void rt.applyBotPreset?.(bot, { presetChanged, modelChanged: routeChanged })
+        .catch(error => rt.warn('ds-bot: %s does not move on to a part on its new settings: %s', bot.name, error))
     }
     return bot
   }
@@ -1946,13 +1950,13 @@ export function install(rt) {
     for (const botId of new Set([...Object.keys(room.sessions ?? {}), ...Object.keys(room.segments ?? {})])) {
       rt.forgetSessionChanges?.(room.sessions?.[botId])
       for (const segment of room.segments?.[botId] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
-      noteCleanups.push(rt.dropGroupSession(room, botId))
+      noteCleanups.push(rt.dropGroupSession(room, botId, { deferOrphans: true }))
     }
     if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
     const releaseRetains = [...roomSessions].map(sid => rt.retainLocalAgentSession?.(sid))
     try {
       for (const sid of roomSessions) {
-        rt.forgetSessionParts?.(sid, { keepLocalAgentBinding: true })
+        rt.forgetSessionParts?.(sid, { keepLocalAgentBinding: true, deferOrphans: true })
         rt.forgetSessionTurn?.(sid)
         rt.forgetHeldSteps?.(sid)
         rt.forgetSessionModel?.(sid)
@@ -1961,6 +1965,8 @@ export function install(rt) {
       rt.dropGroupLines(room.id)
       for (const entry of [...roomDeleteHooks]) noteCleanups.push(Promise.resolve().then(() => entry.hook(room.id)))
       await Promise.allSettled(noteCleanups)
+      await rt.retirePartSwitchOrphans?.(allSessionIds)
+        .catch(error => rt.warn('ds-bot: cleaning up fresh parts of deleted group %s failed: %s', room.name, error))
       await rt.purgeRemovedRoomTombstones?.().catch(error => rt.warn('ds-bot: could not purge room vault history: %s', error?.code ?? error?.name))
       await rt.archiveGroupMemory(roomForMemory)
       // Drain any `restoreCurrent()` batch that was already in flight before
@@ -2107,6 +2113,11 @@ export function install(rt) {
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)])
+      const orphanSources = new Set([
+        ...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot),
+        ...Object.values(state.rooms).flatMap(room => (room.segments?.[id] ?? []).map(part => part.sessionId)),
+      ])
+
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
@@ -2139,7 +2150,7 @@ export function install(rt) {
           delete state.exchangeTurns[part]
           delete state.switching[part]
           rt.forgetSessionChanges?.(part)
-          rt.forgetSessionParts?.(part, { keepLocalAgentBinding: bot.private !== true })
+          rt.forgetSessionParts?.(part, { keepLocalAgentBinding: bot.private !== true, deferOrphans: true })
           rt.forgetSessionTurn?.(part)
           rt.forgetHeldSteps?.(part)
           rt.forgetSessionModel?.(part)
@@ -2164,7 +2175,7 @@ export function install(rt) {
           if (!room.members.includes(id)) {
             if (room.sessions?.[id] !== undefined || room.segments?.[id] !== undefined) {
               rememberIfDeleting()
-              noteCleanups.push(rt.dropGroupSession(room, id))
+              noteCleanups.push(rt.dropGroupSession(room, id, { deferOrphans: true }))
             }
             continue
           }
@@ -2179,7 +2190,7 @@ export function install(rt) {
           rt.forgetSessionChanges?.(room.sessions?.[id])
           for (const segment of room.segments?.[id] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
           rememberIfDeleting()
-          noteCleanups.push(rt.dropGroupSession(room, id))
+          noteCleanups.push(rt.dropGroupSession(room, id, { deferOrphans: true }))
           touched.push(room)
         }
         await Promise.allSettled(noteCleanups)
@@ -2194,6 +2205,8 @@ export function install(rt) {
           delete closedArchive.archiving
         }
         const failed = await saveForDelete()
+        await rt.retirePartSwitchOrphans?.(orphanSources)
+          .catch(error => rt.warn('ds-bot: cleaning up fresh parts of deleted Bot %s failed: %s', bot.name, error))
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
         // Past parts are archived too: a part move can leave tasks on the old Session,

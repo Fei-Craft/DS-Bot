@@ -1,3 +1,5 @@
+export const TURN_PAUSED_PART_SWITCH = 'TURN_PAUSED_PART_SWITCH'
+
 // Failure codes where starting a clean conversation part cannot fix the underlying
 // cause (credentials, account sign-in, balance/quota, missing local agent or model,
 // invalid config, client upgrade, or explicit loop/switch pauses).
@@ -22,6 +24,7 @@ export const NON_CONSECUTIVE_RECOVERY_CODES = new Set([
   'CLIENT_UPGRADE_REQUIRED',
   'TURN_PAUSED_LOOP',
   'TURN_PAUSED_SWITCH_LIMIT',
+  TURN_PAUSED_PART_SWITCH,
 ])
 
 export function isConsecutiveRecoverableCode(code, status) {

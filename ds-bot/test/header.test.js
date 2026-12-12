@@ -924,4 +924,16 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
   assert.equal(podBars[1].props['aria-label'], 'Builder-3 · Writing changes…')
   podBars[1].props.onClick()
   assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
+
+  // A stored pause still has an entry when no member work is running.
+  const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'Disk full', at: 1 }
+  teamRoster.byId.a.failures = { a: failure }
+  teamRoster.byId.b.failures = { 'member-part': failure }
+  teamRoster.roomsById.r1.parts = ['member-part']
+  const idle = { bots: {}, rooms: {}, approvals: [] }
+  for (const [id, label] of [['a', 'agy1 · Disk full'], ['r1', 'Builder-3 · Disk full']]) {
+    const pauses = findAll(render(id, idle), node => node.props?.['aria-label'] === label)
+    assert.equal(pauses.length, 1)
+    assert.equal(pauses[0].props['aria-expanded'], false)
+  }
 })

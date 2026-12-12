@@ -11,12 +11,13 @@ import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from
 import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
-import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
+import { ApprovalIslandPod, MemberWorkIslandPod, PartSwitchPauseIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
+import { partSwitchPauses } from './team-core/index.js'
 
 // -------------------------------------------------------------------------
 // Conversation header
@@ -426,6 +427,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkItems = away ? 0 : memberWorkCount({ room, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster })
   const showMemberWork = memberWorkItems > 0
   const memberWorkExpandable = memberWorkItems > 1
+  const partPauses = away ? [] : partSwitchPauses(roster, sessionId)
+  const showPartPause = partPauses.length > 0
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
   const [openExtraPod, setOpenExtraPod] = useState(null)
@@ -439,7 +442,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable])
+    else if (activeExtraPod === 'part-switch-pause' && !showPartPause) setOpenExtraPod(null)
+  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable, showPartPause])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -456,6 +460,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const partPauseOpen = activeExtraPod === 'part-switch-pause' && showPartPause
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showComputer ? {
@@ -491,6 +496,19 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }),
       open: todoOpen,
     } : null,
+    showPartPause ? {
+      id: 'part-switch-pause',
+      placement: 'after',
+      node: h(PartSwitchPauseIslandPod, {
+        pauses: partPauses,
+        readOnly: roster.readOnly,
+        open: partPauseOpen,
+        onToggle: () => toggleExtraPod('part-switch-pause'),
+        actions,
+      }),
+      open: partPauseOpen,
+      count: partPauses.length,
+    } : null,
     showMemberWork ? {
       id: 'member-work',
       placement: 'after',
@@ -510,7 +528,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen || partPauseOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.

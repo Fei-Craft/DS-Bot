@@ -29435,6 +29435,39 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${def.size} ${def.size}"><defs>${gradient2}<mask id="m" ${maskBox(def.size)}>${holes(def, eyes)}</mask></defs>${wrapped}</svg>`;
 }
 
+// src/shared/failure-recovery.js
+var TURN_PAUSED_PART_SWITCH = "TURN_PAUSED_PART_SWITCH";
+var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
+  "MISSING_CREDENTIAL",
+  "INVALID_CREDENTIAL",
+  "AUTH",
+  "HTTP_401",
+  "HTTP_403",
+  "ACCOUNT_SIGN_IN_REQUIRED",
+  "ACCOUNT_SIGNED_OUT",
+  "ACCOUNT_TOKEN_INVALID",
+  "QUOTA",
+  "ACCOUNT_QUOTA",
+  "LOCAL_AGENT_QUOTA",
+  "LOCAL_AGENT_SIGNIN",
+  "LOCAL_AGENT_MISSING",
+  "NO_ADAPTER",
+  "UNKNOWN_MODEL",
+  "MODEL_UNSUPPORTED",
+  "INVALID_CONFIG",
+  "CLIENT_UPGRADE_REQUIRED",
+  "TURN_PAUSED_LOOP",
+  "TURN_PAUSED_SWITCH_LIMIT",
+  TURN_PAUSED_PART_SWITCH
+]);
+function isConsecutiveRecoverableCode(code, status) {
+  if (typeof code !== "string" || code === "" || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false;
+  const numeric2 = status === void 0 || status === null ? NaN : Number(status);
+  if (numeric2 === 401 || numeric2 === 402) return false;
+  if (numeric2 === 403 && code !== "CONTENT_POLICY" && code !== "CONTENT_REFUSED") return false;
+  return true;
+}
+
 // src/client/sources.js
 function createSource(initial) {
   let value = initial;
@@ -29637,6 +29670,18 @@ function ownerOfSession(roster, sessionId) {
   if (roster.byId?.[sessionId] !== void 0) return roster.byId[sessionId];
   if (roster.roomsById?.[sessionId] !== void 0) return roster.roomsById[sessionId];
   return Object.values(roster.byId ?? {}).find((bot) => (bot.sessionId ?? bot.id) === sessionId) ?? Object.values(roster.roomsById ?? {}).find((room2) => (room2.sessionId ?? room2.id) === sessionId);
+}
+function partSwitchPauses(roster, sessionId) {
+  const bot = roster.byId?.[sessionId];
+  const room2 = roster.roomsById?.[sessionId];
+  const entries3 = room2 === void 0 ? bot === void 0 ? [] : [[bot, sessionId]] : (room2.members ?? []).flatMap((id) => {
+    const member = roster.byId?.[id];
+    return member === void 0 ? [] : (room2.parts ?? []).map((partId) => [member, partId]);
+  });
+  return entries3.flatMap(([owner, partId]) => {
+    const failure = owner.failures?.[partId];
+    return failure?.code === TURN_PAUSED_PART_SWITCH ? [{ owner, partId, failure }] : [];
+  });
 }
 function seenKeyOf(roster, id) {
   return roster?.byId?.[id]?.id ?? roster?.roomsById?.[id]?.id ?? id;
@@ -75375,37 +75420,6 @@ var CONNECTOR_CSS = `
 .bt-mail-attachments{font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 `;
 
-// src/shared/failure-recovery.js
-var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
-  "MISSING_CREDENTIAL",
-  "INVALID_CREDENTIAL",
-  "AUTH",
-  "HTTP_401",
-  "HTTP_403",
-  "ACCOUNT_SIGN_IN_REQUIRED",
-  "ACCOUNT_SIGNED_OUT",
-  "ACCOUNT_TOKEN_INVALID",
-  "QUOTA",
-  "ACCOUNT_QUOTA",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_MISSING",
-  "NO_ADAPTER",
-  "UNKNOWN_MODEL",
-  "MODEL_UNSUPPORTED",
-  "INVALID_CONFIG",
-  "CLIENT_UPGRADE_REQUIRED",
-  "TURN_PAUSED_LOOP",
-  "TURN_PAUSED_SWITCH_LIMIT"
-]);
-function isConsecutiveRecoverableCode(code, status) {
-  if (typeof code !== "string" || code === "" || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false;
-  const numeric2 = status === void 0 || status === null ? NaN : Number(status);
-  if (numeric2 === 401 || numeric2 === 402) return false;
-  if (numeric2 === 403 && code !== "CONTENT_POLICY" && code !== "CONTENT_REFUSED") return false;
-  return true;
-}
-
 // src/client/turn-error.js
 var import_react57 = require("react");
 init_text();
@@ -109091,6 +109105,42 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
     faces: []
   };
 }
+function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
+  const [busy, setBusy] = (0, import_react114.useState)(false);
+  return (0, import_react114.createElement)(DeepView, {
+    title: owner.name,
+    detail: hostText(failure.message),
+    buttons: readOnly ? [] : [{
+      key: "continue",
+      label: t("Continue"),
+      variant: "primary",
+      disabled: busy,
+      onClick() {
+        if (busy) return;
+        setBusy(true);
+        void Promise.resolve().then(() => actions.resume(owner.id, partId)).catch((error) => actions.reportError?.(error, "part-switch-pause")).finally(() => setBusy(false));
+      }
+    }]
+  });
+}
+function PartSwitchPauseIslandPod({ pauses, readOnly, open, onToggle, actions }) {
+  const [first] = pauses;
+  if (!first) return null;
+  const label = [first.owner.name, hostText(first.failure.message)].filter(Boolean).join(" · ");
+  return (0, import_react114.createElement)(IslandPod, {
+    dotTone: "star",
+    label,
+    count: pauses.length > 1 ? pauses.length : null,
+    open,
+    onClick: onToggle,
+    barAttrs: { "aria-label": label },
+    panel: (0, import_react114.createElement)(
+      IslandPanel,
+      { label },
+      pauses.map(({ owner, partId, failure }) => (0, import_react114.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly, actions }))
+    )
+  });
+}
 function MemberWorkIslandPod({
   sessionId,
   roster,
@@ -109855,6 +109905,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkItems = away ? 0 : memberWorkCount({ room: room2, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster });
   const showMemberWork = memberWorkItems > 0;
   const memberWorkExpandable = memberWorkItems > 1;
+  const partPauses = away ? [] : partSwitchPauses(roster, sessionId);
+  const showPartPause = partPauses.length > 0;
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
   const [openExtraPod, setOpenExtraPod] = (0, import_react116.useState)(null);
@@ -109868,7 +109920,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
     else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
     else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable]);
+    else if (activeExtraPod === "part-switch-pause" && !showPartPause) setOpenExtraPod(null);
+  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable, showPartPause]);
   (0, import_react116.useEffect)(() => {
     if (externalPodOpen) setOpenExtraPod(null);
   }, [externalPodOpen]);
@@ -109885,6 +109938,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const todoOpen = activeExtraPod === "todo" && showTodos;
   const computerOpen = activeExtraPod === "computer" && showComputer;
   const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const partPauseOpen = activeExtraPod === "part-switch-pause" && showPartPause;
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react116.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showComputer ? {
@@ -109920,6 +109974,19 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       }),
       open: todoOpen
     } : null,
+    showPartPause ? {
+      id: "part-switch-pause",
+      placement: "after",
+      node: (0, import_react116.createElement)(PartSwitchPauseIslandPod, {
+        pauses: partPauses,
+        readOnly: roster.readOnly,
+        open: partPauseOpen,
+        onToggle: () => toggleExtraPod("part-switch-pause"),
+        actions
+      }),
+      open: partPauseOpen,
+      count: partPauses.length
+    } : null,
     showMemberWork ? {
       id: "member-work",
       placement: "after",
@@ -109939,7 +110006,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       count: memberWorkItems
     } : null
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen;
+  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen || partPauseOpen;
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react116.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
