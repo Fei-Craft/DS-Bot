@@ -423,7 +423,13 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
     const atFinalizingB = Promise.withResolvers()
     const releaseFinalizingB = Promise.withResolvers()
     let pausedFinalizing = false
-    let armedPDepth = 0
+    // Arm the one-shot opening EIO by holder identity, not by ambient timing: the
+    // wrapped saves below only fire while the exact P-holder (the first starting
+    // round with no user identities) is the active round AND the save call entered
+    // after that holder was seen starting. Unrelated state writes (room-agent turns,
+    // saves queued before P opened) must never consume the shot — on a slow runner
+    // they raced P's own opening save and left pEio=0 with no recovery at all (#3663).
+    let armedPHolder = null
     let pEioCount = 0
     let dAppendEioCount = 0
     let readFaultActive = false
@@ -456,22 +462,27 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
     }
     host.rt.save = async function (...args) {
       const active = [...host.rt.roomProgress.values()].find(r => r.roomId === room.id)
-      const armHere = pausedFinalizing && active?.starting === true && active.hasReferences !== true && active.userIdentities?.size === 0 && pEioCount === 0
-      if (armHere) armedPDepth += 1
-      try {
-        return await realSave.apply(this, args)
-      } finally {
-        if (armHere) armedPDepth -= 1
-      }
-    }
-    fsPromises.writeFile = async function (path, data, ...rest) {
+      // Pin the exact P holder the first time a starting round is observed under
+      // the finalizing gate. Saves that entered before P existed (already queued
+      // in the store when the gate lifts) can never arm retroactively.
       if (
-        armedPDepth > 0
+        armedPHolder === null
+        && pausedFinalizing
+        && active?.starting === true
+        && active.hasReferences !== true
+        && active.userIdentities?.size === 0
         && pEioCount === 0
-        && typeof path === 'string'
-        && path.startsWith(join(host.baseDir, 'bot-home') + sep)
-        && path.includes('state.json')
       ) {
+        armedPHolder = active
+      }
+      // The first save entered while the pinned holder is still the active
+      // starting round is P's opening save: startRound registers the holder
+      // synchronously and runRoundFrom reaches its opening `rt.save()` without
+      // yielding to unrelated work, so no ambient save can slip in ahead of it.
+      // Raising the EIO here (instead of a process-global writeFile hook) makes
+      // the shot consumption deterministic — an unrelated state write on a slow
+      // runner previously consumed it and left P's opening untouched (#3663).
+      if (armedPHolder !== null && active === armedPHolder && armedPHolder.starting === true && pEioCount === 0) {
         pEioCount += 1
         if (mode === 'd-cold-receipt-unreadable-timed') {
           readFaultActive = true
@@ -479,8 +490,11 @@ test('PR #3128 R29 P1-1: temporarily unready head D (appendFile EIO or timed col
         }
         throw Object.assign(new Error('R29 opening state.json EIO (P)'), { code: 'EIO' })
       }
-      return realWriteFile.call(this, path, data, ...rest)
+      return await realSave.apply(this, args)
     }
+    // NOTE: no fsPromises.writeFile wrapper here. The injected opening failure is
+    // raised by the save wrapper above for the save entered under the pinned
+    // holder, so unrelated state writes can never consume the one shot.
     if (mode === 'd-append-eio') {
       realAppendFile.set(async (path, data, proceed) => {
         if (
