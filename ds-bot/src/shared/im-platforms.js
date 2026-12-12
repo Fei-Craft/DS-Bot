@@ -1,5 +1,6 @@
 // The IM platforms DS Bot can connect to. The settings page draws the add form from
 // `fields`; `secret` fields are kept as DS Bot secrets and never leave the host.
+// `optional: true` fields may stay empty and do not block Connect.
 // `buttons`: the platform can show card buttons (others answer with numbers).
 // `groups`: the IM bot can be @-mentioned in platform group chats.
 // `login: 'qr'`: the connection starts by scanning a code instead of filling fields.
@@ -85,7 +86,7 @@ export const IM_PLATFORMS = [
       { key: 'homeserver', label: 'Homeserver URL', hint: 'https://matrix.example.org' },
       { key: 'userId', label: 'User ID', hint: '@bot:example.org' },
       { key: 'accessToken', label: 'Access token', secret: true },
-      { key: 'roomId', label: 'Room ID (optional)', hint: '!room:example.org' },
+      { key: 'roomId', label: 'Room ID', hint: '!room:example.org', optional: true },
     ],
     buttons: false,
     groups: true,

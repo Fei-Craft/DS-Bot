@@ -62,6 +62,15 @@ const GUIDES = {
       'Install the app to the workspace and paste both tokens.',
     ],
   },
+  matrix: {
+    link: ['https://matrix.org/', 'matrix.org'],
+    steps: [
+      'Create a user for the bot on any homeserver.',
+      'Sign in as that user with a Matrix client and copy its access token.',
+      'Invite the user to a room, then paste the homeserver, the user id and the token.',
+      'Leave the room id empty to read every joined room, or set one to read only that room.',
+    ],
+  },
 }
 
 export const platformOf = id => IM_PLATFORMS.find(entry => entry.id === id) ?? { id, name: id, fields: [] }
@@ -236,7 +245,7 @@ function AddView({ platform, roster, actions, onBack }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const set = (key, value) => setFields(current => ({ ...current, [key]: value }))
-  const missing = shown.fields.some(field => !field.options && String(fields[field.key] ?? '').trim() === '')
+  const missing = shown.fields.some(field => !field.options && field.optional !== true && String(fields[field.key] ?? '').trim() === '')
   const add = () => {
     if (busy || botId === '' || missing) return
     setBusy(true); setError(null)

@@ -27,7 +27,7 @@ export const FEATURES = new Set([
   'local_api', 'connectors', 'capabilities', 'plugins', 'secrets',
 ])
 export const IM_PLATFORMS = new Set([
-  'telegram', 'feishu', 'discord', 'slack', 'dingtalk', 'wecom', 'qq', 'weixin',
+  'telegram', 'feishu', 'discord', 'slack', 'dingtalk', 'wecom', 'qq', 'weixin', 'matrix',
 ])
 export const ERROR_SOURCES = new Set(['host', 'electron-main', 'renderer', 'turn', 'update'])
 export const SAFE_ERROR_NAMES = new Set([
