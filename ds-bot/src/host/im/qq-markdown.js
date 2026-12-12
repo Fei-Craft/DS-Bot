@@ -4,7 +4,13 @@
 // `qqbot-media://` reference. That which it cannot render it rejects or draws
 // wrong, so the text is converted to the subset before it is sent.
 
-const LOCAL_IMAGE = /!\[([^\]]*)\]\((?!https?:\/\/|qqbot-media:\/\/)([^)\s]+)[^)]*\)/g
+// The scheme is what decides whether QQ can fetch the image, and a scheme is
+// case-insensitive (RFC 3986 §3.1): `![图](HTTPS://cdn.example.com/a.png)` was read as a
+// local path, so a picture QQ loads fine was replaced by a caption and disappeared from
+// the reply. CommonMark also allows whitespace between "(" and the destination, which
+// used to leave a local image as literal `![alt]( /tmp/a.png)` — the placeholder never
+// ran, and QQ draws that markup instead of the caption every other local image gets.
+const LOCAL_IMAGE = /!\[([^\]]*)\]\(\s*(?!https?:\/\/|qqbot-media:\/\/)([^)\s]+)[^)]*\)/gi
 // A real HTML tag: the name is followed by whitespace, `/` or `>`. An autolink
 // such as <https://example.com> is not a tag — its name is followed by `:` —
 // and must survive, or the address disappears from the reply.
