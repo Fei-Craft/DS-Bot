@@ -2,6 +2,16 @@
 
 English | [中文](known-issues.zh.md)
 
+## Another plugin's sidebar entry is missing when DS Bot runs inside DSH
+
+When `ds-bot` runs as a plugin in DSH Desktop or DSH Web, Bot mode takes over the left column and collapses the host sidebar. Other enabled plugins may still be running even if their sidebar or footer entries are not visible ([#833](https://github.com/Fei-Craft/DS-Bot/issues/833)); visibility can vary by host and platform.
+
+To access the host sidebar, open the account avatar menu at the bottom left and select **Classic Agent mode**. Use the host sidebar to open the other plugin, then select the return-to-Bot button in the sidebar footer to return to Bot mode. On a narrow window, you may need to open the host sidebar first. You can also use the command palette action **Switch to classic Agent mode**.
+
+Some plugins provide an optional floating entry or keyboard shortcut; check their documentation for setup and host requirements. Such an entry may depend on `shell.overlay` and its availability in the current layout. Plugins without an alternate entry may require switching to Classic Agent mode.
+
+This differs from missing plugin UI in the **standalone DS Bot desktop app**: support for third-party DSH Web clients declared as `dsh.client` is still being developed ([#2463](https://github.com/Fei-Craft/DS-Bot/issues/2463)). The desktop app also has its own `dsBot.ui` plugin mechanism; see the [desktop UI plugin reference](plugin-development.md). Switching modes or using a floating shortcut does not itself load a DSH Web client into the standalone app.
+
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
 If `kiro-cli chat --list-models` shows the expected models only when you set a proxy in the terminal, configure DS Bot to start Kiro with that same proxy ([#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)).
