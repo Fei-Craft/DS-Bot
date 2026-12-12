@@ -1832,9 +1832,41 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.type === 'markdown').length, 1, 'classic DSH assistant reply renders MarkdownText directly without Bot Bubbles')
     assert.equal(all(tree, n => n.type === 'bubbles').length, 0, 'classic DSH assistant reply does not wrap prose in DS Bot Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst-actions').length, 1, 'classic DSH assistant reply renders subtle tail action bar')
-    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 1, 'classic DSH assistant timestamp is hover-scoped')
+    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 0, 'classic DSH assistant bubble drops the per-message clock')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble' && typeof n.props?.title === 'string').length, 1, 'classic DSH user bubble keeps exact time as title tooltip')
+    const [classicAsst] = all(tree, n => n.props?.className === 'dsb-dsh-asst')
+    assert.ok(classicAsst, 'classic DSH assistant container exists')
+    assert.equal(typeof classicAsst.props.title, 'string', 'classic DSH assistant container keeps exact time as title tooltip')
+    assert.match(classicAsst.props.title, /\d{4}.*\d{1,2}:\d{2}|\d{1,2}:\d{2}/, 'classic assistant title is the precise clock label')
+    assert.doesNotMatch(textOf(classicAsst), /dsb-dsh-asst-time|^\d{1,2}:\d{2}$/m, 'classic assistant shows no visible per-message clock text')
+    assert.equal(classicAsst.props.title.includes('undefined'), false, 'classic assistant title has no undefined leak')
   } finally {
     classicInst.unmount()
+  }
+
+  // Classic reply without a finite row.time must not hang a title at all.
+  {
+    const noTimeSnapshot = {
+      type: 'snapshot',
+      header: { id: 'agent-s1', cwd: '/repo' },
+      cursor: 3,
+      hasMore: false,
+      records: [
+        { type: 'event', event: { type: 'turn/start', seq: 1, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'assistant/message', seq: 2, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'No-time reply' }] } } } },
+        { type: 'event', event: { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'done' } } } },
+      ],
+    }
+    const { log: noTimeLog } = applyFrame(emptyLog(), noTimeSnapshot)
+    const noTimeInst = mount(SessionTranscript, { ...baseProps, log: noTimeLog, classic: true })
+    try {
+      const noTimeTree = noTimeInst.render()
+      const [noTimeAsst] = all(noTimeTree, n => n.props?.className === 'dsb-dsh-asst')
+      assert.ok(noTimeAsst, 'classic DSH no-time assistant container exists')
+      assert.equal(noTimeAsst.props.title, undefined, 'classic assistant without row.time hangs no title')
+    } finally {
+      noTimeInst.unmount()
+    }
   }
 
   // Bot DM mode (classic: false): preserves iMessage date separator, DS Bot user bubble, and Bubbles.
@@ -1845,6 +1877,7 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 1, 'Bot DM keeps DS Bot user bubble')
     assert.equal(all(tree, n => n.type === 'bubbles').length, 1, 'Bot DM keeps DS Bot assistant Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst').length, 0)
+    assert.equal(all(tree, n => n.props?.className === 'bt-group-time').length, 0, 'Bot DM speaker head drops the inline clock')
   } finally {
     botInst.unmount()
   }

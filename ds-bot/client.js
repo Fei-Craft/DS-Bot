@@ -77879,7 +77879,6 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const text = prepared?.text ?? contentParts(data.content).text;
   const mentionRefs = useSessionMentions(sessionId, text.includes("@") ? data.seq : void 0);
   const steering = node.kind === "steering";
-  const sentAt = Number.isFinite(data.time) ? messageClock(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
   const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
   const fullSecrets = (0, import_react62.useMemo)(() => detectSecrets(text), [text]);
@@ -77920,12 +77919,12 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const fold = { data, text, shown, folded, control, onClick: tapTools };
   return (0, import_react62.createElement)(
     "div",
-    { ref: row, className: "bt-umsg", "data-steering": steering || void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
+    { ref: row, className: "bt-umsg", "data-steering": steering || void 0, title: Number.isFinite(data.time) ? clockLabel(data.time) : void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
     (0, import_react62.createElement)(
       "div",
       { className: "bt-ustack" },
       prepared === void 0 ? (0, import_react62.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react62.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
-      sentAt || via ? (0, import_react62.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react62.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
+      via ? (0, import_react62.createElement)("div", { className: "bt-utime" }, (0, import_react62.createElement)(ViaTag, { via })) : null
     ),
     text === "" ? null : (0, import_react62.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react62.createElement)(CopyButton, { text: copyText }))
   );
@@ -78068,7 +78067,7 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         whole: last ? whole2 : void 0
       });
     }),
-    Number.isFinite(time) ? (0, import_react63.createElement)("div", { className: "bt-utime", title: clockLabel(time) }, messageClock(time)) : null
+    Number.isFinite(time) ? (0, import_react63.createElement)("div", { className: "bt-utime", title: clockLabel(time) }) : null
   );
 }, sameBubbles, "Bubbles");
 function FoldCodeCopy({ code, actions }) {
@@ -78543,10 +78542,9 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
 function SpeakerHead({ bot, time }) {
   return (0, import_react63.createElement)(
     "div",
-    { className: "bt-group-name" },
+    { className: "bt-group-name", title: Number.isFinite(time) ? clockLabel(time) : void 0 },
     (0, import_react63.createElement)("span", { className: "bt-lead" }, (0, import_react63.createElement)(BotMark, { bot, size: 22 })),
-    bot.name,
-    Number.isFinite(time) ? (0, import_react63.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null
+    bot.name
   );
 }
 var CHAIN_BREAK_SEL = ".bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card";
@@ -78629,14 +78627,13 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
   const fileCards = fileList.length > 0 ? (0, import_react63.createElement)(PresentedFiles, { files: fileList, openFile, actions }) : null;
   return (0, import_react63.createElement)(
     "div",
-    { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
+    { ref, className: "bt-group-msg", "data-bot-id": safeBot.id, title: Number.isFinite(time) ? clockLabel(time) : void 0, ...messageAnchor(anchorSessionId, turn, "response", messageId, messageIds) },
     (0, import_react63.createElement)(
       "span",
       { className: "bt-group-name", style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
       flat ? lead : null,
       safeBot.name,
       room2?.admin === safeBot.id ? (0, import_react63.createElement)("span", { className: "bt-group-role" }, t("Admin")) : null,
-      Number.isFinite(time) ? (0, import_react63.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null,
       took ? (0, import_react63.createElement)("span", { className: "bt-group-took", title: t("Ran for {duration}", { duration: took }) }, took) : null
     ),
     filesOnly ? flat ? fileCards : (0, import_react63.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react63.createElement)(
@@ -78819,10 +78816,10 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
   const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
-  const hasMeta = row.via !== void 0 || showTime && Number.isFinite(row.time);
+  const hasMeta = row.via !== void 0;
   return (0, import_react63.createElement)(
     "div",
-    { className: "bt-urow", ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
+    { className: "bt-urow", title: showTime && Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
     attachments,
     showBubble ? (0, import_react63.createElement)(
       "div",
@@ -78832,12 +78829,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       !hasRich && row.images ? (0, import_react63.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react63.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
-    hasMeta ? (0, import_react63.createElement)(
-      "div",
-      { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
-      row.via !== void 0 ? (0, import_react63.createElement)(ViaTag, { via: row.via }) : null,
-      Number.isFinite(row.time) ? messageClock(row.time) : null
-    ) : null
+    hasMeta ? (0, import_react63.createElement)("div", { className: "bt-utime" }, (0, import_react63.createElement)(ViaTag, { via: row.via })) : null
   );
 }
 function earlierClosedKey(botParts, sessionId, closedCards) {
