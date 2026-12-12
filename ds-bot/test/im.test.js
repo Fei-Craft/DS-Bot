@@ -728,6 +728,32 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   assert.equal(s.fake.edited.length, 2)
 })
 
+test('question card: a comma-separated multi-pick answers with every picked option', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  // The WeCom checkbox vote composes the picked option indices into one action.
+  // Empty or non-numeric parts must be dropped, not coerced: Number('') === 0
+  // would silently pick the first option.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:,,x', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a pick of only invalid parts answers nothing')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,2', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'the multi-pick answers the card')
+  const answer = s.agentOf('a')?.lastFollowup
+  assert.ok(answer, 'the answer reached the Bot')
+  const payload = JSON.parse(String(answer.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen', 'GLM'], 'exactly the picked options answer')
+})
+
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -1838,8 +1864,16 @@ test('token reservations recover interrupted sends without replaying completed d
       if (s !== undefined) await s.stop()
       else rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     })
+    // The child host also emits housekeeping IPC (chatgpt status pings since the
+    // merge with dev): wait for the actual delivery message by shape instead of
+    // blindly taking the first one.
     const delivery = await new Promise((resolve, reject) => {
-      child.once('message', resolve)
+      child.on('message', function onMessage(message) {
+        if (message && typeof message === 'object' && message.code !== undefined && message.viewId !== undefined) {
+          child.off('message', onMessage)
+          resolve(message)
+        }
+      })
       child.once('error', reject)
       child.once('exit', (code, signal) => reject(new Error(`worker exited ${code}/${signal}: ${stderr}`)))
     })
