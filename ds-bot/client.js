@@ -104487,6 +104487,40 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
   {
+    "version": "0.4.12",
+    "date": "2026-12-12",
+    "notes": {
+      "zh": {
+        "items": [
+          "修复从 0.4.9 及更早版本升级后群聊历史消息重复重放的问题",
+          "清理升级残留的重复记录，恢复群聊搜索与记忆整理正常读取",
+          "修复崩溃恢复时偶发丢失群聊图片与文件附件的问题"
+        ],
+        "intro": "紧急修复升级后群聊历史消息重复刷屏与恢复丢图的问题。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Fixed old group chat messages replaying after upgrading from v0.4.9 or earlier",
+          "Cleaned up duplicate upgrade records so group search and memory stay clean",
+          "Preserved images and file attachments during group chat crash recovery"
+        ],
+        "intro": "Hotfix stopping old group chat messages from replaying after upgrading and preserving recovery media.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
     "version": "0.4.11",
     "date": "2026-12-11",
     "notes": {
