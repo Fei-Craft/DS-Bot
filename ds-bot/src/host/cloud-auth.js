@@ -134,6 +134,8 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
   // Bumped whenever the session is replaced (signed in or out): a refresh already on
   // the wire carries the old session, and its answer must not overwrite the new one.
   let sessionGen = 0
+  // Deleting a secret is best effort. Only a committed sign-in can reopen a cleared session.
+  let sessionCleared = false
   // Bumped on every new sign-in, cancel, sign-out, or teardown so an in-flight callback
   // or device poll from an older attempt can never commit after cancellation.
   let authEpoch = 0
@@ -142,7 +144,7 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
   let lastError = null
   let sessionExpired = false
   let providersCache = { at: 0, issuer: '', items: null, reachable: true }
-  // Single-file serialization for CLOUD_AUTH_REFRESH_TOKEN mutations so overlapping
+  // Single-file serialization for CLOUD_AUTH_REFRESH_TOKEN access so overlapping
   // sign-in / refresh / cancel / sign-out calls can never clobber or leak credentials.
   let secretOpTail = Promise.resolve()
 
@@ -261,6 +263,14 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
   }
   const notifyView = () => rt.notifyLive?.()
 
+  const invalidateSession = () => {
+    sessionGen += 1
+    sessionCleared = true
+    accessToken = null
+    accessIssuer = null
+    accessExpiresAt = 0
+  }
+
   const applyIssuedSession = async (base, json, expectedEpoch) => {
     if (typeof json?.access_token !== 'string' || typeof json?.refresh_token !== 'string') {
       throw new Error('Token exchange failed')
@@ -284,6 +294,7 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
       }
       accessToken = json.access_token
       sessionGen += 1
+      sessionCleared = false
       accessIssuer = base
       const ttlSec = typeof json.expires_in === 'number' && Number.isFinite(json.expires_in) ? json.expires_in : 900
       accessExpiresAt = Date.now() + ttlSec * 1000
@@ -328,11 +339,14 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
   }
 
   const refreshAccessToken = async () => {
+    if (sessionCleared) return undefined
     if (refreshInFlight?.gen === sessionGen) return refreshInFlight.promise
     const gen = sessionGen
     const promise = (async () => {
-      const refreshToken = await readRefreshToken()
-      if (!refreshToken) return undefined
+      // Sign-in publishes the new secret and generation together. Sign-out can
+      // still invalidate the generation while the secret store is loading.
+      const refreshToken = await withSecretLock(() => gen === sessionGen ? readRefreshToken() : undefined)
+      if (!refreshToken || gen !== sessionGen) return undefined
       const base = issuer()
       const res = await request(`${base}/v1/token`, {
         method: 'POST',
@@ -350,9 +364,7 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
         if (res.status === 400 || res.status === 401) {
           await withSecretLock(async () => {
             if (gen !== sessionGen) return
-            accessToken = null
-            accessIssuer = null
-            accessExpiresAt = 0
+            invalidateSession()
             sessionExpired = true
             lastError = 'Your DS Bot session expired. Sign in again.'
             await deleteRefreshToken()
@@ -427,7 +439,7 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
     const providers = cached ? providersCache.items : null
     return {
       issuer: base,
-      signedIn: user !== null && !sessionExpired,
+      signedIn: user !== null && !sessionCleared,
       sessionExpired,
       user,
       providers,
@@ -841,13 +853,10 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
 
   const signOut = async () => {
     authEpoch += 1
-    sessionGen += 1
+    invalidateSession()
     abortStart()
     closePending()
     const base = issuer()
-    accessToken = null
-    accessIssuer = null
-    accessExpiresAt = 0
     sessionExpired = false
     lastError = null
     const refreshToken = await withSecretLock(async () => {

@@ -210,8 +210,83 @@ async function heldSessionClient() {
     for (let i = 0; i < 200 && held.length < count; i++) await new Promise(resolve => setTimeout(resolve, 5))
     assert.equal(held.length, count)
   }
-  return { client, held, waitHeld }
+  return { client, store, held, waitHeld }
 }
+
+test('mobile session reads wait for sign-in commit and stay in their original generation', async () => {
+  const { client, store, held, waitHeld } = await heldSessionClient()
+  const startUrl = await client.beginCloudSignIn({ provider: 'github', issuer: ISSUER, isWeb: false })
+  const state = new URL(startUrl).searchParams.get('client_state')!
+  const writing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const save = store.setItemAsync
+  store.setItemAsync = async (key, value) => {
+    writing.resolve()
+    await release.promise
+    await save(key, value)
+  }
+  const completing = client.completeCloudSignIn({ code: 'c1', state }, { isWeb: false })
+  await waitHeld(1)
+  held[0].answer(200, { access_token: 'new-access', refresh_token: 'new-refresh' })
+  await writing.promise
+  const read = store.getItemAsync
+  let reads = 0
+  store.getItemAsync = async key => { reads += 1; return read(key) }
+  const pending = client.getCloudAccessToken()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(reads, 0)
+  release.resolve()
+  assert.equal((await completing).ok, true)
+  assert.equal(await pending, undefined)
+  assert.equal(await client.getCloudAccessToken(), 'new-access')
+  assert.equal(held.length, 1)
+})
+
+for (const method of ['clearCloudSession', 'signOutCloudAuth'] as const) {
+  test(`${method} invalidates the local session before storage cleanup finishes`, async () => {
+    const { client, store, held } = await heldSessionClient()
+    const deleting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const remove = store.deleteItemAsync
+    store.deleteItemAsync = async key => {
+      deleting.resolve()
+      await release.promise
+      await remove(key)
+    }
+    let notifications = 0
+    client.onCloudAuthChange(() => { notifications += 1 })
+    const clearing = client[method]()
+    assert.equal(await client.loadCloudSession(), null)
+    await deleting.promise
+    assert.equal(await client.getCloudAccessToken({ forceRefresh: true }), undefined)
+    assert.equal(notifications, 0)
+    release.resolve()
+    await clearing
+    assert.equal(notifications, 1)
+    assert.equal(store.bag.size, 0)
+    assert.equal(held.length, 0)
+  })
+}
+
+test('a forced mobile refresh joins a rotation still committing to storage', async () => {
+  const { client, store, held, waitHeld } = await heldSessionClient()
+  const writing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const save = store.setItemAsync
+  store.setItemAsync = async (key, value) => {
+    writing.resolve()
+    await release.promise
+    await save(key, value)
+  }
+  const first = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(1)
+  held[0].answer(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh' })
+  await writing.promise
+  const joined = client.getCloudAccessToken({ issuer: ISSUER, forceRefresh: true })
+  release.resolve()
+  assert.deepEqual(await Promise.all([first, joined]), ['fresh-access', 'fresh-access'])
+  assert.equal(held.length, 1)
+})
 
 test('a refresh answered after sign-out does not restore the session', async () => {
   const { client, held, waitHeld } = await heldSessionClient()
