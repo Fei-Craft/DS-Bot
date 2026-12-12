@@ -2267,7 +2267,7 @@ export class AcpEngine {
     if (model?.currentValue === undefined) return modelThoughtOptions
     const deadline = Date.now() + MODEL_EFFORT_PROBE_BUDGET_MS
     modelThoughtOptions.set(model.currentValue, configOptionsOf(reply.configOptions, 'thought_level')?.options ?? [])
-    for (const entry of model.options ?? []) {
+    for (const entry of modelOptionLeaves(model.options)) {
       const value = entry.value ?? entry.id
       if (typeof value !== 'string' || modelThoughtOptions.has(value)) continue
       if (target !== undefined && value !== target) continue
@@ -2312,7 +2312,7 @@ export class AcpEngine {
     if (hasModelSpecificEffortEvidence(reply, thought)) return reply
     const candidates = []
     const seen = new Set()
-    for (const entry of modelOption?.options ?? []) {
+    for (const entry of modelOptionLeaves(modelOption?.options)) {
       const id = optionValueOf(entry)
       if (id === '' || seen.has(id)) continue
       seen.add(id)
@@ -2565,6 +2565,32 @@ function acpPrompt(blocks) {
 const tierSuffixOf = (id, vocabulary) => vocabulary.find(token => id.endsWith(`-${token}`))
 
 const catalogEntryId = entry => String(entry?.modelId ?? entry?.id ?? entry?.value ?? entry?.name ?? '')
+// ACP lets a select option nest its choices in groups (`{ group, name, options }`).
+// Only a leaf names something selectable, so a group entry read as a choice yields
+// the group title as an id the CLI refuses, and every model inside it is lost.
+// A group whose choices are absent, null or malformed is still not a choice: the
+// CLI has nothing to select there, and reading the title as one puts a name the
+// CLI refuses back into the picker. A leaf always carries the value it accepts,
+// so a `group` marker next to one does not disqualify it.
+const isModelOptionGroup = (entry) => {
+  if (typeof entry !== 'object' || entry === null) return false
+  if (Array.isArray(entry.options)) return true
+  if (entry.id !== undefined || entry.value !== undefined) return false
+  return 'options' in entry || 'group' in entry
+}
+
+const modelOptionLeaves = (entries, out = []) => {
+  if (!Array.isArray(entries)) return out
+  for (const entry of entries) {
+    if (entry === null || entry === undefined) continue
+    if (!isModelOptionGroup(entry)) {
+      out.push(entry)
+      continue
+    }
+    if (Array.isArray(entry.options)) modelOptionLeaves(entry.options, out)
+  }
+  return out
+}
 const optionValueOf = entry => String(typeof entry === 'string' ? entry : entry?.id ?? entry?.value ?? entry?.name ?? '')
 const optionNameOf = entry => String(typeof entry === 'string' ? entry : entry?.name ?? entry?.label ?? optionValueOf(entry))
 const scalarValueOf = value => typeof value === 'string' ? value : String(value ?? '')
@@ -2651,7 +2677,7 @@ function hasModelSpecificEffortEvidence(reply, thought) {
   // The exact predicate modelsFromProbe parses on: variants count as evidence
   // when the model config itself lists their base. A looser read would skip the
   // walk for variant families the config does not even offer (OpenCode).
-  const configBases = (configOptionsOf(reply?.configOptions ?? [], 'model')?.options ?? []).map(entry => optionValueOf(entry))
+  const configBases = modelOptionLeaves(configOptionsOf(reply?.configOptions ?? [], 'model')?.options).map(entry => optionValueOf(entry))
   return configBases.some(base => groups.has(base))
 }
 
@@ -2667,7 +2693,7 @@ function liveEvidenceSuppressed(availableModels, configOptions, { modelId }, cat
   const groups = variantGroupsOf(entries, effortVocabulary(thought))
   if (groups.has(modelId)) return true
   const modelOption = configOptionsOf(configOptions ?? [], 'model') ?? configOptionsOf(catalogConfigOptions ?? [], 'model')
-  const configBases = (modelOption?.options ?? []).map(entry => optionValueOf(entry))
+  const configBases = modelOptionLeaves(modelOption?.options).map(entry => optionValueOf(entry))
   return configBases.some(base => groups.has(base))
 }
 
@@ -2706,7 +2732,7 @@ function liveModelEffortEvidence(configOptions, contextModel) {
   const modelId = scalarValueOf(model?.currentValue ?? contextId).trim()
   const efforts = effortEvidenceOf(thought?.options ?? [])
   if (modelId === '' || efforts.length === 0) return undefined
-  const own = (model?.options ?? []).find(entry => optionValueOf(entry) === modelId)
+  const own = modelOptionLeaves(model?.options).find(entry => optionValueOf(entry) === modelId)
   return { modelId, name: optionNameOf(own ?? contextName ?? modelId), efforts }
 }
 
@@ -2824,7 +2850,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   const available = probe?.models?.availableModels ?? []
   const thought = configOptionsOf(probe?.configOptions ?? [], 'thought_level')
   const thoughtOptions = normalizeThoughtOptions(thought?.options)
-  const configBases = (option?.options ?? []).map(entry => ({ id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value) }))
+  const configBases = modelOptionLeaves(option?.options).map(entry => ({ id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value) }))
   if (modelScopedThoughtLevels && option !== undefined) {
     return configBases.map((model) => {
       const options = modelThoughtOptions?.get(model.id)
@@ -3055,7 +3081,7 @@ function contextModelOf(configOptions, sessionConfig) {
   const sessionModel = configOptionsOf(Array.isArray(sessionConfig) ? sessionConfig : [], 'model')
   const id = scalarValueOf(sessionModel?.currentValue).trim()
   if (id === '') return undefined
-  const own = (sessionModel?.options ?? []).find(entry => optionValueOf(entry) === id)
+  const own = modelOptionLeaves(sessionModel?.options).find(entry => optionValueOf(entry) === id)
   return { id, name: optionNameOf(own ?? id) }
 }
 
