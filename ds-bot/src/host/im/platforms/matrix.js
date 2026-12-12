@@ -495,7 +495,7 @@ export default {
         }
       }
       if (!answer.ok) {
-        const value = parsed ?? (await readJson(answer, { allowInvalid: true })).value
+        const value = parsed !== undefined ? parsed : (await readJson(answer, { allowInvalid: true })).value
         throw errorOf(answer, value)
       }
       const got = await readCappedBytes(answer, limit)
