@@ -80916,6 +80916,184 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
   return facts2;
 }
 
+// src/client/sidebar-rail-preview.js
+var React13 = __toESM(require("react"), 1);
+var ReactDOM2 = __toESM(require("react-dom"), 1);
+var HOVER_DELAY = 160;
+var FADE_MS = 110;
+var EDGE = 8;
+var CARD_WIDTH = 250;
+function SidebarRailPreview({ columnRef }) {
+  const [active, setActive] = React13.useState(null);
+  const [shown, leaving] = useLinger(active, FADE_MS);
+  const id = React13.useId();
+  const card = React13.useRef(null);
+  const dismiss = React13.useRef(null);
+  useEscape(() => dismiss.current?.(), active !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION });
+  React13.useEffect(() => {
+    const column = columnRef.current;
+    if (!column) return void 0;
+    let anchor = null;
+    let input = null;
+    let timer3 = 0;
+    let visible = null;
+    let lastLeave = -Infinity;
+    const rowAt = (eventTarget) => {
+      const row2 = eventTarget instanceof Element ? eventTarget.closest("[data-rail-preview]") : null;
+      return row2 && column.contains(row2) ? row2 : null;
+    };
+    const restoreTitle = () => {
+      observer2.disconnect();
+      const data = visible?.getAttribute("data-rail-preview");
+      if (data) {
+        const { name: name2, title = name2 } = JSON.parse(data);
+        visible.title = title;
+      }
+    };
+    const close = () => {
+      clearTimeout(timer3);
+      restoreTitle();
+      anchor = null;
+      input = null;
+      lastLeave = -Infinity;
+      if (visible) setActive(null);
+      visible = null;
+    };
+    const refresh = () => {
+      const row2 = anchor;
+      const data = row2?.getAttribute("data-rail-preview");
+      if (!data || !column.contains(row2)) {
+        close();
+        return;
+      }
+      if (row2.title !== "") row2.title = "";
+      setActive((old) => old?.row === row2 && old.data === data ? old : { row: row2, data });
+    };
+    const observer2 = new MutationObserver(refresh);
+    const open = () => {
+      if (!anchor || !column.contains(anchor)) {
+        close();
+        return;
+      }
+      restoreTitle();
+      visible = anchor;
+      observer2.observe(anchor, { attributeFilter: ["data-rail-preview", "title"] });
+      observer2.observe(column, { childList: true, subtree: true });
+      refresh();
+    };
+    const choose = (row2, source) => {
+      if (row2 === anchor && (source === input || source === "pointer")) return;
+      clearTimeout(timer3);
+      anchor = row2;
+      input = source;
+      if (source === "keyboard" || visible || performance.now() - lastLeave < FADE_MS) open();
+      else timer3 = setTimeout(open, HOVER_DELAY);
+    };
+    const enter2 = (event) => {
+      const row2 = rowAt(event.target);
+      if (event.pointerType !== "touch" && row2 && row2 !== rowAt(event.relatedTarget)) choose(row2, "pointer");
+    };
+    const leave = (event) => {
+      if (input !== "pointer" || rowAt(event.target) !== anchor || rowAt(event.relatedTarget)) return;
+      const wasVisible = visible;
+      close();
+      if (wasVisible) lastLeave = performance.now();
+    };
+    const focus = (event) => {
+      const row2 = rowAt(event.target);
+      if (row2?.matches(":focus-visible")) choose(row2, "keyboard");
+      else if (!column.contains(event.target)) close();
+    };
+    const blur = (event) => {
+      if (input === "keyboard" && rowAt(event.target) === anchor) close();
+    };
+    const cancelPending = (event) => {
+      if (!visible && event.key === "Escape" && !event.isComposing) close();
+    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    const capture = { signal, capture: true };
+    column.addEventListener("pointerover", enter2, { signal });
+    column.addEventListener("pointerout", leave, { signal });
+    column.addEventListener("focusout", blur, { signal });
+    document.addEventListener("focusin", focus, { signal });
+    document.addEventListener("keydown", cancelPending, capture);
+    document.addEventListener("pointerdown", close, capture);
+    document.addEventListener("click", close, capture);
+    window.addEventListener("scroll", close, { ...capture, passive: true });
+    window.addEventListener("resize", close, { signal });
+    window.addEventListener("blur", close, { signal });
+    window.visualViewport?.addEventListener("scroll", close, { signal });
+    window.visualViewport?.addEventListener("resize", close, { signal });
+    dismiss.current = close;
+    return () => {
+      controller.abort();
+      clearTimeout(timer3);
+      restoreTitle();
+      dismiss.current = null;
+    };
+  }, [columnRef]);
+  const row = active?.row;
+  React13.useLayoutEffect(() => {
+    if (!row) return void 0;
+    row.setAttribute("aria-describedby", id);
+    return () => row.removeAttribute("aria-describedby");
+  }, [row, id]);
+  React13.useLayoutEffect(() => {
+    if (!shown || !card.current || !columnRef.current) return;
+    const viewport = document.documentElement;
+    const column = columnRef.current.getBoundingClientRect();
+    const anchor = shown.row.getBoundingClientRect();
+    const left = Math.min(column.right + EDGE, viewport.clientWidth - EDGE);
+    const surface = card.current;
+    surface.style.left = `${left}px`;
+    surface.style.width = `${Math.min(CARD_WIDTH, viewport.clientWidth - left - EDGE)}px`;
+    const height = surface.offsetHeight;
+    const top = (anchor.top + anchor.bottom - height) / 2;
+    surface.style.top = `${Math.max(EDGE, Math.min(top, viewBottom() - height - EDGE))}px`;
+  }, [shown, columnRef]);
+  if (!shown) return null;
+  const { name, detail, engine, text, tone, labelled } = JSON.parse(shown.data);
+  const h122 = React13.createElement;
+  return ReactDOM2.createPortal(h122(
+    "div",
+    {
+      ref: card,
+      id,
+      role: "tooltip",
+      className: "bt-rail-preview",
+      "data-tone": tone,
+      "data-leaving": leaving || void 0,
+      "aria-hidden": leaving || void 0
+    },
+    h122(
+      "div",
+      { className: "bt-rail-preview-heading" },
+      h122("span", { className: "bt-rail-preview-dot", "aria-hidden": true }),
+      h122("strong", { "aria-hidden": true }, name),
+      engine ? h122(AgentBadge, { engine }) : null
+    ),
+    detail ? h122("div", { className: "bt-rail-preview-detail" }, detail) : null,
+    text ? h122("div", { className: "bt-rail-preview-text", "aria-hidden": labelled || void 0 }, text) : null
+  ), document.body);
+}
+var SIDEBAR_RAIL_PREVIEW_CSS = `
+.bt-rail-preview{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;box-sizing:border-box;max-height:calc(100dvh - ${EDGE * 2}px);overflow:hidden;padding:10px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-glass-shadow);font-family:var(--bt-font);animation:bt-rail-preview-in ${FADE_MS}ms ease-out}
+.bt-rail-preview[data-leaving]{animation:bt-rail-preview-out ${FADE_MS}ms ease-in forwards}
+.bt-rail-preview-heading{display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px}
+.bt-rail-preview-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.bt-rail-preview-dot{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
+.bt-rail-preview[data-tone=wait] .bt-rail-preview-dot{background:var(--bt-warn)}
+.bt-rail-preview[data-tone=working] .bt-rail-preview-dot{background:var(--bt-green)}
+.bt-rail-preview-detail{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.bt-rail-preview-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;margin-top:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-rail-preview[data-tone=wait] .bt-rail-preview-text{color:var(--bt-warn)}
+@keyframes bt-rail-preview-in{from{opacity:0}}
+@keyframes bt-rail-preview-out{to{opacity:0}}
+@media (prefers-reduced-motion:reduce){.bt-rail-preview,.bt-rail-preview[data-leaving]{animation:none}}
+body[data-bt-effects=off] .bt-rail-preview{animation:none}
+`;
+
 // src/client/sidebar.js
 var import_react67 = require("react");
 var import_react_dom15 = require("react-dom");
@@ -80945,8 +81123,13 @@ var useGroupWork = (useWork, pick2) => {
   return (0, import_react67.useMemo)(() => JSON.parse(raw), [raw]);
 };
 var doingOf = ({ tool, said, note, target, switching, since }) => ({ tool, said, note, target, switching, since });
-var workLine = (lead, doing, more) => (0, import_react67.createElement)(Shimmer, null, `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ""}`);
-var doingLine = (doing) => (0, import_react67.createElement)(Shimmer, null, `${workPhrase(doing)}…`);
+var workLine = (lead, doing, more) => `${lead} · ${workPhrase(doing)}…${more > 0 ? ` +${more}` : ""}`;
+var doingLine = (doing) => `${workPhrase(doing)}…`;
+var rowPreview = (text, tone) => text ? (0, import_react67.createElement)(
+  "span",
+  { className: tone === "wait" ? "bt-row-preview bt-row-preview-wait" : "bt-row-preview" },
+  tone === "working" ? (0, import_react67.createElement)(Shimmer, null, text) : text
+) : null;
 var previewLine = (className, content, time) => (0, import_react67.createElement)("span", { className: `${className} bt-row-line` }, (0, import_react67.createElement)("span", { className: "bt-row-text" }, content), time ? (0, import_react67.createElement)("span", { className: "bt-row-time" }, time) : null);
 var withTime = (text, time) => time ? `${text} · ${time}` : text;
 function dropHalf(event) {
@@ -80998,7 +81181,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const waitsTime = minutesLabel(waitsAt, now3);
   const statusLines = [
     waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : "",
-    runningLine ? `${workPhrase(dmDoing ?? "working")}…` : "",
+    runningLine,
     awayLine ? withTime(awayLine, awayTime) : "",
     waitsFor ? withTime(waitsFor, waitsTime) : ""
   ].filter(Boolean);
@@ -81028,6 +81211,9 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       bot.role ? (0, import_react67.createElement)("span", { className: "bt-chip" }, bot.role) : null
     ));
   }
+  const text = waitLine || runningLine || awayLine || deferredWaitLine || waitsFor || preview;
+  const tone = waitLine ? "wait" : runningLine || awayLine ? "working" : deferredWaitLine ? "wait" : void 0;
+  const railTitle = wide ? void 0 : [bot.name, ...statusLines].join("\n");
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react67.createElement)(
@@ -81038,8 +81224,9 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       "aria-label": label,
       "aria-current": active ? "page" : void 0,
       "data-bot-id": id,
-      title: wide ? void 0 : [bot.name, ...statusLines].join("\n"),
+      title: railTitle,
       "data-status": wide && statusLines.length > 0 ? statusLines.join("\n") : void 0,
+      "data-rail-preview": wide ? void 0 : JSON.stringify({ name: bot.name, title: railTitle, detail: bot.role, engine: bot.engine, text, tone, labelled: tone === "wait" || tone !== "working" && Boolean(waitsFor) }),
       "data-dragging": dragging ? "true" : void 0,
       "data-drop-pos": dropPos || void 0,
       draggable: draggable ? true : void 0,
@@ -81057,7 +81244,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       "span",
       { className: "bt-row-body" },
       (0, import_react67.createElement)("span", { className: "bt-row-name" }, (0, import_react67.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react67.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react67.createElement)(PinMark) : null),
-      waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react67.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, preview) : null
+      waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? rowPreview(runningLine, "working") : awayLine ? previewLine("bt-row-preview", (0, import_react67.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react67.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react67.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react67.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
@@ -81080,6 +81267,8 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
   if (room2.hidden && !active) return null;
   const pinned = room2.pinned === true;
   const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", waitLine ?? ""].filter(Boolean).join(", ");
+  const text = waitLine || workingLine || preview;
+  const tone = waitLine ? "wait" : workingLine ? "working" : void 0;
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
   const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react67.createElement)(
@@ -81091,6 +81280,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       "aria-current": active ? "page" : void 0,
       "data-room-id": id,
       title: wide ? void 0 : room2.name,
+      "data-rail-preview": wide ? void 0 : JSON.stringify({ name: room2.name, detail: t("{count} members", { count: room2.members?.length ?? 0 }), text, tone, labelled: Boolean(waitLine) }),
       "data-dragging": dragging ? "true" : void 0,
       "data-drop-pos": dropPos || void 0,
       draggable: draggable ? true : void 0,
@@ -81111,7 +81301,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       "span",
       { className: "bt-row-body" },
       (0, import_react67.createElement)("span", { className: "bt-row-name" }, (0, import_react67.createElement)("span", { className: "bt-row-title" }, room2.name), pinned ? (0, import_react67.createElement)(PinMark) : null),
-      approval ? (0, import_react67.createElement)("span", { className: "bt-row-preview bt-row-preview-wait" }, waitLine) : workingLine ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, workingLine) : preview ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, preview) : null
+      rowPreview(text, tone)
     ) : null,
     wide && approval && !active ? (0, import_react67.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react67.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (approval || unread) ? (0, import_react67.createElement)("span", { className: `bt-dot${approval ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
@@ -82470,7 +82660,8 @@ function TeamSidebar(props) {
     import_react67.Fragment,
     null,
     hideTitleToggle ? null : (0, import_react67.createElement)(TitleToggle, { hidden: mode === "hidden", mode, onToggle }),
-    shown === "hidden" ? null : (0, import_react67.createElement)(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content)
+    shown === "hidden" ? null : (0, import_react67.createElement)(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content),
+    mode === "rail" ? (0, import_react67.createElement)(SidebarRailPreview, { columnRef: leftColRef }) : null
   );
 }
 function UpdateButton({ useUpdate, actions }) {
@@ -82965,6 +83156,7 @@ function BrandName() {
   return (0, import_react67.createElement)("span", { style: { fontWeight: 600, fontSize: 14 } }, "DS Bot");
 }
 var SIDEBAR_CSS = `
+${SIDEBAR_RAIL_PREVIEW_CSS}
 .bt-confirm{width:100%;max-width:260px;box-sizing:border-box;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}
 .bt-confirm-text{margin:0;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
 .bt-confirm-error{margin:0;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
@@ -83761,7 +83953,7 @@ function stepsForTour(mode, { hasProviders = true } = {}) {
   return SECTION_TOURS[mode] ?? [];
 }
 var PAD = 6;
-var EDGE = 16;
+var EDGE2 = 16;
 var GAP2 = 14;
 function clamp4(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -83834,22 +84026,22 @@ function placeCard(spot, cardW, cardH) {
   const right = left + width;
   const bottom = top + height;
   if (dialogW <= 640) {
-    const fitsBottom = bottom + GAP2 + cardH <= dialogH - EDGE;
+    const fitsBottom = bottom + GAP2 + cardH <= dialogH - EDGE2;
     return fitsBottom ? { left: 12, right: 12, bottom: 12 } : { left: 12, right: 12, top: 12 };
   }
-  const maxLeft = Math.max(EDGE, dialogW - cardW - EDGE);
-  const maxTop = Math.max(EDGE, dialogH - cardH - EDGE);
-  if (left < 220 && right + GAP2 + cardW <= dialogW - EDGE) {
-    return { left: Math.round(right + GAP2), top: Math.round(clamp4(top, EDGE, maxTop)) };
+  const maxLeft = Math.max(EDGE2, dialogW - cardW - EDGE2);
+  const maxTop = Math.max(EDGE2, dialogH - cardH - EDGE2);
+  if (left < 220 && right + GAP2 + cardW <= dialogW - EDGE2) {
+    return { left: Math.round(right + GAP2), top: Math.round(clamp4(top, EDGE2, maxTop)) };
   }
-  if (bottom + GAP2 + cardH <= dialogH - EDGE) {
-    return { left: Math.round(clamp4(left, EDGE, maxLeft)), top: Math.round(bottom + GAP2) };
+  if (bottom + GAP2 + cardH <= dialogH - EDGE2) {
+    return { left: Math.round(clamp4(left, EDGE2, maxLeft)), top: Math.round(bottom + GAP2) };
   }
-  if (top - GAP2 - cardH >= EDGE) {
-    return { left: Math.round(clamp4(left, EDGE, maxLeft)), top: Math.round(top - GAP2 - cardH) };
+  if (top - GAP2 - cardH >= EDGE2) {
+    return { left: Math.round(clamp4(left, EDGE2, maxLeft)), top: Math.round(top - GAP2 - cardH) };
   }
-  if (left - GAP2 - cardW >= EDGE) {
-    return { left: Math.round(left - GAP2 - cardW), top: Math.round(clamp4(top, EDGE, maxTop)) };
+  if (left - GAP2 - cardW >= EDGE2) {
+    return { left: Math.round(left - GAP2 - cardW), top: Math.round(clamp4(top, EDGE2, maxTop)) };
   }
   return { left: Math.round(maxLeft), top: Math.round(maxTop) };
 }
@@ -114451,7 +114643,7 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
 
 // src/client/speech-playback.js
 var CJK = /\p{Script=Han}/u;
-var EDGE2 = /^\s+|\s+$/g;
+var EDGE3 = /^\s+|\s+$/g;
 var ALWAYS_END = /^[!?。！？…；;]/;
 var CLOSER = /^['"”’」』）)\]]/;
 var ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i;
@@ -114514,11 +114706,11 @@ var billedSlice = (text, limit) => {
 var splitSpeech = (text, limit = 800) => {
   const chunks = [];
   const push = (piece) => {
-    let rest = piece.replace(EDGE2, "");
+    let rest = piece.replace(EDGE3, "");
     while (rest !== "") {
       const part = billedLength(rest) <= limit ? rest : billedSlice(rest, limit);
-      chunks.push(part.replace(EDGE2, ""));
-      rest = rest.slice(part.length).replace(EDGE2, "");
+      chunks.push(part.replace(EDGE3, ""));
+      rest = rest.slice(part.length).replace(EDGE3, "");
     }
   };
   for (const paragraph of text.split(/\n\s*\n/)) {
@@ -117097,7 +117289,7 @@ init_i18n();
 var CANVAS_SANDBOX = "allow-scripts";
 var DEVICES = [["fit", "Fit", null], ["phone", "Phone", 390], ["tablet", "Tablet", 768]];
 var SWAP_MS = 400;
-var FADE_MS = 140;
+var FADE_MS2 = 140;
 var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 var frameSrc = (frameUrl, revision, pageLocation = typeof window === "undefined" ? void 0 : window.location) => {
   if (!frameUrl) return "";
@@ -117138,7 +117330,7 @@ function PreviewFrames({ src, title, width }) {
     if (reducedMotion()) return;
     setFade(true);
     clearTimeout(fadeTimer.current);
-    fadeTimer.current = setTimeout(() => setFade(false), FADE_MS);
+    fadeTimer.current = setTimeout(() => setFade(false), FADE_MS2);
   };
   const style = width ? { width: `${width}px` } : void 0;
   const frame3 = (url, props) => (0, import_react136.createElement)("iframe", {
