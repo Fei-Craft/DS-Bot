@@ -3929,6 +3929,7 @@ const HOST_ZH = {
   'Sign out of your DS Bot account?': '退出 DS Bot 账号？',
   'Zhihu': '知乎',
   'Signing in with {provider}': '正在使用 {provider} 登录',
+  'Copy code': '复制验证码',
   'Copy link': '复制链接',
   'Session expired. Sign in again.': '登录已过期，请重新登录。',
   'Sign in required for this Relay Server': '此中转服务器需要登录账号',

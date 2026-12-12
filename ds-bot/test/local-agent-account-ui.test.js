@@ -853,6 +853,69 @@ test('dangerous challenge url is not rendered as a link and readOnly disables th
   harness.unmount()
 })
 
+
+test('enter and click in one render batch fire a single authorization-code submit, and the lock releases for a retry', async (t) => {
+  const { harness, AccountRow } = await load()
+  const expiresAt = Date.now() + 60_000
+  let resolveFirst
+  let submitCount = 0
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-submit') {
+      submitCount += 1
+      if (submitCount === 1) return new Promise(resolve => { resolveFirst = resolve })
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', acceptsCode: true, state: 'complete' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  const input = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  assert.ok(input, 'the paste-back input is rendered')
+  input.props.onChange({ target: { value: 'right-code-123' } })
+  tree = render()
+  const inputNow = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  const submitBtn = buttonByText(tree, 'Submit code')
+  // Enter and the click land in the same render batch: both close over the pre-commit
+  // `submitting === false`, so only a synchronous claim can stop the second call.
+  inputNow.props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+  submitBtn.props.onClick()
+  await flush(2)
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-submit').length, 1, 'one batch of triggers sends exactly one submit RPC')
+
+  // While the first submit is in flight, a re-rendered trigger must also be refused.
+  tree = render()
+  const submitBtnBusy = find(tree, node => node.type === 'button' && textOf(node) === 'Submit code')
+  assert.ok(submitBtnBusy === undefined || submitBtnBusy.props.disabled === true, 'the button is disabled while the submit is in flight')
+
+  resolveFirst({ flow: 'code', url: 'https://claude.ai/oauth/authorize', acceptsCode: true, state: 'waiting' })
+  await flush(6)
+  tree = render()
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-submit').length, 1, 'no second RPC appeared while the first was pending')
+
+  // The lock is released once the first submit settles: a fresh trigger goes out.
+  // (A completed submit clears the input, so the retry types the code again.)
+  const inputAgain = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  inputAgain.props.onChange({ target: { value: 'right-code-123' } })
+  tree = render()
+  const inputReady = find(tree, node => node.type === 'input' && node.props?.['aria-label'] === 'Authorization code')
+  inputReady.props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+  await flush(8)
+  assert.equal(calls.filter(call => call.endpoint === 'local-agent-login-submit').length, 2, 'the lock releases after settle and a retry reaches the host')
+  harness.unmount()
+})
+
 test('browser flow with acceptsCode shows the paste-back hint, not the generic browser copy', async (t) => {
   const { harness, AccountRow } = await load()
   installFetch(t, async (endpoint) => {
@@ -983,5 +1046,235 @@ test('Local agents page renders flat peer account rows with a single header Add 
   buttonByText(tree, 'Add agent').props.onClick()
   tree = render()
   assert.match(textOf(tree), /Command/, 'Add agent directly opens the Custom agents command form')
+  harness.unmount()
+})
+
+test('copy link writes the full original sign-in URL and flips to Copied with a check', async (t) => {
+  const { harness, AccountRow } = await load()
+  // The real clipboard primitive is external to the test bundle, so this stubs the
+  // navigator.clipboard path the same way the app consumes it: record what is written.
+  const written = []
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async text => { written.push(text) } } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  const longUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=abc123&redirect_uri=http%3A%2F%2F127.0.0.1%3A5317%2Fcallback&response_type=code&scope=openid+profile&state=' + 'x'.repeat(120)
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: longUrl, expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+
+  const copyBtn = buttonByText(tree, 'Copy link')
+  assert.ok(copyBtn, 'the panel offers an explicit copy-link button')
+  const openLink = find(tree, node => node.type === 'a' && textOf(node).includes('Open sign-in page'))
+  assert.equal(openLink.props.href, longUrl, 'the open action still targets the exact original URL')
+  // The quiet slot keeps the whole URL in the DOM (middle ellipsis only splits it visually).
+  const slot = find(tree, node => String(node.props?.className ?? '').includes('bt-la-linkslot'))
+  assert.ok(slot, 'the sign-in link also sits in a quiet read-only slot')
+  assert.equal(textOf(slot), longUrl, 'the slot text is the complete untruncated URL')
+
+  copyBtn.props.onClick()
+  await flush(6)
+  tree = render()
+  assert.deepEqual(written, [longUrl], 'copying writes the full original link, never the ellipsized display text')
+  const copiedBtn = buttonByText(tree, 'Copied')
+  assert.ok(copiedBtn, 'the button flips to the copied confirmation')
+  assert.equal(copiedBtn.props['data-copied'], '', 'the copied state is marked for the green check')
+  harness.unmount()
+})
+
+test('a clipboard refusal reports Copy failed instead of pretending success', async (t) => {
+  const { harness, AccountRow } = await load()
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async () => { throw new Error('denied') } } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  buttonByText(tree, 'Copy link').props.onClick()
+  await flush(6)
+  tree = render()
+  const failed = buttonByText(tree, 'Copy failed')
+  assert.ok(failed, 'a refused copy says so instead of showing Copied')
+  harness.unmount()
+})
+
+test('a copy promise resolving after the panel unmounts is dropped: no feedback, no dangling timer, no error', async (t) => {
+  const { harness, AccountRow } = await load()
+  // A clipboard write the test never lets finish until after the unmount.
+  let releaseWrite
+  const writing = new Promise((resolve) => { releaseWrite = resolve })
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: () => writing } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  // CopyButton's feedback reset timers are the only 1800/2400 ms timers in this flow.
+  const feedbackTimers = []
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realSetTimeout(fn, ms, ...rest)
+    if (ms === 1800 || ms === 2400) feedbackTimers.push({ id, ms })
+    return id
+  }
+  t.after(() => { globalThis.setTimeout = realSetTimeout })
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  buttonByText(tree, 'Copy link').props.onClick()
+  // The write stays pending: the panel unmounts with the copy promise still in flight.
+  harness.unmount()
+  releaseWrite(true)
+  await flush(6)
+  assert.equal(feedbackTimers.length, 0, 'an unmounted CopyButton must never arm its feedback reset timer')
+})
+
+test('back-to-back copies resolving out of order keep the newest outcome: a late failure never overwrites the success', async (t) => {
+  const { harness, AccountRow } = await load()
+  const writes = []
+  const writeText = (text) => new Promise((resolve, reject) => { writes.push({ text, resolve, reject }) })
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  // Two rapid clicks: the first write fails late, the second succeeds first.
+  buttonByText(tree, 'Copy link').props.onClick()
+  buttonByText(tree, 'Copy link').props.onClick()
+  assert.equal(writes.length, 2, 'both clicks reach the clipboard')
+  writes[1].resolve()
+  await flush(6)
+  tree = render()
+  assert.ok(buttonByText(tree, 'Copied'), 'the second copy shows its success first')
+  writes[0].reject(new Error('denied'))
+  await flush(6)
+  tree = render()
+  assert.ok(buttonByText(tree, 'Copied'), 'the stale first failure must not overwrite the newer success')
+  assert.equal(buttonByText(tree, 'Copy failed'), undefined, 'no regression to the failed label')
+  harness.unmount()
+})
+
+test('device-code login keeps the one-time code copyable and the wait state shares the bottom bar with cancel', async (t) => {
+  const { harness, AccountRow } = await load()
+  const written = []
+  const beforeNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async text => { written.push(text) } } },
+    configurable: true,
+  })
+  t.after(() => {
+    if (beforeNavigator === undefined) delete globalThis.navigator
+    else Object.defineProperty(globalThis, 'navigator', { value: beforeNavigator, configurable: true })
+  })
+  const expiresAt = Date.now() + 60_000
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'FCOD-E42A', expiresAt, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-codex-cli', isGlobal: true, title: 'Global', name: 'Codex CLI', version: '0.80.0',
+    signIn: 'codex login', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+
+  const copyCodeBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Copy code')
+  assert.ok(copyCodeBtn, 'the device code carries its own copy button')
+  copyCodeBtn.props.onClick()
+  await flush(6)
+  tree = render()
+  assert.deepEqual(written, ['FCOD-E42A'], 'copying the device code writes the exact one-time code')
+
+  const foot = find(tree, node => String(node.props?.className ?? '').includes('bt-la-login-foot'))
+  assert.ok(foot, 'the bottom bar renders')
+  assert.match(textOf(foot), /Waiting for sign-in…/, 'the wait state lives inside the bottom bar')
+  const cancelBtn = find(foot, node => node.type === 'button' && textOf(node) === 'Cancel')
+  assert.ok(cancelBtn, 'the cancel way out shares the same bottom bar')
+  const pulse = find(foot, node => String(node.props?.className ?? '').includes('bt-la-pulse'))
+  assert.ok(pulse, 'the wait state carries the pulse indicator')
   harness.unmount()
 })

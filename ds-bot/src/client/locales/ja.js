@@ -3570,6 +3570,7 @@ export const JA = {
   "Sign out of your DS Bot account?": "DS Bot アカウントからサインアウトしますか？",
   "Zhihu": "Zhihu（知乎）",
   "Signing in with {provider}": "{provider} でサインイン中",
+  "Copy code": "コードをコピー",
   "Copy link": "リンクをコピー",
   "Session expired. Sign in again.": "セッションの有効期限が切れました。再度サインインしてください。",
   "Sign in required for this Relay Server": "このリレーサーバーを使用するにはサインインが必要です",

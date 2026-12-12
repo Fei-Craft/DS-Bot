@@ -3603,6 +3603,7 @@ export const DE = {
   "Sign out of your DS Bot account?": "Von deinem DS Bot-Konto abmelden?",
   "Zhihu": "Zhihu",
   "Signing in with {provider}": "Anmeldung mit {provider}",
+  "Copy code": "Code kopieren",
   "Copy link": "Link kopieren",
   "Session expired. Sign in again.": "Sitzung abgelaufen. Bitte erneut anmelden.",
   "Sign in required for this Relay Server": "Für diesen Relay-Server ist eine Anmeldung erforderlich",

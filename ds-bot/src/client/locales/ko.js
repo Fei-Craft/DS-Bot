@@ -3603,6 +3603,7 @@ export const KO = {
   "Sign out of your DS Bot account?": "DS Bot 계정에서 로그아웃할까요?",
   "Zhihu": "즈후(Zhihu)",
   "Signing in with {provider}": "{provider}(으)로 로그인 중",
+  "Copy code": "코드 복사",
   "Copy link": "링크 복사",
   "Session expired. Sign in again.": "세션이 만료되었습니다. 다시 로그인하세요.",
   "Sign in required for this Relay Server": "이 릴레이 서버를 사용하려면 로그인이 필요합니다",

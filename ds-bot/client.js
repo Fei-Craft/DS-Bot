@@ -3980,6 +3980,7 @@ var init_zh = __esm({
       "Sign out of your DS Bot account?": "退出 DS Bot 账号？",
       "Zhihu": "知乎",
       "Signing in with {provider}": "正在使用 {provider} 登录",
+      "Copy code": "复制验证码",
       "Copy link": "复制链接",
       "Session expired. Sign in again.": "登录已过期，请重新登录。",
       "Sign in required for this Relay Server": "此中转服务器需要登录账号",
@@ -7750,6 +7751,7 @@ var init_ja = __esm({
       "Sign out of your DS Bot account?": "DS Bot アカウントからサインアウトしますか？",
       "Zhihu": "Zhihu（知乎）",
       "Signing in with {provider}": "{provider} でサインイン中",
+      "Copy code": "コードをコピー",
       "Copy link": "リンクをコピー",
       "Session expired. Sign in again.": "セッションの有効期限が切れました。再度サインインしてください。",
       "Sign in required for this Relay Server": "このリレーサーバーを使用するにはサインインが必要です",
@@ -12365,6 +12367,7 @@ var init_ko = __esm({
       "Sign out of your DS Bot account?": "DS Bot 계정에서 로그아웃할까요?",
       "Zhihu": "즈후(Zhihu)",
       "Signing in with {provider}": "{provider}(으)로 로그인 중",
+      "Copy code": "코드 복사",
       "Copy link": "링크 복사",
       "Session expired. Sign in again.": "세션이 만료되었습니다. 다시 로그인하세요.",
       "Sign in required for this Relay Server": "이 릴레이 서버를 사용하려면 로그인이 필요합니다",
@@ -16981,6 +16984,7 @@ var init_es = __esm({
       "Sign out of your DS Bot account?": "¿Cerrar sesión en tu cuenta de DS Bot?",
       "Zhihu": "Zhihu",
       "Signing in with {provider}": "Iniciando sesión con {provider}",
+      "Copy code": "Copiar código",
       "Copy link": "Copiar enlace",
       "Session expired. Sign in again.": "La sesión caducó. Vuelve a iniciar sesión.",
       "Sign in required for this Relay Server": "Se requiere iniciar sesión para este servidor de retransmisión",
@@ -21553,6 +21557,7 @@ var init_fr = __esm({
       "Sign out of your DS Bot account?": "Se déconnecter de votre compte DS Bot ?",
       "Zhihu": "Zhihu",
       "Signing in with {provider}": "Connexion avec {provider}",
+      "Copy code": "Copier le code",
       "Copy link": "Copier le lien",
       "Session expired. Sign in again.": "Session expirée. Veuillez vous reconnecter.",
       "Sign in required for this Relay Server": "Connexion requise pour ce serveur relais",
@@ -26168,6 +26173,7 @@ var init_de = __esm({
       "Sign out of your DS Bot account?": "Von deinem DS Bot-Konto abmelden?",
       "Zhihu": "Zhihu",
       "Signing in with {provider}": "Anmeldung mit {provider}",
+      "Copy code": "Code kopieren",
       "Copy link": "Link kopieren",
       "Session expired. Sign in again.": "Sitzung abgelaufen. Bitte erneut anmelden.",
       "Sign in required for this Relay Server": "Für diesen Relay-Server ist eine Anmeldung erforderlich",
@@ -44230,16 +44236,48 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-set-field>.bt-sel{width:100%;height:36px;background:var(--bt-main)}
 .bt-la-code-input{font-family:var(--bt-mono)}
 .bt-la-sub{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-set-card .bt-la-login{display:flex;flex-direction:column;gap:10px;padding:12px 16px 14px;border-top:.5px solid var(--bt-line);background:var(--bt-hover)}
+.bt-set-card .bt-la-login{display:flex;flex-direction:column;gap:10px;padding:12px 16px 10px;border-top:.5px solid var(--bt-line);background:var(--bt-hover)}
 .bt-la-login>.bt-error{padding:0}
 .bt-la-login:focus{outline:none}
 .bt-la-login-line{font-size:13px;line-height:18px;color:var(--bt-ink)}
-.bt-la-login-link{display:flex;align-items:center;gap:10px;min-width:0}
-.bt-la-login-link>.bt-la-path{flex:1;min-width:0}
-.bt-la-login-code{display:flex;align-items:baseline;gap:10px}
+/* Sign-in link: the primary open action, a copy of the exact original URL, and a quiet
+   single-line slot that keeps the whole link selectable without shouting it. */
+.bt-la-login-link{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bt-la-open{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border-radius:999px;font-size:13px;font-weight:500}
+.bt-la-open svg{width:14px;height:14px}
+.bt-la-copylink{display:inline-flex;align-items:center;gap:5px;height:32px}
+.bt-la-copylink svg{width:13px;height:13px;color:var(--bt-ink-2)}
+.bt-la-copylink[data-copied] svg{color:var(--bt-green)}
+.bt-la-copybtn{transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-la-copybtn.bt-danger{color:var(--bt-danger)}
+.bt-la-copybtn.bt-danger svg{color:var(--bt-danger)}
+.bt-la-linkslot{display:flex;align-items:center;min-width:0;height:30px;padding:0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main);user-select:text;overflow:hidden}
+.bt-la-linkslot>.bt-la-path{flex:1;min-width:0;user-select:text}
+.bt-la-login-code{display:flex;align-items:center;gap:8px}
 .bt-la-usercode{font-family:var(--bt-mono);font-size:18px;line-height:24px;letter-spacing:.12em;color:var(--bt-ink);user-select:all}
+.bt-la-mini{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;font-weight:500;cursor:pointer}
+.bt-la-mini svg{width:12px;height:12px;color:var(--bt-ink-2)}
+.bt-la-mini:hover{background:var(--bt-active)}
+.bt-la-mini:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-la-mini[data-copied] svg{color:var(--bt-green)}
+/* Authorization-code row: input and submit share one height so the pair reads as one field. */
 .bt-la-login-paste{display:flex;align-items:center;gap:8px}
-.bt-la-login-paste>.bt-input{flex:1;min-width:0}
+.bt-la-login-paste>.bt-input{flex:1;min-width:0;height:32px}
+.bt-la-submit{display:inline-flex;align-items:center;height:32px;padding:0 14px;border-radius:8px;font-size:13px;font-weight:500}
+/* Bottom bar: the live wait state and the way out share one line, no dead space. */
+.bt-la-login-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;padding-top:8px;border-top:.5px solid var(--bt-line)}
+.bt-la-login-foot:empty{display:none}
+.bt-la-wait{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-la-wait>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-la-pulse{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-accent);animation:bt-la-pulse 1.4s ease-in-out infinite}
+@keyframes bt-la-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+[data-bt-effects=off] .bt-la-pulse,[data-bt-effects=reduced] .bt-la-pulse{animation:none}
+@media (prefers-reduced-motion:reduce){.bt-la-pulse{animation:none}}
+.bt-la-foot-actions{display:inline-flex;align-items:center;gap:8px}
+.bt-la-ghost{flex:none;display:inline-flex;align-items:center;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-la-ghost:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-la-ghost:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-la-ghost:disabled{opacity:.5;cursor:default}
 .bt-set-form-foot{justify-content:flex-end}
 @media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}}
 
@@ -45844,10 +45882,10 @@ function DeepViewCode({
     () => ansiResult ? { folded: ansiResult.folded, lines: ansiResult.lines, shown: "" } : clipLongText(text, foldLines, foldChars),
     [ansiResult, text, foldLines, foldChars]
   );
-  const copyText = ansiResult?.plain ?? text;
+  const copyText2 = ansiResult?.plain ?? text;
   const content = ansiResult ? ansiResult.content : expanded || !clipped.folded ? text : clipped.shown;
   const copy2 = () => {
-    const runCopy = typeof onCopy === "function" ? onCopy(copyText) : defaultCopyText(copyText);
+    const runCopy = typeof onCopy === "function" ? onCopy(copyText2) : defaultCopyText(copyText2);
     void Promise.resolve(runCopy).then((ok) => {
       if (ok === false) return;
       setCopied(true);
@@ -77895,7 +77933,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       return next;
     });
   };
-  const copyText = (0, import_react62.useMemo)(
+  const copyText2 = (0, import_react62.useMemo)(
     () => fullSecrets.length > 0 ? maskSecrets(text, revealedSecrets) : text,
     [text, fullSecrets, revealedSecrets]
   );
@@ -77927,7 +77965,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       prepared === void 0 ? (0, import_react62.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react62.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
       sentAt || via ? (0, import_react62.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react62.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
-    text === "" ? null : (0, import_react62.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react62.createElement)(CopyButton, { text: copyText }))
+    text === "" ? null : (0, import_react62.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react62.createElement)(CopyButton, { text: copyText2 }))
   );
 }
 var USER_MESSAGE_CSS = `
@@ -92166,6 +92204,52 @@ var hintOf = (challenge) => {
       return t("Finish signing in in your browser.");
   }
 };
+var copyText = (text) => {
+  if (typeof import_dsh_client_ui_primitives.writeClipboard === "function") return Promise.resolve((0, import_dsh_client_ui_primitives.writeClipboard)(text)).then((ok) => ok !== false, () => false);
+  try {
+    const writing = navigator?.clipboard?.writeText?.(text);
+    if (writing === void 0) return Promise.resolve(false);
+    return Promise.resolve(writing).then(() => true, () => false);
+  } catch {
+    return Promise.resolve(false);
+  }
+};
+function CopyButton2({ text, label, className, compact: compact2 = false }) {
+  const [state, setState] = (0, import_react86.useState)("idle");
+  const timer3 = (0, import_react86.useRef)(null);
+  const op = (0, import_react86.useRef)(0);
+  (0, import_react86.useEffect)(() => () => {
+    op.current += 1;
+    clearTimeout(timer3.current);
+  }, []);
+  const copy2 = () => {
+    const run2 = ++op.current;
+    void copyText(text).then((ok) => {
+      if (run2 !== op.current) return;
+      setState(ok ? "copied" : "failed");
+      clearTimeout(timer3.current);
+      timer3.current = setTimeout(() => {
+        if (run2 !== op.current) return;
+        setState("idle");
+      }, ok ? 1800 : 2400);
+    });
+  };
+  const shown = state === "copied" ? t("Copied") : state === "failed" ? t("Copy failed") : label;
+  const cls = `${className} bt-la-copybtn`;
+  return (0, import_react86.createElement)(
+    "button",
+    {
+      type: "button",
+      className: state === "failed" ? `${cls} bt-danger` : cls,
+      "data-copied": state === "copied" ? "" : void 0,
+      "aria-label": shown,
+      title: shown,
+      onClick: copy2
+    },
+    (0, import_react86.createElement)(state === "copied" ? CheckIcon : CopyIcon),
+    compact2 ? state === "idle" ? null : (0, import_react86.createElement)("span", null, shown) : (0, import_react86.createElement)("span", null, shown)
+  );
+}
 function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [challenge, setChallenge] = (0, import_react86.useState)(null);
   const [error, setError] = (0, import_react86.useState)("");
@@ -92175,7 +92259,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   const [submitting, setSubmitting] = (0, import_react86.useState)(false);
   const [now3, setNow] = (0, import_react86.useState)(() => Date.now());
   const [lost, setLost] = (0, import_react86.useState)(false);
-  const live2 = (0, import_react86.useRef)({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: void 0 });
+  const live2 = (0, import_react86.useRef)({ active: false, closed: false, attempt: 0, polling: false, misses: 0, cancelling: false, stopping: void 0, submittingId: void 0 });
   const panel = (0, import_react86.useRef)(null);
   const route = account.route;
   const stage = stageOf(challenge);
@@ -92226,6 +92310,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
       live2.current.misses = 0;
       live2.current.polling = false;
       live2.current.active = true;
+      live2.current.submittingId = void 0;
       return call("local-agent-login-begin", { route }).then(
         (next) => adopt2(next, attempt),
         (failure2) => {
@@ -92284,6 +92369,8 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     const value = code.trim();
     if (value === "" || submitting) return;
     const mine = live2.current.attempt;
+    if (live2.current.submittingId !== void 0) return;
+    live2.current.submittingId = mine;
     setSubmitting(true);
     setError("");
     call("local-agent-login-submit", { route, code: value }).then(
@@ -92295,6 +92382,7 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
         if (mine === live2.current.attempt && !live2.current.closed) setError(failure2?.message ?? t("Sign-in failed"));
       }
     ).finally(() => {
+      if (live2.current.submittingId === mine) live2.current.submittingId = void 0;
       if (mine === live2.current.attempt && !live2.current.closed) setSubmitting(false);
     });
   };
@@ -92314,17 +92402,30 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
   } else {
     body = [
       (0, import_react86.createElement)("div", { key: "hint", className: "bt-la-login-line" }, hint),
-      url === null ? (0, import_react86.createElement)("div", { key: "bad", className: "bt-error", role: "alert" }, t("The sign-in link was not recognized.")) : (0, import_react86.createElement)(
-        "div",
-        { key: "link", className: "bt-la-login-link" },
-        (0, import_react86.createElement)("a", { className: "bt-soft bt-soft-sm", href: url, target: "_blank", rel: "noopener noreferrer" }, t("Open sign-in page")),
-        (0, import_react86.createElement)("span", { className: "bt-la-path", title: url }, url)
-      ),
+      url === null ? (0, import_react86.createElement)("div", { key: "bad", className: "bt-error", role: "alert" }, t("The sign-in link was not recognized.")) : [
+        (0, import_react86.createElement)(
+          "div",
+          { key: "link", className: "bt-la-login-link" },
+          (0, import_react86.createElement)(
+            "a",
+            { className: "bt-send bt-la-open", href: url, target: "_blank", rel: "noopener noreferrer" },
+            (0, import_react86.createElement)(ArrowUpRightIcon),
+            (0, import_react86.createElement)("span", null, t("Open sign-in page"))
+          ),
+          (0, import_react86.createElement)(CopyButton2, { text: url, label: t("Copy link"), className: "bt-soft bt-soft-sm bt-la-copylink" })
+        ),
+        (0, import_react86.createElement)(
+          "div",
+          { key: "slot", className: "bt-la-linkslot" },
+          (0, import_react86.createElement)(MiddleEllipsis, { text: url, className: "bt-la-path", title: url })
+        )
+      ],
       challenge.userCode ? (0, import_react86.createElement)(
         "div",
         { key: "code", className: "bt-la-login-code" },
         (0, import_react86.createElement)("span", { className: "bt-note" }, t("Your code")),
-        (0, import_react86.createElement)("code", { className: "bt-la-usercode" }, String(challenge.userCode))
+        (0, import_react86.createElement)("code", { className: "bt-la-usercode" }, String(challenge.userCode)),
+        (0, import_react86.createElement)(CopyButton2, { text: String(challenge.userCode), label: t("Copy code"), className: "bt-la-mini", compact: true })
       ) : null,
       challenge.acceptsCode === true ? (0, import_react86.createElement)(
         "div",
@@ -92339,22 +92440,18 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
           autoComplete: "off",
           onChange: (event) => setCode(event.target.value),
           onKeyDown: (event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              submit();
-            }
+            if (event.key !== "Enter" || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            submit();
           }
         }),
-        (0, import_react86.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: submitting || code.trim() === "", onClick: submit }, t("Submit code"))
+        (0, import_react86.createElement)("button", { type: "button", className: "bt-send bt-la-submit", disabled: submitting || code.trim() === "", onClick: submit }, t("Submit code"))
       ) : null,
-      error !== "" ? (0, import_react86.createElement)("div", { key: "error", className: "bt-error", role: "alert" }, error) : null,
-      (0, import_react86.createElement)(
-        "div",
-        { key: "wait", className: "bt-note", role: "status" },
-        expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock5(expiresAt - now3) })}`
-      )
+      error !== "" ? (0, import_react86.createElement)("div", { key: "error", className: "bt-error", role: "alert" }, error) : null
     ];
   }
+  const waitNote = expiresAt === null ? t("Waiting for sign-in…") : `${t("Waiting for sign-in…")} ${t("Expires in {time}", { time: clock5(expiresAt - now3) })}`;
+  const signing = !retry && shown !== "done" && challenge !== null;
   return (0, import_react86.createElement)(
     "div",
     {
@@ -92376,12 +92473,20 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
     cancelError !== "" ? (0, import_react86.createElement)("div", { className: "bt-error", role: "alert" }, cancelError) : null,
     (0, import_react86.createElement)(
       "div",
-      { className: "bt-set-actions bt-set-form-foot" },
+      { className: "bt-la-login-foot" },
+      signing ? (0, import_react86.createElement)("span", { className: "bt-la-wait", role: "status" }, (0, import_react86.createElement)("i", { className: "bt-la-pulse", "aria-hidden": true }), (0, import_react86.createElement)("span", null, waitNote)) : (0, import_react86.createElement)("span", null),
       // Until the host confirms the stop, the only way out is to retry the stop.
-      cancelError !== "" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: cancel }, t("Try again")) : [
-        retry ? (0, import_react86.createElement)("button", { key: "again", type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: begin }, t("Try again")) : null,
-        (0, import_react86.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", disabled: cancelling, onClick: shown === "done" ? onClose : cancel }, retry || shown === "done" ? t("Close") : t("Cancel"))
-      ]
+      cancelError !== "" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: cancel }, t("Try again")) : (0, import_react86.createElement)(
+        "span",
+        { className: "bt-la-foot-actions" },
+        retry ? (0, import_react86.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: cancelling, onClick: begin }, t("Try again")) : null,
+        (0, import_react86.createElement)("button", {
+          type: "button",
+          className: signing ? "bt-la-ghost" : "bt-soft bt-soft-sm",
+          disabled: cancelling,
+          onClick: shown === "done" ? onClose : cancel
+        }, retry || shown === "done" ? t("Close") : t("Cancel"))
+      )
     )
   );
 }
@@ -93232,7 +93337,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       });
     }
   };
-  const copyText = (key, text) => {
+  const copyText2 = (key, text) => {
     const task = navigator.clipboard?.writeText(text);
     if (task === void 0) {
       setError(t("Clipboard is not available"));
@@ -93676,7 +93781,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
             type: "button",
             className: "bt-soft bt-soft-sm",
             disabled: busy,
-            onClick: () => copyText("ssh-cmd", sshCommand)
+            onClick: () => copyText2("ssh-cmd", sshCommand)
           }, copiedKey === "ssh-cmd" ? t("Copied") : t("Copy"))
         )
       ] : null
@@ -93699,7 +93804,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
             "div",
             { className: "bt-phone-pair-actions" },
             (0, import_react88.createElement)("a", { className: "bt-soft bt-soft-sm", href: browserUrl, target: "_blank", rel: "noopener noreferrer" }, t("Open in a browser")),
-            (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => copyText("browser", browserUrl) }, copiedKey === "browser" ? t("Copied") : t("Copy browser link"))
+            (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => copyText2("browser", browserUrl) }, copiedKey === "browser" ? t("Copied") : t("Copy browser link"))
           ) : null,
           browserUrl !== null ? (0, import_react88.createElement)("span", { className: "bt-set-hint" }, t("The browser runs the page the Server sends. Only use a Server you trust.")) : null,
           (0, import_react88.createElement)("div", null, (0, import_react88.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => void run2(actions.phonePairCancel()) }, t("Cancel")))
