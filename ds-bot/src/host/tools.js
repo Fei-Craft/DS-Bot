@@ -1429,6 +1429,7 @@ export function install(rt) {
       brief: { type: 'string', description: 'Why the user wants it, passed to the new Bot as its first context' },
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
+      agent_preset: { type: 'string', description: 'Agent preset the Bot starts on, by the id the Bot settings list. Only when the user names one; otherwise the user\'s preset for new Bots applies. An empty string starts it on no preset at all. Only the user can change it later, in the Bot settings.' },
       work_dir: WORK_DIR_PARAM,
       section: SECTION_PARAM,
       avatar: AVATAR_PARAM,
@@ -1446,7 +1447,7 @@ export function install(rt) {
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         const creator = callerBot(exec)
         const fallbackModels = [state.prefs.defaultBotModel, creator?.model]
-        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
+        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, agentPreset: args.agent_preset, createdBy: creator?.id })
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
