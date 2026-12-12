@@ -1026,11 +1026,21 @@ function earlierCursorKey(cursor) {
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
 export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
-  const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
+  const bot = roster.byId[sessionId]
+  const room = roster.roomsById[sessionId]
+  const closedEarlier = earlierClosedKey(bot?.parts, sessionId, roster.closedCards)
+  const ownerId = bot?.id ?? room?.id ?? null
+  // The DSH node opener is scoped to the current part. Use a session-aware opener
+  // when available, or download from the archived event directly.
+  const renderFiles = renderDeliverables ?? (bot !== undefined && room === undefined
+    ? row => h(PresentedFiles, {
+      actions,
+      files: row.files.map(file => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq })),
+    })
+    : undefined)
+  const includeDeliverables = typeof renderFiles === 'function'
   const partIndexFor = (cursor) => {
-    const room = roster.roomsById[sessionId]
-    const owner = roster.byId[sessionId] ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
+    const owner = bot ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
     return partIndexOf(owner, sessionId, cursor)
   }
   const initialPrimed = useRef(undefined)
@@ -1069,7 +1079,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     if (!auto) autoScan.current = { empty: 0, tried: new Set() }
     busy.current = true
     if (!silent) setView(current => ({ ...current, loading: true, failed: false }))
-    actions.earlier(sessionId, cursor, typeof renderDeliverables === 'function').then((page) => {
+    actions.earlier(sessionId, cursor, includeDeliverables).then((page) => {
       if (mine !== generation.current) return
       busy.current = false
       const hasVisible = (Array.isArray(page?.items) && page.items.some(item => item?.kind !== 'divider'))
@@ -1142,8 +1152,8 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     setView({ sessionId, pages: [], cursor: undefined, loading: true, failed: false, startedAt: null })
     load(undefined)
     return () => { generation.current += 1 }
-  }, [sessionId, closedEarlier])
-  // Runs AFTER the [sessionId, closedEarlier] reset effect and gates on both
+  }, [sessionId, closedEarlier, includeDeliverables])
+  // Runs AFTER the history reset effect and gates on both
   // `view.sessionId === sessionId` and `!busy.current` so switching chats or silently
   // rolling over to a new part never lets stale previous-session `view` trigger a false
   // 'done' verdict before the new session's first page loads.
@@ -1206,7 +1216,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
       view.loading ? h(Shimmer, null, t('Loading earlier messages…'))
         : view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Couldn’t load earlier messages · Retry'))
           : view.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Load earlier')) : null),
-    h(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }),
+    h(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables: renderFiles, wrapBotReply }),
     hasContent ? h(PartLine, { time: view.startedAt }) : null)
 }
 
