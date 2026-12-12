@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test'
 import type { TeamState } from '../connection.ts'
 import { pendingCountOf } from '../nav/pending.ts'
 import { createStreamingStore } from '../screens/chat/streaming-store.ts'
+import { acquireTransferHold } from './transfer-hold.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
@@ -90,6 +91,7 @@ function mountUseTeamLink(options: {
   onOpen?: (attempt: number, signal?: AbortSignal, args?: unknown[]) => void | Promise<void>
   onClose?: () => void
   onProbe?: (timeoutMs?: number) => void
+  bytesReceived?: () => number
   linkHooks?: any
 }) {
   let states: any[] = []
@@ -151,6 +153,7 @@ function mountUseTeamLink(options: {
         onClose(fn: () => void) { closeListener = fn },
         close: async () => { options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
+        getStats() { return { bytesReceived: options.bytesReceived?.() ?? 0 } },
       }
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
@@ -539,6 +542,52 @@ test('useTeamLink reconnects at once when returning to foreground while disconne
   h.appState('active')
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(opens, 3, 'returning to foreground while disconnected connects at once')
+  assert.equal(h.render().online, true)
+})
+
+test('a responsive relay cannot keep a silent computer link online indefinitely after resume', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const poll = async () => { t.mock.timers.tick(15_000); await settle() }
+  let opens = 0
+  let received = 100
+  let stalled = false
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    onClose() { h.dropLink() }, // RpcClient.close() notifies its close listeners.
+    bytesReceived: () => received,
+    async onStateCall() {
+      if (stalled && opens === 1) throw Object.assign(new Error('No reply'), { code: 'RPC_TIMEOUT' })
+      return { revision: opens, bots: [{ id: 'b1', name: 'Bot', preview: opens === 1 ? 'Old' : 'Missed reply' }] }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await settle()
+  assert.equal(h.render().team.bots[0].preview, 'Old')
+  stalled = true
+  await poll()
+  assert.equal(h.render().online, true, 'one timeout is transient')
+  h.appState('background')
+  h.appState('active')
+  await settle()
+  assert.equal(h.render().online, true, 'a timeout before sleep must not count against the new foreground session')
+  received += 50 // A reply or stream arrived between timeouts.
+  await poll()
+  assert.equal(opens, 1, 'a slow state call must not interrupt a live feed')
+  const release = acquireTransferHold()
+  t.after(release)
+  await poll()
+  assert.equal(h.render().online, true, 'do not cut off a transfer')
+  release()
+  await poll()
+  assert.equal(h.render().online, true)
+  await poll()
+  assert.equal(h.render().online, false)
+  t.mock.timers.tick(0)
+  await settle()
+  assert.equal(opens, 2, 'a silent link must reconnect even if the relay still answers probes')
+  assert.equal(h.render().team.bots[0].preview, 'Missed reply')
   assert.equal(h.render().online, true)
 })
 

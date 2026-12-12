@@ -302,6 +302,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     // read now and at most one more after it, not a pile of reads over a slow link.
     let reading = false
     let again = false
+    let timedOutAtBytes: number | undefined
     const poll = async () => {
       const client = clientRef.current
       if (stopped || client === undefined) return
@@ -310,10 +311,19 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       try {
         const next = await callBot<TeamState>(client, 'state', { since: revision.current, avatars: 'ref', live: liveKey.current })
         if (stopped || clientRef.current !== client) return
+        timedOutAtBytes = undefined
         apply(next)
         setError(null)
       } catch (failure) {
-        if (!stopped && clientRef.current === client) setError(errorText(failure))
+        if (stopped || clientRef.current !== client) return
+        setError(errorText(failure))
+        // Relay heartbeats do not prove the computer is replying. Only reconnect after
+        // two foreground timeouts with no incoming payload between them.
+        const timeout = (failure as { code?: unknown })?.code === 'RPC_TIMEOUT'
+        const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds()
+          ? client.getStats().bytesReceived : undefined
+        if (bytes !== undefined && bytes === timedOutAtBytes) void client.close().catch(() => {})
+        timedOutAtBytes = bytes
       } finally {
         reading = false
         if (!stopped && clientRef.current === client) {
@@ -358,6 +368,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         activeClient = client
         clientRef.current = client
+        timedOutAtBytes = undefined
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
 
@@ -620,6 +631,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     const foreground = AppState.addEventListener('change', status => {
       appStatus = status
       if (status !== 'active') {
+        timedOutAtBytes = undefined
         if (status === 'background') leftForeground = true
         if (hooksRef.current?.keepAliveInBackground?.() !== true) {
           clearTimeout(timer)
