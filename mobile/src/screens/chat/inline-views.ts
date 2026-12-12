@@ -36,6 +36,49 @@ export function viewHasControls(node: unknown): boolean {
   return false
 }
 
+// A transcript row that still carries the view it showed. The host puts `view` on the
+// row itself (`parts.js` displayItems), for a closed card and for one that is pending,
+// so the phone can redraw it after a restart or a rolled-over part without the live
+// copy the desktop keeps.
+export interface SettledViewRow {
+  kind: string
+  pending?: boolean
+  view?: unknown
+  title?: string
+}
+
+export interface SettledViewBody {
+  root: unknown
+  title?: string
+  readOnly: boolean
+  displayOnly: boolean
+  unframed: boolean
+}
+
+// The read-only card a row can still draw from its own payload, or null when it has
+// none to draw. A closed interactive card keeps its card instead of collapsing to a
+// title, and a pending one whose live copy is gone keeps a visible record. Either way
+// nothing in it can be submitted again: answering belongs to the live card.
+//
+// `unframed` says the body is drawn without a card behind it, which decides the surface
+// its charts sit on. A closed row always sits inside the settled card's own background,
+// so it is never unframed there; only a pending row brings its own frame through
+// ViewCard, or none (#3766 review).
+export function settledViewBody(item: SettledViewRow): SettledViewBody | null {
+  if (item.view === undefined || item.view === null) return null
+  if (item.kind !== 'closed' && !(item.kind === 'view' && item.pending === true)) return null
+  const hasControls = viewHasControls(item.view)
+  const unframed = item.kind !== 'closed' && !hasControls
+  return { root: item.view, title: item.title, readOnly: !hasControls, displayOnly: hasControls, unframed }
+}
+
+// Whether the controls inside a card are inert. `displayOnly` counts: a settled card
+// draws its inputs and buttons, and every one of them has to be disabled rather than
+// look pressable and swallow the press (#3766 review).
+export function viewLocked(readOnly: boolean | undefined, displayOnly: boolean | undefined, busy: boolean, done: string | null): boolean {
+  return readOnly === true || displayOnly === true || busy === true || done !== null
+}
+
 // A pending transcript row matches its view card by id, or by callId only when one
 // side has no id. Ids that both exist and disagree never fall back to the callId.
 export function matchesPendingView(item: ViewLikeItem, pending: ShownView): boolean {
