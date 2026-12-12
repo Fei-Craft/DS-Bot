@@ -5496,7 +5496,7 @@ export function install(rt) {
     return { wokenCount: 1, usedFirstPost: custom !== undefined }
   }
 
-  async function exitMemberRoomCalls(room, botId, { round, signal, member = rt.botOf(botId), outcome = 'stopped', firstPost } = {}) {
+  async function exitMemberRoomCalls(room, botId, { round, signal, member = rt.botOf(botId), outcome = 'stopped', firstPost, error } = {}) {
     const works = listActiveRoomWorks(room.id, { botId }).filter(isCallWork)
     let wokenCount = 0
     let usedFirstPost = false
@@ -5507,6 +5507,7 @@ export function install(rt) {
         member,
         firstPost: i === 0 ? firstPost : undefined,
         allowPaused: true,
+        ...(error !== undefined ? { error } : {}),
       })
       wokenCount += res.wokenCount
       usedFirstPost ||= res.usedFirstPost
@@ -10072,7 +10073,10 @@ export function install(rt) {
     }
   }
 
-  async function stopMemberWork(roomId, botId, { wake = true, scope } = {}) {
+  // `by` is the Bot that asked for the stop, so a work record says who ended it instead of always
+  // claiming the user did. The panel and channel paths leave it out and get "the user".
+  const stoppedBy = by => `Stopped by ${by === undefined ? 'the user' : rt.botOf(by)?.name ?? by}`
+  async function stopMemberWork(roomId, botId, { wake = true, scope, by } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)
     const member = rt.botOf(botId)
@@ -10175,7 +10179,21 @@ export function install(rt) {
               && info.coordWorkId !== undefined
               && (scope === undefined || targetWorkIds.has(info.coordWorkId))
             ) {
-              writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
+              writableDb()?.stopWork(info.coordWorkId, { reason: stoppedBy(by), by })
+            }
+            // Record the stop before the cancel: `agent.cancel` dispatches `turn/end` (aborted) and
+            // the adapter settles the work across the awaits below, so a work still running when we
+            // get there keeps its own reason and loses the caller's name. Only the quiet path writes
+            // before the cancel; a waking stop runs `exitMemberRoomCalls` below, which settles these
+            // works itself and wakes the caller with the sibling results.
+            if (!wake) {
+              const early = writableDb()
+              if (early !== null) {
+                for (const work of listActiveRoomWorks(room.id, { botId })) {
+                  if (scope !== undefined && !targetWorkIds.has(work.workId)) continue
+                  early.stopWork(work.workId, { reason: stoppedBy(by), by })
+                }
+              }
             }
             const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
             agent.cancel({ kind: 'user' })
@@ -10227,8 +10245,8 @@ export function install(rt) {
     await stoppedReplay
     const takenOverByNewTurn = isTakenOver()
     if (!takenOverByNewTurn) {
-      rt.goalTaskReset?.(roomId, botId, 'Stopped by the user', { keepIdle: true })
-      rt.blockTasks?.(roomId, botId, { cause: 'stopped' })
+      rt.goalTaskReset?.(roomId, botId, stoppedBy(by), { keepIdle: true })
+      rt.blockTasks?.(roomId, botId, { cause: 'stopped', ...(by === undefined ? {} : { by }) })
     }
     if (wake) {
       const closedPrivate = closePrivateRequests()
@@ -10237,6 +10255,7 @@ export function install(rt) {
           member,
           outcome: 'stopped',
           firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
+          error: { code: 'work/stopped', message: stoppedBy(by), ...(by === undefined ? {} : { by }) },
         })
         if (!usedFirstPost) {
           say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
@@ -10250,7 +10269,7 @@ export function install(rt) {
       if (handle !== null && targetWorkIds.size > 0) {
         for (const work of listActiveRoomWorks(room.id, { botId })) {
           if (!targetWorkIds.has(work.workId)) continue
-          handle.stopWork(work.workId, { reason: 'Stopped in group' })
+          handle.stopWork(work.workId, { reason: stoppedBy(by), by })
         }
       }
       const closedPrivate = closePrivateRequests()
@@ -10374,7 +10393,7 @@ export function install(rt) {
     if (flushErrors.length > 0) throw flushErrors[0]
   }
 
-  async function stopOtherRoomWork(roomId, keepBotId) {
+  async function stopOtherRoomWork(roomId, keepBotId, { by } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
@@ -10386,12 +10405,12 @@ export function install(rt) {
         slot.status = 'cancelled'
         if (slot.ledgerDispatchSeqs?.size > 0) cancelledLedger = true
         markSlotLedgerDispatched(room, slot, { cancelled: true })
-        if (slot.workId !== undefined) writableDb()?.stopWork(slot.workId, { reason: 'Stopped other room work' })
+        if (slot.workId !== undefined) writableDb()?.stopWork(slot.workId, { reason: stoppedBy(by), by })
       }
       running.nudge?.()
     }
     const others = room.members.filter(id => id !== keepBotId)
-    const results = await Promise.allSettled(others.map(id => stopMemberWork(room.id, id, { wake: false })))
+    const results = await Promise.allSettled(others.map(id => stopMemberWork(room.id, id, { wake: false, by })))
     let stopped = false
     for (const result of results) {
       if (result.status === 'fulfilled') {
@@ -10764,7 +10783,7 @@ export function install(rt) {
     }
   }
 
-  async function stopRoomWork(roomId) {
+  async function stopRoomWork(roomId, { by } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
@@ -11023,7 +11042,7 @@ export function install(rt) {
       }
     }
     const memberResults = await Promise.allSettled(
-      entryMemberTargets.map(({ botId, scope }) => stopMemberWork(room.id, botId, { wake: false, scope })),
+      entryMemberTargets.map(({ botId, scope }) => stopMemberWork(room.id, botId, { wake: false, scope, by })),
     )
     let stopped = false
     const failedMemberIds = new Set()
@@ -11042,7 +11061,7 @@ export function install(rt) {
       const entryRoundSlotWorks = new Set((entryRound?.slots ?? []).map(slot => slot?.workId).filter(Boolean))
       for (const work of listActiveRoomWorks(room.id)) {
         if (!entryWorkIds.has(work.workId) && !entryRoundSlotWorks.has(work.workId)) continue
-        handle.stopWork(work.workId, { reason: 'Stopped by the user' })
+        handle.stopWork(work.workId, { reason: stoppedBy(by), by })
         rt.cancelStoppedGroupSecretRequests?.(room.id, work.botId, { workIds: new Set([work.workId]) })
       }
       const currentRound = runningRound(room.id)

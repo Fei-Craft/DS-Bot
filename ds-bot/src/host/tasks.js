@@ -21,11 +21,17 @@ export const openTasksOf = room => listOf(room).filter(task => OPEN_STATUSES.inc
 export const pastTasksOf = room => listOf(room).filter(task => !OPEN_STATUSES.includes(task.status))
 const newId = () => `t_${randomBytes(4).toString('hex')}`
 
-// Why DS Bot blocked a task: the member's turn failed, or the user stopped it. The panel
-// words the same facts in the user's language.
-export const blockedLine = blocked => blocked.cause === 'stopped' ? 'stopped by the user'
-  : blocked.cause === 'restarted' ? 'not updated after DeepSeek Harness restarted'
-  : `its model call failed (${blocked.code}${blocked.status ? ` ${blocked.status}` : ''})`
+// Why DS Bot blocked a task: the member's turn failed, or someone stopped it. `nameOf` resolves a
+// Bot id, so a stop a Bot asked for names that Bot instead of blaming the user. The panel words
+// the same facts in the user's language.
+export const blockedLine = (blocked, nameOf) => {
+  if (blocked.cause === 'stopped') {
+    const by = blocked.by === undefined || blocked.by === 'system' ? undefined : (nameOf?.(blocked.by) ?? blocked.by)
+    return by === undefined ? 'stopped by the user' : `stopped by ${by}`
+  }
+  return blocked.cause === 'restarted' ? 'not updated after DeepSeek Harness restarted'
+    : `its model call failed (${blocked.code}${blocked.status ? ` ${blocked.status}` : ''})`
+}
 
 // The task an update names: its id, or the caller's own newest open task when no id is
 // given (the common case: one Bot working on one thing).
@@ -105,7 +111,7 @@ export function install(rt) {
       const bot = owner(task)
       const mine = task.botId === self ? ' (yours)' : ''
       const progress = task.progress === '' ? '' : `\n  progress: ${task.progress}`
-      const blocked = task.blocked === undefined ? '' : `\n  blocked by DS Bot: ${blockedLine(task.blocked)}`
+      const blocked = task.blocked === undefined ? '' : `\n  blocked by DS Bot: ${blockedLine(task.blocked, id => rt.botOf(id)?.name)}`
       return `- ${task.id} · ${bot?.name ?? task.botId} · ${task.status} · ${task.goal}${mine}${progress}${blocked}`
     })
     const past = pastTasksOf(room_)
