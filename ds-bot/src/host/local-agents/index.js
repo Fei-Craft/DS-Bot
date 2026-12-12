@@ -931,6 +931,11 @@ export function install(rt, {
           signal,
           env: target.spec.env ?? {},
           version: detectedVersion,
+          // A named account's probe must never see the global credential store:
+          // engines.js keeps profileDir on the profile spec, and the probe stages
+          // exactly that account's token into a throwaway HOME (Antigravity) or
+          // binds the isolated socket dir (Grok).
+          ...(target.spec.profile === true && target.spec.profileDir ? { profileDir: target.spec.profileDir } : {}),
           ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
           readLive: target.spec.kind === 'codex'
             ? (sig) => adapter.readLiveQuota(route, { signal: sig })
