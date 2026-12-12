@@ -25,6 +25,7 @@ import {
   HISTORY_TIMEOUT_MS,
   INSTANT_WORK_TOOLS,
   MESSAGE_INLINE_MAX,
+  REFERENCE_KIND,
   ROOM_REPLY_TIMEOUT_MS,
   ROOM_STEP_GAP_MS,
   ROOM_WORK_GRACE_MS,
@@ -50,12 +51,14 @@ import {
   waitsOnMember,
 } from './room-message.js'
 import { createRoomReports } from './room-reports.js'
+import { isScheduleChangeNotice } from './schedules.js'
 import { redactDeep } from './secrets.js'
+import { ensureSessionInboxFlushed, markSessionInboxDirty } from './services.js'
 import { escapeRegExp, excerpt, headOf, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { foregroundAddress, roomMemberAddress } from './threads.js'
 import { GROUP_REF, output } from './tools.js'
 import { failureLine } from './turns.js'
-import { REPLY_ELISION, parseReplies, presentedFiles, relayRange } from '../shared/group-replies.js'
+import { REPLY_ELISION, parseReplies, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { viaIsIm, viaOf } from '../shared/im-platforms.js'
 import { captureMentionRefs, mentionSpans, referenceSpans, speakerOf } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
@@ -296,8 +299,17 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
       if (source?.kind === 'user') {
         const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
         const via = viaOf(source)
-        lines.push({ who: 'User', text, ...(files.length > 0 ? { files } : {}), ...(via === undefined ? {} : { via }), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
+        const rpcId = typeof source.rpcId === 'string' && source.rpcId.trim() !== '' ? source.rpcId.trim() : undefined
+        lines.push({ who: 'User', text, ...(files.length > 0 ? { files } : {}), ...(via === undefined ? {} : { via }), ...(rpcId === undefined ? {} : { rpcId }), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
       } else if (source?.kind === 'schedule') {
+        // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of the
+        // task and needs no action". History recorded before the admission gate must never
+        // backfill into the room transcript: reminderPrompts finds no prompt in it and the
+        // fallback would echo the raw notice verbatim. Genuine [SCHEDULE REMINDER] deliveries
+        // still project their prompts. Same matcher as the admission gate in schedules.js —
+        // parts.js reuses it for part handoff too; schedules.js never imports groups.js, so
+        // this reuse closes no import cycle.
+        if (isScheduleChangeNotice({ source, content })) continue
         const prompts = reminderPrompts(textOf(content))
         const text = prompts.length > 0 ? prompts.join('\n') : textOf(content)
         lines.push({ who: 'User', schedule: true, text, ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
@@ -331,7 +343,10 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
       if (!reply || typeof reply !== 'object' || reply.kind === 'working' || reply.kind === 'approval') continue
       const time = Number.isFinite(reply.time) ? { time: reply.time } : {}
       if (reply.kind === 'user') {
-        lines.push({ who: 'User', text: reply.text ?? '', ...(reply.via ? { via: reply.via } : {}), ...time })
+        const rpcId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
+          ? reply.requestId.trim()
+          : (typeof reply.rpcId === 'string' && reply.rpcId.trim() !== '' ? reply.rpcId.trim() : undefined)
+        lines.push({ who: 'User', text: reply.text ?? '', ...(reply.via ? { via: reply.via } : {}), ...(rpcId === undefined ? {} : { rpcId }), ...time })
       } else if (reply.kind === undefined) {
         const botId = reply.botId
         const who = reply.name ?? botNameOf(botId) ?? 'Bot'
@@ -468,18 +483,38 @@ export function install(rt) {
 
   const reconciled = new WeakSet()
   const ensureRoomLog = (room) => {
+    room.log ??= []
     if (typeof room.seq !== 'number') {
-      room.log = (room.log ?? []).map((line, index) => ({ ...line, seq: index + 1 }))
+      room.log = room.log.map((line, index) => ({ ...line, seq: index + 1 }))
       room.seq = room.log.length
     }
     room.seen ??= {}
     if (!reconciled.has(room)) {
-      reconciled.add(room)
-      const ahead = rt.ledger.after(bookOf(room.id), room.seq)
+      const book = bookOf(room.id)
+      const superseded = supersededSeqsOf(rt.ledger?.records?.(book) ?? [])
+      const ahead = rt.ledger.after(book, room.seq)
       if (ahead.length > 0) {
-        room.seq = Math.max(room.seq, ...ahead.map(record => record.seq))
-        room.log = [...room.log, ...ahead.filter(memberLine).map(record => cutLine(record))].slice(-ROOM_LOG_MAX)
+        // #3481: one pass over the recovered rows — spreading every seq into Math.max
+        // blows V8's argument limit on a large ledger, and keeping only the tail
+        // window avoids copying the whole book into the member-visible log. The room
+        // is marked reconciled only after both fields moved: a recovery that threw
+        // partway must run again, or the retry would append at a sequence the ledger
+        // already carries.
+        let max = room.seq
+        // At most ROOM_LOG_MAX + 1 rows ever wait here: any plain chat line or
+        // shown-only row (a final `working` still counts toward the sequence without
+        // entering the member-visible cache) shifts an older one out.
+        const tail = []
+        for (const record of ahead) {
+          if (Number.isInteger(record.seq) && record.seq > max) max = record.seq
+          if (superseded?.has(record.seq) || !memberLine(record)) continue
+          tail.push(cutLine(record))
+          if (tail.length > ROOM_LOG_MAX) tail.shift()
+        }
+        room.seq = max
+        room.log = [...room.log, ...tail].slice(-ROOM_LOG_MAX)
       }
+      reconciled.add(room)
     }
   }
   rt.ensureRoomLog = ensureRoomLog
@@ -511,6 +546,19 @@ export function install(rt) {
     }
     laterPosts.delete(roomId)
     stoppedFinishing.delete(roomId)
+    roomStopGen.delete(roomId)
+    inFlightRoomDrains.delete(roomId)
+    pendingSessionHandovers.delete(roomId)
+    sessionClaimedSeqs.delete(roomId)
+    sessionClaimedGen.delete(roomId)
+    unpersistedRoomSupersedes.delete(roomId)
+    inFlightRecoveredDispatches.delete(roomId)
+    failedRoomLedgerHandovers.delete(roomId)
+    pendingColdRoomReconstructions.delete(roomId)
+    reconstructingRoomLedger.delete(roomId)
+    inFlightPreStepRoomMessages.delete(roomId)
+    clearPendingRoomLedgerRetry(roomId)
+    activeRoomLedgerRecoveries.delete(roomId)
     const handle = existingWritableDb()
     if (handle !== null) {
       const works = handle.listWorks({ kind: 'room_work', roomId, activeOnly: true, limit: 500 })
@@ -744,14 +792,25 @@ export function install(rt) {
     return drawLine(room, record)
   }
 
-  function rowOf(record) {
+  function rowOf(record, { persisted } = {}) {
     const botId = record.botId ?? record.about
     const bot = botId === undefined ? undefined : rt.botOf(botId)
     const who = { botId, name: bot?.name ?? (record.kind === 'notice' ? record.names?.[0] : record.who), color: bot?.color }
     const time = record.time
     if (record.kind === undefined) {
       const mentions = record.mentionRefs === undefined ? {} : { mentionRefs: record.mentionRefs }
-      if (record.botId === undefined) return { kind: 'user', text: record.text, time, ...mentions, ...(record.via ? { via: record.via } : {}) }
+      if (record.botId === undefined) {
+        const requestId = typeof record.rpcId === 'string' && record.rpcId.trim() !== '' ? record.rpcId.trim() : undefined
+        return {
+          kind: 'user',
+          text: record.text,
+          time,
+          ...mentions,
+          ...(record.via ? { via: record.via } : {}),
+          ...(requestId === undefined ? {} : { requestId }),
+          ...(requestId !== undefined && persisted === true ? { durable: true } : {}),
+        }
+      }
       return {
         ...who, text: record.text, time,
         ...mentions,
@@ -781,15 +840,1428 @@ export function install(rt) {
     }
   }
 
+  // In-flight write-ahead drains per room, pending handovers whose round aborted while
+  // DSH was still running its claimed turn, seq numbers whose write-ahead ledger row
+  // lost the ownership handover to DSH's native session turn, and per-room recovery/rewake guards.
+  const inFlightRoomDrains = new Map()
+  const pendingSessionHandovers = new Map()
+  const sessionClaimedSeqs = new Map()
+  const sessionClaimedGen = new Map()
+  const unpersistedRoomSupersedes = new Map()
+  const sessionTurnWaiters = new Map()
+  const inFlightRecoveredDispatches = new Map()
+  const failedRoomLedgerHandovers = new Map()
+  const pendingColdRoomReconstructions = new Set()
+  const reconstructingRoomLedger = new Map()
+  const roomIdentityKeysOf = ({ inboxId, rpcId } = {}) => {
+    const keys = []
+    if (typeof rpcId === 'string' && rpcId.trim() !== '') keys.push(`rpc:${rpcId.trim()}`)
+    if (typeof inboxId === 'string' && inboxId.trim() !== '') keys.push(`msg:${inboxId.trim()}`)
+    return keys
+  }
+  const noteFailedRoomLedgerHandover = (roomId, identity) => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    const keys = roomIdentityKeysOf(identity)
+    if (keys.length === 0) return
+    let set = failedRoomLedgerHandovers.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      failedRoomLedgerHandovers.set(roomId, set)
+    }
+    for (const key of keys) set.add(key)
+  }
+  const hasFailedRoomLedgerHandover = (roomId, identity) => {
+    const set = failedRoomLedgerHandovers.get(roomId)
+    if (set === undefined || set.size === 0) return false
+    return roomIdentityKeysOf(identity).some(key => set.has(key))
+  }
+  const clearFailedRoomLedgerHandover = (roomId, identity) => {
+    const set = failedRoomLedgerHandovers.get(roomId)
+    if (set === undefined) return
+    for (const key of roomIdentityKeysOf(identity)) set.delete(key)
+    if (set.size === 0) failedRoomLedgerHandovers.delete(roomId)
+  }
+  const hasUnpersistedRoomSupersedes = roomId => (unpersistedRoomSupersedes.get(roomId)?.size ?? 0) > 0
+  const noteUnpersistedRoomSupersede = (roomId, seq) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Number.isInteger(seq)) return
+    let set = unpersistedRoomSupersedes.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      unpersistedRoomSupersedes.set(roomId, set)
+    }
+    set.add(seq)
+  }
+  const clearUnpersistedRoomSupersede = (roomId, seq) => {
+    const set = unpersistedRoomSupersedes.get(roomId)
+    if (set === undefined) return
+    set.delete(seq)
+    if (set.size === 0) unpersistedRoomSupersedes.delete(roomId)
+  }
+  const rewakeAfterStrippedPreStep = new Map()
+  const ROOM_LEDGER_RETRY_DELAYS_MS = [200, 400, 800, 1_600, 3_000, 5_000, 10_000, 30_000]
+  const pendingRoomLedgerRetries = new Map()
+  const activeRoomLedgerRecoveries = new Map()
+
+  const hasPendingRoomLedgerWork = (room) => (
+    room !== undefined
+    && (pendingRoomLedgerDispatches(room).length > 0
+      || hasUnpersistedRoomSupersedes(room.id)
+      || failedRoomLedgerHandovers.has(room.id)
+      || pendingColdRoomReconstructions.has(room.id))
+  )
+
+  const clearPendingRoomLedgerRetry = (roomId) => {
+    const entry = pendingRoomLedgerRetries.get(roomId)
+    if (entry === undefined) return
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    pendingRoomLedgerRetries.delete(roomId)
+  }
+
+  const schedulePendingRoomLedgerRetry = (roomId, { resetBackoff = false } = {}) => {
+    if (
+      typeof roomId !== 'string'
+      || roomId === ''
+      || disposed
+      || rt.deletingRooms?.has(roomId)
+      || rt.readOnly?.() !== undefined
+      || rt.roomOf(roomId) === undefined
+    ) {
+      clearPendingRoomLedgerRetry(roomId)
+      return
+    }
+    let entry = pendingRoomLedgerRetries.get(roomId)
+    if (entry === undefined) {
+      entry = { timer: undefined, attempts: 0, inFlight: false, pendingReschedule: false }
+      pendingRoomLedgerRetries.set(roomId, entry)
+    }
+    if (resetBackoff) entry.attempts = 0
+    if (entry.inFlight) {
+      entry.pendingReschedule = true
+      return
+    }
+    if (entry.timer !== undefined) return
+    const delayMs = ROOM_LEDGER_RETRY_DELAYS_MS[Math.min(entry.attempts, ROOM_LEDGER_RETRY_DELAYS_MS.length - 1)]
+    entry.attempts += 1
+    if (entry.attempts === 5 || (entry.attempts > 5 && entry.attempts % 10 === 0)) {
+      rt.warn?.('ds-bot: room %s still has pending ledger dispatches awaiting readable member receipt evidence after %d retries; retrying in %dms', roomId, entry.attempts, delayMs)
+    }
+    entry.timer = setTimeout(() => {
+      const current = pendingRoomLedgerRetries.get(roomId)
+      if (current !== entry) return
+      current.timer = undefined
+      if (disposed || rt.deletingRooms?.has(roomId) || rt.readOnly?.() !== undefined || rt.roomOf(roomId) === undefined) {
+        clearPendingRoomLedgerRetry(roomId)
+        return
+      }
+      if ((activeRoomLedgerRecoveries.get(roomId) ?? 0) > 0) {
+        schedulePendingRoomLedgerRetry(roomId)
+        return
+      }
+      current.inFlight = true
+      current.pendingReschedule = false
+      void recoverPendingRoomLedgerDispatches(roomId)
+        .catch((error) => {
+          rt.warn?.('ds-bot: scheduled room ledger recovery retry for %s failed: %s', roomId, error?.message ?? error)
+          if (pendingRoomLedgerRetries.get(roomId) === current) current.pendingReschedule = true
+        })
+        .finally(() => {
+          if (pendingRoomLedgerRetries.get(roomId) !== current) return
+          current.inFlight = false
+          if (disposed || rt.deletingRooms?.has(roomId) || rt.readOnly?.() !== undefined || rt.roomOf(roomId) === undefined) {
+            clearPendingRoomLedgerRetry(roomId)
+            return
+          }
+          if (current.pendingReschedule) {
+            current.pendingReschedule = false
+            schedulePendingRoomLedgerRetry(roomId)
+          } else {
+            const room = rt.roomOf(roomId)
+            if (room === undefined || (!hasPendingRoomLedgerWork(room) && !inFlightRecoveredDispatches.has(roomId))) {
+              clearPendingRoomLedgerRetry(roomId)
+            }
+          }
+        })
+    }, delayMs)
+    entry.timer.unref?.()
+  }
+
+  const supersededSeqsOf = (records) => {
+    let set
+    for (const record of records ?? []) {
+      if (record?.event === 'supersede' && Number.isInteger(record.targetSeq)) {
+        set ??= new Set()
+        set.add(record.targetSeq)
+      }
+    }
+    return set
+  }
+  const dispatchedStateOf = (records) => {
+    let dispatchedAll
+    let dispatchedBots
+    let cancelledAll
+    let cancelledBots
+    for (const record of records ?? []) {
+      if (record?.event !== 'dispatched' || !Number.isInteger(record.targetSeq)) continue
+      if (record.all === true) {
+        dispatchedAll ??= new Set()
+        dispatchedAll.add(record.targetSeq)
+        if (record.cancelled === true) {
+          cancelledAll ??= new Set()
+          cancelledAll.add(record.targetSeq)
+        }
+      }
+      if (typeof record.botId === 'string' && record.botId !== '') {
+        const isTerminalMemberProof = record.cancelled === true
+          || (typeof record.skipped === 'string' && record.skipped !== '')
+          || record.proof === 'native'
+        if (isTerminalMemberProof) {
+          dispatchedBots ??= new Map()
+          let set = dispatchedBots.get(record.targetSeq)
+          if (set === undefined) {
+            set = new Set()
+            dispatchedBots.set(record.targetSeq, set)
+          }
+          set.add(record.botId)
+        }
+        if (record.cancelled === true) {
+          cancelledBots ??= new Map()
+          let cset = cancelledBots.get(record.targetSeq)
+          if (cset === undefined) {
+            cset = new Set()
+            cancelledBots.set(record.targetSeq, cset)
+          }
+          cset.add(record.botId)
+        }
+      }
+    }
+    return { dispatchedAll, dispatchedBots, cancelledAll, cancelledBots }
+  }
+  const isRoomLedgerSeqCancelled = (roomOrId, seq, botId) => {
+    const roomId = typeof roomOrId === 'string' ? roomOrId : roomOrId?.id
+    if (typeof roomId !== 'string' || roomId === '' || !Number.isInteger(seq)) return false
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return false
+    const { cancelledAll, cancelledBots } = dispatchedStateOf(rt.ledger?.records?.(book))
+    if (cancelledAll?.has(seq) === true) return true
+    if (typeof botId === 'string' && botId !== '' && cancelledBots?.get(seq)?.has(botId) === true) return true
+    return false
+  }
+  const isRoomLedgerSeqCancelPersisted = (roomOrId, seq) => {
+    const roomId = typeof roomOrId === 'string' ? roomOrId : roomOrId?.id
+    if (typeof roomId !== 'string' || roomId === '' || !Number.isInteger(seq)) return false
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return false
+    const records = rt.ledger?.records?.(book) ?? []
+    for (const record of records) {
+      if (record?.event !== 'dispatched' || record.targetSeq !== seq || record.all !== true || record.cancelled !== true) continue
+      if (typeof rt.ledger?.isPersisted === 'function' && rt.ledger.isPersisted(book, record) !== true) continue
+      return true
+    }
+    return false
+  }
+  const inFlightPreStepRoomMessages = new Map()
+  const trackInFlightPreStep = (roomId, entries) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Array.isArray(entries) || entries.length === 0) return
+    let set = inFlightPreStepRoomMessages.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      inFlightPreStepRoomMessages.set(roomId, set)
+    }
+    for (const entry of entries) set.add(entry)
+  }
+  const untrackInFlightPreStep = (roomId, entries) => {
+    const set = inFlightPreStepRoomMessages.get(roomId)
+    if (set === undefined) return
+    for (const entry of entries) set.delete(entry)
+    if (set.size === 0) inFlightPreStepRoomMessages.delete(roomId)
+  }
+  const collectUnlandedSessionInboxUserMessages = (events) => {
+    if (!Array.isArray(events) || events.length === 0) return []
+    const pending = { 'next-turn': [], 'next-step': [] }
+    const claimed = new Map()
+    const landedKeys = new Set()
+    const keyOfMsg = (msg) => {
+      const inboxId = typeof msg?.id === 'string' && msg.id !== '' ? msg.id : undefined
+      const rpcId = typeof msg?.source?.rpcId === 'string' && msg.source.rpcId.trim() !== '' ? msg.source.rpcId.trim() : undefined
+      if (inboxId === undefined && rpcId === undefined) return undefined
+      return { key: rpcId !== undefined ? `rpc:${rpcId}` : `msg:${inboxId}`, inboxId, rpcId }
+    }
+    for (const ev of events) {
+      if (ev?.type === 'user/message') {
+        const inboxId = typeof ev.data?.id === 'string' && ev.data.id !== ''
+          ? ev.data.id
+          : (typeof ev.data?.message?.id === 'string' && ev.data.message.id !== '' ? ev.data.message.id : undefined)
+        const rpcId = typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId.trim() !== ''
+          ? ev.data.source.rpcId.trim()
+          : undefined
+        if (inboxId !== undefined) {
+          landedKeys.add(`msg:${inboxId}`)
+          claimed.delete(`msg:${inboxId}`)
+        }
+        if (rpcId !== undefined) {
+          landedKeys.add(`rpc:${rpcId}`)
+          claimed.delete(`rpc:${rpcId}`)
+        }
+        continue
+      }
+      if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+        const lane = pending[ev.data.target]
+        if (lane === undefined) continue
+        const start = ev.data.start
+        const removedCount = ev.data.removedCount === undefined ? 0 : ev.data.removedCount
+        const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+        if (
+          Number.isSafeInteger(start) && start >= 0 && start <= lane.length
+          && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= lane.length
+        ) {
+          const removed = lane.splice(start, removedCount, ...inserted)
+          if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            for (const msg of removed) {
+              if (msg?.source?.kind !== 'user') continue
+              const info = keyOfMsg(msg)
+              if (info !== undefined) claimed.set(info.key, { inboxId: info.inboxId, rpcId: info.rpcId })
+            }
+          }
+        }
+      }
+    }
+    const out = new Map()
+    for (const msg of [...pending['next-turn'], ...pending['next-step']]) {
+      if (msg?.source?.kind !== 'user') continue
+      const info = keyOfMsg(msg)
+      if (info === undefined) continue
+      if ((info.inboxId !== undefined && landedKeys.has(`msg:${info.inboxId}`)) || (info.rpcId !== undefined && landedKeys.has(`rpc:${info.rpcId}`))) continue
+      out.set(info.key, { inboxId: info.inboxId, rpcId: info.rpcId })
+    }
+    for (const [k, info] of claimed) {
+      if ((info.inboxId !== undefined && landedKeys.has(`msg:${info.inboxId}`)) || (info.rpcId !== undefined && landedKeys.has(`rpc:${info.rpcId}`))) continue
+      out.set(k, info)
+    }
+    return [...out.values()]
+  }
+  const isStoppedAbortTurnEnd = (ev) => (
+    ev?.type === 'turn/end'
+    && ev.data?.reason?.kind === 'aborted'
+    && ev.data?.reason?.reason?.kind === 'hook'
+    && ev.data?.reason?.reason?.reason === 'ds-bot/stopped'
+  )
+  const collectActiveTurnUnlandedClaimedUserMessages = (events) => {
+    if (!Array.isArray(events) || events.length === 0) return []
+    const pending = { 'next-turn': [], 'next-step': [] }
+    const activeClaimed = new Map()
+    let lastClaimedKey
+    const keyOfMsg = (msg) => {
+      const inboxId = typeof msg?.id === 'string' && msg.id !== '' ? msg.id : undefined
+      const rpcId = typeof msg?.source?.rpcId === 'string' && msg.source.rpcId.trim() !== '' ? msg.source.rpcId.trim() : undefined
+      if (inboxId === undefined && rpcId === undefined) return undefined
+      return { key: rpcId !== undefined ? `rpc:${rpcId}` : `msg:${inboxId}`, inboxId, rpcId }
+    }
+    for (const ev of events) {
+      if (ev?.type === 'turn/end') {
+        activeClaimed.clear()
+        lastClaimedKey = undefined
+        continue
+      }
+      if (ev?.type === 'user/message') {
+        const inboxId = typeof ev.data?.id === 'string' && ev.data.id !== ''
+          ? ev.data.id
+          : (typeof ev.data?.message?.id === 'string' && ev.data.message.id !== '' ? ev.data.message.id : undefined)
+        const rpcId = typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId.trim() !== ''
+          ? ev.data.source.rpcId.trim()
+          : undefined
+        if (inboxId !== undefined) activeClaimed.delete(`msg:${inboxId}`)
+        if (rpcId !== undefined) activeClaimed.delete(`rpc:${rpcId}`)
+        if (inboxId !== undefined || rpcId !== undefined) {
+          for (const [k, info] of activeClaimed) {
+            if ((inboxId !== undefined && info.inboxId === inboxId) || (rpcId !== undefined && info.rpcId === rpcId)) {
+              activeClaimed.delete(k)
+            }
+          }
+        }
+        lastClaimedKey = undefined
+        continue
+      }
+      if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+        const lane = pending[ev.data.target]
+        if (lane === undefined) continue
+        const start = ev.data.start
+        const removedCount = ev.data.removedCount === undefined ? 0 : ev.data.removedCount
+        const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+        if (
+          Number.isSafeInteger(start) && start >= 0 && start <= lane.length
+          && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= lane.length
+        ) {
+          const removed = lane.splice(start, removedCount, ...inserted)
+          if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            for (const msg of removed) {
+              if (msg?.source?.kind === 'user') {
+                const info = keyOfMsg(msg)
+                if (info !== undefined) {
+                  activeClaimed.set(info.key, {
+                    inboxId: info.inboxId,
+                    rpcId: info.rpcId,
+                    target: ev.data.target,
+                    message: msg,
+                    companionMessages: [],
+                  })
+                  lastClaimedKey = info.key
+                } else {
+                  lastClaimedKey = undefined
+                }
+              } else if (msg?.source?.kind === REFERENCE_KIND && lastClaimedKey !== undefined) {
+                const owner = activeClaimed.get(lastClaimedKey)
+                if (owner !== undefined) owner.companionMessages.push(msg)
+              }
+            }
+          }
+        }
+      }
+    }
+    return [...activeClaimed.values()]
+  }
+  // Collects user messages (plus companion reference messages, lane, and order) that were
+  // claimed by a turn aborted via `ds-bot/stopped` before `user/message` landed, and have
+  // neither landed as `user/message` nor been restored back into `agent.inbox` since.
+  // Used on cold restart / recovery to ensure a crash after synchronous stop-abort (while
+  // a cancel write has not persisted) never loses confirmed uncancelled input.
+  const collectAbortedStoppedUnlandedRoomClaims = (events) => {
+    if (!Array.isArray(events) || events.length === 0) return []
+    const pending = { 'next-turn': [], 'next-step': [] }
+    const turnClaimed = new Map()
+    const abortedUnlanded = new Map()
+    const landedKeys = new Set()
+    let lastClaimedKey
+    const keyOfMsg = (msg) => {
+      const inboxId = typeof msg?.id === 'string' && msg.id !== '' ? msg.id : undefined
+      const rpcId = typeof msg?.source?.rpcId === 'string' && msg.source.rpcId.trim() !== '' ? msg.source.rpcId.trim() : undefined
+      if (inboxId === undefined && rpcId === undefined) return undefined
+      return { key: rpcId !== undefined ? `rpc:${rpcId}` : `msg:${inboxId}`, inboxId, rpcId }
+    }
+    const deleteMatching = (map, inboxId, rpcId) => {
+      if (inboxId !== undefined) map.delete(`msg:${inboxId}`)
+      if (rpcId !== undefined) map.delete(`rpc:${rpcId}`)
+      if (inboxId !== undefined || rpcId !== undefined) {
+        for (const [k, info] of map) {
+          if ((inboxId !== undefined && info.inboxId === inboxId) || (rpcId !== undefined && info.rpcId === rpcId)) {
+            map.delete(k)
+          }
+        }
+      }
+    }
+    for (const ev of events) {
+      if (ev?.type === 'turn/end') {
+        if (isStoppedAbortTurnEnd(ev)) {
+          for (const [k, entry] of turnClaimed) {
+            if (
+              (entry.inboxId !== undefined && landedKeys.has(`msg:${entry.inboxId}`))
+              || (entry.rpcId !== undefined && landedKeys.has(`rpc:${entry.rpcId}`))
+            ) continue
+            abortedUnlanded.set(k, entry)
+          }
+        }
+        turnClaimed.clear()
+        lastClaimedKey = undefined
+        continue
+      }
+      if (ev?.type === 'user/message') {
+        const inboxId = typeof ev.data?.id === 'string' && ev.data.id !== ''
+          ? ev.data.id
+          : (typeof ev.data?.message?.id === 'string' && ev.data.message.id !== '' ? ev.data.message.id : undefined)
+        const rpcId = typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId.trim() !== ''
+          ? ev.data.source.rpcId.trim()
+          : undefined
+        if (inboxId !== undefined) landedKeys.add(`msg:${inboxId}`)
+        if (rpcId !== undefined) landedKeys.add(`rpc:${rpcId}`)
+        deleteMatching(turnClaimed, inboxId, rpcId)
+        deleteMatching(abortedUnlanded, inboxId, rpcId)
+        lastClaimedKey = undefined
+        continue
+      }
+      if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+        const lane = pending[ev.data.target]
+        if (lane === undefined) continue
+        const start = ev.data.start
+        const removedCount = ev.data.removedCount === undefined ? 0 : ev.data.removedCount
+        const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+        if (
+          Number.isSafeInteger(start) && start >= 0 && start <= lane.length
+          && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= lane.length
+        ) {
+          const removed = lane.splice(start, removedCount, ...inserted)
+          for (const msg of inserted) {
+            if (msg?.source?.kind !== 'user') continue
+            const info = keyOfMsg(msg)
+            if (info !== undefined) deleteMatching(abortedUnlanded, info.inboxId, info.rpcId)
+          }
+          if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            for (const msg of removed) {
+              if (msg?.source?.kind === 'user') {
+                const info = keyOfMsg(msg)
+                if (info !== undefined) {
+                  turnClaimed.set(info.key, {
+                    inboxId: info.inboxId,
+                    rpcId: info.rpcId,
+                    target: ev.data.target,
+                    message: msg,
+                    companionMessages: [],
+                  })
+                  lastClaimedKey = info.key
+                } else {
+                  lastClaimedKey = undefined
+                }
+              } else if (msg?.source?.kind === REFERENCE_KIND && lastClaimedKey !== undefined) {
+                const owner = turnClaimed.get(lastClaimedKey)
+                if (owner !== undefined) owner.companionMessages.push(msg)
+              }
+            }
+          }
+        }
+      }
+    }
+    const stillPendingKeys = new Set()
+    for (const list of [pending['next-turn'], pending['next-step']]) {
+      for (const msg of list) {
+        if (msg?.source?.kind !== 'user') continue
+        const info = keyOfMsg(msg)
+        if (info?.inboxId !== undefined) stillPendingKeys.add(`msg:${info.inboxId}`)
+        if (info?.rpcId !== undefined) stillPendingKeys.add(`rpc:${info.rpcId}`)
+      }
+    }
+    const result = []
+    for (const entry of abortedUnlanded.values()) {
+      if (
+        (entry.inboxId !== undefined && (landedKeys.has(`msg:${entry.inboxId}`) || stillPendingKeys.has(`msg:${entry.inboxId}`)))
+        || (entry.rpcId !== undefined && (landedKeys.has(`rpc:${entry.rpcId}`) || stillPendingKeys.has(`rpc:${entry.rpcId}`)))
+      ) continue
+      result.push(entry)
+    }
+    return result
+  }
+  const cancelledIdentitiesOf = (records, { persistedOnly = false, book } = {}) => {
+    let rpcIds
+    let messageIds
+    if (!Array.isArray(records) || records.length === 0) return { rpcIds, messageIds }
+    let bySeq
+    for (const record of records) {
+      if (record === null || typeof record !== 'object') continue
+      if (record.event === undefined && Number.isInteger(record.seq)) {
+        bySeq ??= new Map()
+        bySeq.set(record.seq, record)
+        continue
+      }
+      if (record.event !== 'dispatched' || record.all !== true || record.cancelled !== true) continue
+      if (persistedOnly && typeof rt.ledger?.isPersisted === 'function' && rt.ledger.isPersisted(book, record) !== true) continue
+      const addId = (rpc, msg) => {
+        if (typeof rpc === 'string' && rpc.trim() !== '') {
+          rpcIds ??= new Set()
+          rpcIds.add(rpc.trim())
+        }
+        if (typeof msg === 'string' && msg.trim() !== '') {
+          messageIds ??= new Set()
+          messageIds.add(msg.trim())
+        }
+      }
+      addId(record.rpcId, record.messageId)
+      if (Number.isInteger(record.targetSeq)) {
+        const target = bySeq?.get(record.targetSeq)
+        if (target !== undefined) addId(target.rpcId, target.messageId)
+      }
+    }
+    return { rpcIds, messageIds }
+  }
+  const isRoomIdentityCancelled = (roomOrId, { inboxId, rpcId, persistedOnly = false } = {}) => {
+    const roomId = typeof roomOrId === 'string' ? roomOrId : roomOrId?.id
+    if (typeof roomId !== 'string' || roomId === '') return false
+    const trimmedRpc = typeof rpcId === 'string' ? rpcId.trim() : ''
+    const trimmedMsg = typeof inboxId === 'string' ? inboxId.trim() : ''
+    if (trimmedRpc === '' && trimmedMsg === '') return false
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return false
+    const { rpcIds, messageIds } = cancelledIdentitiesOf(rt.ledger?.records?.(book), { persistedOnly, book })
+    if (trimmedRpc !== '' && rpcIds?.has(trimmedRpc) === true) return true
+    if (trimmedMsg !== '' && messageIds?.has(trimmedMsg) === true) return true
+    return false
+  }
+  const isRoomIdentityCancelPersisted = (roomOrId, { inboxId, rpcId } = {}) => (
+    isRoomIdentityCancelled(roomOrId, { inboxId, rpcId, persistedOnly: true })
+  )
+  const isRoomLedgerSeqClosed = (roomOrId, seq, botId) => {
+    const roomId = typeof roomOrId === 'string' ? roomOrId : roomOrId?.id
+    if (typeof roomId !== 'string' || roomId === '' || !Number.isInteger(seq)) return false
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return false
+    const records = rt.ledger?.records?.(book)
+    const { dispatchedAll, dispatchedBots } = dispatchedStateOf(records)
+    if (dispatchedAll?.has(seq) === true) return true
+    if (typeof botId === 'string' && botId !== '' && dispatchedBots?.get(seq)?.has(botId) === true) return true
+    return false
+  }
+  const isParkedMessageFullyCancelled = (roomOrId, botId, parkedMessage, fallbackSeq) => {
+    const seqs = Array.isArray(parkedMessage?.source?.ledgerDispatchSeqs)
+      ? parkedMessage.source.ledgerDispatchSeqs.filter(Number.isInteger)
+      : []
+    if (seqs.length > 0) return seqs.every(seq => isRoomLedgerSeqCancelled(roomOrId, seq, botId))
+    return Number.isInteger(fallbackSeq) && isRoomLedgerSeqCancelled(roomOrId, fallbackSeq, botId)
+  }
+  const pruneCancelledMemberRoomInbox = (roomOrId, botId, agent) => {
+    const roomId = typeof roomOrId === 'string' ? roomOrId : roomOrId?.id
+    if (typeof roomId !== 'string' || roomId === '' || typeof agent?.inbox?.remove !== 'function') return 0
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return 0
+    const { cancelledAll, cancelledBots } = dispatchedStateOf(rt.ledger?.records?.(book))
+    if (cancelledAll === undefined && cancelledBots === undefined) return 0
+    let removed = 0
+    for (const lane of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
+      for (const message of Array.from(lane ?? [])) {
+        const src = message?.source
+        if (src?.kind !== SOURCE_KIND || src.role !== 'room' || src.roomId !== roomId) continue
+        const seqs = Array.isArray(src.ledgerDispatchSeqs) ? src.ledgerDispatchSeqs.filter(Number.isInteger) : []
+        if (seqs.length === 0) continue
+        const allCancelled = seqs.every(seq => (
+          cancelledAll?.has(seq) === true
+          || (typeof botId === 'string' && botId !== '' && cancelledBots?.get(seq)?.has(botId) === true)
+        ))
+        if (!allCancelled) continue
+        if (agent.inbox.remove(message.id) === true) removed += 1
+      }
+    }
+    return removed
+  }
+  const bumpSessionClaimedGen = (roomId) => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    sessionClaimedGen.set(roomId, (sessionClaimedGen.get(roomId) ?? 0) + 1)
+  }
+  const noteSessionClaimedSeq = (roomId, seq) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Number.isInteger(seq)) return
+    let set = sessionClaimedSeqs.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      sessionClaimedSeqs.set(roomId, set)
+    }
+    if (!set.has(seq)) {
+      set.add(seq)
+      bumpSessionClaimedGen(roomId)
+    }
+  }
+  const clearSessionClaimedSeq = (roomId, seq) => {
+    const set = sessionClaimedSeqs.get(roomId)
+    if (set === undefined || !set.has(seq)) return
+    set.delete(seq)
+    if (set.size === 0) sessionClaimedSeqs.delete(roomId)
+    bumpSessionClaimedGen(roomId)
+  }
+  const isSeqSuperseded = (roomId, seq, supersededSet) => (
+    Number.isInteger(seq)
+    && (supersededSet?.has(seq) === true || sessionClaimedSeqs.get(roomId)?.has(seq) === true)
+  )
+  const matchesHandoverIdentity = (entry, { inboxId, rpcId } = {}) => {
+    if (entry === undefined) return false
+    if (typeof inboxId === 'string' && inboxId !== '' && entry.inboxId === inboxId) return true
+    if (typeof rpcId === 'string' && rpcId !== '' && entry.rpcId === rpcId) return true
+    return false
+  }
+  const trackInFlightRoomDrain = (roomId, entry) => {
+    let set = inFlightRoomDrains.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      inFlightRoomDrains.set(roomId, set)
+    }
+    set.add(entry)
+  }
+  const untrackInFlightRoomDrain = (roomId, entry) => {
+    const set = inFlightRoomDrains.get(roomId)
+    if (set === undefined) return
+    set.delete(entry)
+    if (set.size === 0) inFlightRoomDrains.delete(roomId)
+  }
+  const findInFlightRoomDrain = (roomId, identity) => {
+    const set = inFlightRoomDrains.get(roomId)
+    if (set === undefined) return undefined
+    for (const entry of set) {
+      if (matchesHandoverIdentity(entry, identity)) return entry
+    }
+    return undefined
+  }
+  const hasInFlightRoomDrainSeq = (roomId, seq) => {
+    if (!Number.isInteger(seq)) return false
+    const set = inFlightRoomDrains.get(roomId)
+    if (set === undefined) return false
+    for (const entry of set) {
+      if (entry.seq === seq) return true
+    }
+    return false
+  }
+  const trackPendingSessionHandover = (roomId, entry) => {
+    if (typeof roomId !== 'string' || roomId === '' || entry === undefined) return
+    let set = pendingSessionHandovers.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      pendingSessionHandovers.set(roomId, set)
+    }
+    set.add(entry)
+  }
+  const removePendingSessionHandover = (roomId, identity) => {
+    const set = pendingSessionHandovers.get(roomId)
+    if (set === undefined) return undefined
+    for (const entry of set) {
+      if (matchesHandoverIdentity(entry, identity)) {
+        set.delete(entry)
+        if (set.size === 0) pendingSessionHandovers.delete(roomId)
+        return entry
+      }
+    }
+    return undefined
+  }
+  const trackRecoveredDispatches = (roomId, seqs) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Array.isArray(seqs) || seqs.length === 0) return
+    let set = inFlightRecoveredDispatches.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      inFlightRecoveredDispatches.set(roomId, set)
+    }
+    for (const seq of seqs) {
+      if (Number.isInteger(seq)) set.add(seq)
+    }
+  }
+  const untrackRecoveredDispatches = (roomId, seqs) => {
+    const set = inFlightRecoveredDispatches.get(roomId)
+    if (set === undefined) return
+    for (const seq of seqs ?? []) set.delete(seq)
+    if (set.size === 0) inFlightRecoveredDispatches.delete(roomId)
+  }
+  const wakeSessionTurnWaiters = (sessionId) => {
+    const waiters = sessionTurnWaiters.get(sessionId)
+    if (waiters === undefined) return
+    for (const wake of [...waiters]) wake()
+  }
+  // Event-driven ownership waiter with NO fixed timeout: once `agent/pre-step` grants
+  // provisional ownership to DSH's native turn, only THAT target message's native
+  // `user/message` commit, that claimed turn's definitive end/abort, agent idle/disposal,
+  // or round abort can settle the wait. Unrelated `user/message` events never satisfy it.
+  const waitSessionHandover = (sessionId, agent, drainEntry, identity, signal) => {
+    const settled = () => (
+      drainEntry.userMessageLanded === true
+      || sessionHasRoomUserMessage(agent, identity)
+      || drainEntry.sessionAborted === true
+      || drainEntry.state === 'writing'
+      || agent?.status !== 'running'
+      || signal?.aborted === true
+    )
+    if (settled()) return Promise.resolve()
+    return new Promise((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        if (!settled()) return
+        done = true
+        signal?.removeEventListener('abort', finish)
+        const waiters = sessionTurnWaiters.get(sessionId)
+        if (waiters !== undefined) {
+          waiters.delete(finish)
+          if (waiters.size === 0) sessionTurnWaiters.delete(sessionId)
+        }
+        resolve()
+      }
+      let waiters = sessionTurnWaiters.get(sessionId)
+      if (waiters === undefined) {
+        waiters = new Set()
+        sessionTurnWaiters.set(sessionId, waiters)
+      }
+      waiters.add(finish)
+      signal?.addEventListener('abort', finish, { once: true })
+      finish()
+    })
+  }
+  const sessionHasRoomUserMessage = (agent, { inboxId, rpcId } = {}) => {
+    if ((typeof inboxId !== 'string' || inboxId === '') && (typeof rpcId !== 'string' || rpcId === '')) return false
+    const events = typeof agent?.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined
+    if (!Array.isArray(events)) return false
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i]
+      if (ev?.type !== 'user/message' || ev.data?.source?.kind !== 'user') continue
+      if (typeof inboxId === 'string' && inboxId !== '' && ev.data?.id === inboxId) return true
+      if (typeof rpcId === 'string' && rpcId !== '' && typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId.trim() === rpcId) return true
+    }
+    return false
+  }
+  const liveSessionOf = (sessionId) => (
+    typeof sessionId === 'string' && sessionId !== ''
+      ? (ctx.get?.('agents')?.get?.(sessionId)?.session ?? ctx.get?.('sessions')?.get?.(sessionId))
+      : undefined
+  )
+  const eventsHaveRoomNativeUserMessage = (events, { inboxId, rpcId } = {}) => {
+    if (!Array.isArray(events) || events.length === 0) return false
+    const normInbox = typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined
+    const normRpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined
+    if (normInbox === undefined && normRpc === undefined) return false
+    for (const ev of events) {
+      if (ev?.type !== 'user/message' || ev.data?.source?.kind !== 'user') continue
+      if (normInbox !== undefined && typeof ev.data?.id === 'string' && ev.data.id.trim() === normInbox) return true
+      if (normRpc !== undefined && typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId.trim() === normRpc) return true
+    }
+    return false
+  }
+  const confirmRoomNativeUserMessagePersisted = async (room, record, { persistedEvents, session } = {}) => {
+    const identity = { inboxId: record?.messageId, rpcId: record?.rpcId }
+    if (Array.isArray(persistedEvents)) {
+      return eventsHaveRoomNativeUserMessage(persistedEvents, identity)
+    }
+    const roomSid = session?.id ?? rt.sessionOfRoom(room)
+    const liveSession = session ?? liveSessionOf(roomSid)
+    if (typeof ctx.sessions?.flush === 'function' && liveSession !== undefined) {
+      try {
+        const flushed = await ctx.sessions.flush(liveSession)
+        if (flushed === false) return false
+      } catch {
+        return false
+      }
+    }
+    const persistence = ctx.get?.('sessionPersistence')
+    if (typeof persistence?.open === 'function' && typeof roomSid === 'string' && roomSid !== '') {
+      let handle
+      try {
+        handle = await persistence.open(roomSid, 'read', { signal: AbortSignal.timeout(2_000) })
+        const read = await handle.read(0, undefined, { signal: AbortSignal.timeout(2_000) })
+        const diskEvents = Array.isArray(read?.events) ? read.events : []
+        return eventsHaveRoomNativeUserMessage(diskEvents, identity)
+      } catch {
+        return false
+      } finally {
+        try { await handle?.close?.() } catch {}
+      }
+    }
+    if (typeof rt.readSessionEvidence === 'function' && typeof roomSid === 'string' && roomSid !== '') {
+      try {
+        const evidence = await rt.readSessionEvidence(roomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+        return evidence?.status === 'ok'
+          && evidence.persisted === true
+          && eventsHaveRoomNativeUserMessage(evidence.events, identity)
+      } catch {
+        return false
+      }
+    }
+    return false
+  }
+  const supersedeRoomLedgerLine = async (room, record, reason = 'session-claimed', options = {}) => {
+    if (room === undefined || record === undefined || !Number.isInteger(record.seq)) return false
+    noteSessionClaimedSeq(room.id, record.seq)
+    const book = bookOf(room.id)
+    const alreadySuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) === true
+    if (alreadySuperseded) {
+      clearUnpersistedRoomSupersede(room.id, record.seq)
+      try { await rt.ledger.written?.(book) } catch {}
+      return true
+    }
+    const nativePersisted = await confirmRoomNativeUserMessagePersisted(room, record, options)
+    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+      clearUnpersistedRoomSupersede(room.id, record.seq)
+      return false
+    }
+    if (!nativePersisted) {
+      noteUnpersistedRoomSupersede(room.id, record.seq)
+      schedulePendingRoomLedgerRetry(room.id)
+      return false
+    }
+    const stillUnsuperseded = supersededSeqsOf(rt.ledger?.records?.(book))?.has(record.seq) !== true
+    if (stillUnsuperseded) {
+      rt.ledger.append(book, {
+        event: 'supersede',
+        targetSeq: record.seq,
+        ...(typeof record.rpcId === 'string' && record.rpcId !== '' ? { rpcId: record.rpcId } : {}),
+        ...(typeof record.messageId === 'string' && record.messageId !== '' ? { messageId: record.messageId } : {}),
+        reason,
+        time: Date.now(),
+      })
+    }
+    try {
+      await rt.ledger.written?.(book)
+      clearUnpersistedRoomSupersede(room.id, record.seq)
+      if (
+        !disposed
+        && !rt.deletingRooms?.has(room.id)
+        && rt.readOnly?.() === undefined
+        && ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))?.status !== 'running'
+      ) {
+        handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: rt.sessionOfRoom(room), agent: ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)) })
+        if (pendingRoomLedgerDispatches(room).length > 0) {
+          schedulePendingRoomLedgerRetry(room.id)
+        }
+      }
+      return true
+    } catch (error) {
+      noteUnpersistedRoomSupersede(room.id, record.seq)
+      schedulePendingRoomLedgerRetry(room.id)
+      rt.warn?.('ds-bot: could not persist room ledger supersede for %s#%d: %s', room.id, record.seq, error?.message ?? error)
+      return false
+    }
+  }
+  const markRoomLedgerDispatched = (room, seq, { botId, all = false, skipped, cancelled = false, rpcId, messageId } = {}) => {
+    if (room === undefined || !Number.isInteger(seq)) return
+    const book = bookOf(room.id)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return
+    const { dispatchedAll, dispatchedBots } = dispatchedStateOf(rt.ledger?.records?.(book))
+    if (dispatchedAll?.has(seq) === true) return
+    if (!all && typeof botId === 'string' && botId !== '' && dispatchedBots?.get(seq)?.has(botId) === true) return
+    const isNativeProof = typeof botId === 'string' && botId !== '' && !cancelled && !(typeof skipped === 'string' && skipped !== '')
+    let cancelRpcId
+    let cancelMessageId
+    if (cancelled) {
+      const target = rt.ledger?.record?.(book, seq)
+      const rawRpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim()
+        : (typeof target?.rpcId === 'string' && target.rpcId.trim() !== '' ? target.rpcId.trim() : undefined)
+      const rawMsg = typeof messageId === 'string' && messageId.trim() !== '' ? messageId.trim()
+        : (typeof target?.messageId === 'string' && target.messageId.trim() !== '' ? target.messageId.trim() : undefined)
+      cancelRpcId = rawRpc
+      cancelMessageId = rawMsg
+    }
+    rt.ledger.append(book, {
+      event: 'dispatched',
+      targetSeq: seq,
+      ...(typeof botId === 'string' && botId !== '' ? { botId } : {}),
+      ...(isNativeProof ? { proof: 'native' } : {}),
+      ...(all ? { all: true } : {}),
+      ...(typeof skipped === 'string' && skipped !== '' ? { skipped } : {}),
+      ...(cancelled ? { cancelled: true } : {}),
+      ...(cancelRpcId !== undefined ? { rpcId: cancelRpcId } : {}),
+      ...(cancelMessageId !== undefined ? { messageId: cancelMessageId } : {}),
+      time: Date.now(),
+    })
+  }
+  const markSlotLedgerDispatched = (room, slot, extra = {}) => {
+    if (room === undefined || slot?.ledgerDispatchSeqs === undefined || slot.ledgerDispatchSeqs.size === 0) return
+    for (const seq of slot.ledgerDispatchSeqs) {
+      markRoomLedgerDispatched(room, seq, { botId: slot.id, ...extra })
+    }
+  }
+  const roomLedgerDispatchKey = (roomId, seq, botId) => `room-ledger:${roomId}:${seq}:${botId}`
+  const roomLedgerBatchDispatchKey = (roomId, seqs, botId) => (
+    seqs.length === 1
+      ? roomLedgerDispatchKey(roomId, seqs[0], botId)
+      : `room-ledger:${roomId}:${seqs.join(',')}:${botId}`
+  )
+  const roomLedgerIdentityKeysForSeq = (roomId, seq) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Number.isInteger(seq)) return []
+    const record = rt.ledger?.record?.(bookOf(roomId), seq)
+    if (record === undefined || record === null) return []
+    return roomIdentityKeysOf({ inboxId: record.messageId, rpcId: record.rpcId })
+  }
+  const matchesRoomLedgerDispatchSource = (source, roomId, seq, botId, identityKeys) => {
+    if (!source || typeof source !== 'object') return false
+    if (source.kind !== SOURCE_KIND || source.role !== 'room') return false
+    const key = roomLedgerDispatchKey(roomId, seq, botId)
+    if (source.idempotencyKey === key || source.exchangeId === key) return true
+    if (source.roomId === roomId && Array.isArray(source.ledgerDispatchSeqs) && source.ledgerDispatchSeqs.includes(seq)) {
+      return true
+    }
+    if (source.roomId === roomId && Array.isArray(source.roomMessageIdentities) && source.roomMessageIdentities.length > 0) {
+      const keys = identityKeys ?? roomLedgerIdentityKeysForSeq(roomId, seq)
+      if (keys.some(k => source.roomMessageIdentities.includes(k))) return true
+    }
+    return false
+  }
+  const memberSessionIdsForRoom = (room, botId) => {
+    const ids = []
+    const seen = new Set()
+    const add = (sid) => {
+      if (typeof sid !== 'string' || sid === '' || seen.has(sid)) return
+      seen.add(sid)
+      ids.push(sid)
+    }
+    add(room?.sessions?.[botId])
+    const segments = room?.segments?.[botId]
+    if (Array.isArray(segments)) {
+      for (let i = segments.length - 1; i >= 0; i -= 1) {
+        add(segments[i]?.sessionId)
+      }
+    }
+    return ids
+  }
+  const findParkedRoomLedgerDelivery = (agent, roomId, seq, botId) => {
+    const nextStep = agent?.inbox?.nextStep?.find(message => matchesRoomLedgerDispatchSource(message?.source, roomId, seq, botId))
+    if (nextStep !== undefined) return { parked: nextStep, target: 'next-step' }
+    const nextTurn = agent?.inbox?.nextTurn?.find(message => matchesRoomLedgerDispatchSource(message?.source, roomId, seq, botId))
+    if (nextTurn !== undefined) return { parked: nextTurn, target: 'next-turn' }
+    return undefined
+  }
+  const inspectRoomLedgerReceiptInEvents = (events, roomId, seq, botId, { liveStatus, liveInbox } = {}) => {
+    const allEvents = Array.isArray(events) ? events : []
+    const queues = { 'next-step': [], 'next-turn': [], note: [] }
+    let currentTurn
+    let claimedTurn
+    for (const event of allEvents) {
+      if (!event || typeof event !== 'object') continue
+      if (event.type === 'session/end-seed' && event.data?.inherited === true) {
+        queues.note.length = 0
+        continue
+      }
+      if (event.type === 'agent/inbox/spliced' || event.type === 'agent/inbox/note-spliced') {
+        const targetName = event.type === 'agent/inbox/note-spliced' ? 'note' : event.data?.target
+        const queue = queues[targetName]
+        const inserted = Array.isArray(event.data?.inserted) ? event.data.inserted : []
+        let removed = []
+        if (queue !== undefined) {
+          const start = Number.isInteger(event.data?.start) && event.data.start >= 0 ? event.data.start : 0
+          const removedCount = Number.isInteger(event.data?.removedCount) && event.data.removedCount >= 0 ? event.data.removedCount : 0
+          removed = queue.splice(start, removedCount, ...inserted)
+        }
+        for (const msg of removed) {
+          if (matchesRoomLedgerDispatchSource(msg?.source, roomId, seq, botId)) {
+            if (event.data?.outcome === 'canceled' || event.data?.outcome === 'cancelled') {
+              claimedTurn = undefined
+            } else if (currentTurn !== undefined) {
+              claimedTurn = currentTurn
+            }
+          }
+        }
+        continue
+      }
+      if (event.type === 'turn/start') {
+        currentTurn = event.data?.turn
+        continue
+      }
+      if (event.type === 'user/message') {
+        if (matchesRoomLedgerDispatchSource(event.data?.source, roomId, seq, botId)) {
+          return { status: 'consumed' }
+        }
+        continue
+      }
+      if (event.type === 'turn/end') {
+        if (claimedTurn !== undefined && currentTurn === claimedTurn) claimedTurn = undefined
+        currentTurn = undefined
+      }
+    }
+    if (claimedTurn !== undefined && currentTurn === claimedTurn && liveStatus === 'running') {
+      return { status: 'claimed' }
+    }
+    if (liveInbox !== undefined) {
+      const liveParked = findParkedRoomLedgerDelivery({ inbox: liveInbox }, roomId, seq, botId)
+      if (liveParked !== undefined) return { status: 'queued', ...liveParked }
+      return { status: 'not_found' }
+    }
+    if (queues['next-step'].some(msg => matchesRoomLedgerDispatchSource(msg?.source, roomId, seq, botId))
+      || queues['next-turn'].some(msg => matchesRoomLedgerDispatchSource(msg?.source, roomId, seq, botId))) {
+      return { status: 'queued' }
+    }
+    return { status: 'not_found' }
+  }
+  const confirmLiveMemberReceiptsPersisted = async (room, botId, seqs, sessionId, liveAgent) => {
+    const seqList = Array.isArray(seqs)
+      ? [...new Set(seqs.filter(Number.isInteger))]
+      : (Number.isInteger(seqs) ? [seqs] : [])
+    if (seqList.length === 0) return { persistedSeqs: [], unpersistedSeqs: [] }
+    const session = liveAgent?.session ?? liveSessionOf(sessionId)
+    if (typeof ctx.sessions?.flush === 'function' && session !== undefined) {
+      let flushed
+      try {
+        flushed = await ctx.sessions.flush(session)
+      } catch (error) {
+        return { persistedSeqs: [], unpersistedSeqs: seqList, error }
+      }
+      if (flushed === false) {
+        return { persistedSeqs: [], unpersistedSeqs: seqList, error: new Error(`session flush returned false for ${sessionId}`) }
+      }
+    }
+    const persistence = ctx.get?.('sessionPersistence')
+    if (typeof persistence?.open === 'function' && typeof sessionId === 'string' && sessionId !== '') {
+      let handle
+      try {
+        handle = await persistence.open(sessionId, 'read', { signal: AbortSignal.timeout(2_000) })
+        const read = await handle.read(0, undefined, { signal: AbortSignal.timeout(2_000) })
+        const diskEvents = Array.isArray(read?.events) ? read.events : []
+        const persistedSeqs = []
+        const unpersistedSeqs = []
+        for (const seq of seqList) {
+          const diskState = inspectRoomLedgerReceiptInEvents(diskEvents, room.id, seq, botId)
+          if (diskState.status === 'consumed') persistedSeqs.push(seq)
+          else unpersistedSeqs.push(seq)
+        }
+        return { persistedSeqs, unpersistedSeqs }
+      } catch (error) {
+        return { persistedSeqs: [], unpersistedSeqs: seqList, error }
+      } finally {
+        try { await handle?.close?.() } catch {}
+      }
+    }
+    const hasPersistenceBackend = typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
+    if (typeof rt.readSessionEvidence === 'function' && typeof sessionId === 'string' && sessionId !== '') {
+      try {
+        const evidence = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(2_000), { preferPersisted: true })
+        if (evidence?.status === 'ok' && evidence.persisted === true && Array.isArray(evidence.events)) {
+          const persistedSeqs = []
+          const unpersistedSeqs = []
+          for (const seq of seqList) {
+            const diskState = inspectRoomLedgerReceiptInEvents(evidence.events, room.id, seq, botId)
+            if (diskState.status === 'consumed') persistedSeqs.push(seq)
+            else unpersistedSeqs.push(seq)
+          }
+          return { persistedSeqs, unpersistedSeqs }
+        }
+        if (
+          !hasPersistenceBackend
+          && (evidence?.status === 'unavailable'
+            || (evidence?.status === 'not_found' && evidence?.persisted === false && evidence?.source === 'unknown'))
+        ) {
+          return { persistedSeqs: seqList, unpersistedSeqs: [] }
+        }
+        return { persistedSeqs: [], unpersistedSeqs: seqList, ...(evidence?.error !== undefined ? { error: evidence.error } : {}) }
+      } catch (error) {
+        return { persistedSeqs: [], unpersistedSeqs: seqList, error }
+      }
+    }
+    return { persistedSeqs: seqList, unpersistedSeqs: [] }
+  }
+  const readMemberSessionReceiptState = async (sessionId, cache) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return { status: 'not_found', sessionId }
+    if (cache?.has(sessionId)) return cache.get(sessionId)
+    const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+    const liveSession = liveAgent?.session ?? ctx.get?.('sessions')?.get?.(sessionId)
+    let entry
+    if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+      entry = {
+        status: 'ok',
+        sessionId,
+        liveAgent,
+        persisted: false,
+        events: liveSession.snapshotEvents(),
+        liveStatus: liveAgent?.status ?? 'idle',
+        liveInbox: liveAgent?.inbox,
+      }
+    } else if (typeof rt.readSessionEvidence === 'function') {
+      try {
+        const evidence = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(2_000), { preferPersisted: true })
+        if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+          entry = {
+            status: 'ok',
+            sessionId,
+            liveAgent: undefined,
+            persisted: evidence.persisted === true,
+            events: evidence.events,
+            liveStatus: 'idle',
+            liveInbox: undefined,
+          }
+        } else if (evidence?.status === 'not_found') {
+          entry = { status: 'not_found', sessionId }
+        } else if (evidence?.status === 'unavailable') {
+          entry = { status: 'unavailable', sessionId }
+        } else {
+          entry = { status: 'error', sessionId, error: evidence?.error }
+        }
+      } catch (error) {
+        entry = { status: 'error', sessionId, error }
+      }
+    } else {
+      entry = { status: 'unavailable', sessionId }
+    }
+    cache?.set(sessionId, entry)
+    return entry
+  }
+  const checkMemberRoomLedgerReceipt = async (room, botId, seq, cache) => {
+    const sids = memberSessionIdsForRoom(room, botId)
+    let hasUnknown = false
+    let unknownError
+    for (const sid of sids) {
+      const state = await readMemberSessionReceiptState(sid, cache)
+      if (state.status === 'ok') {
+        const status = inspectRoomLedgerReceiptInEvents(state.events, room.id, seq, botId, {
+          liveStatus: state.liveStatus,
+          liveInbox: state.liveInbox,
+        })
+        if (status.status === 'consumed') {
+          if (state.persisted === true) {
+            return { ...status, sessionId: sid, liveAgent: state.liveAgent, persisted: true }
+          }
+          const check = await confirmLiveMemberReceiptsPersisted(
+            room,
+            botId,
+            [seq],
+            sid,
+            state.liveAgent ?? ctx.get?.('agents')?.get?.(sid),
+          )
+          if (check.persistedSeqs.includes(seq)) {
+            return { ...status, sessionId: sid, liveAgent: state.liveAgent, persisted: true }
+          }
+          return {
+            status: 'claimed',
+            sessionId: sid,
+            liveAgent: state.liveAgent,
+            unpersisted: true,
+            ...(check.error !== undefined ? { error: check.error } : {}),
+          }
+        }
+        if (status.status !== 'not_found') return { ...status, sessionId: sid, liveAgent: state.liveAgent }
+        continue
+      }
+      if (state.status === 'not_found') continue
+      let fallbackConfirmedNotFound = false
+      if (typeof rt.queryDeliveryStatus === 'function') {
+        try {
+          const res = await rt.queryDeliveryStatus(sid, { idempotencyKey: roomLedgerDispatchKey(room.id, seq, botId) })
+          if (res?.consumed === true || ['completed', 'failed', 'running', 'yielded'].includes(res?.status)) {
+            const liveFallbackAgent = ctx.get?.('agents')?.get?.(sid)
+            const check = await confirmLiveMemberReceiptsPersisted(room, botId, [seq], sid, liveFallbackAgent)
+            if (!check.persistedSeqs.includes(seq)) {
+              return { status: 'claimed', sessionId: sid, liveAgent: liveFallbackAgent, unpersisted: true, ...(check.error !== undefined ? { error: check.error } : {}) }
+            }
+            return { status: 'consumed', sessionId: sid, persisted: true }
+          }
+          if (res?.status === 'queued') return { status: 'queued', sessionId: sid }
+          if (res?.status === 'claimed') return { status: 'claimed', sessionId: sid }
+          if (res?.status === 'not_found' && res?.truncated !== true && state.status === 'unavailable') {
+            fallbackConfirmedNotFound = true
+          }
+        } catch (error) {
+          unknownError ??= error
+        }
+      } else if (state.status === 'unavailable') {
+        continue
+      }
+      if (!fallbackConfirmedNotFound) {
+        hasUnknown = true
+        unknownError ??= state.error
+      }
+    }
+    if (hasUnknown) {
+      return { status: 'unknown', ...(unknownError !== undefined ? { error: unknownError } : {}) }
+    }
+    return { status: 'not_found' }
+  }
+  const resolveQueuedMemberLedgerDelivery = async (room, member, seqs, {
+    agent: initialAgent,
+    sessionId,
+    parkedId,
+    key,
+    signal,
+    round,
+    slot,
+  } = {}) => {
+    const seqList = Array.isArray(seqs)
+      ? [...new Set(seqs.filter(Number.isInteger))].sort((a, b) => a - b)
+      : (Number.isInteger(seqs) ? [seqs] : [])
+    if (seqList.length === 0) return { status: 'not_found', consumedSeqs: [] }
+
+    const isAborted = () => (
+      disposed
+      || rt.deletingRooms?.has(room.id)
+      || signal?.aborted === true
+      || round?.abort?.signal?.aborted === true
+      || slot?.status === 'cancelled'
+      || slot?.status === 'left'
+    )
+    const isAnySeqCancelled = () => seqList.some(seq => isRoomLedgerSeqCancelled(room, seq, member.id))
+    const isAbortedOrCancelled = () => isAborted() || isAnySeqCancelled()
+
+    const findMatchingParked = (agent) => {
+      if (parkedId !== undefined) {
+        const nextStep = agent?.inbox?.nextStep?.find(message => message?.id === parkedId)
+        if (nextStep !== undefined) return { parked: nextStep, target: 'next-step' }
+        const nextTurn = agent?.inbox?.nextTurn?.find(message => message?.id === parkedId)
+        if (nextTurn !== undefined) return { parked: nextTurn, target: 'next-turn' }
+        return undefined
+      }
+      if (typeof key === 'string' && key !== '') {
+        const byKey = findParkedRoomDelivery(agent, key)
+        if (byKey !== undefined) return byKey
+      }
+      for (const seq of seqList) {
+        const bySeq = findParkedRoomLedgerDelivery(agent, room.id, seq, member.id)
+        if (bySeq !== undefined) return bySeq
+      }
+      return undefined
+    }
+
+    const inspectLive = (agent) => {
+      const liveEvents = typeof agent?.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
+      if (typeof key === 'string' && key !== ''
+        && liveEvents.some(ev => ev?.type === 'user/message' && matchesKey(ev.data?.source, key))) {
+        return { status: 'consumed', consumedSeqs: [...seqList] }
+      }
+      const consumedSeqs = []
+      let hasClaimed = false
+      let hasQueued = false
+      for (const seq of seqList) {
+        const state = inspectRoomLedgerReceiptInEvents(liveEvents, room.id, seq, member.id, {
+          liveStatus: agent.status,
+          liveInbox: agent.inbox,
+        })
+        if (state.status === 'consumed') consumedSeqs.push(seq)
+        else if (state.status === 'claimed') hasClaimed = true
+        else if (state.status === 'queued') hasQueued = true
+      }
+      if (consumedSeqs.length === seqList.length) return { status: 'consumed', consumedSeqs }
+      if (hasClaimed) return { status: 'claimed', consumedSeqs }
+      if (hasQueued) return { status: 'queued', consumedSeqs }
+      return { status: 'not_found', consumedSeqs }
+    }
+
+    const pruneCancelledParked = async (agent) => {
+      if (agent === undefined || !isAnySeqCancelled()) return
+      const parked = findMatchingParked(agent)
+      if (
+        parked !== undefined
+        && seqList.every(seq => !isRoomLedgerSeqCancelled(room, seq, member.id) || isParkedMessageFullyCancelled(room, member.id, parked.parked, seq))
+        && seqList.some(seq => isRoomLedgerSeqCancelled(room, seq, member.id) && isParkedMessageFullyCancelled(room, member.id, parked.parked, seq))
+        && agent.inbox?.remove?.(parked.parked.id) === true
+      ) {
+        try { await ctx.sessions?.flush?.(agent.session) } catch {}
+      }
+    }
+
+    if (isAbortedOrCancelled()) {
+      await pruneCancelledParked(initialAgent ?? (typeof sessionId === 'string' ? ctx.get?.('agents')?.get?.(sessionId) : undefined))
+      return { status: 'cancelled', consumedSeqs: [] }
+    }
+
+    const run = async () => {
+      const live = typeof sessionId === 'string' && sessionId !== '' ? ctx.get?.('agents')?.get?.(sessionId) : undefined
+      let agent = live ?? (initialAgent?.status !== 'disposed' ? initialAgent : undefined)
+      if (agent === undefined && typeof sessionId === 'string' && sessionId !== '' && typeof rt.resolveAgent === 'function') {
+        try {
+          await rt.ensureCapabilities?.(sessionId)
+          agent = await rt.resolveAgent(sessionId)
+        } catch (error) {
+          rt.warn?.('ds-bot: resolving member session %s for parked room ledger delivery failed: %s', sessionId, error?.message ?? error)
+          return { status: 'unknown', consumedSeqs: [] }
+        }
+      }
+      if (agent === undefined) return { status: 'unknown', consumedSeqs: [] }
+
+      const verifyConsumed = (candidateSeqs) => (
+        confirmLiveMemberReceiptsPersisted(room, member.id, candidateSeqs, sessionId, agent)
+      )
+
+      // Synchronous pre-wake verification (zero awaits before remove/enqueue):
+      if (isAbortedOrCancelled()) {
+        await pruneCancelledParked(agent)
+        return { status: 'cancelled', consumedSeqs: [] }
+      }
+      const recheck = inspectLive(agent)
+      if (recheck.status === 'consumed') {
+        const { persistedSeqs, unpersistedSeqs } = await verifyConsumed(recheck.consumedSeqs)
+        return { status: unpersistedSeqs.length > 0 ? 'claimed' : 'consumed', consumedSeqs: persistedSeqs }
+      }
+      if (recheck.status === 'claimed') {
+        const { persistedSeqs } = await verifyConsumed(recheck.consumedSeqs)
+        return { status: 'claimed', consumedSeqs: persistedSeqs }
+      }
+      if (seqList.every(seq => isRoomLedgerSeqClosed(room, seq, member.id))) {
+        await pruneCancelledParked(agent)
+        const { persistedSeqs } = await verifyConsumed(recheck.consumedSeqs)
+        return { status: 'cancelled', consumedSeqs: persistedSeqs }
+      }
+      const parked = findMatchingParked(agent)
+      if (parked === undefined) {
+        const { persistedSeqs } = await verifyConsumed(recheck.consumedSeqs)
+        return { status: 'not_found', consumedSeqs: persistedSeqs }
+      }
+      if (agent.status === 'running') {
+        const { persistedSeqs } = await verifyConsumed(recheck.consumedSeqs)
+        return { status: 'claimed', consumedSeqs: persistedSeqs }
+      }
+      const resolvedKey = parked.parked?.source?.idempotencyKey
+        ?? (typeof key === 'string' && key !== '' ? key : roomLedgerBatchDispatchKey(room.id, seqList, member.id))
+      let woken = false
+      try {
+        woken = await wakeParkedRoomDelivery(agent, resolvedKey, parked)
+      } catch (error) {
+        rt.warn?.('ds-bot: waking parked room ledger delivery for %s in %s failed: %s', member.name, room.name, error?.message ?? error)
+        const { persistedSeqs } = await verifyConsumed(recheck.consumedSeqs)
+        return { status: 'unknown', consumedSeqs: persistedSeqs }
+      }
+      if (!woken) {
+        const after = inspectLive(agent)
+        const { persistedSeqs, unpersistedSeqs } = await verifyConsumed(after.consumedSeqs)
+        if (after.status === 'consumed') {
+          return { status: unpersistedSeqs.length > 0 ? 'claimed' : 'consumed', consumedSeqs: persistedSeqs }
+        }
+        if (after.status === 'claimed') return { status: 'claimed', consumedSeqs: persistedSeqs }
+        return { status: 'not_found', consumedSeqs: persistedSeqs }
+      }
+      const { persistedSeqs, unpersistedSeqs } = await verifyConsumed(seqList)
+      if (unpersistedSeqs.length > 0) return { status: 'claimed', consumedSeqs: persistedSeqs }
+      return { status: 'consumed', consumedSeqs: persistedSeqs }
+    }
+    return typeof rt.withSessionLease === 'function' && typeof sessionId === 'string' && sessionId !== ''
+      ? rt.withSessionLease(sessionId, run)
+      : run()
+  }
+  const resolveQueuedMemberLedgerReceipt = async (room, member, seq, receipt, { signal, round, slot } = {}) => {
+    const res = await resolveQueuedMemberLedgerDelivery(room, member, [seq], {
+      agent: receipt.liveAgent,
+      sessionId: receipt.sessionId,
+      signal,
+      round,
+      slot,
+    })
+    return res.status
+  }
+  const reconcileRoomLedgerWithMemberSessions = async (room, pendingItems) => {
+    if (room === undefined || !Array.isArray(pendingItems) || pendingItems.length === 0) {
+      return { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map() }
+    }
+    const cache = new Map()
+    const claimedBySeq = new Map()
+    const unknownBySeq = new Map()
+    const cancelledBySeq = new Map()
+    const addToMap = (map, seq, botId) => {
+      let set = map.get(seq)
+      if (set === undefined) { set = new Set(); map.set(seq, set) }
+      set.add(botId)
+    }
+    let marked = 0
+    for (const item of pendingItems) {
+      const seq = item.record?.seq
+      if (!Number.isInteger(seq)) continue
+      for (const peer of item.speakers ?? []) {
+        if (isRoomLedgerSeqClosed(room, seq, peer.id)) {
+          addToMap(cancelledBySeq, seq, peer.id)
+          continue
+        }
+        const receipt = await checkMemberRoomLedgerReceipt(room, peer.id, seq, cache)
+        const resolved = receipt.status === 'queued'
+          ? await resolveQueuedMemberLedgerReceipt(room, peer, seq, receipt)
+          : receipt.status
+        if (resolved === 'consumed') {
+          if (!isRoomLedgerSeqCancelled(room, seq, peer.id)) {
+            markRoomLedgerDispatched(room, seq, { botId: peer.id })
+            marked += 1
+          }
+          continue
+        }
+        if (resolved === 'claimed') {
+          addToMap(claimedBySeq, seq, peer.id)
+          continue
+        }
+        if (resolved === 'unknown') {
+          addToMap(unknownBySeq, seq, peer.id)
+          rt.warn?.('ds-bot: deferring room ledger dispatch %s#%d for %s because member receipt evidence is unreadable: %s', room.id, seq, peer.name, receipt.error?.message ?? receipt.error ?? 'unknown')
+          continue
+        }
+        if (resolved === 'cancelled') {
+          addToMap(cancelledBySeq, seq, peer.id)
+        }
+      }
+    }
+    return { marked, claimedBySeq, unknownBySeq, cancelledBySeq }
+  }
+
   const rowsView = (roomId, from, to, anchor) => {
     const room = rt.roomOf(roomId)
     if (room !== undefined) ensureRoomLog(room)
+    const book = bookOf(roomId)
     let end = to
     if (end === undefined) {
-      const nextFrom = rt.ledger.nextAnchor(bookOf(roomId), from, anchor)
+      const nextFrom = rt.ledger.nextAnchor(book, from, anchor)
       if (nextFrom !== undefined) end = nextFrom - 1
     }
-    const booked = rt.ledger.range(bookOf(roomId), from, end).filter(record => record.session !== true)
+    const superseded = supersededSeqsOf(rt.ledger?.records?.(book))
+    const booked = rt.ledger.range(book, from, end)
+      .filter(record => record.session !== true && record.event === undefined && !isSeqSuperseded(roomId, record.seq, superseded))
+    const persistedBooked = new WeakSet()
+    for (const record of booked) {
+      if (typeof rt.ledger.isPersisted !== 'function' || rt.ledger.isPersisted(book, record) === true) {
+        persistedBooked.add(record)
+      }
+    }
     const known = new Set(booked.map(record => record.seq).filter(Number.isInteger))
     // A line the book refused stays only in room.log; the window must still see the ones the
     // chat itself shows (the unsaved notice and the kind rows). A refused text line never is
@@ -798,13 +2270,589 @@ export function install(rt) {
       && (from === undefined || line.seq >= from)
       && (end === undefined || line.seq <= end)
       && !known.has(line.seq)
+      && !isSeqSuperseded(roomId, line.seq, superseded)
       // A session row is the group Session's own copy of a line, never a row for the client.
       && line.session !== true
       && (line.kind === 'notice' || KIND_RESIDUE.has(line.kind)))
-    const rows = [...booked, ...refused].sort((a, b) => a.seq - b.seq).map(line => rowOf(projectRoomLine(room, line))).filter(Boolean)
+    const rows = [...booked, ...refused]
+      .sort((a, b) => a.seq - b.seq)
+      .map(line => rowOf(projectRoomLine(room, line), { persisted: persistedBooked.has(line) }))
+      .filter(Boolean)
     return { rows, open: end === undefined }
   }
   const groupRows = (roomId, from, to, anchor) => rowsView(roomId, from, to, anchor).rows
+  const isRoomLedgerUserHandoverRecord = (record, inboxId, rpcId) => {
+    if (
+      record === null
+      || typeof record !== 'object'
+      || record.kind !== undefined
+      || record.botId !== undefined
+      || record.session === true
+      || record.event !== undefined
+    ) return false
+    if (rpcId !== '' && typeof record.rpcId === 'string' && record.rpcId.trim() === rpcId) return true
+    if (inboxId !== '' && typeof record.messageId === 'string' && record.messageId.trim() === inboxId) return true
+    return false
+  }
+  const findRoomLedgerHandover = (roomId, { inboxId, rpcId } = {}) => {
+    if (typeof roomId !== 'string' || roomId === '') {
+      return { found: false, persisted: false }
+    }
+    const trimmedInboxId = typeof inboxId === 'string' ? inboxId.trim() : ''
+    const trimmedRpcId = typeof rpcId === 'string' ? rpcId.trim() : ''
+    if (trimmedInboxId === '' && trimmedRpcId === '') {
+      return { found: false, persisted: false }
+    }
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) {
+      return { found: false, persisted: false }
+    }
+    const records = rt.ledger?.records?.(book) ?? []
+    const superseded = supersededSeqsOf(records)
+    let pendingMatch
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      const record = records[i]
+      if (!isRoomLedgerUserHandoverRecord(record, trimmedInboxId, trimmedRpcId)) continue
+      if (isSeqSuperseded(roomId, record.seq, superseded)) continue
+      const persisted = typeof rt.ledger.isPersisted === 'function'
+        ? rt.ledger.isPersisted(book, record) === true
+        : true
+      if (persisted) return { found: true, persisted: true, record }
+      pendingMatch ??= record
+    }
+    if (pendingMatch !== undefined) return { found: true, persisted: false, record: pendingMatch }
+    return { found: false, persisted: false }
+  }
+  const findRawActiveLedgerUserRecords = (roomId, { inboxId, rpcId } = {}) => {
+    if (typeof roomId !== 'string' || roomId === '') return []
+    const trimmedInboxId = typeof inboxId === 'string' ? inboxId.trim() : ''
+    const trimmedRpcId = typeof rpcId === 'string' ? rpcId.trim() : ''
+    if (trimmedInboxId === '' && trimmedRpcId === '') return []
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return []
+    const records = rt.ledger?.records?.(book) ?? []
+    const superseded = supersededSeqsOf(records)
+    const matches = []
+    for (const record of records) {
+      if (!isRoomLedgerUserHandoverRecord(record, trimmedInboxId, trimmedRpcId)) continue
+      if (Number.isInteger(record.seq) && superseded?.has(record.seq) === true) continue
+      matches.push(record)
+    }
+    return matches
+  }
+  const findMatchingRoomLedgerDispatchRecord = (roomId, { inboxId, rpcId } = {}) => {
+    if (typeof roomId !== 'string' || roomId === '') return undefined
+    const trimmedInboxId = typeof inboxId === 'string' ? inboxId.trim() : ''
+    const trimmedRpcId = typeof rpcId === 'string' ? rpcId.trim() : ''
+    if (trimmedInboxId === '' && trimmedRpcId === '') return undefined
+    const book = bookOf(roomId)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return undefined
+    const records = rt.ledger?.records?.(book) ?? []
+    let fallback
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      const record = records[i]
+      if (record?.dispatch !== 'pending' || !Number.isInteger(record.seq)) continue
+      if (!isRoomLedgerUserHandoverRecord(record, trimmedInboxId, trimmedRpcId)) continue
+      if (typeof rt.ledger.isPersisted !== 'function' || rt.ledger.isPersisted(book, record) === true) {
+        return record
+      }
+      fallback ??= record
+    }
+    return fallback
+  }
+  const reconcileRoomLedgerWithSessionEvents = async (roomOrId, events, options = {}) => {
+    const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (room === undefined || !Array.isArray(events) || events.length === 0) return 0
+    const book = bookOf(room.id)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return 0
+    const records = rt.ledger?.records?.(book) ?? []
+    if (records.length === 0) return 0
+    const superseded = supersededSeqsOf(records)
+    const activeUserRecords = records.filter(record => (
+      record !== null
+      && typeof record === 'object'
+      && record.kind === undefined
+      && record.botId === undefined
+      && record.session !== true
+      && record.event === undefined
+      && Number.isInteger(record.seq)
+      && (typeof rt.ledger?.isPersisted !== 'function' || rt.ledger.isPersisted(book, record) === true)
+      && superseded?.has(record.seq) !== true
+      && ((typeof record.rpcId === 'string' && record.rpcId.trim() !== '')
+        || (typeof record.messageId === 'string' && record.messageId.trim() !== ''))
+    ))
+    if (activeUserRecords.length === 0) return 0
+    const nativeInboxIds = new Set()
+    const nativeRpcIds = new Set()
+    for (const ev of events) {
+      if (ev?.type !== 'user/message' || ev.data?.source?.kind !== 'user') continue
+      if (typeof ev.data?.id === 'string' && ev.data.id.trim() !== '') nativeInboxIds.add(ev.data.id.trim())
+      if (typeof ev.data?.source?.rpcId === 'string' && ev.data.source.rpcId.trim() !== '') {
+        nativeRpcIds.add(ev.data.source.rpcId.trim())
+      }
+    }
+    if (nativeInboxIds.size === 0 && nativeRpcIds.size === 0) return 0
+    let fixed = 0
+    for (const record of activeUserRecords) {
+      const rpc = typeof record.rpcId === 'string' ? record.rpcId.trim() : ''
+      const msgId = typeof record.messageId === 'string' ? record.messageId.trim() : ''
+      if ((rpc !== '' && nativeRpcIds.has(rpc)) || (msgId !== '' && nativeInboxIds.has(msgId))) {
+        if (await supersedeRoomLedgerLine(room, record, 'session-claimed-reconcile', options)) {
+          fixed += 1
+        }
+      }
+    }
+    return fixed
+  }
+  const collectUnhandledNativeRoomTurns = (events, { includeOpenTurn = false, includeAsyncRelayed = false } = {}) => {
+    if (!Array.isArray(events) || events.length === 0) return []
+    const unhandled = []
+    let turnUsers = []
+    let turnRelayCallIds = new Set()
+    let sawToolRequest = false
+    let sawRelaySucceeded = false
+    let sawAsyncRelayResult = false
+    let asyncRelayAnchor
+    let sawPlainAssistantText = false
+    const resetTurn = () => {
+      turnUsers = []
+      turnRelayCallIds = new Set()
+      sawToolRequest = false
+      sawRelaySucceeded = false
+      sawAsyncRelayResult = false
+      asyncRelayAnchor = undefined
+      sawPlainAssistantText = false
+    }
+    const pushTurnUsers = (asyncRelayed) => {
+      for (const item of turnUsers) {
+        unhandled.push({
+          ...item,
+          ...(asyncRelayed ? { asyncRelay: true, ...(typeof asyncRelayAnchor === 'string' && asyncRelayAnchor !== '' ? { relayAnchor: asyncRelayAnchor } : {}) } : {}),
+        })
+      }
+    }
+    for (const ev of events) {
+      if (ev === null || typeof ev !== 'object') continue
+      if (ev.type === 'user/message' && ev.data?.source?.kind === 'user') {
+        const rpcId = typeof ev.data?.source?.rpcId === 'string' ? ev.data.source.rpcId.trim() : ''
+        const inboxId = typeof ev.data?.id === 'string' ? ev.data.id.trim() : ''
+        if (rpcId !== '' && !rpcId.startsWith('api:')) {
+          if (sawRelaySucceeded) {
+            if (includeAsyncRelayed && sawAsyncRelayResult && turnUsers.length > 0) pushTurnUsers(true)
+            resetTurn()
+          }
+          turnUsers.push({ ev, rpcId, inboxId })
+        }
+        continue
+      }
+      if (ev.type === 'assistant/message') {
+        const content = Array.isArray(ev.data?.message?.content)
+          ? ev.data.message.content
+          : (Array.isArray(ev.data?.content) ? ev.data.content : [])
+        let hasToolCall = false
+        for (const block of content) {
+          if (block === null || typeof block !== 'object') continue
+          if (block.type === 'tool-call') {
+            hasToolCall = true
+            sawToolRequest = true
+            if ((block.name === 'group_relay' || block.name === 'run_code') && typeof block.id === 'string' && block.id !== '') {
+              turnRelayCallIds.add(block.id)
+            }
+          }
+        }
+        if (!hasToolCall && content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')) {
+          sawPlainAssistantText = true
+        }
+        continue
+      }
+      if (ev.type === 'tool/call') {
+        sawToolRequest = true
+        const name = ev.data?.name
+        if (name === 'group_relay' || (name === 'run_code' && String(ev.data?.arguments ?? '').includes('group_relay'))) {
+          if (typeof ev.data?.callId === 'string' && ev.data.callId !== '') turnRelayCallIds.add(ev.data.callId)
+        }
+        continue
+      }
+      if (ev.type === 'tool/result') {
+        const callId = ev.data?.message?.toolCallId ?? ev.data?.callId
+        const isError = ev.data?.error !== undefined
+          || ev.data?.message?.isError === true
+          || (Array.isArray(ev.data?.message?.content) && ev.data.message.content.some(block => block?.isError === true))
+        if (!isError && typeof callId === 'string' && turnRelayCallIds.has(callId)) {
+          sawRelaySucceeded = true
+          try {
+            const parsed = JSON.parse(stripRelayPrefix(textOf(ev.data?.message?.content)))
+            if (Number.isInteger(parsed?.from) && typeof parsed?.anchor === 'string' && parsed.anchor !== '') {
+              sawAsyncRelayResult = true
+              asyncRelayAnchor = parsed.anchor
+            }
+          } catch {}
+        }
+        continue
+      }
+      if (ev.type === 'turn/end') {
+        const reasonKind = ev.data?.reason?.kind
+        const relayDone = sawRelaySucceeded && !(includeAsyncRelayed && sawAsyncRelayResult)
+        const plainTextDone = sawPlainAssistantText && !sawToolRequest && reasonKind !== 'error' && reasonKind !== 'interrupted'
+        if (!(relayDone || plainTextDone) && turnUsers.length > 0) {
+          pushTurnUsers(sawRelaySucceeded && sawAsyncRelayResult)
+        }
+        resetTurn()
+      }
+    }
+    if (includeOpenTurn && (!sawRelaySucceeded || (includeAsyncRelayed && sawAsyncRelayResult)) && turnUsers.length > 0) {
+      pushTurnUsers(sawRelaySucceeded && sawAsyncRelayResult)
+    }
+    return unhandled
+  }
+  const collectRoomSessionReferences = (events) => {
+    const byKey = new Map()
+    if (!Array.isArray(events) || events.length === 0) return byKey
+    let currentKeys = []
+    for (const ev of events) {
+      if (ev === null || typeof ev !== 'object') continue
+      if (ev.type === 'user/message' && ev.data?.source?.kind === 'user') {
+        const rpcId = typeof ev.data?.source?.rpcId === 'string' ? ev.data.source.rpcId.trim() : ''
+        const inboxId = typeof ev.data?.id === 'string' ? ev.data.id.trim() : ''
+        currentKeys = rpcId !== '' && !rpcId.startsWith('api:')
+          ? roomIdentityKeysOf({ inboxId: inboxId || undefined, rpcId })
+          : []
+        continue
+      }
+      if (ev.type === 'user/message' && ev.data?.source?.kind === REFERENCE_KIND) {
+        const refText = textOf(ev.data?.content)
+        if (refText !== '' && currentKeys.length > 0) {
+          const labels = (Array.isArray(ev.data?.source?.references) ? ev.data.source.references : [])
+            .map(ref => ref?.label)
+            .filter(label => typeof label === 'string' && label !== '')
+          const entry = { labels, text: refText }
+          for (const key of currentKeys) {
+            let list = byKey.get(key)
+            if (list === undefined) { list = []; byKey.set(key, list) }
+            list.push(entry)
+          }
+        }
+        continue
+      }
+      if (ev.type === 'assistant/message' || ev.type === 'tool/call' || ev.type === 'tool/result' || ev.type === 'turn/end') {
+        currentKeys = []
+      }
+    }
+    return byKey
+  }
+  const refsOfIdentity = (refsByIdentity, identity) => {
+    if (refsByIdentity === undefined || refsByIdentity.size === 0) return undefined
+    for (const key of roomIdentityKeysOf(identity)) {
+      const list = refsByIdentity.get(key)
+      if (list !== undefined && list.length > 0) return list
+    }
+    return undefined
+  }
+  const isAsyncRelayCoveredByCompletedRound = (records, { rpcId, inboxId, relayAnchor } = {}) => {
+    if (!Array.isArray(records) || records.length === 0) return false
+    const identityKeys = roomIdentityKeysOf({ inboxId, rpcId })
+    const completedRounds = []
+    let sessionSeq
+    for (const rec of records) {
+      if (rec === null || typeof rec !== 'object') continue
+      if (rec.event === 'round' && Number.isInteger(rec.from) && Number.isInteger(rec.to)) {
+        completedRounds.push(rec)
+        continue
+      }
+      if (
+        sessionSeq === undefined
+        && rec.event === undefined
+        && rec.session === true
+        && Number.isInteger(rec.seq)
+        && ((rpcId !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === rpcId)
+          || (inboxId !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === inboxId))
+      ) {
+        sessionSeq = rec.seq
+      }
+    }
+    if (completedRounds.length === 0) return false
+    return completedRounds.some((roundRec) => {
+      if (Array.isArray(roundRec.userIdentities)) {
+        return identityKeys.some(key => roundRec.userIdentities.includes(key))
+      }
+      if (typeof roundRec.anchor === 'string' && roundRec.anchor !== '') {
+        return typeof relayAnchor === 'string' && relayAnchor !== '' && roundRec.anchor === relayAnchor
+      }
+      return Number.isInteger(sessionSeq) && sessionSeq >= roundRec.from && sessionSeq <= roundRec.to
+    })
+  }
+  // Reconstructs durable `dispatch: 'pending'` ledger handovers from persisted room session
+  // events when a native room turn lacks a non-session ledger dispatch row — whether the turn
+  // ended before relay (`TOOL_NOT_STARTED`), mid-relay (`TOOL_OUTCOME_UNKNOWN`), crashed unclosed,
+  // or returned an async `group_relay` result (`{ from, anchor }`) before all target members
+  // persisted receipt on disk (and no live round is active). Subsequent per-member receipt
+  // reconciliation skips members who already persisted `roomMessageIdentities` and dispatches
+  // only missing members. Never touches active turns, `api:` runs, legacy non-async
+  // relays, cancelled identities, or messages that already have a non-session ledger row.
+  const reconstructOrphanedNativeRoomTurnsFromEvents = async (roomOrId, events, options = {}) => {
+    const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (
+      room === undefined
+      || disposed
+      || rt.deletingRooms?.has(room.id)
+      || rt.readOnly?.() !== undefined
+      || !Array.isArray(events)
+      || events.length === 0
+    ) return 0
+    const roomSid = rt.sessionOfRoom(room)
+    const liveRoomAgent = ctx.get?.('agents')?.get?.(roomSid)
+    const includeOpenTurn = liveRoomAgent?.status !== 'running'
+    const includeAsyncRelayed = !rt.roomActive(room.id)
+    const fullScan = includeOpenTurn && includeAsyncRelayed
+    const orphaned = collectUnhandledNativeRoomTurns(events, {
+      includeOpenTurn,
+      includeAsyncRelayed,
+    })
+    const book = bookOf(room.id)
+    const hasExistingLedgerDispatch = (rpcId, inboxId, { persistedOnly = false } = {}) => {
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return false
+      const records = rt.ledger?.records?.(book) ?? []
+      return records.some(rec => (
+        rec !== null
+        && typeof rec === 'object'
+        && rec.event === undefined
+        && rec.session !== true
+        && (!persistedOnly || typeof rt.ledger?.isPersisted !== 'function' || rt.ledger.isPersisted(book, rec) === true)
+        && ((rpcId !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === rpcId)
+          || (inboxId !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === inboxId))
+      ))
+    }
+    const noteBlockedOrigin = (ev) => {
+      if (typeof options.onBlockedOriginTime !== 'function') return
+      const t = Number.isFinite(ev?.time) && ev.time > 0 ? ev.time : -Infinity
+      options.onBlockedOriginTime(t)
+    }
+    let hasDeferredAsyncRelay = false
+    if (!includeAsyncRelayed) {
+      const running = runningRound(room.id)
+      const records = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book) ? [] : (rt.ledger?.records?.(book) ?? [])
+      const asyncCandidates = collectUnhandledNativeRoomTurns(events, { includeOpenTurn: false, includeAsyncRelayed: true })
+        .filter(item => item.asyncRelay === true)
+      for (const { ev, rpcId, inboxId, relayAnchor } of asyncCandidates) {
+        const identity = { inboxId: inboxId || undefined, rpcId }
+        if (hasExistingLedgerDispatch(rpcId, inboxId, { persistedOnly: true })) continue
+        if (isAsyncRelayCoveredByCompletedRound(records, { rpcId, inboxId, relayAnchor })) continue
+        if (isRoomIdentityCancelled(room, identity)) continue
+        const ownedByRunning = running !== undefined && (
+          running.userIdentities instanceof Set
+            ? roomIdentityKeysOf(identity).some(key => running.userIdentities.has(key))
+            : (typeof relayAnchor === 'string' && relayAnchor !== '' && running.anchor === relayAnchor)
+        )
+        if (!ownedByRunning) {
+          hasDeferredAsyncRelay = true
+          noteBlockedOrigin(ev)
+          break
+        }
+      }
+      if (hasDeferredAsyncRelay) pendingColdRoomReconstructions.add(room.id)
+    }
+    if (orphaned.length === 0) {
+      if (fullScan && !hasDeferredAsyncRelay) pendingColdRoomReconstructions.delete(room.id)
+      return 0
+    }
+    let created = 0
+    let hadFailure = false
+    let hadConcurrentInFlight = false
+    const refsByIdentity = collectRoomSessionReferences(events)
+    for (const { ev, rpcId, inboxId, asyncRelay, relayAnchor } of orphaned) {
+      const identity = { inboxId: inboxId || undefined, rpcId }
+      if (hasExistingLedgerDispatch(rpcId, inboxId, { persistedOnly: true })) continue
+      if (asyncRelay === true && isAsyncRelayCoveredByCompletedRound(rt.ledger?.records?.(book) ?? [], { rpcId, inboxId, relayAnchor })) continue
+      if (isRoomIdentityCancelled(room, identity)) continue
+      const keys = roomIdentityKeysOf(identity)
+      if (
+        findInFlightRoomDrain(room.id, identity) !== undefined
+        || (reconstructingRoomLedger.get(room.id) !== undefined && keys.some(k => reconstructingRoomLedger.get(room.id).has(k)))
+        || hasExistingLedgerDispatch(rpcId, inboxId)
+      ) {
+        hadConcurrentInFlight = true
+        noteBlockedOrigin(ev)
+        continue
+      }
+      if (
+        liveRoomAgent?.status === 'running'
+        && (rt.roomInbox.get(room.id) ?? []).some(p => p?.botId === undefined && (p.rpcId === rpcId || (inboxId !== '' && p.messageId === inboxId)))
+      ) {
+        hadConcurrentInFlight = true
+        noteBlockedOrigin(ev)
+        continue
+      }
+      const confirmed = Array.isArray(options.persistedEvents)
+        ? eventsHaveRoomNativeUserMessage(options.persistedEvents, identity)
+        : await confirmRoomNativeUserMessagePersisted(room, { rpcId, ...(inboxId !== '' ? { messageId: inboxId } : {}) }, options)
+      if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) break
+      if (!confirmed) {
+        hadFailure = true
+        noteBlockedOrigin(ev)
+        pendingColdRoomReconstructions.add(room.id)
+        schedulePendingRoomLedgerRetry(room.id)
+        break
+      }
+      if (hasExistingLedgerDispatch(rpcId, inboxId, { persistedOnly: true }) || isRoomIdentityCancelled(room, identity)) continue
+      if (
+        findInFlightRoomDrain(room.id, identity) !== undefined
+        || hasExistingLedgerDispatch(rpcId, inboxId)
+      ) {
+        hadConcurrentInFlight = true
+        noteBlockedOrigin(ev)
+        break
+      }
+      let inFlight = reconstructingRoomLedger.get(room.id)
+      if (inFlight !== undefined && keys.some(k => inFlight.has(k))) {
+        hadConcurrentInFlight = true
+        noteBlockedOrigin(ev)
+        break
+      }
+      if (inFlight === undefined) {
+        inFlight = new Set()
+        reconstructingRoomLedger.set(room.id, inFlight)
+      }
+      for (const k of keys) inFlight.add(k)
+      try {
+        const text = textOf(ev.data?.content)
+        const via = viaOf(ev.data?.source)
+        const content = Array.isArray(ev.data?.content) ? ev.data.content : []
+        const files = content.filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
+        const references = refsOfIdentity(refsByIdentity, identity)
+        const originTime = Number.isFinite(ev?.time) && ev.time > 0 ? ev.time : undefined
+        const rec = appendLine(room, {
+          who: 'User',
+          text,
+          ...(files.length > 0 ? { files } : {}),
+          ...(references !== undefined ? { hasReferences: true } : {}),
+          ...(via ? { via } : {}),
+          rpcId,
+          ...(inboxId !== '' ? { messageId: inboxId } : {}),
+          ...(Number.isInteger(ev.seq) ? { eventSeq: ev.seq, eventSession: roomSid } : {}),
+          ...(originTime !== undefined ? { originTime } : {}),
+          dispatch: 'pending',
+        }, references)
+        noteSessionClaimedSeq(room.id, rec.seq)
+        const write = lineWrites.get(lineWriteKey(room, rec.seq)) ?? rt.ledger.written?.(book)
+        try {
+          if (write !== undefined) await write
+        } catch (error) {
+          clearSessionClaimedSeq(room.id, rec.seq)
+          hadFailure = true
+          noteBlockedOrigin(ev)
+          pendingColdRoomReconstructions.add(room.id)
+          schedulePendingRoomLedgerRetry(room.id)
+          rt.warn?.('ds-bot: cold reconstruction of orphaned native turn for %s failed: %s', room.id, error?.message ?? error)
+          break
+        }
+        if (typeof rt.ledger.isPersisted === 'function' && rt.ledger.isPersisted(book, rec) !== true) {
+          clearSessionClaimedSeq(room.id, rec.seq)
+          hadFailure = true
+          noteBlockedOrigin(ev)
+          pendingColdRoomReconstructions.add(room.id)
+          schedulePendingRoomLedgerRetry(room.id)
+          break
+        }
+        const currentInbox = rt.roomInbox.get(room.id)
+        if (Array.isArray(currentInbox) && currentInbox.length > 0) {
+          const kept = currentInbox.filter(p => !(p?.botId === undefined && (p.rpcId === rpcId || (inboxId !== '' && p.messageId === inboxId))))
+          if (kept.length !== currentInbox.length) {
+            if (kept.length > 0) rt.roomInbox.set(room.id, kept)
+            else rt.roomInbox.delete(room.id)
+          }
+        }
+        const currentLater = laterPosts.get(room.id)
+        if (Array.isArray(currentLater) && currentLater.length > 0) {
+          let changed = false
+          const boundLater = currentLater.map((p) => {
+            if (p?.botId === undefined && (p.rpcId === rpcId || (inboxId !== '' && p.messageId === inboxId))) {
+              changed = true
+              return {
+                ...p,
+                logged: rec.seq,
+                ledgerDispatchSeq: rec.seq,
+                ...(references !== undefined && p.references === undefined ? { references } : {}),
+              }
+            }
+            return p
+          })
+          if (changed) laterPosts.set(room.id, boundLater)
+        }
+        clearFailedRoomLedgerHandover(room.id, identity)
+        if (isRoomIdentityCancelled(room, identity)) {
+          markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true, rpcId, ...(inboxId !== '' ? { messageId: inboxId } : {}) })
+          try { await rt.ledger.written?.(book) } catch {}
+          continue
+        }
+        await supersedeRoomLedgerLine(room, rec, 'session-claimed', options)
+        created += 1
+      } finally {
+        const set = reconstructingRoomLedger.get(room.id)
+        if (set !== undefined) {
+          for (const k of keys) set.delete(k)
+          if (set.size === 0) reconstructingRoomLedger.delete(room.id)
+        }
+      }
+    }
+    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+      pendingColdRoomReconstructions.delete(room.id)
+      clearPendingRoomLedgerRetry(room.id)
+      return created
+    }
+    if (hadFailure) {
+      pendingColdRoomReconstructions.add(room.id)
+      schedulePendingRoomLedgerRetry(room.id)
+    } else if (!hadConcurrentInFlight && fullScan && !hasDeferredAsyncRelay) {
+      pendingColdRoomReconstructions.delete(room.id)
+    }
+    return created
+  }
+  const findRoomLedgerRpc = (roomId, rpcId) => {
+    const handover = findRoomLedgerHandover(roomId, { rpcId })
+    if (handover.persisted === true) return handover
+    const trimmedRpcId = typeof rpcId === 'string' ? rpcId.trim() : ''
+    if (typeof roomId === 'string' && roomId !== '' && trimmedRpcId !== '') {
+      const book = bookOf(roomId)
+      if (typeof rt.ledger?.hasBook !== 'function' || rt.ledger.hasBook(book)) {
+        const records = rt.ledger?.records?.(book) ?? []
+        for (let i = records.length - 1; i >= 0; i -= 1) {
+          const rec = records[i]
+          if (rec?.event !== 'dispatched' || rec.all !== true || rec.cancelled !== true) continue
+          if (typeof rec.rpcId !== 'string' || rec.rpcId.trim() !== trimmedRpcId) continue
+          const persisted = typeof rt.ledger.isPersisted === 'function' ? rt.ledger.isPersisted(book, rec) === true : true
+          if (persisted) return { found: true, persisted: true, cancelled: true, record: rec }
+        }
+      }
+    }
+    return handover
+  }
+  const roomLedgerGen = roomId => (
+    typeof roomId === 'string' && roomId !== ''
+      ? (rt.ledger?.persistedGen?.(bookOf(roomId)) ?? 0) + (sessionClaimedGen.get(roomId) ?? 0)
+      : 0
+  )
+  const pruneCommittedRoomInbox = (roomOrId, agent) => {
+    const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (room === undefined || agent?.inbox === undefined || typeof agent.inbox.remove !== 'function') return 0
+    let removed = 0
+    for (const list of ['nextStep', 'nextTurn']) {
+      const snapshot = [...(agent.inbox[list] ?? [])]
+      for (const message of snapshot) {
+        if (message?.source?.kind !== 'user') continue
+        const inboxId = typeof message.id === 'string' && message.id !== '' ? message.id : undefined
+        const rpcId = typeof message.source?.rpcId === 'string' && message.source.rpcId.trim() !== ''
+          ? message.source.rpcId.trim()
+          : undefined
+        if (inboxId === undefined && rpcId === undefined) continue
+        if (findRoomLedgerHandover(room.id, { inboxId, rpcId }).persisted !== true && !isRoomIdentityCancelPersisted(room, { inboxId, rpcId })) continue
+        if (agent.inbox.remove(message.id) === true) removed += 1
+      }
+    }
+    if (removed > 0 && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
+      void ctx.sessions.flush(agent.session).catch(() => {})
+    }
+    return removed
+  }
   const jsonText = text => JSON.stringify(text).slice(1, -1)
   const isLegacyReply = record => record.kind === undefined && record.session !== true
     && typeof record.botId === 'string' && typeof record.text === 'string'
@@ -905,11 +2953,55 @@ export function install(rt) {
   const groupSearch = (roomId, query, page) => {
     const room = rt.roomOf(roomId)
     if (room !== undefined) ensureRoomLog(room)
-    return searchGroupBook(rt.ledger.records(bookOf(roomId)).map(line => projectRoomLine(room, line)), query, page)
+    const records = rt.ledger.records(bookOf(roomId))
+    const superseded = supersededSeqsOf(records)
+    const representedRpcIds = new Set()
+    const representedMessageIds = new Set()
+    const active = []
+    for (const record of records) {
+      if (record === null || typeof record !== 'object' || record.event !== undefined) continue
+      if (isSeqSuperseded(roomId, record.seq, superseded)) continue
+      active.push(record)
+      if (typeof record.rpcId === 'string' && record.rpcId.trim() !== '') representedRpcIds.add(record.rpcId.trim())
+      if (typeof record.messageId === 'string' && record.messageId.trim() !== '') representedMessageIds.add(record.messageId.trim())
+    }
+    // If a native room turn ended before `group_relay` -> `say`, no `session: true` copy was
+    // written to the ledger, leaving the superseded user handover row as the sole ledger text.
+    // Retain one copy per unique message identity so `group-search` stays consistent with `room-chat`.
+    for (const record of records) {
+      if (
+        record === null
+        || typeof record !== 'object'
+        || record.event !== undefined
+        || record.kind !== undefined
+        || record.botId !== undefined
+        || record.session === true
+        || !isSeqSuperseded(roomId, record.seq, superseded)
+      ) continue
+      const rpc = typeof record.rpcId === 'string' ? record.rpcId.trim() : ''
+      const msgId = typeof record.messageId === 'string' ? record.messageId.trim() : ''
+      if ((rpc !== '' && representedRpcIds.has(rpc)) || (msgId !== '' && representedMessageIds.has(msgId))) continue
+      active.push(record)
+      if (rpc !== '') representedRpcIds.add(rpc)
+      if (msgId !== '') representedMessageIds.add(msgId)
+    }
+    active.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+    return searchGroupBook(
+      active.map(line => projectRoomLine(room, line)),
+      query,
+      page,
+    )
   }
 
   Object.assign(rt, {
     keepGroupLine, dropGroupLines, groupRows, groupRowsView: rowsView, groupRelayReplies, groupSearch, projectRoomLine,
+    findRoomLedgerRpc, roomLedgerGen, pruneCommittedRoomInbox,
+    isRoomIdentityCancelled: (roomOrSid, identity) => {
+      const resolvedId = typeof roomOrSid === 'string'
+        ? (rt.roomOf(roomOrSid)?.id ?? rt.pastOwners?.get?.(roomOrSid)?.roomId ?? roomOrSid)
+        : roomOrSid?.id
+      return isRoomIdentityCancelled(resolvedId, identity)
+    },
     logRoom: (room, line) => say(room, line),
     roomsMatchingVault: mask => Object.values(rt.state.rooms).filter(room => {
       // The matches may occur only past the preview, in immutable attachment bytes.
@@ -1745,6 +3837,28 @@ export function install(rt) {
   // dedup outcome); the whole lane is swept when its round closes so nothing can leak.
   /** @type {Map<object, Map<string, object[]>>} round -> roomId -> dequeued posts in flight */
   const inflightDequeuedPosts = new Map()
+  const stoppedDequeuedPosts = new WeakSet()
+  /** @type {Map<string, number>} */
+  const roomStopGen = new Map()
+  const roomRoundSeq = new Map()
+  const sessionTurnSeq = new Map()
+  const bumpRoomStopGen = (roomId) => {
+    if (typeof roomId === 'string' && roomId !== '') {
+      roomStopGen.set(roomId, (roomStopGen.get(roomId) ?? 0) + 1)
+    }
+  }
+  rt.roomStopGenOf = roomId => roomStopGen.get(roomId) ?? 0
+  const isPostStoppedByRoomGen = (room, post) => {
+    if (post === null || typeof post !== 'object') return false
+    if (stoppedDequeuedPosts.has(post) || isStoppedRelay(post)) return true
+    if (post.botId === undefined && post.kickoff !== true) {
+      const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+      const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+      return isRoomIdentityCancelled(room, { inboxId, rpcId })
+    }
+    const currentGen = roomStopGen.get(room.id) ?? 0
+    return isBotPendingPost(post) && Number.isInteger(post.stopGen) && post.stopGen < currentGen
+  }
   const noteDequeuedPosts = (roundKey, roomId, posts) => {
     if (roundKey === undefined || roundKey === null || !Array.isArray(posts) || posts.length === 0) return
     let byRoom = inflightDequeuedPosts.get(roundKey)
@@ -2750,16 +4864,25 @@ export function install(rt) {
   }
 
   async function wakeParkedRoomDelivery(agent, key, { parked, target }) {
+    if (parked === undefined) return false
+    const lane = target === 'next-step' ? agent.inbox?.nextStep : agent.inbox?.nextTurn
+    if (Array.isArray(lane) && !lane.some(item => item === parked || (parked.id !== undefined && item?.id === parked.id))) {
+      return false
+    }
     const msg = createUserMessage({ content: parked.content, source: parked.source })
     const caps = rt.dshCapabilities?.(agent)
     if (caps?.idempotency && typeof agent.send === 'function') {
       agent.send(msg, target, true, { idempotencyKey: key })
     } else {
-      agent.inbox?.remove?.(parked.id)
+      if (typeof agent.inbox?.remove !== 'function' || !agent.inbox.remove(parked.id)) return false
       if (target === 'next-step' && typeof agent.steer === 'function') agent.steer(msg)
       else agent.followup(msg)
     }
-    await ctx.sessions?.flush?.(agent.session)
+    if (typeof ctx.sessions?.flush === 'function') {
+      const flushed = await ctx.sessions.flush(agent.session)
+      if (flushed === false) throw new Error(`session flush returned false for ${agent.id ?? agent.session?.id ?? 'unknown'}`)
+    }
+    return true
   }
 
   // Reasoning markup some OpenAI-compatible gateways inline into the text stream never
@@ -3103,6 +5226,17 @@ export function install(rt) {
   // restarts recover completed results, adopt queued/running turns via group-owned observers,
   // or visibly pause yielded/interrupted work as `needs_verification` instead of blindly stopping.
   rt.settleRoomBatches = async () => {
+    const liveAgents = ctx.get?.('agents')
+    for (const room of Object.values(rt.state?.rooms ?? {})) {
+      const roomSid = rt.sessionOfRoom(room)
+      const liveRoomAgent = typeof roomSid === 'string' && roomSid !== '' ? liveAgents?.get?.(roomSid) : undefined
+      if (liveRoomAgent !== undefined) {
+        const events = typeof liveRoomAgent.session?.snapshotEvents === 'function' ? liveRoomAgent.session.snapshotEvents() : undefined
+        if (Array.isArray(events)) await reconcileRoomLedgerWithSessionEvents(room, events, { session: liveRoomAgent.session })
+        pruneCommittedRoomInbox(room, liveRoomAgent)
+      }
+      await recoverPendingRoomLedgerDispatches(room, liveRoomAgent)
+    }
     const resumedSecrets = await rt.recoverGroupSecretAnswers?.()
     if (typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) return
     const handle = writableDb()
@@ -3249,6 +5383,32 @@ export function install(rt) {
     const droppedByEarlier = Math.max(0, earlierAll.length - earlier.length)
     const omittedCount = droppedByDelta + droppedByEarlier
     const current = lines.filter(line => line.seq >= round.startSeq)
+    // Guarantee every ledger-dispatched user message this turn is about to seal as
+    // `proof: 'native'` is actually present in the member's prompt context, even if a newer
+    // message already advanced `room.seen[member.id]` past its ledger seq.
+    if (slot.ledgerDispatchSeqs instanceof Set && slot.ledgerDispatchSeqs.size > 0) {
+      const book = bookOf(room.id)
+      const present = [...earlier, ...current]
+      const hasLineFor = (rec) => present.some(line => (
+        line.seq === rec.seq
+        || (typeof rec.rpcId === 'string' && rec.rpcId !== '' && line.rpcId === rec.rpcId)
+        || (typeof rec.messageId === 'string' && rec.messageId !== '' && line.messageId === rec.messageId)
+        || (Number.isInteger(rec.eventSeq) && line.eventSeq === rec.eventSeq && line.eventSession === rec.eventSession)
+      ))
+      const missing = []
+      for (const seq of [...slot.ledgerDispatchSeqs].filter(Number.isInteger).sort((a, b) => a - b)) {
+        const rec = rt.ledger?.record?.(book, seq)
+          ?? (room.log ?? []).find(line => line.seq === seq)
+        if (rec === undefined || rec.event !== undefined || hasLineFor(rec)) continue
+        const line = cutLine(rec)
+        missing.push(line)
+        present.push(line)
+      }
+      if (missing.length > 0) {
+        current.push(...missing)
+        current.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+      }
+    }
     const owed = results.filter(result => ![...earlier, ...current].some(line => line.seq === result.seq))
     const spokeThisRound = (room.seen[member.id] ?? 0) >= round.startSeq
     const overrideInstructions = slot.resultOnly
@@ -3346,6 +5506,47 @@ export function install(rt) {
       footer,
     ].filter(Boolean).join('\n\n')
     const shown = [...earlier, ...owed.flatMap(result => result.line ?? []), ...current]
+    // If this turn's prompt is already delivering the text of an uncompleted pending ledger
+    // dispatch addressed to `member` (e.g. a concurrent message B's turn picked up an earlier
+    // recovered message A via `unseenWindow`), bind that seq to `slot.ledgerDispatchSeqs` so
+    // THIS delivery seals `proof: 'native'` and any queued recovery slot for A does not re-send it.
+    if (slot.workId === undefined && !slot.resultOnly) {
+      const roomMembers = room.members.map(rt.botOf).filter(Boolean)
+      const book = bookOf(room.id)
+      for (const line of shown) {
+        if (line === undefined || line === null || line.botId !== undefined || line.kind !== undefined || line.event !== undefined) continue
+        const lineIdentityKeys = roomIdentityKeysOf({ inboxId: line.messageId, rpcId: line.rpcId })
+        const matched = line.dispatch === 'pending' && Number.isInteger(line.seq)
+          ? (rt.ledger?.record?.(book, line.seq) ?? line)
+          : findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: line.messageId, rpcId: line.rpcId })
+        const requiresReferencePayload = line.hasReferences === true || matched?.hasReferences === true
+        const roundCarriesLineRefs = (round.references?.length ?? 0) > 0
+          && lineIdentityKeys.some(key => round.userIdentities?.has(key))
+        if (requiresReferencePayload && !roundCarriesLineRefs) continue
+        if (lineIdentityKeys.length > 0) {
+          const lineMentions = mentionsIn(line.text ?? '', roomMembers)
+          const lineInvite = resolveUserInvite({ members: roomMembers, adminId: room.admin, mode: room.mode, mentions: lineMentions })
+          if (addressedMembers(lineInvite, roomMembers).some(peer => peer.id === member.id)) {
+            slot.roomMessageIdentities ??= new Set()
+            for (const key of lineIdentityKeys) slot.roomMessageIdentities.add(key)
+          }
+        }
+        if (matched === undefined || matched.dispatch !== 'pending' || !Number.isInteger(matched.seq)) continue
+        if (slot.ledgerDispatchSeqs?.has(matched.seq) === true) continue
+        if (typeof rt.ledger?.isPersisted === 'function' && rt.ledger.isPersisted(book, matched) !== true) continue
+        if (isRoomLedgerSeqClosed(room, matched.seq, member.id)) continue
+        if (isRoomIdentityCancelled(room, { inboxId: matched.messageId, rpcId: matched.rpcId })) continue
+        const mentions = mentionsIn(matched.text ?? '', roomMembers)
+        const invite = resolveUserInvite({ members: roomMembers, adminId: room.admin, mode: room.mode, mentions })
+        if (!addressedMembers(invite, roomMembers).some(peer => peer.id === member.id)) continue
+        slot.ledgerDispatchSeqs ??= new Set()
+        slot.ledgerDispatchSeqs.add(matched.seq)
+        for (const key of roomIdentityKeysOf({ inboxId: matched.messageId, rpcId: matched.rpcId })) {
+          slot.roomMessageIdentities ??= new Set()
+          slot.roomMessageIdentities.add(key)
+        }
+      }
+    }
     const files = []
     for (const line of shown) {
       for (const linked of line.files ?? []) {
@@ -3425,7 +5626,88 @@ export function install(rt) {
   async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}) {
     const by = slot.by
     if (signal.aborted) return null
-    const exchangeId = randomUUID()
+    let ledgerDispatchSeqs = slot.ledgerDispatchSeqs instanceof Set
+      ? [...slot.ledgerDispatchSeqs].filter(Number.isInteger).sort((a, b) => a - b)
+      : []
+    if (ledgerDispatchSeqs.length > 0) {
+      const book = bookOf(room.id)
+      const records = rt.ledger?.records?.(book)
+      const { dispatchedAll, dispatchedBots, cancelledAll, cancelledBots } = dispatchedStateOf(records)
+      const cache = new Map()
+      const stillPending = []
+      let markedAny = false
+      let hadCancelled = false
+      let hadClaimed = false
+      let hadUnknown = false
+      for (const seq of ledgerDispatchSeqs) {
+        if (
+          dispatchedAll?.has(seq) === true
+          || dispatchedBots?.get(seq)?.has(member.id) === true
+        ) {
+          if (cancelledAll?.has(seq) === true || cancelledBots?.get(seq)?.has(member.id) === true) {
+            hadCancelled = true
+          }
+          slot.ledgerDispatchSeqs.delete(seq)
+          continue
+        }
+        const receipt = await checkMemberRoomLedgerReceipt(room, member.id, seq, cache)
+        const resolved = receipt.status === 'queued'
+          ? await resolveQueuedMemberLedgerReceipt(room, member, seq, receipt, { signal, round, slot })
+          : receipt.status
+        if (resolved === 'consumed') {
+          if (!isRoomLedgerSeqCancelled(room, seq, member.id)) {
+            markRoomLedgerDispatched(room, seq, { botId: member.id })
+            markedAny = true
+          } else {
+            hadCancelled = true
+          }
+          slot.ledgerDispatchSeqs.delete(seq)
+          continue
+        }
+        if (resolved === 'claimed') {
+          hadClaimed = true
+          slot.ledgerDispatchSeqs.delete(seq)
+          continue
+        }
+        if (resolved === 'cancelled') {
+          hadCancelled = true
+          slot.ledgerDispatchSeqs.delete(seq)
+          continue
+        }
+        if (resolved === 'unknown') {
+          // Fail closed: keep the ledger row `dispatch: 'pending'` (do not mark dispatched,
+          // and remove from `slot.ledgerDispatchSeqs` so `onDelivered` cannot accidentally mark
+          // it either) and do not re-enqueue until member receipt evidence is readable again.
+          hadUnknown = true
+          slot.ledgerDispatchSeqs.delete(seq)
+          rt.warn?.('ds-bot: deferring roomTurn ledger dispatch %s#%d for %s because member receipt evidence is unreadable: %s', room.id, seq, member.name, receipt.error?.message ?? receipt.error ?? 'unknown')
+          continue
+        }
+        stillPending.push(seq)
+      }
+      if (markedAny) {
+        try { await rt.ledger.written?.(book) } catch {}
+      }
+      if (hadUnknown || hadClaimed) {
+        schedulePendingRoomLedgerRetry(room.id)
+      }
+      ledgerDispatchSeqs = stillPending
+      if (signal.aborted || round.abort?.signal?.aborted || slot.status === 'cancelled' || slot.status === 'left') return null
+      if (
+        ledgerDispatchSeqs.length === 0
+        && slot.workId === undefined
+        && slot.resumedUpstream !== true
+        && slot.finished === undefined
+        && slot.hasNonLedgerDispatch !== true
+      ) {
+        if (!hadCancelled && !hadUnknown && !hadClaimed) onDelivered()
+        return null
+      }
+    }
+    const stableLedgerKey = slot.workId === undefined && ledgerDispatchSeqs.length > 0
+      ? roomLedgerBatchDispatchKey(room.id, ledgerDispatchSeqs, member.id)
+      : undefined
+    const exchangeId = stableLedgerKey ?? randomUUID()
     const explicitCalls = new Set()
     explicitCallsByExchange.set(exchangeId, explicitCalls)
     if (explicitCallsByExchange.size > 200) explicitCallsByExchange.delete(explicitCallsByExchange.keys().next().value)
@@ -3440,7 +5722,7 @@ export function install(rt) {
     started.push(turn)
     const seenAt = room.seq
     const busy = rt.live.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true
-    let deliveryKey
+    let deliveryKey = stableLedgerKey
     if (slot.workId !== undefined) {
       deliveryKey = `room-call:${slot.workId}:${exchangeId}`
       const handle = writableDb()
@@ -3529,6 +5811,16 @@ export function install(rt) {
       })
       signal.addEventListener('abort', onAbort, { once: true })
     })
+    let enqueueSkipped = false
+    let skipReason
+    let alreadyConsumedSeqs
+    let liveAgentAtSkip
+    let parkedInLiveAgent
+    const roomMessageIdentitySet = new Set(slot.roomMessageIdentities ?? [])
+    for (const seq of ledgerDispatchSeqs) {
+      for (const key of roomLedgerIdentityKeysForSeq(room.id, seq)) roomMessageIdentitySet.add(key)
+    }
+    const roomMessageIdentities = [...roomMessageIdentitySet]
     try {
       await rt.deliver({
         fromId: undefined,
@@ -3548,10 +5840,184 @@ export function install(rt) {
         ...(slot.workId ? { work: slot.workId, batchKey: slot.workId } : {}),
         ...(slot.resumedUpstream ? { resumedUpstream: true } : {}),
         ...(slot.userOriginated ? { userOriginated: true } : {}),
+        ...(ledgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs } : {}),
+        ...(roomMessageIdentities.length > 0 ? { roomMessageIdentities } : {}),
+        shouldEnqueue: (agent) => {
+          if (
+            disposed
+            || rt.deletingRooms?.has(room.id)
+            || signal.aborted
+            || round.abort?.signal?.aborted
+            || slot.status === 'cancelled'
+            || slot.status === 'left'
+          ) {
+            enqueueSkipped = true
+            skipReason = 'cancelled'
+            return false
+          }
+          if (ledgerDispatchSeqs.length > 0) {
+            const book = bookOf(room.id)
+            const records = rt.ledger?.records?.(book)
+            const { dispatchedAll, dispatchedBots, cancelledAll, cancelledBots } = dispatchedStateOf(records)
+            for (const seq of ledgerDispatchSeqs) {
+              if (cancelledAll?.has(seq) === true || cancelledBots?.get(seq)?.has(member.id) === true) {
+                enqueueSkipped = true
+                skipReason = 'cancelled'
+                return false
+              }
+            }
+            const remaining = ledgerDispatchSeqs.filter(seq => (
+              dispatchedAll?.has(seq) !== true
+              && dispatchedBots?.get(seq)?.has(member.id) !== true
+            ))
+            if (
+              remaining.length === 0
+              && slot.workId === undefined
+              && slot.resumedUpstream !== true
+              && slot.finished === undefined
+              && slot.hasNonLedgerDispatch !== true
+            ) {
+              enqueueSkipped = true
+              skipReason = 'already-dispatched'
+              return false
+            }
+          }
+          // Defense-in-depth at the exact pre-enqueue boundary: `deliver` has just resolved
+          // the live target `agent` under its session lease. Inspect `agent`'s live events
+          // and inbox synchronously so the same stable ledger key or seq can never be enqueued
+          // a second time even if earlier cold checks raced or saw stale state.
+          if (agent !== undefined && (ledgerDispatchSeqs.length > 0 || stableLedgerKey !== undefined)) {
+            const liveEvents = typeof agent.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
+            if (stableLedgerKey !== undefined) {
+              if (liveEvents.some(ev => ev?.type === 'user/message' && matchesKey(ev.data?.source, stableLedgerKey))) {
+                alreadyConsumedSeqs = [...ledgerDispatchSeqs]
+                liveAgentAtSkip = agent
+                enqueueSkipped = true
+                skipReason = 'already-consumed'
+                return false
+              }
+              const parkedByKey = findParkedRoomDelivery(agent, stableLedgerKey)
+              if (parkedByKey !== undefined) {
+                parkedInLiveAgent = {
+                  agent,
+                  key: stableLedgerKey,
+                  parkedId: parkedByKey.parked.id,
+                  seqs: [...ledgerDispatchSeqs],
+                }
+                enqueueSkipped = true
+                skipReason = 'already-queued'
+                return false
+              }
+            }
+            if (ledgerDispatchSeqs.length > 0) {
+              const consumed = []
+              let hasExisting = false
+              for (const seq of ledgerDispatchSeqs) {
+                const state = inspectRoomLedgerReceiptInEvents(liveEvents, room.id, seq, member.id, {
+                  liveStatus: agent.status,
+                  liveInbox: agent.inbox,
+                })
+                if (state.status === 'consumed') {
+                  consumed.push(seq)
+                  hasExisting = true
+                } else if (state.status === 'claimed') {
+                  hasExisting = true
+                } else if (state.status === 'queued') {
+                  hasExisting = true
+                  const found = findParkedRoomLedgerDelivery(agent, room.id, seq, member.id)
+                  if (found !== undefined && parkedInLiveAgent === undefined) {
+                    parkedInLiveAgent = {
+                      agent,
+                      key: found.parked?.source?.idempotencyKey ?? roomLedgerDispatchKey(room.id, seq, member.id),
+                      parkedId: found.parked.id,
+                      seqs: [seq],
+                    }
+                  }
+                }
+              }
+              if (hasExisting) {
+                if (consumed.length > 0) {
+                  alreadyConsumedSeqs = consumed
+                  liveAgentAtSkip = agent
+                }
+                enqueueSkipped = true
+                skipReason = parkedInLiveAgent !== undefined ? 'already-queued' : (consumed.length > 0 ? 'already-consumed' : 'already-claimed')
+                return false
+              }
+            }
+          }
+          return true
+        },
       })
+      if (enqueueSkipped) {
+        const markBackfilledSeqs = async (seqs) => {
+          if (!Array.isArray(seqs) || seqs.length === 0) return
+          const book = bookOf(room.id)
+          let marked = false
+          for (const seq of seqs) {
+            if (!isRoomLedgerSeqCancelled(room, seq, member.id)) {
+              markRoomLedgerDispatched(room, seq, { botId: member.id })
+              slot.ledgerDispatchSeqs?.delete(seq)
+              marked = true
+            }
+          }
+          if (marked) {
+            try { await rt.ledger.written?.(book) } catch {}
+          }
+        }
+        if (Array.isArray(alreadyConsumedSeqs) && alreadyConsumedSeqs.length > 0) {
+          const check = await confirmLiveMemberReceiptsPersisted(
+            room,
+            member.id,
+            alreadyConsumedSeqs,
+            sessionId,
+            liveAgentAtSkip ?? ctx.get?.('agents')?.get?.(sessionId),
+          )
+          if (check.persistedSeqs.length > 0) await markBackfilledSeqs(check.persistedSeqs)
+          if (check.unpersistedSeqs.length > 0) {
+            for (const seq of check.unpersistedSeqs) slot.ledgerDispatchSeqs?.delete(seq)
+            schedulePendingRoomLedgerRetry(room.id)
+          }
+        }
+        if (skipReason === 'already-queued' && parkedInLiveAgent !== undefined) {
+          const res = await resolveQueuedMemberLedgerDelivery(room, member, parkedInLiveAgent.seqs, {
+            agent: parkedInLiveAgent.agent,
+            sessionId,
+            parkedId: parkedInLiveAgent.parkedId,
+            key: parkedInLiveAgent.key,
+            signal,
+            round,
+            slot,
+          })
+          if (res.consumedSeqs.length > 0) await markBackfilledSeqs(res.consumedSeqs)
+          if (res.status === 'unknown' || res.status === 'claimed' || res.status === 'not_found') {
+            schedulePendingRoomLedgerRetry(room.id)
+          }
+        } else if (skipReason === 'already-claimed') {
+          schedulePendingRoomLedgerRetry(room.id)
+        }
+        rt.roomWaiters.get(exchangeId)?.resolve(null)
+        const idx = started.indexOf(turn)
+        if (idx !== -1) started.splice(idx, 1)
+        return null
+      }
       // An in-flight delivery can finish flushing after a clean part advances the cursor.
       room.seen[member.id] = Math.max(room.seen[member.id] ?? 0, seenAt)
       if (meta !== undefined) rt.contextRuntime?.setGroupMeta?.(sessionId, meta, { persist: false })
+      if (ledgerDispatchSeqs.length > 0 && slot.ledgerDispatchSeqs !== undefined && slot.ledgerDispatchSeqs.size > 0) {
+        const liveMember = ctx.get?.('agents')?.get?.(sessionId)
+        const check = await confirmLiveMemberReceiptsPersisted(
+          room,
+          member.id,
+          [...slot.ledgerDispatchSeqs],
+          sessionId,
+          liveMember,
+        )
+        if (check.unpersistedSeqs.length > 0) {
+          for (const seq of check.unpersistedSeqs) slot.ledgerDispatchSeqs.delete(seq)
+          schedulePendingRoomLedgerRetry(room.id)
+        }
+      }
       onDelivered()
       if (rt.state.questions[sessionId] !== undefined || rt.state.views[sessionId] !== undefined) rt.roomWaiters.get(exchangeId)?.resolve({ answer: true })
       else if (rt.waitsForApproval?.(sessionId)) rt.roomWaiters.get(exchangeId)?.approval()
@@ -3642,8 +6108,23 @@ export function install(rt) {
     invitePosterId,
     dedupExcludeExchangeId,
     userOriginated = false,
+    ledgerDispatchSeq,
   } = {}) {
-    if (callees.length === 0) return { ok: true }
+    if (Number.isInteger(ledgerDispatchSeq)) {
+      const book = bookOf(round.roomId)
+      const { dispatchedAll, dispatchedBots } = dispatchedStateOf(rt.ledger?.records?.(book))
+      if (dispatchedAll?.has(ledgerDispatchSeq) === true) return { ok: true }
+      const doneBots = dispatchedBots?.get(ledgerDispatchSeq)
+      if (doneBots !== undefined && doneBots.size > 0) {
+        callees = callees.filter(peer => !doneBots.has(peer.id))
+      }
+    }
+    if (callees.length === 0) {
+      if (Number.isInteger(ledgerDispatchSeq)) {
+        markRoomLedgerDispatched(rt.roomOf(round.roomId), ledgerDispatchSeq, { all: true })
+      }
+      return { ok: true }
+    }
     // An invite (no explicit delegation call, no result, no resume) wakes its members
     // without any work row: register the input it carries when the round arms the slots,
     // so admission dedup sees the execution starting here (`scanGroupInvites`) however the
@@ -3701,6 +6182,12 @@ export function install(rt) {
       slot.activitySeq = activitySeq
       slot.batch = round.batches
       if (userOriginated === true) slot.userOriginated = true
+      if (Number.isInteger(ledgerDispatchSeq)) {
+        slot.ledgerDispatchSeqs ??= new Set()
+        slot.ledgerDispatchSeqs.add(ledgerDispatchSeq)
+      } else {
+        slot.hasNonLedgerDispatch = true
+      }
       if (workId !== undefined) slot.workId = workId
       if (effectiveBy === undefined) delete slot.by
       else slot.by = effectiveBy
@@ -3847,9 +6334,12 @@ export function install(rt) {
         const content = Array.isArray(message.content) ? message.content : []
         const text = textOf(content)
         if (text === '' || content.some(block => block?.type !== 'text') || text.includes('dsh-session:')) return lines
+        const messageId = typeof message.messageId === 'string' && message.messageId !== ''
+          ? message.messageId
+          : (typeof message.id === 'string' && message.id !== '' ? message.id : undefined)
         lines.push({
           id: message.id, text, source: message.source,
-          ...(typeof message.messageId === 'string' ? { messageId: message.messageId } : {}),
+          ...(messageId !== undefined ? { messageId } : {}),
           ...(Number.isInteger(message.eventSeq) ? { eventSeq: message.eventSeq } : {}),
           ...(typeof message.eventSession === 'string' ? { eventSession: message.eventSession } : {}),
           ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}),
@@ -3859,27 +6349,233 @@ export function install(rt) {
     return lines
   }
 
-  function drainRoomInbox(room, round, agent) {
-    if (round.kickoff) return
-    const lines = waitingLines(agent).filter(line => agent.inbox.remove(line.id))
-    if (lines.length === 0) return
-    const roomSid = rt.sessionOfRoom(room)
-    round.userMessage = true
-    rt.goalUserMessage?.(room.id)
-    const members = room.members.map(rt.botOf).filter(Boolean)
-    for (const line of lines) {
-      const classified = rt.classifyRoomUserSource?.(roomSid, line.source)
-      if (classified?.ignored !== true) {
-        const origin = classified !== undefined ? classified.origin : (viaIsIm(line.via) ? rt.captureImOrigin?.(roomSid) : undefined)
-        noteRoomUserOrigin(room, origin)
-      }
-      say(room, { who: 'User', text: line.text, ...(line.via ? { via: line.via } : {}), ...(line.eventSeq !== undefined ? { eventSeq: line.eventSeq } : {}), ...(line.eventSession !== undefined ? { eventSession: line.eventSession } : {}), ...(line.messageId !== undefined ? { messageId: line.messageId } : {}) })
-      const mentions = mentionsIn(line.text, members)
-      const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
-      const speakers = addressedMembers(invite, members)
-      const note = mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user'
-      callIn(round, speakers, note, undefined, { ordered: invite.ordered === true, inviteText: line.text ?? '', userOriginated: true })
+  const hasInboxLine = (agent, lineId) => {
+    for (const list of ['nextStep', 'nextTurn']) {
+      if ((agent?.inbox?.[list] ?? []).some(message => message?.id === lineId)) return true
     }
+    return false
+  }
+
+  async function withRoomInboxExclusive(agent, fn) {
+    if (typeof agent?.runMaintenance !== 'function') return fn()
+    let entered = false
+    try {
+      return await agent.runMaintenance(async () => {
+        entered = true
+        return await fn()
+      })
+    } catch (error) {
+      if (entered) throw error
+      // Agent is already running a turn or inside another maintenance block; fall back to
+      // the in-flight handover protocol (`agent/pre-step` + durable ledger supersession).
+      return fn()
+    }
+  }
+
+  const postHasReferences = post => (post?.references?.length ?? 0) > 0
+  const roundHasReferences = round => (round?.references?.length ?? 0) > 0 || round?.hasReferences === true
+  const canRoundAdmitNewUserLine = round => !round?.kickoff && !roundHasReferences(round)
+  const splitRoundBatch = (queued) => {
+    const list = Array.isArray(queued) ? queued : []
+    if (list.length <= 1 || !list.some(postHasReferences)) return { batch: list, rest: [] }
+    const firstRefAt = list.findIndex(postHasReferences)
+    if (firstRefAt === 0) return { batch: [list[0]], rest: list.slice(1) }
+    return { batch: list.slice(0, firstRefAt), rest: list.slice(firstRefAt) }
+  }
+
+  async function drainRoomInbox(room, round, agent, signal) {
+    if (!canRoundAdmitNewUserLine(round) || hasBlockingPendingLedgerHead(room)) return
+    pruneCommittedRoomInbox(room, agent)
+    const candidates = waitingLines(agent).filter(line => !round.unwritableInboxIds?.has(line.id))
+    if (candidates.length === 0) return
+    const roomSid = rt.sessionOfRoom(room)
+    const members = room.members.map(rt.botOf).filter(Boolean)
+    const book = bookOf(room.id)
+    let drainedAny = false
+    await withRoomInboxExclusive(agent, async () => {
+      for (const line of candidates) {
+        if (!hasInboxLine(agent, line.id)) continue
+        const inboxId = typeof line.messageId === 'string' && line.messageId !== ''
+          ? line.messageId
+          : (typeof line.id === 'string' && line.id !== '' ? line.id : undefined)
+        const rpcId = typeof line.source?.rpcId === 'string' && line.source.rpcId.trim() !== '' ? line.source.rpcId.trim() : undefined
+        const identity = { inboxId, rpcId }
+        if (sessionHasRoomUserMessage(agent, identity)) {
+          if (agent.inbox.remove(line.id) === true && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
+            void ctx.sessions.flush(agent.session).catch(() => {})
+          }
+          continue
+        }
+        // Write-ahead (ledger-before-dequeue): persist the user message to the room ledger
+        // and wait until it is durably on disk BEFORE removing it from DSH's inbox. If the
+        // ledger write fails or the host restarts before landing, the message remains in the
+        // DSH inbox instead of being lost from both stores.
+        const existing = findRoomLedgerHandover(room.id, identity)
+        if (existing.persisted === true) {
+          if (agent.inbox.remove(line.id) === true && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
+            void ctx.sessions.flush(agent.session).catch(() => {})
+          }
+          if (existing.record?.dispatch === 'pending') {
+            void recoverPendingRoomLedgerDispatches(room, agent)
+          }
+          continue
+        }
+        if (findInFlightRoomDrain(room.id, identity) !== undefined) continue
+        const drainEntry = {
+          inboxId,
+          rpcId,
+          seq: existing.record?.seq,
+          state: 'writing',
+          userMessageLanded: false,
+          sessionAborted: false,
+          claimedTurn: undefined,
+          writeFailed: false,
+        }
+        trackInFlightRoomDrain(room.id, drainEntry)
+        let record
+        try {
+          if (existing.found && existing.record !== undefined) {
+            const pendingWrite = Number.isInteger(existing.record.seq)
+              ? (lineWrites.get(lineWriteKey(room, existing.record.seq)) ?? rt.ledger.written?.(book))
+              : rt.ledger.written?.(book)
+            try {
+              if (pendingWrite !== undefined) await pendingWrite
+            } catch (error) {
+              round.unwritableInboxIds ??= new Set()
+              round.unwritableInboxIds.add(line.id)
+              rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
+              sayUnsaved(room, error)
+              continue
+            }
+            if (findRoomLedgerHandover(room.id, identity).persisted !== true && drainEntry.state === 'writing') {
+              round.unwritableInboxIds ??= new Set()
+              round.unwritableInboxIds.add(line.id)
+              continue
+            }
+          } else {
+            record = appendLine(room, {
+              who: 'User',
+              text: line.text,
+              ...(line.via ? { via: line.via } : {}),
+              ...(rpcId === undefined ? {} : { rpcId }),
+              ...(line.eventSeq !== undefined ? { eventSeq: line.eventSeq } : {}),
+              ...(line.eventSession !== undefined ? { eventSession: line.eventSession } : {}),
+              ...(inboxId !== undefined ? { messageId: inboxId } : {}),
+              dispatch: 'pending',
+            })
+            drainEntry.seq = record.seq
+            const write = lineWrites.get(lineWriteKey(room, record.seq)) ?? rt.ledger.written?.(book)
+            try {
+              if (write !== undefined) await write
+            } catch (error) {
+              round.unwritableInboxIds ??= new Set()
+              round.unwritableInboxIds.add(line.id)
+              drainEntry.writeFailed = true
+              noteFailedRoomLedgerHandover(room.id, identity)
+              rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
+              sayUnsaved(room, error)
+              continue
+            }
+            if (typeof rt.ledger.isPersisted === 'function' && rt.ledger.isPersisted(book, record) !== true) {
+              round.unwritableInboxIds ??= new Set()
+              round.unwritableInboxIds.add(line.id)
+              drainEntry.writeFailed = true
+              noteFailedRoomLedgerHandover(room.id, identity)
+              continue
+            }
+          }
+
+          // Commit Point A: reconcile ownership with DSH's native turn before drawing or
+          // scheduling members. Never flip ownership on a fixed timeout: wait until THIS
+          // target message lands as native `user/message`, OR the claimed DSH turn ends
+          // without emitting it, OR the round is aborted.
+          if (drainEntry.state === 'session-won' && !drainEntry.userMessageLanded && !sessionHasRoomUserMessage(agent, identity)) {
+            if (agent?.status === 'running' && typeof roomSid === 'string' && roomSid !== '') {
+              await waitSessionHandover(roomSid, agent, drainEntry, identity, signal)
+            }
+          }
+          const sessionOwns = drainEntry.userMessageLanded === true || sessionHasRoomUserMessage(agent, identity)
+          if (sessionOwns) {
+            drainEntry.state = 'session-won'
+            if (record !== undefined) await supersedeRoomLedgerLine(room, record, 'session-claimed', { session: agent?.session })
+            else if (existing.record !== undefined) await supersedeRoomLedgerLine(room, existing.record, 'session-claimed', { session: agent?.session })
+            continue
+          }
+          if (drainEntry.state === 'session-won' && signal?.aborted === true && drainEntry.sessionAborted !== true && agent?.status === 'running') {
+            // Round aborted while DSH is still running its claimed turn: do NOT flip ownership
+            // back to ledger-won. Keep provisional suppression active so `session/event` persists
+            // `supersede` when DSH's `user/message` lands (or unhides if the turn ends empty).
+            if (Number.isInteger(drainEntry.seq)) {
+              trackPendingSessionHandover(room.id, {
+                seq: drainEntry.seq,
+                inboxId,
+                rpcId,
+                claimedTurn: drainEntry.claimedTurn,
+                record: record ?? existing.record,
+              })
+            }
+            break
+          }
+          if (drainEntry.state === 'session-won' && Number.isInteger(drainEntry.seq)) {
+            // DSH definitively ended/rejected its turn without appending `user/message`: unhide our persisted row.
+            clearSessionClaimedSeq(room.id, drainEntry.seq)
+          }
+          drainEntry.state = 'ledger-won'
+
+          // The ledger now durably owns this message AND its `dispatch: 'pending'` responsibility
+          // on disk; dequeue from DSH inbox before drawing and dispatching to target members.
+          const activeRecord = record ?? existing.record
+          const removed = agent.inbox.remove(line.id)
+          if (removed && agent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
+            void ctx.sessions.flush(agent.session).catch(() => {})
+          }
+          if (!removed && record === undefined) continue
+          if (record !== undefined) drawLine(room, record)
+          if (rpcId !== undefined) rt.noteRoomLedgerRpcDurable?.(room.id, roomSid, rpcId)
+          if (signal?.aborted) break
+          drainedAny = true
+          round.userMessage = true
+          round.userIdentities ??= new Set()
+          for (const key of roomIdentityKeysOf({ inboxId, rpcId })) round.userIdentities.add(key)
+          rt.goalUserMessage?.(room.id)
+          const classified = rt.classifyRoomUserSource?.(roomSid, line.source)
+          if (classified?.ignored !== true) {
+            const origin = classified !== undefined ? classified.origin : (viaIsIm(line.via) ? rt.captureImOrigin?.(roomSid) : undefined)
+            noteRoomUserOrigin(room, origin)
+          }
+          const mentions = mentionsIn(line.text, members)
+          const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
+          const speakers = addressedMembers(invite, members)
+          const note = mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user'
+          callIn(round, speakers, note, undefined, {
+            ordered: invite.ordered === true,
+            inviteText: line.text ?? '',
+            userOriginated: true,
+            ...(Number.isInteger(activeRecord?.seq) ? { ledgerDispatchSeq: activeRecord.seq } : {}),
+          })
+        } finally {
+          untrackInFlightRoomDrain(room.id, drainEntry)
+          if (
+            !disposed
+            && !rt.deletingRooms?.has(room.id)
+            && rt.readOnly?.() === undefined
+            && agent?.status !== 'running'
+          ) {
+            if (drainEntry.writeFailed === true) {
+              // Back off before reconstructing after a disk write error so we never hammer
+              // a failing ledger on the same tick and callers observe the rollback cleanly.
+              schedulePendingRoomLedgerRetry(room.id)
+            } else {
+              handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: agent?.id, agent })
+              if (drainEntry.state === 'session-won' && pendingRoomLedgerDispatches(room).length > 0) {
+                schedulePendingRoomLedgerRetry(room.id)
+              }
+            }
+          }
+        }
+      }
+    })
+    if (!drainedAny) return
     resumePausedRoomWorks(room, round, { reason: 'user_message' })
     saveSoon()
   }
@@ -3891,12 +6587,16 @@ export function install(rt) {
     round.nudge = () => { due = true; wake() }
     const onAbort = () => round.nudge?.()
     signal.addEventListener('abort', onAbort, { once: true })
+    const hasDrainableInbox = () => canRoundAdmitNewUserLine(round) && !hasBlockingPendingLedgerHead(room) && waitingLines(agent).some(line => !round.unwritableInboxIds?.has(line.id))
     try {
       while (!signal.aborted) {
         if (!due) await new Promise((resolve) => { wake = resolve })
         due = false
         if (signal.aborted) break
-        drainRoomInbox(room, round, agent)
+        if (hasDrainableInbox()) {
+          await drainRoomInbox(room, round, agent, signal)
+          if (signal.aborted) break
+        }
         for (const slot of round.slots) {
           if (!startable(round, slot)) continue
           const turn = memberTurn(room, round, slot, signal)
@@ -3904,7 +6604,7 @@ export function install(rt) {
             .finally(() => { turns.delete(turn); round.nudge() })
           turns.add(turn)
         }
-        if (turns.size === 0 && !round.slots.some(slot => slot.status === 'waiting') && (round.kickoff || waitingLines(agent).length === 0)) break
+        if (turns.size === 0 && !round.slots.some(slot => slot.status === 'waiting') && !hasDrainableInbox()) break
       }
       round.closed = true
       await Promise.allSettled([...turns])
@@ -3924,6 +6624,7 @@ export function install(rt) {
     const member = rt.botOf(slot.id)
     if (member === undefined || !room.members.includes(slot.id)) {
       slot.status = 'left'
+      markSlotLedgerDispatched(room, slot, { skipped: 'left' })
       await exitMemberRoomCalls(room, slot.id, { round, signal })
       return
     }
@@ -3945,6 +6646,7 @@ export function install(rt) {
       }
       if (session === undefined) {
         slot.status = 'left'
+        markSlotLedgerDispatched(room, slot, { skipped: 'left' })
         await exitMemberRoomCalls(room, member.id, { round, signal })
         return
       }
@@ -3999,6 +6701,9 @@ export function install(rt) {
         (turnNumber) => { finishedTurn = turnNumber },
         () => {
           slot.deliveredResultWake = true
+          const hadLedgerSeqs = slot.ledgerDispatchSeqs !== undefined && slot.ledgerDispatchSeqs.size > 0
+          markSlotLedgerDispatched(room, slot)
+          if (hadLedgerSeqs) round.nudge?.()
           consumeParentResults(slot.workId, consumedResultSeq, consumedFinished)
           if (slot.workId !== undefined && consumedResultSeq > 0) {
             rt.markWorkDeliveredPairs?.(slot.workId, consumedResultSeq, session.id)
@@ -4029,6 +6734,7 @@ export function install(rt) {
       consumeInvites(turnInvites)
     }
     if (reply?.left === true) {
+      markSlotLedgerDispatched(room, slot, { skipped: 'left' })
       clearPresented(room.id, member.id)
       if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
       slot.status = 'left'
@@ -4169,8 +6875,75 @@ export function install(rt) {
   // A post whose line landed after its round closed waits here for the next round, which
   // opens right away when nothing else is running. The line is already on the book, so the
   // post carries `logged` and the relay says it without numbering it again.
+  const hasBlockingPendingLedgerHead = (room, incomingPosts = []) => {
+    if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) return false
+    const incomingSeqs = new Set()
+    const incomingKeys = new Set()
+    for (const post of incomingPosts) {
+      if (Number.isInteger(post?.ledgerDispatchSeq)) incomingSeqs.add(post.ledgerDispatchSeq)
+      if (Number.isInteger(post?.logged)) incomingSeqs.add(post.logged)
+      if (post?.botId === undefined && post?.kickoff !== true) {
+        for (const k of roomIdentityKeysOf({ inboxId: post?.messageId, rpcId: post?.rpcId })) incomingKeys.add(k)
+      }
+    }
+    const pending = pendingRoomLedgerDispatches(room, { includeInFlight: true, includeActiveSlots: true })
+    if (pending.some((item) => {
+      const rec = item.record
+      if (incomingSeqs.has(rec.seq)) return false
+      const recKeys = roomIdentityKeysOf({ inboxId: rec.messageId, rpcId: rec.rpcId })
+      if (recKeys.some(k => incomingKeys.has(k))) return false
+      return true
+    })) return true
+    const book = bookOf(room.id)
+    const reconstructing = reconstructingRoomLedger.get(room.id)
+    if (reconstructing !== undefined && reconstructing.size > 0) {
+      for (const key of reconstructing) {
+        if (!incomingKeys.has(key)) return true
+      }
+    }
+    const liveSession = liveSessionOf(rt.sessionOfRoom(room))
+    const events = typeof liveSession?.snapshotEvents === 'function' ? liveSession.snapshotEvents() : undefined
+    if (pendingColdRoomReconstructions.has(room.id) && !Array.isArray(events)) return true
+    if (Array.isArray(events) && events.length > 0) {
+      const records = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)
+        ? []
+        : (rt.ledger?.records?.(book) ?? [])
+      const running = runningRound(room.id)
+      const unhandled = collectUnhandledNativeRoomTurns(events, { includeOpenTurn: false, includeAsyncRelayed: true })
+      for (const turn of unhandled) {
+        const keys = roomIdentityKeysOf({ inboxId: turn.inboxId, rpcId: turn.rpcId })
+        if (keys.length === 0) continue
+        if (keys.some(k => incomingKeys.has(k))) continue
+        if (isRoomIdentityCancelled(room, { inboxId: turn.inboxId, rpcId: turn.rpcId })) continue
+        if (turn.asyncRelay === true) {
+          if (isAsyncRelayCoveredByCompletedRound(records, { rpcId: turn.rpcId, inboxId: turn.inboxId, relayAnchor: turn.relayAnchor })) continue
+          const ownedByRunning = running !== undefined && (
+            running.userIdentities instanceof Set
+              ? keys.some(key => running.userIdentities.has(key))
+              : (typeof turn.relayAnchor === 'string' && turn.relayAnchor !== '' && running.anchor === turn.relayAnchor)
+          )
+          if (ownedByRunning) continue
+        }
+        const hasPersistedLedgerRow = records.some(rec => (
+          rec !== null
+          && typeof rec === 'object'
+          && rec.event === undefined
+          && rec.session !== true
+          && (typeof rt.ledger?.isPersisted !== 'function' || rt.ledger.isPersisted(book, rec) === true)
+          && ((turn.rpcId !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === turn.rpcId)
+            || (turn.inboxId !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === turn.inboxId))
+        ))
+        if (hasPersistedLedgerRow) continue
+        return true
+      }
+    }
+    return false
+  }
+
   const holdForNextRound = async (room, posts) => {
-    laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
+    const gen = roomStopGen.get(room.id) ?? 0
+    const stamped = posts.map(post => (post && typeof post === 'object' && !Number.isInteger(post.stopGen) ? { ...post, stopGen: gen } : post))
+    laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...stamped])
     const open = [...rt.roomProgress.values()].find(other => other.roomId === room.id
       && other.closed !== true && other.abort?.signal.aborted !== true)
     if (open !== undefined || typeof rt.resolveAgent !== 'function') return
@@ -4183,15 +6956,20 @@ export function install(rt) {
     const claimed = [...rt.roomProgress.values()].some(other => other.roomId === room.id
       && other.closed !== true && other.abort?.signal.aborted !== true)
     if (claimed) return
+    if (hasBlockingPendingLedgerHead(room, posts)) {
+      schedulePendingRoomLedgerRetry(room.id)
+      return
+    }
     laterPosts.delete(room.id)
     startRound(room, later, resolved)
   }
   const stoppedFinishing = new Set()
-  rt.stopRoomRound = (roomId) => {
-    const round = runningRound(roomId)
+  rt.stopRoomRound = (roomId, targetRound, { hasTargetRound = false, stopFinalizing = true } = {}) => {
+    const round = hasTargetRound ? targetRound : runningRound(roomId)
     round?.abort.abort()
-    if (finalizing.has(roomId)) stoppedFinishing.add(roomId)
-    return round !== undefined || finalizing.has(roomId)
+    const markFinalizing = stopFinalizing && finalizing.has(roomId)
+    if (markFinalizing) stoppedFinishing.add(roomId)
+    return round !== undefined || markFinalizing
   }
 
   // Computes who an opening post addresses under the 3-way protocol:
@@ -4357,6 +7135,9 @@ export function install(rt) {
   }
 
   async function joinRound(room, running, posts, agent) {
+    const filterJoinPosts = list => list.filter(post => !isPostStoppedByRoomGen(room, post))
+    posts = filterJoinPosts(posts)
+    if (posts.length === 0) return
     // The posts left every scanned queue the moment `group_relay` dequeued them, but the
     // round that decides them admits nothing durable before this function returns: they are
     // visible to admission dedup under the owner key of the round lane the whole way —
@@ -4366,6 +7147,11 @@ export function install(rt) {
     let round
     try {
       round = running.starting ? await running.ready : running
+      posts = filterJoinPosts(posts)
+      if (posts.length === 0) {
+        sweepDequeuedPosts(running)
+        return
+      }
       if (round === undefined) {
         const current = runningRound(room.id)
         if (current !== undefined) {
@@ -4375,8 +7161,27 @@ export function install(rt) {
           return joinRound(room, current, posts, agent)
         }
         sweepDequeuedPosts(running)
+        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
         if (finalizing.has(room.id)) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
-        else startRound(room, posts, agent ?? await rt.resolveAgent(rt.sessionOfRoom(room)))
+        else {
+          const resolvedAgent = agent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
+          posts = filterJoinPosts(posts)
+          if (posts.length === 0 || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
+          const live = runningRound(room.id)
+          if (live !== undefined) return joinRound(room, live, posts, resolvedAgent)
+          if (finalizing.has(room.id)) {
+            laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
+            return
+          }
+          if (hasBlockingPendingLedgerHead(room, posts)) {
+            laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
+            schedulePendingRoomLedgerRetry(room.id)
+            return
+          }
+          const left = laterPosts.get(room.id) ?? []
+          laterPosts.delete(room.id)
+          startRound(room, [...left, ...posts], resolvedAgent)
+        }
         return
       }
       if (round.closed || round.abort?.signal.aborted) {
@@ -4396,7 +7201,7 @@ export function install(rt) {
     try {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
-      if (post.logged !== undefined || isStoppedRelay(post)) continue
+      if (post.logged !== undefined || isPostStoppedByRoomGen(room, post)) continue
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
         for (const wId of resumedIds ?? []) {
@@ -4411,7 +7216,7 @@ export function install(rt) {
         }
         continue
       }
-      const own = round.kickoff || post.kickoff || post.goal !== undefined || post.images !== undefined || (post.references?.length ?? 0) > 0
+      const own = !canRoundAdmitNewUserLine(round) || post.kickoff || post.goal !== undefined || post.images !== undefined || postHasReferences(post) || hasBlockingPendingLedgerHead(room, [post])
       if (own) {
         // Back into a scanned queue: leave the in-flight lane before the transfer, so the
         // post is never double-counted (or invisible) while it moves.
@@ -4442,14 +7247,35 @@ export function install(rt) {
         continue
       }
       if (post.botId !== undefined) continue
+      const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+      const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+      if (isRoomIdentityCancelled(room, { inboxId, rpcId })) {
+        clearDequeuedPost(round, room.id, post)
+        continue
+      }
+      if (findRoomLedgerHandover(room.id, { inboxId, rpcId }).persisted === true) {
+        clearDequeuedPost(round, room.id, post)
+        continue
+      }
+      const pendingNativeLedger = (rpcId !== undefined || inboxId !== undefined)
+        ? findMatchingRoomLedgerDispatchRecord(room.id, { inboxId, rpcId })
+        : undefined
       noteRoomUserOrigin(room, viaIsIm(post.via) ? rt.captureImOrigin?.(rt.sessionOfRoom(room)) : undefined)
       const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
-      const record = say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), session: true, ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}), ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}), ...(post.messageId !== undefined ? { messageId: post.messageId } : {}) }, post.references)
+      const record = say(room, { who: 'User', text, ...(post.files === undefined ? {} : { files: post.files }), ...(post.via === undefined ? {} : { via: post.via }), ...(rpcId === undefined ? {} : { rpcId }), session: true, ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}), ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}), ...(post.messageId !== undefined ? { messageId: post.messageId } : {}) }, post.references)
       round.userMessage = true
+      round.userIdentities ??= new Set()
+      for (const key of roomIdentityKeysOf({ inboxId, rpcId })) round.userIdentities.add(key)
       rt.goalUserMessage?.(room.id)
       const mentions = mentionsIn(post.text ?? '', members)
       const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
-      callIn(round, addressedMembers(invite, members), mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered: invite.ordered === true, inviteText: post.text ?? '', userOriginated: true, activitySeq: record?.seq })
+      callIn(round, addressedMembers(invite, members), mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, {
+        ordered: invite.ordered === true,
+        inviteText: post.text ?? '',
+        userOriginated: true,
+        ...(pendingNativeLedger !== undefined ? { ledgerDispatchSeq: pendingNativeLedger.seq } : {}),
+        activitySeq: record?.seq,
+      })
       resumePausedRoomWorks(room, round, { reason: 'user_message' })
       clearDequeuedPost(round, room.id, post)
     }
@@ -4475,6 +7301,29 @@ export function install(rt) {
     }
     adoptedRoomMonitors.clear()
     laterPosts.clear()
+    roomStopGen.clear()
+    inFlightRoomDrains.clear()
+    pendingSessionHandovers.clear()
+    sessionClaimedSeqs.clear()
+    sessionClaimedGen.clear()
+    unpersistedRoomSupersedes.clear()
+    inFlightRecoveredDispatches.clear()
+    failedRoomLedgerHandovers.clear()
+    pendingColdRoomReconstructions.clear()
+    reconstructingRoomLedger.clear()
+    inFlightPreStepRoomMessages.clear()
+    rewakeAfterStrippedPreStep.clear()
+    for (const roomId of [...pendingRoomLedgerRetries.keys()]) clearPendingRoomLedgerRetry(roomId)
+    activeRoomLedgerRecoveries.clear()
+    activeStopGuards.clear()
+    stoppingRoomDepth.clear()
+    strippedPreStepByTurn.clear()
+    roomRoundSeq.clear()
+    sessionTurnSeq.clear()
+    for (const waiters of sessionTurnWaiters.values()) {
+      for (const wake of [...waiters]) wake()
+    }
+    sessionTurnWaiters.clear()
     const active = [...roundRuns.values()].flatMap(runs => [...runs])
     for (const round of rt.roomProgress.values()) round.abort?.abort()
     if (active.length === 0) return rt.ledger?.flush?.()
@@ -4548,13 +7397,40 @@ export function install(rt) {
   }
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
+    const { batch, rest } = splitRoundBatch(queued)
+    if (rest.length > 0) {
+      laterPosts.set(room.id, [...rest, ...(laterPosts.get(room.id) ?? [])])
+    }
     const controller = new AbortController()
-    const holder = { roomId: room.id, slots: [], starting: true, abort: controller, ...(anchor !== undefined ? { anchor } : {}) }
+    const holder = {
+      roomId: room.id,
+      slots: [],
+      starting: true,
+      startedAt: Date.now(),
+      hasReferences: batch.some(postHasReferences),
+      abort: controller,
+      userIdentities: new Set(
+        batch
+          .filter(post => post?.botId === undefined && post?.kickoff !== true)
+          .flatMap(post => roomIdentityKeysOf({ inboxId: post?.messageId, rpcId: post?.rpcId })),
+      ),
+      ...(anchor !== undefined ? { anchor } : {}),
+    }
     holder.ready = new Promise((resolve) => { holder.settle = resolve })
+    roomRoundSeq.set(room.id, (roomRoundSeq.get(room.id) ?? 0) + 1)
     rt.roomProgress.set(key, holder)
     rt.publishFeed?.('live', {})
-    const run = runRoundFrom(room, queued, agent, key, controller.signal, holder)
-      .catch(error => rt.warn('ds-bot: group round in %s failed: %s', room.name, error))
+    const queuedRecoveredSeqs = batch
+      .map(post => post?.ledgerDispatchSeq)
+      .filter(Number.isInteger)
+    if (queuedRecoveredSeqs.length > 0) trackRecoveredDispatches(room.id, queuedRecoveredSeqs)
+    let recoveredFinalized = false
+    let openingFailed = false
+    const run = runRoundFrom(room, batch, agent, key, controller.signal, holder, () => { recoveredFinalized = true })
+      .catch((error) => {
+        openingFailed = true
+        rt.warn('ds-bot: group round in %s failed: %s', room.name, error)
+      })
       .finally(() => {
         // Always release the holder's dequeued-posts lane even if opening steps (e.g.
         // imagesForGroup or the initial `rt.save()`) reject before `runRound`'s try/finally.
@@ -4563,6 +7439,60 @@ export function install(rt) {
         if (rt.roomProgress.get(key) === holder) {
           rt.roomProgress.delete(key)
           rt.publishFeed?.('live', {})
+        }
+        if (!recoveredFinalized) {
+          if (queuedRecoveredSeqs.length > 0) untrackRecoveredDispatches(room.id, queuedRecoveredSeqs)
+          const roomHealthy = !controller.signal.aborted
+            && !stoppedFinishing.has(room.id)
+            && !disposed
+            && !rt.deletingRooms?.has(room.id)
+            && rt.roomOf(room.id) === room
+            && rt.readOnly?.() === undefined
+          if (roomHealthy) {
+            const remainingLater = laterPosts.get(room.id) ?? []
+            if (!openingFailed && remainingLater.length > 0 && runningRound(room.id) === undefined && !finalizing.has(room.id)) {
+              if (hasBlockingPendingLedgerHead(room, remainingLater)) {
+                schedulePendingRoomLedgerRetry(room.id)
+                return
+              }
+              laterPosts.delete(room.id)
+              startRound(room, remainingLater, agent)
+              return
+            }
+            if (openingFailed && (holder.userIdentities.size > 0 || remainingLater.some(post => post?.botId === undefined && post?.kickoff !== true))) {
+              pendingColdRoomReconstructions.add(room.id)
+            }
+            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
+            else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
+          } else {
+            const roomAlive = !disposed
+              && !rt.deletingRooms?.has(room.id)
+              && rt.roomOf(room.id) === room
+              && rt.readOnly?.() === undefined
+            if (runningRound(room.id) === undefined && !finalizing.has(room.id)) {
+              const later = laterPosts.get(room.id) ?? []
+              if (later.length > 0) {
+                const currentStopGen = roomStopGen.get(room.id) ?? 0
+                const postStopLater = roomAlive && currentStopGen > 0
+                  ? later.filter(post => !isPostStoppedByRoomGen(room, post) && Number.isInteger(post?.stopGen) && post.stopGen >= currentStopGen)
+                  : []
+                const postStopSet = new Set(postStopLater)
+                const droppedLaterSeqs = later
+                  .filter(post => !postStopSet.has(post))
+                  .map(post => post?.ledgerDispatchSeq)
+                  .filter(Number.isInteger)
+                if (droppedLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, droppedLaterSeqs)
+                const keptLater = later.filter(post => !postStopSet.has(post) && !isPostStoppedByRoomGen(room, post) && !Number.isInteger(post?.ledgerDispatchSeq))
+                if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
+                else laterPosts.delete(room.id)
+                if (postStopLater.length > 0) {
+                  startRound(room, postStopLater, agent)
+                  return
+                }
+              }
+            }
+            clearPendingRoomLedgerRetry(room.id)
+          }
         }
       })
     const runs = roundRuns.get(room.id) ?? new Set()
@@ -4575,17 +7505,47 @@ export function install(rt) {
     return run
   }
 
-  async function runRoundFrom(room, queued, agent, key, signal, holder) {
-    const filtered = queued.filter(post => !isStoppedRelay(post))
+  async function runRoundFrom(room, queued, agent, key, signal, holder, onRecoveredFinalized) {
+    const dispatchedState = queued.some(post => Number.isInteger(post?.ledgerDispatchSeq))
+      ? dispatchedStateOf(rt.ledger?.records?.(bookOf(room.id)) ?? [])
+      : undefined
+    const filtered = queued.filter((post) => {
+      if (isPostStoppedByRoomGen(room, post)) return false
+      if (post.botId === undefined && post.kickoff !== true) {
+        const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+        const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+        if (Number.isInteger(post.ledgerDispatchSeq) && dispatchedState?.dispatchedAll?.has(post.ledgerDispatchSeq) === true) return false
+        if (post.logged === undefined && findRoomLedgerHandover(room.id, { inboxId, rpcId }).persisted === true) return false
+      }
+      return true
+    })
     if (queued.length > 0 && filtered.length === 0) return
     const posts = filtered.length > 0 ? filtered : [{ text: '' }]
+    ensureRoomLog(room)
+    for (const post of posts) {
+      if (!Number.isInteger(post.logged)) continue
+      const loggedRec = rt.ledger?.record?.(bookOf(room.id), post.logged)
+      if (loggedRec === undefined) continue
+      const alreadyInLog = room.log.some(line => (
+        line.seq === loggedRec.seq
+        || (typeof loggedRec.rpcId === 'string' && loggedRec.rpcId !== '' && line.rpcId === loggedRec.rpcId)
+        || (typeof loggedRec.messageId === 'string' && loggedRec.messageId !== '' && line.messageId === loggedRec.messageId)
+        || (Number.isInteger(loggedRec.eventSeq) && line.eventSeq === loggedRec.eventSeq && line.eventSession === loggedRec.eventSession)
+      ))
+      if (!alreadyInLog) {
+        const line = cutLine(loggedRec)
+        const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
+        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
+      }
+      if (Number.isInteger(loggedRec.seq) && loggedRec.seq > room.seq) room.seq = loggedRec.seq
+    }
     // Every post this round took out of the queues is visible to admission dedup from THIS
     // moment — before the first `await` in the opening pipeline — until its child works /
     // invites are durably registered (or the round closes without ever admitting it).
     noteDequeuedPosts(holder, room.id, posts)
     for (const post of [...posts]) {
       if (post.goal === 'nudge' || post.goal === 'resume') {
-        if (room.goal?.id !== post.goalId || room.goal.status !== 'active' || (post.goal === 'nudge' && room.goal.idle === true)) posts.splice(posts.indexOf(post), 1)
+        if (room.goal?.id !== post.goalId || room.goal.status !== 'active' || room.goal.idle === true) posts.splice(posts.indexOf(post), 1)
       } else if (post.goal === 'draft' && (room.goal?.id !== post.goalId || room.goal.status !== 'drafting')) {
         delete post.goal
         delete post.goalId
@@ -4598,6 +7558,13 @@ export function install(rt) {
 
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
+      if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        for (const item of posts) {
+          const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
+          if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+        }
+        return
+      }
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       const presented = presentedFiles(post.presented)
@@ -4609,8 +7576,11 @@ export function install(rt) {
         text,
         ...(post.eventSeq === undefined ? {} : { eventSeq: post.eventSeq }),
         ...(post.eventSession === undefined ? {} : { eventSession: post.eventSession }),
+        ...(typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? { rpcId: post.rpcId.trim() } : {}),
+        ...(typeof post.messageId === 'string' && post.messageId !== '' ? { messageId: post.messageId } : {}),
         ...(post.images === undefined ? {} : { images: post.images }),
         ...(post.files === undefined ? {} : { files: post.files }),
+        ...(post.references?.length > 0 ? { hasReferences: true } : {}),
         ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}),
         ...(presented.length > 0 ? { presented } : {}),
         ...(post.via === undefined ? {} : { via: post.via }),
@@ -4623,6 +7593,13 @@ export function install(rt) {
       post._afterSeq = room.seq + 1
     }
     await rt.save()
+    if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+      for (const item of posts) {
+        const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
+        if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+      }
+      return
+    }
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0
@@ -4643,6 +7620,7 @@ export function install(rt) {
 
     const round = {
       roomId: room.id,
+      startedAt: holder.startedAt,
       members: room.members,
       startSeq,
       goalRevision: room.goal?.revision,
@@ -4656,6 +7634,9 @@ export function install(rt) {
       batches: 0,
       from: startSeq,
       ...(holder.anchor !== undefined ? { anchor: holder.anchor } : {}),
+      userIdentities: new Set(
+        userPosts.flatMap(post => roomIdentityKeysOf({ inboxId: post.messageId, rpcId: post.rpcId })),
+      ),
       abort: holder.abort,
       passed: [],
       failed: [],
@@ -4717,9 +7698,16 @@ export function install(rt) {
       // are never woken, however long the post queued, and nothing is scanned or merged
       // a second time (the admission-time merge is the single one).
       const admissionDuplicateIds = post.dedupAdmitted === true ? new Set((post.dedupDuplicateIds ?? []).filter(Boolean)) : undefined
-      const speakers = admissionDuplicateIds === undefined
+      const doneBotsForPost = Number.isInteger(post.ledgerDispatchSeq)
+        ? dispatchedState?.dispatchedBots?.get(post.ledgerDispatchSeq)
+        : undefined
+      const skipSpeakerIds = doneBotsForPost === undefined || doneBotsForPost.size === 0
+        ? post.skipSpeakerIds
+        : new Set([...(post.skipSpeakerIds ?? []), ...doneBotsForPost])
+      const speakers = (admissionDuplicateIds === undefined
         ? opened.speakers
-        : opened.speakers.filter(peer => !admissionDuplicateIds.has(peer.id))
+        : opened.speakers.filter(peer => !admissionDuplicateIds.has(peer.id)))
+        .filter(peer => !(skipSpeakerIds?.has?.(peer.id)))
       let admittedSpeakersForPost
       // The queued-relay marker clears whether or not any speaker survived: a post whose
       // every target was deduplicated (at admission or in `openRoomCall` below) opens NO
@@ -4804,18 +7792,31 @@ export function install(rt) {
           // `dedupeInviteSpeakers` again) — execute the post's task with no work row of
           // their own: register the invite with its poster identity so the original
           // poster's private-DM admission dedup sees the execution while it runs.
-          callIn(round, speakers, postNote ?? 'new message in the group', undefined, {
+          const userMentions = userPost(post) ? mentionsIn(post.text ?? '', everyone, post.references) : undefined
+          const fallbackNote = userMentions !== undefined
+            ? (userMentions.all || userMentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user')
+            : 'new message in the group'
+          const postRpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+          const postInboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+          const pendingNativeLedger = !Number.isInteger(post.ledgerDispatchSeq) && userPost(post) && (postRpcId !== undefined || postInboxId !== undefined)
+            ? findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: postInboxId, rpcId: postRpcId })
+            : undefined
+          const effectiveLedgerSeq = Number.isInteger(post.ledgerDispatchSeq) ? post.ledgerDispatchSeq : pendingNativeLedger?.seq
+          callIn(round, speakers, postNote ?? fallbackNote, undefined, {
             ordered,
             inviteText: post.fullText ?? post.text ?? '',
             activitySeq: afterSeq - 1,
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
+            ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
           })
           if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
             for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
           if (poster !== undefined) expandScopedReports(room.id, poster.id, speakers)
         }
+      } else if (Number.isInteger(post.ledgerDispatchSeq) && (skipSpeakerIds === undefined || skipSpeakerIds.size === 0)) {
+        markRoomLedgerDispatched(room, post.ledgerDispatchSeq, { all: true })
       }
       if (relayParentId !== undefined && speakers.length === 0) clearPendingChildRelay(relayParentId, post.exchangeId)
       if (post.reportBack && poster !== undefined) {
@@ -4892,7 +7893,18 @@ export function install(rt) {
       finalizing.add(room.id)
       rt.roomProgress.delete(key)
       round.to = room.seq
-      rt.ledger.append(bookOf(room.id), { event: 'round', from: round.from, to: round.to, passed: round.passed, failed: round.failed, ...(signal.aborted ? { stopped: true } : {}), time: Date.now() })
+      const roundUserIdentities = round.userIdentities instanceof Set ? [...round.userIdentities] : []
+      rt.ledger.append(bookOf(room.id), {
+        event: 'round',
+        from: round.from,
+        to: round.to,
+        ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
+        userIdentities: roundUserIdentities,
+        passed: round.passed,
+        failed: round.failed,
+        ...(signal.aborted ? { stopped: true } : {}),
+        time: Date.now(),
+      })
     }
     try {
       if (signal.aborted) {
@@ -4911,15 +7923,59 @@ export function install(rt) {
       recordRoundOnReports(room, round, { aborted: signal.aborted })
       await rt.save()
     } finally {
+      onRecoveredFinalized?.()
+      const recoveredSeqs = [...new Set(
+        [...(Array.isArray(queued) ? queued : []), ...posts]
+          .map(post => post?.ledgerDispatchSeq)
+          .filter(Number.isInteger),
+      )]
+      if (recoveredSeqs.length > 0) untrackRecoveredDispatches(room.id, recoveredSeqs)
       finalizing.delete(room.id)
       const later = laterPosts.get(room.id) ?? []
       const stopped = stoppedFinishing.delete(room.id)
-      if (!signal.aborted && !stopped && !disposed && later.length > 0 && rt.roomOf(room.id) === room) {
+      const roomAlive = !disposed
+        && !rt.deletingRooms?.has(room.id)
+        && rt.roomOf(room.id) === room
+        && rt.readOnly?.() === undefined
+      const recoveredSeqSet = recoveredSeqs.length > 0 ? new Set(recoveredSeqs) : undefined
+      const hasUnfinishedRecoveredSeq = recoveredSeqSet !== undefined
+        && pendingRoomLedgerDispatches(room).some(item => recoveredSeqSet.has(item.record.seq))
+      const blockedByPendingHead = hasUnfinishedRecoveredSeq || (!signal.aborted && !stopped && later.length > 0 && hasBlockingPendingLedgerHead(room, later))
+      if (!signal.aborted && !stopped && !disposed && !blockedByPendingHead && later.length > 0 && rt.roomOf(room.id) === room) {
         laterPosts.delete(room.id)
         startRound(room, later, agent)
-      } else if (!disposed) {
+      } else if (!signal.aborted && !stopped && roomAlive && blockedByPendingHead) {
+        // Keep `laterPosts` intact in FIFO order behind partially delivered recovered record(s)
+        // whose remaining member(s) are still pending/unreadable, and retry them before draining.
+        schedulePendingRoomLedgerRetry(room.id, { resetBackoff: true })
         rt.publishFeed?.('live', {})
         void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      } else {
+        const currentStopGen = roomStopGen.get(room.id) ?? 0
+        const postStopLater = roomAlive && (signal.aborted || stopped) && currentStopGen > 0
+          ? later.filter(post => !isPostStoppedByRoomGen(room, post) && Number.isInteger(post?.stopGen) && post.stopGen >= currentStopGen)
+          : []
+        const postStopSet = new Set(postStopLater)
+        const droppedLaterSeqs = later
+          .filter(post => !postStopSet.has(post))
+          .map(post => post?.ledgerDispatchSeq)
+          .filter(Number.isInteger)
+        if (droppedLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, droppedLaterSeqs)
+        const keptLater = later.filter(post => !postStopSet.has(post) && !isPostStoppedByRoomGen(room, post) && !Number.isInteger(post?.ledgerDispatchSeq))
+        if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
+        else laterPosts.delete(room.id)
+        if (postStopLater.length > 0) {
+          startRound(room, postStopLater, agent)
+        } else if (!disposed) {
+          if (!signal.aborted && !stopped && roomAlive) {
+            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { resetBackoff: true })
+            else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
+          } else {
+            clearPendingRoomLedgerRetry(room.id)
+          }
+          rt.publishFeed?.('live', {})
+          void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+        }
       }
     }
   }
@@ -4949,11 +8005,19 @@ export function install(rt) {
       rt.roomInbox.delete(room.id)
       const from = Math.min(room.seq + 1, ...queued.map(post => post.logged).filter(seq => typeof seq === 'number'))
       const anchor = randomUUID()
+      for (const post of queued) {
+        if (post?.botId === undefined) {
+          clearFailedRoomLedgerHandover(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
+        }
+      }
       rt.ledger.append(bookOf(room.id), { event: 'anchor', id: anchor, from, time: Date.now() })
       const running = runningRound(room.id)
       if (running !== undefined) await joinRound(room, running, queued, exec.agent)
       else if (finalizing.has(room.id)) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
-      else {
+      else if (hasBlockingPendingLedgerHead(room, queued)) {
+        laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
+        schedulePendingRoomLedgerRetry(room.id)
+      } else {
         const left = laterPosts.get(room.id) ?? []
         laterPosts.delete(room.id)
         startRound(room, [...left, ...queued], exec.agent, exec.callId, anchor)
@@ -5470,8 +8534,9 @@ export function install(rt) {
           // `record.seq` is the number this line took; it is the seq the caller reports, and it
           // is known even when the write later fails (which throws and reports nothing).
           const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called })
+          const write = lineWrites.get(lineWriteKey(room, record.seq)) ?? rt.ledger.written?.(bookOf(room.id))
           try {
-            await rt.ledger.written?.(bookOf(room.id))
+            await write
           } catch (error) {
             // The receipt was queued before this write; a line the book did not keep has no
             // delivery to report, so its receipt goes with it.
@@ -5507,7 +8572,15 @@ export function install(rt) {
             // line reached no round to be delivered by.
             return undefined
           }
-          if (!noticeOnly && (running.closed || live === undefined || live !== running || live.closed === true)) {
+          const deferExternalToNextRound = postExtra.externalPost === true
+            && !isVisibleRoute(postExtra.route)
+            && live !== undefined
+            && (
+              !canRoundAdmitNewUserLine(live)
+              || (laterPosts.get(room.id)?.length ?? 0) > 0
+              || hasBlockingPendingLedgerHead(room)
+            )
+          if (!noticeOnly && (running.closed || live === undefined || live !== running || live.closed === true || deferExternalToNextRound)) {
             // A post that would join a round that has ended belongs to the next one, which calls
             // its members at the line: one already closed cannot.
             await holdForNextRound(room, [{
@@ -5571,7 +8644,9 @@ export function install(rt) {
 
     // Pure `visible` (zero-wake) post when no round is running and the room already has an
     // anchor: write directly to the group ledger without waking the group Session.
-    const hasAnchor = rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
+    const hasAnchor = typeof rt.ledger.hasAnchor === 'function'
+      ? rt.ledger.hasAnchor(bookOf(room.id))
+      : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
     if (hasAnchor && isVisibleRoute(postExtra.route) && postExtra.reportBack !== true && postExtra.late !== true && !noticeOnly && postExtra.done !== true && postExtra.stopped !== true && postExtra.failed === undefined) {
       const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
       // Nobody waits on this path, so the line is drawn only once the book has it; a refusal
@@ -5647,7 +8722,7 @@ export function install(rt) {
     try {
       const msg = createUserMessage({
         content: [{ type: 'text', text: `[Group post from ${sender.name}]\n${text}` }, ...files.map(attachment => ({ type: 'file', attachment }))],
-        source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId, senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(openingBotPost ? { openingPost: true } : {}), ...postExtra },
+        source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId, stopGen: roomStopGen.get(room.id) ?? 0, senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(openingBotPost ? { openingPost: true } : {}), ...postExtra },
       })
       agent.followup(msg)
       enqueued = true
@@ -6109,100 +9184,300 @@ export function install(rt) {
     held.delete(sessionId)
   }
 
-  async function stopMemberWork(roomId, botId, { wake = true } = {}) {
+  const snapshotMemberStopScope = (room, botId, entryRound) => {
+    const sessionId = rt.own(room?.sessions, botId)
+    const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
+    const liveEntry = sessionId !== undefined ? rt.live.get(sessionId) : undefined
+    const turn = liveEntry?.turn
+    const since = liveEntry?.since
+    const entryRoomRoundSeq = roomRoundSeq.get(room.id) ?? 0
+    const entrySessionTurnSeq = sessionId !== undefined ? (sessionTurnSeq.get(sessionId) ?? 0) : 0
+    const childIdSet = new Set(childIds.filter(id => typeof id === 'string' && id !== ''))
+    const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIdSet.size > 0)
+    const taskRunning = rt.hasRoomTasks?.(room.id, botId) === true
+    const workIds = new Set(listActiveRoomWorks(room.id, { botId }).map(w => w.workId))
+    for (const slot of entryRound?.slots ?? []) {
+      if (slot?.id === botId && typeof slot.workId === 'string' && slot.workId !== '') {
+        workIds.add(slot.workId)
+      }
+    }
+    const jobIds = new Set(
+      sessionId !== undefined
+        ? [
+          ...(rt.runningJobs?.(sessionId) ?? []),
+          ...childIds.flatMap(childId => rt.runningJobs?.(childId) ?? []),
+        ]
+          .map(job => job?.id)
+          .filter(id => typeof id === 'string' && id !== '')
+        : [],
+    )
+    const jobsRunning = jobIds.size > 0
+    const approvalIds = new Set(
+      sessionId !== undefined
+        ? (rt.approvalsView?.() ?? [])
+          .filter((item) => {
+            const raw = rt.approvalById?.(item.id)
+            return raw?.lineageSessionIds?.includes(sessionId) === true
+              || item.sessionId === sessionId
+              || item.ownerSessionId === sessionId
+          })
+          .map(item => item.id)
+          .filter(id => typeof id === 'string' && id !== '')
+        : [],
+    )
+    const approvalsPending = approvalIds.size > 0 || (sessionId !== undefined && (
+      rt.waitsForApproval?.(sessionId) === true
+      || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
+    ))
+    const secretRequestIds = new Set(
+      (rt.own(rt.state?.secretRequests, botId) ?? [])
+        .filter(r => r?.roomId === room.id && (r.status === 'pending' || r.answerPending === true))
+        .map(r => r.id)
+        .filter(id => typeof id === 'string' && id !== ''),
+    )
+    const active = turn !== undefined
+      || (sessionId !== undefined && rt.effortReplayTurn?.(sessionId) !== undefined)
+      || subRunning
+      || taskRunning
+      || workIds.size > 0
+      || jobsRunning
+      || approvalsPending
+      || secretRequestIds.size > 0
+    return {
+      active,
+      entryRound,
+      entryRoomRoundSeq,
+      entrySessionTurnSeq,
+      sessionId,
+      turn,
+      since,
+      subRunning,
+      childIds: childIdSet,
+      taskRunning,
+      workIds,
+      jobsRunning,
+      jobIds,
+      approvalsPending,
+      approvalIds,
+      secretRequestIds,
+    }
+  }
+
+  async function stopMemberWork(roomId, botId, { wake = true, scope } = {}) {
     await rt.load()
     const room = rt.roomOf(roomId)
     const member = rt.botOf(botId)
-    const sessionId = rt.own(room?.sessions, botId)
-    const childIds = sessionId !== undefined ? (rt.descendantSubagentIds?.(sessionId) ?? []) : []
-    const turn = rt.live.get(sessionId)?.turn
-    const turnRunning = turn !== undefined && turn !== rt.effortReplayTurn?.(sessionId)
-    const subRunning = sessionId !== undefined && (rt.hasSubagents?.(sessionId) === true || childIds.length > 0)
-    const taskRunning = rt.hasRoomTasks?.(roomId, botId) === true
-    const hasOpenWork = listActiveRoomWorks(roomId, { botId }).length > 0
-    const jobsRunning = sessionId !== undefined && (
-      (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
-      || childIds.some(childId => (rt.runningJobs?.(childId)?.length ?? 0) > 0)
-    )
-    const approvalsPending = sessionId !== undefined && (
-      rt.waitsForApproval?.(sessionId) === true
-      || childIds.some(childId => rt.waitsForApproval?.(childId) === true)
-    )
     if (room === undefined || member === undefined) return false
+    const target = scope ?? snapshotMemberStopScope(room, botId)
+    // Direct member stop parks any active goal synchronously at stop entry (matching
+    // `stopRoomWork`), so partial failures still park it while post-stop messages wake it.
+    const goalParkSave = wake ? rt.goalUserStopped?.(room.id) : undefined
+    const sessionId = target.sessionId ?? rt.own(room?.sessions, botId)
+    const {
+      entryRoomRoundSeq,
+      entrySessionTurnSeq,
+      turn: targetTurn,
+      since: targetSince,
+      subRunning,
+      childIds: targetChildIds,
+      taskRunning,
+      workIds: targetWorkIds,
+      jobsRunning,
+      jobIds: targetJobIds,
+      approvalsPending,
+      approvalIds: targetApprovalIds,
+      secretRequestIds: targetSecretRequestIds,
+    } = target
+    const turnRunning = targetTurn !== undefined && targetTurn !== rt.effortReplayTurn?.(sessionId)
     const stoppedReplay = sessionId !== undefined && rt.cancelEffortReplay?.(sessionId)
-    const closePrivateRequests = () => rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
-    if (!turnRunning && !stoppedReplay && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
-      if (!closePrivateRequests()) return false
-      await rt.save()
+    const hasOpenWork = targetWorkIds.size > 0
+    const isSameTargetTurn = () => {
+      if (targetTurn === undefined || sessionId === undefined) return false
+      const cur = rt.live.get(sessionId)
+      if (cur === undefined || cur.turn === undefined) return false
+      if (cur.turn !== targetTurn) return false
+      if (targetSince !== undefined && cur.since !== undefined && cur.since !== targetSince) return false
+      if ((sessionTurnSeq.get(sessionId) ?? 0) > entrySessionTurnSeq) return false
       return true
     }
-    clearPresented(room.id, botId)
+    const hasNewerTurnOnSession = () => {
+      if (sessionId === undefined) return false
+      if ((sessionTurnSeq.get(sessionId) ?? 0) > entrySessionTurnSeq) return true
+      const cur = rt.live.get(sessionId)
+      if (cur === undefined || cur.turn === undefined) return false
+      if (targetTurn === undefined) return true
+      return cur.turn !== targetTurn || (targetSince !== undefined && cur.since !== undefined && cur.since !== targetSince)
+    }
+    const isTakenOver = () => (
+      hasNewerTurnOnSession()
+      || (roomRoundSeq.get(room.id) ?? 0) > entryRoomRoundSeq
+      || (scope !== undefined && runningRound(room.id) !== undefined && runningRound(room.id) !== scope.entryRound)
+    )
+    const closePrivateRequests = () => {
+      if (isTakenOver()) {
+        if (targetSecretRequestIds.size === 0 && targetWorkIds.size === 0) return false
+        return rt.cancelStoppedGroupSecretRequests?.(room.id, botId, {
+          includeDirect: targetSecretRequestIds.size > 0,
+          requestIds: targetSecretRequestIds,
+          workIds: targetWorkIds,
+        }) === true
+      }
+      return rt.cancelStoppedGroupSecretRequests?.(room.id, botId, { includeDirect: true }) === true
+    }
+    if (!turnRunning && !stoppedReplay && !subRunning && !taskRunning && !hasOpenWork && !jobsRunning && !approvalsPending) {
+      const liveMemberSession = sessionId !== undefined ? ctx.get?.('agents')?.get?.(sessionId)?.session : undefined
+      if (!closePrivateRequests()) {
+        if (sessionId !== undefined) await rt.stopSubagents?.(sessionId, { flushOnly: true })
+        if (liveMemberSession !== undefined) {
+          await ensureSessionInboxFlushed(ctx, liveMemberSession, {
+            markDirty: false,
+            label: `cancelled member inbox in ${room.name}`,
+          })
+        }
+        if (goalParkSave !== undefined) await goalParkSave
+        return false
+      }
+      await rt.save()
+      if (sessionId !== undefined) await rt.stopSubagents?.(sessionId, { flushOnly: true })
+      if (liveMemberSession !== undefined) {
+        await ensureSessionInboxFlushed(ctx, liveMemberSession, {
+          markDirty: false,
+          label: `cancelled member inbox in ${room.name}`,
+        })
+      }
+      if (goalParkSave !== undefined) await goalParkSave
+      return true
+    }
+    if (!isTakenOver()) clearPresented(room.id, botId)
     let cancelError
     if (sessionId !== undefined) {
       // 1. Stop active parent and subagent turns first so no running turn can spawn
       //    new jobs or approvals mid-cleanup, preserving #2725's ask_back handling.
-      if (turnRunning) {
+      //    Re-verify the exact turn identity across `await rt.resolveAgent(sessionId)`
+      //    so an older stop never cancels a brand-new post-stop turn reusing `sessionId`.
+      if (turnRunning && isSameTargetTurn()) {
         try {
           const agent = await rt.resolveAgent(sessionId)
-          const info = rt.live.get(sessionId)?.info
-          if (!wake && info?.role === 'ask_back' && info.coordWorkId !== undefined) {
-            writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
+          if (isSameTargetTurn()) {
+            const info = rt.live.get(sessionId)?.info
+            if (
+              !wake
+              && info?.role === 'ask_back'
+              && info.coordWorkId !== undefined
+              && (scope === undefined || targetWorkIds.has(info.coordWorkId))
+            ) {
+              writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
+            }
+            const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+            agent.cancel({ kind: 'user' })
+            const inboxAfter = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
+            if (inboxBefore > 0 && inboxAfter < inboxBefore) {
+              markSessionInboxDirty(agent.session)
+            }
+            if (wake && info?.role === 'ask_back') await abortRoomClarification(sessionId, info)
           }
-          agent.cancel({ kind: 'user' })
-          if (wake && info?.role === 'ask_back') await abortRoomClarification(sessionId, info)
         } catch (error) {
           cancelError = error
         }
       }
-      await rt.stopSubagents?.(sessionId)
+      if (!isTakenOver()) {
+        await rt.stopSubagents?.(sessionId)
+      } else if (targetChildIds.size > 0) {
+        await rt.stopSubagents?.(sessionId, { childIds: targetChildIds })
+      }
       // 2. Kill running background shell jobs, clean queued `tool-jobs` inbox notices,
-      //    and cancel pending approvals for the member's session lineage.
-      await rt.stopSessionJobs?.(sessionId, 'stopped in group')
-      rt.cancelApprovals?.(sessionId)
+      //    and cancel pending approvals for the member's session lineage. Once a newer turn
+      //    or round has started (even if it already ended), restrict cleanup strictly to
+      //    exact pre-stop IDs so post-stop background jobs/approvals/subagents survive.
+      if (!isTakenOver()) {
+        await rt.stopSessionJobs?.(sessionId, 'stopped in group')
+      } else if (targetJobIds.size > 0) {
+        await rt.stopSessionJobs?.(sessionId, 'stopped in group', { jobIds: targetJobIds })
+      }
+      if (!isTakenOver()) {
+        rt.cancelApprovals?.(sessionId)
+      } else if (targetApprovalIds.size > 0) {
+        rt.cancelApprovals?.(sessionId, { approvalIds: targetApprovalIds })
+      }
     }
-    if (taskRunning) await rt.stopMemberRoomTasks?.(roomId, botId, 'stopped in group')
+    if (taskRunning && !isTakenOver()) await rt.stopMemberRoomTasks?.(roomId, botId, 'stopped in group')
     if (sessionId !== undefined) {
       // 3. Final sweep for any job/approval/tool-jobs notice that raced in across awaits.
-      await rt.stopSessionJobs?.(sessionId, 'stopped in group')
-      rt.cancelApprovals?.(sessionId)
+      if (!isTakenOver()) {
+        await rt.stopSessionJobs?.(sessionId, 'stopped in group')
+      } else if (targetJobIds.size > 0) {
+        await rt.stopSessionJobs?.(sessionId, 'stopped in group', { jobIds: targetJobIds })
+      }
+      if (!isTakenOver()) {
+        rt.cancelApprovals?.(sessionId)
+      } else if (targetApprovalIds.size > 0) {
+        rt.cancelApprovals?.(sessionId, { approvalIds: targetApprovalIds })
+      }
     }
     if (cancelError !== undefined) throw cancelError
     await stoppedReplay
-    rt.goalTaskReset?.(roomId, botId, 'Stopped by the user')
-    rt.blockTasks?.(roomId, botId, { cause: 'stopped' })
+    const takenOverByNewTurn = isTakenOver()
+    if (!takenOverByNewTurn) {
+      rt.goalTaskReset?.(roomId, botId, 'Stopped by the user', { keepIdle: true })
+      rt.blockTasks?.(roomId, botId, { cause: 'stopped' })
+    }
     if (wake) {
-      closePrivateRequests()
-      const { usedFirstPost } = await exitMemberRoomCalls(room, botId, {
-        member,
-        outcome: 'stopped',
-        firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
-      })
-      if (!usedFirstPost) {
-        say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
+      const closedPrivate = closePrivateRequests()
+      if (!takenOverByNewTurn) {
+        const { usedFirstPost } = await exitMemberRoomCalls(room, botId, {
+          member,
+          outcome: 'stopped',
+          firstPost: () => ({ text: '', extra: { late: true, stopped: true } }),
+        })
+        if (!usedFirstPost) {
+          say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
+          await rt.save()
+        }
+      } else if (closedPrivate) {
         await rt.save()
       }
     } else {
       const handle = writableDb()
-      if (handle !== null) {
+      if (handle !== null && targetWorkIds.size > 0) {
         for (const work of listActiveRoomWorks(room.id, { botId })) {
+          if (!targetWorkIds.has(work.workId)) continue
           handle.stopWork(work.workId, { reason: 'Stopped in group' })
         }
       }
-      closePrivateRequests()
-      say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
-      await rt.save()
+      const closedPrivate = closePrivateRequests()
+      if (!takenOverByNewTurn) {
+        say(room, { who: member.name, botId: member.id, kind: 'stopped', text: '' })
+        await rt.save()
+      } else if (closedPrivate) {
+        await rt.save()
+      }
     }
+    const liveMemberSession = sessionId !== undefined ? ctx.get?.('agents')?.get?.(sessionId)?.session : undefined
+    if (liveMemberSession !== undefined) {
+      await ensureSessionInboxFlushed(ctx, liveMemberSession, {
+        markDirty: false,
+        label: `cancelled member inbox in ${room.name}`,
+      })
+    }
+    if (goalParkSave !== undefined) await goalParkSave
     return true
   }
   rt.stopMemberWork = stopMemberWork
 
-  async function cancelRoomQueues(room) {
+  async function cancelRoomQueues(room, { bumpGen = true, stopGenLimit, skipMemberFlushIds } = {}) {
+    if (bumpGen) bumpRoomStopGen(room.id)
+    const isFreshPostStopBotPost = (post) => (
+      Number.isInteger(stopGenLimit)
+      && Number.isInteger(post?.stopGen)
+      && post.stopGen >= stopGenLimit
+    )
     const cancelPending = (list) => {
       const kept = []
       for (const post of list) {
-        if (isBotPendingPost(post)) {
+        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
+          stoppedDequeuedPosts.add(post)
         } else {
           kept.push(post)
         }
@@ -6215,22 +9490,79 @@ export function install(rt) {
     const keptInbox = cancelPending(rt.roomInbox.get(room.id) ?? [])
     if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
     else rt.roomInbox.delete(room.id)
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      const list = byRoom.get(room.id)
+      if (!Array.isArray(list) || list.length === 0) continue
+      for (const post of list) {
+        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
+          rememberStoppedRelay(post.exchangeId)
+          rememberStoppedRelay(post.reportId)
+          stoppedDequeuedPosts.add(post)
+        }
+      }
+    }
+    let roomAgent
     try {
-      const roomAgent = await rt.resolveAgent(rt.sessionOfRoom(room))
-      if (typeof roomAgent?.inbox?.remove === 'function') {
-        for (const lane of [roomAgent.inbox.nextStep, roomAgent.inbox.nextTurn]) {
-          for (const message of Array.from(lane ?? [])) {
-            const src = message?.source
-            const cancelable = src?.kind === SOURCE_KIND
-              && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))
-            if (!cancelable) continue
-            rememberStoppedRelay(src.exchangeId)
-            rememberStoppedRelay(src.reportId)
-            roomAgent.inbox.remove(message.id)
+      roomAgent = await rt.resolveAgent(rt.sessionOfRoom(room))
+    } catch {}
+    if (roomAgent === undefined) {
+      roomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    }
+    let roomInboxChanged = false
+    if (typeof roomAgent?.inbox?.remove === 'function') {
+      for (const lane of [roomAgent.inbox.nextStep, roomAgent.inbox.nextTurn]) {
+        for (const message of Array.from(lane ?? [])) {
+          const src = message?.source
+          if (isFreshPostStopBotPost(src)) continue
+          const cancelable = src?.kind === SOURCE_KIND
+            && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))
+          if (!cancelable) continue
+          rememberStoppedRelay(src.exchangeId)
+          rememberStoppedRelay(src.reportId)
+          if (roomAgent.inbox.remove(message.id) !== false) roomInboxChanged = true
+        }
+      }
+      if (pruneCommittedRoomInbox(room, roomAgent) > 0) roomInboxChanged = true
+    }
+    const flushErrors = []
+    if (roomAgent?.session !== undefined) {
+      try {
+        await ensureSessionInboxFlushed(ctx, roomAgent.session, {
+          markDirty: roomInboxChanged,
+          label: `cancelled room relays in ${room.name}`,
+        })
+      } catch (error) {
+        flushErrors.push(error)
+      }
+    }
+    const liveAgents = ctx.get?.('agents')
+    if (typeof liveAgents?.get === 'function') {
+      for (const botId of room.members ?? []) {
+        for (const sid of memberSessionIdsForRoom(room, botId)) {
+          const liveMember = liveAgents.get(sid)
+          if (liveMember === undefined) continue
+          const prunedMember = pruneCancelledMemberRoomInbox(room.id, botId, liveMember) > 0
+          if (!skipMemberFlushIds?.has(botId)) {
+            try {
+              await rt.stopSubagents?.(sid, { flushOnly: true })
+            } catch (error) {
+              flushErrors.push(error)
+            }
+          }
+          if (liveMember.session !== undefined && (prunedMember || !skipMemberFlushIds?.has(botId))) {
+            try {
+              await ensureSessionInboxFlushed(ctx, liveMember.session, {
+                markDirty: prunedMember,
+                label: `cancelled member inbox in ${room.name}`,
+              })
+            } catch (error) {
+              flushErrors.push(error)
+            }
           }
         }
       }
-    } catch {}
+    }
+    if (flushErrors.length > 0) throw flushErrors[0]
   }
 
   async function stopOtherRoomWork(roomId, keepBotId) {
@@ -6238,10 +9570,13 @@ export function install(rt) {
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
     const running = runningRound(room.id)
+    let cancelledLedger = false
     if (running !== undefined && Array.isArray(running.slots)) {
       for (const slot of running.slots) {
         if (slot.id === keepBotId || slot.status !== 'waiting') continue
         slot.status = 'cancelled'
+        if (slot.ledgerDispatchSeqs?.size > 0) cancelledLedger = true
+        markSlotLedgerDispatched(room, slot, { cancelled: true })
         if (slot.workId !== undefined) writableDb()?.stopWork(slot.workId, { reason: 'Stopped other room work' })
       }
       running.nudge?.()
@@ -6256,15 +9591,394 @@ export function install(rt) {
         rt.warn('ds-bot: stopping work in %s failed: %s', room.name, result.reason)
       }
     }
-    await cancelRoomQueues(room)
+    try {
+      await cancelRoomQueues(room)
+    } catch (error) {
+      rt.warn('ds-bot: flushing cancelled room queues in %s failed: %s', room.name, error)
+    }
+    if (cancelledLedger) {
+      try { await rt.ledger.written?.(bookOf(room.id)) } catch {}
+    }
     return stopped
   }
   rt.stopOtherRoomWork = stopOtherRoomWork
+
+  // Independently cancels EVERY uncompleted ledger-owned user dispatch in `room`, including
+  // active/waiting slots, in-flight drains, in-flight recovered dispatches, `laterPosts`,
+  // and `roomInbox` entries (unlike `pendingRoomLedgerDispatches`, which only lists items
+  // currently eligible for recovery).
+  const cancelAllPendingRoomLedgerDispatches = (
+    room,
+    { extraRoomEvents, cancelWrites, scope, excludeKeys, coldOnly = false, targetRound, hasTargetRound = false } = {},
+  ) => {
+    if (room === undefined) return 0
+    pendingColdRoomReconstructions.delete(room.id)
+    const book = bookOf(room.id)
+    const hasBook = typeof rt.ledger?.hasBook !== 'function' || rt.ledger.hasBook(book)
+    const records = hasBook ? (rt.ledger?.records?.(book) ?? []) : []
+    const needsSeqLookup = scope !== undefined || excludeKeys !== undefined
+    const recordsBySeq = needsSeqLookup
+      ? new Map(records.filter(r => r !== null && typeof r === 'object' && r.event === undefined && Number.isInteger(r.seq)).map(r => [r.seq, r]))
+      : undefined
+    const isExcludedIdentity = (identity) => (
+      excludeKeys !== undefined && roomIdentityKeysOf(identity).some(k => excludeKeys.has(k))
+    )
+    const inIdentityScope = (identity) => {
+      if (isExcludedIdentity(identity)) return false
+      if (scope === undefined) return true
+      return roomIdentityKeysOf(identity).some(k => scope.keys.has(k))
+    }
+    const inSeqScope = (seq, meta) => {
+      if (meta !== undefined && isExcludedIdentity(meta)) return false
+      const rec = recordsBySeq?.get(seq)
+      if (rec !== undefined && isExcludedIdentity({ inboxId: rec.messageId, rpcId: rec.rpcId })) return false
+      if (scope === undefined) return true
+      if (scope.seqs.has(seq)) return true
+      if (meta !== undefined && inIdentityScope(meta)) return true
+      if (rec !== undefined && inIdentityScope({ inboxId: rec.messageId, rpcId: rec.rpcId })) return true
+      return false
+    }
+    const { dispatchedAll } = dispatchedStateOf(records)
+    const toCancel = new Set()
+    const seqMeta = new Map()
+    const noteSeqMeta = (seq, { inboxId, rpcId } = {}) => {
+      if (!Number.isInteger(seq)) return
+      const existing = seqMeta.get(seq) ?? {}
+      const nextRpc = existing.rpcId ?? (typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined)
+      const nextMsg = existing.messageId ?? (typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined)
+      if (nextRpc !== undefined || nextMsg !== undefined) seqMeta.set(seq, { rpcId: nextRpc, messageId: nextMsg })
+    }
+    const collectSeq = (seq, meta) => {
+      if (!Number.isInteger(seq)) return
+      if (!inSeqScope(seq, meta)) return
+      if (meta !== undefined) noteSeqMeta(seq, meta)
+      if (dispatchedAll?.has(seq) === true) return
+      toCancel.add(seq)
+    }
+    const postLedgerSeqOf = (post) => {
+      if (Number.isInteger(post?.ledgerDispatchSeq)) return post.ledgerDispatchSeq
+      if (post?.botId !== undefined) return undefined
+      return findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })?.seq
+    }
+    for (const record of records) {
+      if (
+        record === null
+        || typeof record !== 'object'
+        || record.kind !== undefined
+        || record.botId !== undefined
+        || record.session === true
+        || record.event !== undefined
+        || record.dispatch !== 'pending'
+        || !Number.isInteger(record.seq)
+      ) continue
+      collectSeq(record.seq, { inboxId: record.messageId, rpcId: record.rpcId })
+    }
+    const activeRound = hasTargetRound ? targetRound : runningRound(room.id)
+    if (activeRound !== undefined && Array.isArray(activeRound.slots)) {
+      for (const slot of activeRound.slots) {
+        if (scope === undefined && slot.status === 'waiting') slot.status = 'cancelled'
+        if (slot.ledgerDispatchSeqs instanceof Set) {
+          for (const seq of slot.ledgerDispatchSeqs) collectSeq(seq)
+        }
+      }
+    }
+    const toCancelIdentities = new Map()
+    const collectIdentityCancel = ({ inboxId, rpcId } = {}) => {
+      const trimmedRpc = typeof rpcId === 'string' && rpcId.trim() !== '' ? rpcId.trim() : undefined
+      const trimmedMsg = typeof inboxId === 'string' && inboxId.trim() !== '' ? inboxId.trim() : undefined
+      if (trimmedRpc === undefined && trimmedMsg === undefined) return
+      if (!inIdentityScope({ inboxId: trimmedMsg, rpcId: trimmedRpc })) return
+      clearFailedRoomLedgerHandover(room.id, { inboxId: trimmedMsg, rpcId: trimmedRpc })
+      if (isRoomIdentityCancelled(room, { inboxId: trimmedMsg, rpcId: trimmedRpc })) return
+      const key = trimmedRpc !== undefined ? `rpc:${trimmedRpc}` : `msg:${trimmedMsg}`
+      if (!toCancelIdentities.has(key)) toCancelIdentities.set(key, { inboxId: trimmedMsg, rpcId: trimmedRpc })
+    }
+    const drains = inFlightRoomDrains.get(room.id)
+    if (drains !== undefined) {
+      for (const entry of drains) {
+        if (Number.isInteger(entry.seq)) collectSeq(entry.seq, { inboxId: entry.inboxId, rpcId: entry.rpcId })
+        else collectIdentityCancel({ inboxId: entry.inboxId, rpcId: entry.rpcId })
+      }
+    }
+    const recovering = inFlightRecoveredDispatches.get(room.id)
+    if (recovering !== undefined) {
+      for (const seq of recovering) collectSeq(seq)
+    }
+    const collectUserPostCancel = (post) => {
+      if (post === null || typeof post !== 'object') return
+      const seq = postLedgerSeqOf(post)
+      if (Number.isInteger(seq)) {
+        collectSeq(seq, { inboxId: post.messageId, rpcId: post.rpcId })
+        return
+      }
+      if (post.botId !== undefined) return
+      collectIdentityCancel({ inboxId: post.messageId, rpcId: post.rpcId })
+    }
+    for (const list of [laterPosts.get(room.id), rt.roomInbox.get(room.id)]) {
+      for (const post of list ?? []) collectUserPostCancel(post)
+    }
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      for (const post of byRoom.get(room.id) ?? []) collectUserPostCancel(post)
+    }
+    const liveRoomAgent = coldOnly ? undefined : ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    if (liveRoomAgent?.inbox !== undefined) {
+      for (const laneName of ['nextStep', 'nextTurn']) {
+        for (const message of Array.from(liveRoomAgent.inbox[laneName] ?? [])) {
+          if (message?.source?.kind !== 'user') continue
+          const inboxId = typeof message.id === 'string' && message.id !== '' ? message.id : undefined
+          const rpcId = typeof message.source?.rpcId === 'string' && message.source.rpcId.trim() !== ''
+            ? message.source.rpcId.trim()
+            : undefined
+          if (inboxId === undefined && rpcId === undefined) continue
+          const matchedSeq = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId, rpcId })?.seq
+          if (Number.isInteger(matchedSeq)) collectSeq(matchedSeq, { inboxId, rpcId })
+          else collectIdentityCancel({ inboxId, rpcId })
+        }
+      }
+    }
+    const preStepSet = coldOnly ? undefined : inFlightPreStepRoomMessages.get(room.id)
+    if (preStepSet !== undefined) {
+      for (const { inboxId, rpcId } of preStepSet) {
+        const matchedSeq = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId, rpcId })?.seq
+        if (Number.isInteger(matchedSeq)) collectSeq(matchedSeq, { inboxId, rpcId })
+        else collectIdentityCancel({ inboxId, rpcId })
+      }
+    }
+    // Also cancel any live room-session user turn whose original ledger append rolled back
+    // (no ledger row in `records` and no `tool/call` / `assistant/message` yet), as well as
+    // any confirmed user message still pending in or already claimed from DSH's native inbox
+    // before its `user/message` event lands.
+    const liveRoomSession = coldOnly ? undefined : liveSessionOf(rt.sessionOfRoom(room))
+    const sessionEvents = typeof liveRoomSession?.snapshotEvents === 'function'
+      ? liveRoomSession.snapshotEvents()
+      : (Array.isArray(extraRoomEvents) ? extraRoomEvents : undefined)
+    if (Array.isArray(sessionEvents) && sessionEvents.length > 0) {
+      for (const { inboxId, rpcId } of [
+        ...collectUnlandedSessionInboxUserMessages(sessionEvents),
+        ...collectAbortedStoppedUnlandedRoomClaims(sessionEvents),
+      ]) {
+        const matchedSeq = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId, rpcId })?.seq
+        if (Number.isInteger(matchedSeq)) collectSeq(matchedSeq, { inboxId, rpcId })
+        else if (!isAsyncRelayCoveredByCompletedRound(records, { rpcId, inboxId })) collectIdentityCancel({ inboxId, rpcId })
+      }
+      const unhandled = collectUnhandledNativeRoomTurns(sessionEvents, { includeOpenTurn: true, includeAsyncRelayed: true })
+      for (const { rpcId, inboxId, asyncRelay, relayAnchor } of unhandled) {
+        if (asyncRelay === true && isAsyncRelayCoveredByCompletedRound(records, { rpcId, inboxId, relayAnchor })) continue
+        const hasRow = records.some(rec => (
+          rec !== null
+          && typeof rec === 'object'
+          && rec.event === undefined
+          && rec.session !== true
+          && ((rpcId !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === rpcId)
+            || (inboxId !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === inboxId))
+        ))
+        if (!hasRow) collectIdentityCancel({ inboxId, rpcId })
+      }
+    }
+    let cancelled = 0
+    for (const seq of toCancel) {
+      const meta = seqMeta.get(seq)
+      markRoomLedgerDispatched(room, seq, { all: true, cancelled: true, ...meta })
+      const w = rt.ledger.written?.(book)
+      if (w !== undefined) {
+        w.catch(() => {})
+        cancelWrites?.push({ write: w, seq, ...(meta?.inboxId !== undefined ? { inboxId: meta.inboxId } : {}), ...(meta?.rpcId !== undefined ? { rpcId: meta.rpcId } : {}) })
+      }
+      cancelled += 1
+    }
+    if (toCancelIdentities.size > 0 && typeof rt.ledger?.append === 'function') {
+      for (const { inboxId, rpcId } of toCancelIdentities.values()) {
+        rt.ledger.append(book, {
+          event: 'dispatched',
+          all: true,
+          cancelled: true,
+          ...(rpcId !== undefined ? { rpcId } : {}),
+          ...(inboxId !== undefined ? { messageId: inboxId } : {}),
+          time: Date.now(),
+        })
+        const w = rt.ledger.written?.(book)
+        if (w !== undefined) {
+          w.catch(() => {})
+          cancelWrites?.push({ write: w, inboxId, rpcId })
+        }
+        cancelled += 1
+      }
+    }
+    if (toCancel.size > 0) untrackRecoveredDispatches(room.id, [...toCancel])
+    const stripCancelledLedgerPosts = list => list.filter((post) => {
+      const seq = postLedgerSeqOf(post)
+      if (Number.isInteger(seq) && (toCancel.has(seq) || dispatchedAll?.has(seq) === true)) return false
+      if (post?.botId === undefined) {
+        const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+        const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+        if (isRoomIdentityCancelled(room, { inboxId, rpcId })) return false
+      }
+      return true
+    })
+    const currentLater = laterPosts.get(room.id)
+    if (currentLater !== undefined) {
+      const kept = stripCancelledLedgerPosts(currentLater)
+      if (kept.length > 0) laterPosts.set(room.id, kept)
+      else laterPosts.delete(room.id)
+    }
+    const currentInbox = rt.roomInbox.get(room.id)
+    if (currentInbox !== undefined) {
+      const kept = stripCancelledLedgerPosts(currentInbox)
+      if (kept.length > 0) rt.roomInbox.set(room.id, kept)
+      else rt.roomInbox.delete(room.id)
+    }
+    return cancelled
+  }
+
+  const stoppingRoomDepth = new Map()
+  const activeStopGuards = new Map()
+  const strippedPreStepByTurn = new Map()
+  const isStoppingRoom = roomId => (stoppingRoomDepth.get(roomId) ?? 0) > 0
+  const noteStrippedPreStep = (sid, turn, keys) => {
+    if (typeof sid !== 'string' || sid === '' || !Number.isInteger(turn) || keys.length === 0) return
+    let entry = strippedPreStepByTurn.get(sid)
+    if (entry === undefined || entry.turn !== turn) {
+      entry = { turn, keys: new Set() }
+      strippedPreStepByTurn.set(sid, entry)
+    }
+    for (const k of keys) entry.keys.add(k)
+  }
+  const isStrippedInPreStepTurn = (sid, turn, identity) => {
+    if (typeof sid !== 'string' || sid === '') return false
+    const entry = strippedPreStepByTurn.get(sid)
+    if (entry === undefined) return false
+    if (Number.isInteger(turn) && entry.turn !== turn) return false
+    return roomIdentityKeysOf(identity).some(k => entry.keys.has(k))
+  }
+
+  const prependRoomClaimEntries = (roomAgent, entries) => {
+    if (typeof roomAgent?.inbox?.prepend !== 'function' || !Array.isArray(entries) || entries.length === 0) {
+      return { restored: false, restoredUsers: 0, expectedUsers: 0 }
+    }
+    const existingPendingIds = new Set([
+      ...(roomAgent.inbox.nextStep ?? []).map(m => m?.id),
+      ...(roomAgent.inbox.nextTurn ?? []).map(m => m?.id),
+    ].filter(Boolean))
+    let restoredUsers = 0
+    let expectedUsers = 0
+    for (const entry of [...entries].reverse()) {
+      if (entry?.message === undefined) continue
+      expectedUsers += 1
+      const lane = entry.target === 'next-step' ? 'next-step' : 'next-turn'
+      const bundle = [entry.message, ...(entry.companionMessages ?? [])]
+      let userAvailable = entry.message.id !== undefined && existingPendingIds.has(entry.message.id)
+      for (const msg of [...bundle].reverse()) {
+        if (msg === undefined) continue
+        if (msg.id !== undefined && existingPendingIds.has(msg.id)) continue
+        roomAgent.inbox.prepend(lane, msg)
+        if (msg.id !== undefined) existingPendingIds.add(msg.id)
+        if (msg === entry.message) userAvailable = true
+      }
+      if (userAvailable) restoredUsers += 1
+    }
+    return {
+      restored: restoredUsers === expectedUsers && expectedUsers === entries.length,
+      restoredUsers,
+      expectedUsers,
+    }
+  }
+
+  const unrestoredAbortedStoppedClaimsIn = (room, events) => {
+    if (room === undefined || !Array.isArray(events) || events.length === 0) return []
+    const aborted = collectAbortedStoppedUnlandedRoomClaims(events)
+    if (aborted.length === 0) return []
+    return aborted.filter((entry) => {
+      if (isRoomIdentityCancelPersisted(room, entry)) return false
+      if (findRoomLedgerHandover(room.id, entry).persisted === true) return false
+      if (eventsHaveRoomNativeUserMessage(events, entry)) return false
+      return true
+    })
+  }
+
+  const restoreAbortedStoppedRoomClaims = async (roomOrId, roomAgent) => {
+    const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (
+      room === undefined
+      || roomAgent === undefined
+      || disposed
+      || rt.deletingRooms?.has(room.id)
+      || rt.roomOf(room.id) !== room
+      || rt.readOnly?.() !== undefined
+      || isStoppingRoom(room.id)
+      || typeof roomAgent.session?.snapshotEvents !== 'function'
+    ) return 0
+    const toRestore = unrestoredAbortedStoppedClaimsIn(room, roomAgent.session.snapshotEvents())
+    if (toRestore.length === 0) return 0
+    const { restoredUsers } = prependRoomClaimEntries(roomAgent, toRestore)
+    if (restoredUsers === 0) return 0
+    if (roomAgent.session !== undefined && typeof ctx.sessions?.flush === 'function') {
+      try {
+        const flushed = await ctx.sessions.flush(roomAgent.session)
+        if (flushed === false) {
+          schedulePendingRoomLedgerRetry(room.id)
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: flushing restored stopped-aborted room claims in %s failed: %s', room.name, error?.message ?? error)
+        schedulePendingRoomLedgerRetry(room.id)
+      }
+    }
+    return restoredUsers
+  }
+
+  const wakePendingRoomAgentInbox = (roomOrId, roomAgent) => {
+    if (roomAgent === undefined || disposed || rt.readOnly?.() !== undefined) return
+    if (roomOrId !== undefined) pruneCommittedRoomInbox(roomOrId, roomAgent)
+    const nextTurn = roomAgent.inbox?.nextTurn ?? []
+    const nextStep = roomAgent.inbox?.nextStep ?? []
+    const target = nextTurn.length > 0 ? 'next-turn' : (nextStep.length > 0 ? 'next-step' : undefined)
+    const tail = target === 'next-turn' ? nextTurn.at(-1) : (target === 'next-step' ? nextStep.at(-1) : undefined)
+    if (tail !== undefined && typeof roomAgent.send === 'function' && roomAgent.inbox?.remove?.(tail.id) === true) {
+      roomAgent.send(tail, target, true)
+    }
+  }
 
   async function stopRoomWork(roomId) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
+    stoppingRoomDepth.set(room.id, (stoppingRoomDepth.get(room.id) ?? 0) + 1)
+    // Capture the exact pre-stop runtime boundary SYNCHRONOUSLY before any `await` (including
+    // cold session evidence reads) so any message, agent, round, or member work confirmed after
+    // stop entry is strictly outside this stop's cancellation and slot-abort scope.
+    const roomSid = rt.sessionOfRoom(room)
+    const entryRound = runningRound(room.id)
+    const entryFinalizing = finalizing.has(room.id)
+    const round = entryRound !== undefined || entryFinalizing
+    const entryHadLiveSession = liveSessionOf(roomSid) !== undefined
+    const entryLiveRoomAgent = ctx.get?.('agents')?.get?.(roomSid)
+    const entryMemberTargets = room.members
+      .map(botId => ({ botId, scope: snapshotMemberStopScope(room, botId, entryRound) }))
+      .filter(item => item.scope.active)
+    const entryWorkIds = new Set(listActiveRoomWorks(room.id).map(w => w.workId))
+    const needsColdBoundary = !entryHadLiveSession
+      && typeof rt.readSessionEvidence === 'function'
+      && typeof roomSid === 'string'
+      && roomSid !== ''
+    const coldBoundaryGate = needsColdBoundary ? Promise.withResolvers() : undefined
+    const stopGuard = {
+      postStopKeys: new Set(),
+      restoring: false,
+      coldBoundaryReady: coldBoundaryGate?.promise,
+      preStepStripDone: new Set(),
+    }
+    const releaseColdBoundary = () => {
+      if (coldBoundaryGate !== undefined) {
+        stopGuard.coldBoundaryReady = undefined
+        coldBoundaryGate.resolve()
+      }
+    }
+    let guards = activeStopGuards.get(room.id)
+    if (guards === undefined) {
+      guards = new Set()
+      activeStopGuards.set(room.id, guards)
+    }
+    guards.add(stopGuard)
+    try {
     const failures = []
     const attempt = async (work) => {
       try {
@@ -6275,32 +9989,396 @@ export function install(rt) {
         return false
       }
     }
-    const round = rt.roomActive(room.id)
-    if (round) await attempt(async () => rt.stopRoomRound(room.id))
-    const memberResults = await Promise.allSettled(room.members.map(botId => stopMemberWork(room.id, botId, { wake: false })))
+    const isCancelEntryPersisted = (entry) => (
+      Number.isInteger(entry.seq)
+        ? isRoomLedgerSeqCancelPersisted(room, entry.seq)
+        : isRoomIdentityCancelPersisted(room, { inboxId: entry.inboxId, rpcId: entry.rpcId })
+    )
+    const settleCancelWrites = async (entries) => {
+      if (entries.length === 0) return []
+      const settled = await Promise.allSettled(entries.map(entry => entry.write))
+      const unresolved = []
+      for (let i = 0; i < entries.length; i += 1) {
+        if (settled[i].status === 'rejected' && !isCancelEntryPersisted(entries[i])) {
+          unresolved.push({ entry: entries[i], reason: settled[i].reason })
+        }
+      }
+      return unresolved
+    }
+    const settleAndRetryCancelEntries = async (entries) => {
+      if (entries.length === 0) return []
+      const unresolved = await settleCancelWrites(entries)
+      if (unresolved.length === 0) return []
+      const retryWrites = []
+      const book = bookOf(room.id)
+      for (const { entry } of unresolved) {
+        if (isCancelEntryPersisted(entry)) continue
+        if (Number.isInteger(entry.seq)) {
+          markRoomLedgerDispatched(room, entry.seq, {
+            all: true,
+            cancelled: true,
+            ...(entry.inboxId !== undefined ? { messageId: entry.inboxId } : {}),
+            ...(entry.rpcId !== undefined ? { rpcId: entry.rpcId } : {}),
+          })
+          const w = rt.ledger.written?.(book)
+          if (w !== undefined) {
+            w.catch(() => {})
+            retryWrites.push({ write: w, seq: entry.seq, inboxId: entry.inboxId, rpcId: entry.rpcId })
+          }
+          cancelledDispatches += 1
+        } else if ((entry.inboxId !== undefined || entry.rpcId !== undefined) && typeof rt.ledger?.append === 'function') {
+          rt.ledger.append(book, {
+            event: 'dispatched',
+            all: true,
+            cancelled: true,
+            ...(entry.rpcId !== undefined ? { rpcId: entry.rpcId } : {}),
+            ...(entry.inboxId !== undefined ? { messageId: entry.inboxId } : {}),
+            time: Date.now(),
+          })
+          const w = rt.ledger.written?.(book)
+          if (w !== undefined) {
+            w.catch(() => {})
+            retryWrites.push({ write: w, inboxId: entry.inboxId, rpcId: entry.rpcId })
+          }
+          cancelledDispatches += 1
+        }
+      }
+      const retryUnresolved = await settleCancelWrites(retryWrites)
+      const stillUnresolved = unresolved.filter(({ entry }) => !isCancelEntryPersisted(entry))
+      return retryUnresolved.length > 0 ? retryUnresolved : stillUnresolved
+    }
+    clearPendingRoomLedgerRetry(room.id)
+    bumpRoomStopGen(room.id)
+    const stopEntryGen = roomStopGen.get(room.id) ?? 0
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      const list = byRoom.get(room.id)
+      if (!Array.isArray(list) || list.length === 0) continue
+      for (const post of list) {
+        if (isBotPendingPost(post)) {
+          rememberStoppedRelay(post.exchangeId)
+          rememberStoppedRelay(post.reportId)
+          stoppedDequeuedPosts.add(post)
+        }
+      }
+    }
+    const hadPendingColdReconstruction = pendingColdRoomReconstructions.has(room.id)
+    const cancelWrites = []
+    let cancelledDispatches = cancelAllPendingRoomLedgerDispatches(room, {
+      cancelWrites,
+      excludeKeys: stopGuard.postStopKeys,
+      coldOnly: !entryHadLiveSession,
+      hasTargetRound: true,
+      targetRound: entryRound,
+    })
+    if (round) {
+      try {
+        rt.stopRoomRound(room.id, entryRound, { hasTargetRound: true, stopFinalizing: entryFinalizing })
+      } catch (error) {
+        rt.warn('ds-bot: stopping work in %s failed: %s', room.name, error)
+        failures.push(error)
+      }
+    }
+    stopRoomReports(room.id)
+    const goalParkSave = rt.goalUserStopped?.(room.id)
+    // Establish the old-turn admission barrier BEFORE entering any async cleanup/retry stage
+    // using the agent snapshot from stop entry (never a brand-new post-stop agent created while
+    // cold session evidence was being read).
+    const claimedBeforeStop = []
+    const preStopRoomAgent = entryLiveRoomAgent
+    let abortedPreStopAgent = false
+    let preStopTurnEndCount = 0
+    if (
+      preStopRoomAgent?.status === 'running'
+      && typeof preStopRoomAgent.session?.snapshotEvents === 'function'
+    ) {
+      const preStopEvents = preStopRoomAgent.session.snapshotEvents()
+      preStopTurnEndCount = preStopEvents.filter(ev => ev?.type === 'turn/end').length
+      const initialClaimed = collectActiveTurnUnlandedClaimedUserMessages(preStopEvents)
+      if (initialClaimed.length > 0) {
+        claimedBeforeStop.push(...initialClaimed)
+        preStopRoomAgent.cancel?.({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
+        abortedPreStopAgent = true
+      }
+    }
+    let coldRoomEvents
+    const settledColdCancelEntries = []
+    const failedColdCancelKeys = new Set()
+    const failedColdCancelSeqs = new Set()
+    if (needsColdBoundary) {
+      try {
+        const evidence = await rt.readSessionEvidence(roomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+        if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+          coldRoomEvents = evidence.events
+        } else if (hadPendingColdReconstruction && evidence?.status === 'error') {
+          failures.push(evidence.error instanceof Error ? evidence.error : new Error(String(evidence.error ?? 'room session evidence unreadable')))
+        }
+      } catch (error) {
+        if (hadPendingColdReconstruction) failures.push(error)
+      }
+      if (Array.isArray(coldRoomEvents) && coldRoomEvents.length > 0) {
+        const coldCancelWrites = []
+        cancelledDispatches += cancelAllPendingRoomLedgerDispatches(room, {
+          extraRoomEvents: coldRoomEvents,
+          cancelWrites: coldCancelWrites,
+          excludeKeys: stopGuard.postStopKeys,
+          coldOnly: true,
+          hasTargetRound: true,
+          targetRound: entryRound,
+        })
+        if (coldCancelWrites.length > 0) {
+          // Converge cold cancel writes ONCE before releasing `coldBoundaryReady`: every cold
+          // pre-stop identity either durably persists its cancel record (so `agent/pre-step`
+          // strips it cleanly) or fails explicitly and is excluded from later passes so an
+          // already-admitted input can never receive a contradictory late tombstone.
+          const failedCold = await settleAndRetryCancelEntries(coldCancelWrites)
+          for (const { entry, reason } of failedCold) {
+            rt.warn('ds-bot: persisting room cancel record in %s failed: %s', room.name, reason)
+            failures.push(reason)
+            if (Number.isInteger(entry.seq)) failedColdCancelSeqs.add(entry.seq)
+            for (const k of roomIdentityKeysOf(entry)) failedColdCancelKeys.add(k)
+          }
+          for (const entry of coldCancelWrites) {
+            if (isCancelEntryPersisted(entry)) settledColdCancelEntries.push(entry)
+          }
+        }
+      }
+      releaseColdBoundary()
+      if (stopGuard.preStepStripDone.size > 0) {
+        await Promise.allSettled(stopGuard.preStepStripDone)
+      }
+    }
+    const stopExcludeKeys = failedColdCancelKeys.size > 0
+      ? new Set([...stopGuard.postStopKeys, ...failedColdCancelKeys])
+      : stopGuard.postStopKeys
+    const stopScopeSeqs = new Set()
+    const stopScopeKeys = new Set()
+    const noteStopScopeIdentity = ({ inboxId, rpcId } = {}) => {
+      const keys = roomIdentityKeysOf({ inboxId, rpcId })
+      if (keys.some(k => stopExcludeKeys.has(k))) return
+      for (const k of keys) stopScopeKeys.add(k)
+    }
+    for (const entry of [...cancelWrites, ...settledColdCancelEntries]) {
+      if (Number.isInteger(entry.seq) && !failedColdCancelSeqs.has(entry.seq)) stopScopeSeqs.add(entry.seq)
+      noteStopScopeIdentity(entry)
+    }
+    for (const entry of claimedBeforeStop) noteStopScopeIdentity(entry)
+    for (const item of pendingRoomLedgerDispatches(room, { includeInFlight: true })) {
+      const recKeys = roomIdentityKeysOf({ inboxId: item.record?.messageId, rpcId: item.record?.rpcId })
+      if (recKeys.some(k => stopExcludeKeys.has(k))) continue
+      if (Number.isInteger(item.record?.seq) && !failedColdCancelSeqs.has(item.record.seq)) stopScopeSeqs.add(item.record.seq)
+      noteStopScopeIdentity({ inboxId: item.record?.messageId, rpcId: item.record?.rpcId })
+    }
+    for (const drain of inFlightRoomDrains.get(room.id) ?? []) {
+      const drainKeys = roomIdentityKeysOf(drain)
+      if (drainKeys.some(k => stopExcludeKeys.has(k))) continue
+      if (Number.isInteger(drain?.seq) && !failedColdCancelSeqs.has(drain.seq)) stopScopeSeqs.add(drain.seq)
+      noteStopScopeIdentity(drain)
+    }
+    if (entryHadLiveSession) {
+      for (const entry of inFlightPreStepRoomMessages.get(room.id) ?? []) {
+        noteStopScopeIdentity(entry)
+      }
+    }
+    for (const list of [laterPosts.get(room.id), rt.roomInbox.get(room.id)]) {
+      for (const post of list ?? []) {
+        const postKeys = post?.botId === undefined ? roomIdentityKeysOf({ inboxId: post?.messageId, rpcId: post?.rpcId }) : []
+        if (postKeys.some(k => stopExcludeKeys.has(k))) continue
+        if (Number.isInteger(post?.ledgerDispatchSeq) && !failedColdCancelSeqs.has(post.ledgerDispatchSeq)) stopScopeSeqs.add(post.ledgerDispatchSeq)
+        if (post?.botId === undefined) noteStopScopeIdentity({ inboxId: post?.messageId, rpcId: post?.rpcId })
+      }
+    }
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      for (const post of byRoom.get(room.id) ?? []) {
+        const postKeys = post?.botId === undefined ? roomIdentityKeysOf({ inboxId: post?.messageId, rpcId: post?.rpcId }) : []
+        if (postKeys.some(k => stopExcludeKeys.has(k))) continue
+        if (Number.isInteger(post?.ledgerDispatchSeq) && !failedColdCancelSeqs.has(post.ledgerDispatchSeq)) stopScopeSeqs.add(post.ledgerDispatchSeq)
+        if (post?.botId === undefined) noteStopScopeIdentity({ inboxId: post?.messageId, rpcId: post?.rpcId })
+      }
+    }
+    const memberResults = await Promise.allSettled(
+      entryMemberTargets.map(({ botId, scope }) => stopMemberWork(room.id, botId, { wake: false, scope })),
+    )
     let stopped = false
-    for (const result of memberResults) {
+    const failedMemberIds = new Set()
+    for (let i = 0; i < memberResults.length; i += 1) {
+      const result = memberResults[i]
       if (result.status === 'fulfilled') {
         if (result.value === true) stopped = true
       } else {
+        failedMemberIds.add(entryMemberTargets[i].botId)
         rt.warn('ds-bot: stopping work in %s failed: %s', room.name, result.reason)
         failures.push(result.reason)
       }
     }
     const handle = writableDb()
-    if (handle !== null) {
+    if (handle !== null && (round || entryWorkIds.size > 0)) {
+      const entryRoundSlotWorks = new Set((entryRound?.slots ?? []).map(slot => slot?.workId).filter(Boolean))
       for (const work of listActiveRoomWorks(room.id)) {
+        if (!entryWorkIds.has(work.workId) && !entryRoundSlotWorks.has(work.workId)) continue
         handle.stopWork(work.workId, { reason: 'Stopped by the user' })
-        rt.cancelStoppedGroupSecretRequests?.(room.id, work.botId)
+        rt.cancelStoppedGroupSecretRequests?.(room.id, work.botId, { workIds: new Set([work.workId]) })
       }
-      resetRoomChainProgress(room)
+      const currentRound = runningRound(room.id)
+      if (currentRound === undefined || currentRound === entryRound) resetRoomChainProgress(room)
     }
-    stopRoomReports(room.id)
-    await cancelRoomQueues(room)
-    rt.goalUserStopped?.(room.id)
+    await attempt(() => cancelRoomQueues(room, {
+      bumpGen: false,
+      stopGenLimit: stopEntryGen,
+      ...(failedMemberIds.size > 0 ? { skipMemberFlushIds: failedMemberIds } : {}),
+    }))
+    clearPendingRoomLedgerRetry(room.id)
+    const pass2ExcludeKeys = failedColdCancelKeys.size > 0
+      ? new Set([...stopGuard.postStopKeys, ...failedColdCancelKeys])
+      : stopGuard.postStopKeys
+    cancelledDispatches += cancelAllPendingRoomLedgerDispatches(room, {
+      extraRoomEvents: coldRoomEvents,
+      cancelWrites,
+      scope: { seqs: stopScopeSeqs, keys: stopScopeKeys },
+      excludeKeys: pass2ExcludeKeys,
+      coldOnly: !entryHadLiveSession,
+      hasTargetRound: true,
+      targetRound: entryRound,
+    })
+    const attemptedCancelKeys = new Set(stopScopeKeys)
+    const noteAttemptedCancel = ({ inboxId, rpcId } = {}) => {
+      for (const k of roomIdentityKeysOf({ inboxId, rpcId })) attemptedCancelKeys.add(k)
+    }
+    for (const entry of [...cancelWrites, ...settledColdCancelEntries]) noteAttemptedCancel(entry)
+    if (cancelWrites.length > 0) {
+      const reported = await settleAndRetryCancelEntries(cancelWrites)
+      for (const { reason } of reported) {
+        rt.warn('ds-bot: persisting room cancel record in %s failed: %s', room.name, reason)
+        failures.push(reason)
+      }
+    } else if (cancelledDispatches > 0) {
+      await attempt(async () => rt.ledger.written?.(bookOf(room.id)))
+    }
+    const postStopRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    if (postStopRoomAgent !== undefined) {
+      const pruned = pruneCommittedRoomInbox(room, postStopRoomAgent)
+      if (pruned > 0 && postStopRoomAgent.session !== undefined) {
+        await attempt(() => ensureSessionInboxFlushed(ctx, postStopRoomAgent.session, {
+          markDirty: true,
+          label: `pruned room inbox in ${room.name}`,
+        }))
+      }
+      // Reconcile ONLY the active-turn unlanded claims belonging to this stop's frozen scope:
+      // durably cancelled messages stay excluded, uncancelled siblings are restored once in
+      // original order/lane, and any fresh post-stop turn started during cancel retry is left intact.
+      const snapshotEvents = typeof postStopRoomAgent.session?.snapshotEvents === 'function'
+        ? postStopRoomAgent.session.snapshotEvents()
+        : []
+      const currentTurnEndCount = snapshotEvents.filter(ev => ev?.type === 'turn/end').length
+      const oldTurnAlreadyExited = abortedPreStopAgent && currentTurnEndCount > preStopTurnEndCount
+      const claimedByKey = new Map()
+      const claimKeyOf = (entry) => (
+        entry.rpcId !== undefined ? `rpc:${entry.rpcId}` : (entry.inboxId !== undefined ? `msg:${entry.inboxId}` : undefined)
+      )
+      for (const entry of claimedBeforeStop) {
+        const k = claimKeyOf(entry)
+        if (k !== undefined && !claimedByKey.has(k)) claimedByKey.set(k, entry)
+      }
+      const lastTurnStart = snapshotEvents.findLast(ev => ev?.type === 'turn/start')
+      const currentActiveTurn = Number.isInteger(lastTurnStart?.data?.turn) ? lastTurnStart.data.turn : undefined
+      const liveClaimed = postStopRoomAgent.status === 'running' && !oldTurnAlreadyExited
+        ? collectActiveTurnUnlandedClaimedUserMessages(snapshotEvents)
+          .filter(entry => !isStrippedInPreStepTurn(postStopRoomAgent.id, currentActiveTurn, entry))
+        : []
+      for (const entry of liveClaimed) {
+        const entryKeys = roomIdentityKeysOf(entry)
+        if (entryKeys.length === 0 || !entryKeys.some(k => attemptedCancelKeys.has(k))) continue
+        const k = claimKeyOf(entry)
+        if (k !== undefined && !claimedByKey.has(k)) claimedByKey.set(k, entry)
+      }
+      let activeClaimed = [...claimedByKey.values()].filter(entry => !eventsHaveRoomNativeUserMessage(snapshotEvents, entry))
+      const persistedCancelled = activeClaimed.filter(entry => isRoomIdentityCancelPersisted(room, entry))
+      if (persistedCancelled.length > 0 && liveClaimed.length > 0) {
+        // If this still-running turn must be aborted to exclude a durably cancelled entry,
+        // preserve any co-claimed uncancelled sibling from that exact same turn as well.
+        for (const entry of liveClaimed) {
+          const k = claimKeyOf(entry)
+          if (k !== undefined && !claimedByKey.has(k)) claimedByKey.set(k, entry)
+        }
+        activeClaimed = [...claimedByKey.values()].filter(entry => !eventsHaveRoomNativeUserMessage(snapshotEvents, entry))
+      }
+      const uncancelled = activeClaimed.filter(entry => !isRoomIdentityCancelPersisted(room, entry))
+      const needsReconcile = persistedCancelled.length > 0 || (abortedPreStopAgent && uncancelled.length > 0)
+      if (needsReconcile) {
+        if (uncancelled.length === 0) {
+          if (postStopRoomAgent.status === 'running' && !oldTurnAlreadyExited) {
+            if (typeof postStopRoomAgent.id === 'string' && postStopRoomAgent.id !== '') {
+              rewakeAfterStrippedPreStep.set(postStopRoomAgent.id, true)
+            }
+            postStopRoomAgent.cancel?.({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
+          } else if (postStopRoomAgent.status === 'idle') {
+            wakePendingRoomAgentInbox(room, postStopRoomAgent)
+          }
+        } else if (typeof postStopRoomAgent.inbox?.prepend === 'function') {
+          let restored = false
+          stopGuard.restoring = true
+          try {
+            restored = prependRoomClaimEntries(postStopRoomAgent, uncancelled).restored
+          } catch (error) {
+            rt.warn?.('ds-bot: restoring uncancelled room input before stop abort failed: %s', error?.message ?? error)
+            failures.push(error)
+          } finally {
+            stopGuard.restoring = false
+          }
+          if (restored) {
+            // Only abort a running turn if it is STILL the stopped turn (never a fresh post-stop
+            // turn that started after the old turn already exited).
+            if (postStopRoomAgent.status === 'running' && !oldTurnAlreadyExited) {
+              postStopRoomAgent.cancel?.({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
+            }
+            if (postStopRoomAgent.session !== undefined) {
+              try {
+                await ensureSessionInboxFlushed(ctx, postStopRoomAgent.session, {
+                  markDirty: true,
+                  label: `restored uncancelled room input in ${room.name}`,
+                })
+              } catch (error) {
+                rt.warn?.('ds-bot: flushing restored room input after stop abort failed: %s', error?.message ?? error)
+                failures.push(error)
+              }
+            }
+            // Wake automatically on mixed cancel (a sibling was durably cancelled) OR when a
+            // fresh post-stop user message is waiting idle in inbox; when only all-failed stopped
+            // messages sit in inbox, keep them durably parked without an unsolicited run.
+            const uncancelledKeys = new Set(uncancelled.flatMap(entry => roomIdentityKeysOf(entry)))
+            const hasFreshInboxUserMessage = [
+              ...(postStopRoomAgent.inbox.nextStep ?? []),
+              ...(postStopRoomAgent.inbox.nextTurn ?? []),
+            ].some((msg) => {
+              if (msg?.source?.kind !== 'user') return false
+              const keys = roomIdentityKeysOf({ inboxId: msg?.id, rpcId: msg?.source?.rpcId })
+              return keys.length > 0 && !keys.some(k => uncancelledKeys.has(k))
+            })
+            if (persistedCancelled.length > 0 || (postStopRoomAgent.status === 'idle' && hasFreshInboxUserMessage)) {
+              if (postStopRoomAgent.status === 'idle') {
+                wakePendingRoomAgentInbox(room, postStopRoomAgent)
+              } else if (typeof postStopRoomAgent.id === 'string' && postStopRoomAgent.id !== '') {
+                rewakeAfterStrippedPreStep.set(postStopRoomAgent.id, true)
+              }
+            }
+          }
+        }
+      }
+    }
+    if (goalParkSave !== undefined) await attempt(() => goalParkSave)
     void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     if (failures.length > 0) throw failures[0]
-    return round || stopped
+    return round || stopped || cancelledDispatches > 0
+    } finally {
+      releaseColdBoundary()
+      const currentGuards = activeStopGuards.get(room.id)
+      if (currentGuards !== undefined) {
+        currentGuards.delete(stopGuard)
+        if (currentGuards.size === 0) activeStopGuards.delete(room.id)
+      }
+      const next = (stoppingRoomDepth.get(room.id) ?? 1) - 1
+      if (next <= 0) stoppingRoomDepth.delete(room.id)
+      else stoppingRoomDepth.set(room.id, next)
+    }
   }
   rt.stopRoomWork = stopRoomWork
 
@@ -6388,6 +10466,1316 @@ export function install(rt) {
     await ctx.sessions.flush(agent.session)
   }
   rt.greetRoom = greetRoom
+
+  const pendingRoomLedgerDispatches = (room, { resolveReferences, includeInFlight = false, includeActiveSlots = false } = {}) => {
+    if (room === undefined) return []
+    const book = bookOf(room.id)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return []
+    const records = rt.ledger?.records?.(book) ?? []
+    if (records.length === 0) return []
+    const { dispatchedAll, dispatchedBots } = dispatchedStateOf(records)
+    const recovering = inFlightRecoveredDispatches.get(room.id)
+    const activeRound = runningRound(room.id)
+    const queuedSeqs = new Set()
+    const collectQueuedPostSeq = (post) => {
+      if (Number.isInteger(post?.ledgerDispatchSeq)) {
+        queuedSeqs.add(post.ledgerDispatchSeq)
+      } else if (post?.botId === undefined) {
+        const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
+        if (Number.isInteger(matched?.seq)) queuedSeqs.add(matched.seq)
+      }
+    }
+    if (activeRound !== undefined || finalizing.has(room.id)) {
+      for (const post of laterPosts.get(room.id) ?? []) collectQueuedPostSeq(post)
+    }
+    const roomAgentRunning = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))?.status === 'running'
+    if (roomAgentRunning) {
+      for (const post of rt.roomInbox.get(room.id) ?? []) collectQueuedPostSeq(post)
+    }
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      for (const post of byRoom.get(room.id) ?? []) collectQueuedPostSeq(post)
+    }
+    const members = room.members.map(rt.botOf).filter(Boolean)
+    const pending = []
+    for (const record of records) {
+      if (
+        record === null
+        || typeof record !== 'object'
+        || record.kind !== undefined
+        || record.botId !== undefined
+        || record.session === true
+        || record.event !== undefined
+        || record.dispatch !== 'pending'
+        || !Number.isInteger(record.seq)
+      ) continue
+      if (dispatchedAll?.has(record.seq) === true) continue
+      if (isRoomIdentityCancelled(room, { inboxId: record.messageId, rpcId: record.rpcId })) continue
+      if (typeof rt.ledger.isPersisted === 'function' && rt.ledger.isPersisted(book, record) !== true) continue
+      if (hasInFlightRoomDrainSeq(room.id, record.seq)) continue
+      const isColdReconstructedHead = Number.isFinite(record.originTime)
+      if (!includeInFlight && recovering?.has(record.seq) === true) continue
+      if (!(includeActiveSlots && isColdReconstructedHead) && queuedSeqs.has(record.seq)) continue
+      const references = typeof resolveReferences === 'function' ? resolveReferences(record) : undefined
+      const mentions = mentionsIn(record.text ?? '', members, references ?? [])
+      const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
+      const allSpeakers = addressedMembers(invite, members)
+      const doneBots = dispatchedBots?.get(record.seq)
+      const uncompletedSpeakers = doneBots === undefined
+        ? allSpeakers
+        : allSpeakers.filter(peer => !doneBots.has(peer.id))
+      if (uncompletedSpeakers.length === 0) {
+        if (!includeActiveSlots) markRoomLedgerDispatched(room, record.seq, { all: true })
+        continue
+      }
+      const activeSlots = activeRound?.slots ?? []
+      const remainingSpeakers = (includeActiveSlots && isColdReconstructedHead) || activeSlots.length === 0
+        ? uncompletedSpeakers
+        : uncompletedSpeakers.filter(peer => !activeSlots.some(slot => (
+            slot.id === peer.id
+            && (slot.status === 'waiting' || slot.status === 'speaking')
+            && slot.ledgerDispatchSeqs?.has(record.seq)
+          )))
+      if (remainingSpeakers.length === 0) continue
+      const skipIds = new Set(doneBots ?? [])
+      for (const peer of uncompletedSpeakers) {
+        if (!remainingSpeakers.includes(peer)) skipIds.add(peer.id)
+      }
+      const note = mentions.all || mentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user'
+      pending.push({
+        record,
+        invite,
+        speakers: remainingSpeakers,
+        skipSpeakerIds: skipIds.size > 0 ? skipIds : undefined,
+        ...(references !== undefined ? { references } : {}),
+        note,
+      })
+    }
+    if (pending.length > 1 && pending.some(item => Number.isFinite(item.record?.originTime))) {
+      const orderTimeOf = (rec) => (
+        Number.isFinite(rec?.originTime)
+          ? rec.originTime
+          : (Number.isFinite(rec?.time) ? rec.time : Infinity)
+      )
+      pending.sort((a, b) => {
+        const ta = orderTimeOf(a.record)
+        const tb = orderTimeOf(b.record)
+        if (ta !== tb) return ta - tb
+        return (a.record?.seq ?? 0) - (b.record?.seq ?? 0)
+      })
+    }
+    return pending
+  }
+
+  async function recoverPendingRoomLedgerDispatchesInner(roomId, agent) {
+    const room = rt.roomOf(roomId)
+    if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
+      pendingColdRoomReconstructions.delete(roomId)
+      clearPendingRoomLedgerRetry(roomId)
+      return 0
+    }
+    const idleAgent = agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    const hasDurableSessionReader = typeof ctx.get?.('sessionPersistence')?.open === 'function'
+      || typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
+    let cachedColdRoomEvidence
+    let scannedNativeEvents = false
+    let minBlockedNativeOriginTime
+    const noteBlockedNativeOrigin = (t) => {
+      if (minBlockedNativeOriginTime === undefined || t < minBlockedNativeOriginTime) {
+        minBlockedNativeOriginTime = t
+      }
+    }
+    if (idleAgent?.status !== 'running') {
+      if (failedRoomLedgerHandovers.has(room.id)) {
+        const handoff = handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: idleAgent?.id, agent: idleAgent, returnPromises: true })
+        if (Array.isArray(handoff?.promises) && handoff.promises.length > 0) {
+          await Promise.allSettled(handoff.promises)
+        }
+        if (failedRoomLedgerHandovers.has(room.id)) schedulePendingRoomLedgerRetry(room.id)
+      }
+      const idleRoomSession = idleAgent?.session ?? liveSessionOf(rt.sessionOfRoom(room))
+      if (typeof idleRoomSession?.snapshotEvents === 'function') {
+        scannedNativeEvents = true
+        const liveEvents = idleRoomSession.snapshotEvents()
+        if (!isStoppingRoom(room.id) && idleAgent !== undefined && unrestoredAbortedStoppedClaimsIn(room, liveEvents).length > 0) {
+          const restoredCount = await restoreAbortedStoppedRoomClaims(room, idleAgent)
+          if (restoredCount > 0 && idleAgent.status === 'idle' && !isStoppingRoom(room.id)) {
+            wakePendingRoomAgentInbox(room, idleAgent)
+          }
+        }
+        await reconstructOrphanedNativeRoomTurnsFromEvents(room, idleRoomSession.snapshotEvents(), {
+          session: idleRoomSession,
+          onBlockedOriginTime: noteBlockedNativeOrigin,
+        })
+      } else if (typeof rt.readSessionEvidence === 'function') {
+        const roomSid = rt.sessionOfRoom(room)
+        if (typeof roomSid === 'string' && roomSid !== '') {
+          try {
+            const evidence = await rt.readSessionEvidence(roomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+            if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+              pendingColdRoomReconstructions.delete(room.id)
+              clearPendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            if (evidence?.status === 'ok' && Array.isArray(evidence.events) && evidence.persisted === true) {
+              cachedColdRoomEvidence = evidence
+              scannedNativeEvents = true
+              if (
+                !isStoppingRoom(room.id)
+                && typeof rt.resolveAgent === 'function'
+                && unrestoredAbortedStoppedClaimsIn(room, evidence.events).length > 0
+              ) {
+                try {
+                  const resolvedAgent = await rt.resolveAgent(roomSid)
+                  if (resolvedAgent !== undefined && !isStoppingRoom(room.id)) {
+                    const restoredCount = await restoreAbortedStoppedRoomClaims(room, resolvedAgent)
+                    if (restoredCount > 0 && resolvedAgent.status === 'idle' && !isStoppingRoom(room.id)) {
+                      wakePendingRoomAgentInbox(room, resolvedAgent)
+                    }
+                  }
+                } catch (error) {
+                  rt.warn?.('ds-bot: restoring cold stopped-aborted room claims for %s failed: %s', room.id, error?.message ?? error)
+                  schedulePendingRoomLedgerRetry(room.id)
+                }
+              }
+              await reconstructOrphanedNativeRoomTurnsFromEvents(room, evidence.events, {
+                persistedEvents: evidence.events,
+                onBlockedOriginTime: noteBlockedNativeOrigin,
+              })
+            } else if (evidence?.status === 'ok' && Array.isArray(evidence.events) && !hasDurableSessionReader) {
+              scannedNativeEvents = true
+              if (evidence.events.length > 0) {
+                await reconstructOrphanedNativeRoomTurnsFromEvents(room, evidence.events, {
+                  onBlockedOriginTime: noteBlockedNativeOrigin,
+                })
+              } else {
+                pendingColdRoomReconstructions.delete(room.id)
+              }
+            } else if (evidence?.status === 'error' || (evidence?.status === 'ok' && evidence.persisted !== true)) {
+              pendingColdRoomReconstructions.add(room.id)
+              schedulePendingRoomLedgerRetry(room.id)
+              rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because room session evidence is not durably readable: %s', room.id, evidence?.error?.message ?? evidence?.status ?? 'unpersisted')
+            } else if (evidence?.status === 'not_found') {
+              scannedNativeEvents = true
+              pendingColdRoomReconstructions.delete(room.id)
+            }
+          } catch (error) {
+            if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+              pendingColdRoomReconstructions.delete(room.id)
+              clearPendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            pendingColdRoomReconstructions.add(room.id)
+            schedulePendingRoomLedgerRetry(room.id)
+            rt.warn?.('ds-bot: deferring cold room turn reconstruction for %s because reading room session evidence failed: %s', room.id, error?.message ?? error)
+          }
+        }
+      }
+    }
+    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+      pendingColdRoomReconstructions.delete(room.id)
+      clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
+    const drainIdleLaterPostsIfUnblocked = () => {
+      if (
+        runningRound(room.id) !== undefined
+        || finalizing.has(room.id)
+        || inFlightRecoveredDispatches.has(room.id)
+        || hasPendingRoomLedgerWork(room)
+      ) return 0
+      const idleLater = laterPosts.get(room.id)
+      if (!Array.isArray(idleLater) || idleLater.length === 0) return 0
+      const liveLater = idleLater.filter(post => !isPostStoppedByRoomGen(room, post))
+      laterPosts.delete(room.id)
+      if (liveLater.length === 0) return 0
+      const currentGen = roomStopGen.get(room.id) ?? 0
+      const runnable = currentGen > 0
+        ? liveLater.filter(post => !Number.isInteger(post?.stopGen) || post.stopGen >= currentGen)
+        : liveLater
+      if (runnable.length === 0) {
+        laterPosts.set(room.id, liveLater)
+        return 0
+      }
+      if (runnable.length < liveLater.length) {
+        const runnableSet = new Set(runnable)
+        laterPosts.set(room.id, liveLater.filter(post => !runnableSet.has(post)))
+      }
+      clearPendingRoomLedgerRetry(room.id)
+      startRound(room, runnable, agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)))
+      return runnable.length
+    }
+    const initial = pendingRoomLedgerDispatches(room)
+    const hadUnpersistedSupersedes = hasUnpersistedRoomSupersedes(room.id)
+    if (initial.length === 0 && !hadUnpersistedSupersedes) {
+      if (hasPendingRoomLedgerWork(room)) {
+        schedulePendingRoomLedgerRetry(room.id)
+      } else if (!inFlightRecoveredDispatches.has(room.id)) {
+        clearPendingRoomLedgerRetry(room.id)
+        return drainIdleLaterPostsIfUnblocked()
+      }
+      return 0
+    }
+    // Reconcile against native session events before re-dispatching so a crash between
+    // native `user/message` flush and ledger `supersede` flush never double-dispatches.
+    const currentRoomSid = rt.sessionOfRoom(room)
+    const liveRoomSession = agent?.session ?? liveSessionOf(currentRoomSid)
+    const refsBySession = new Map()
+    const recordSessionRefs = (sid, events, readable) => {
+      if (typeof sid !== 'string' || sid === '') return
+      if (Array.isArray(events) && readable) refsBySession.set(sid, collectRoomSessionReferences(events))
+    }
+    if (typeof liveRoomSession?.snapshotEvents === 'function') {
+      const roomSessionEvents = liveRoomSession.snapshotEvents()
+      recordSessionRefs(currentRoomSid, roomSessionEvents, true)
+      await reconcileRoomLedgerWithSessionEvents(room, roomSessionEvents, { session: liveRoomSession })
+    } else if (cachedColdRoomEvidence !== undefined) {
+      recordSessionRefs(currentRoomSid, cachedColdRoomEvidence.events, true)
+      await reconcileRoomLedgerWithSessionEvents(
+        room,
+        cachedColdRoomEvidence.events,
+        { persistedEvents: cachedColdRoomEvidence.events },
+      )
+    } else if (typeof rt.readSessionEvidence === 'function') {
+      if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
+        try {
+          const evidence = await rt.readSessionEvidence(currentRoomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+          if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+            if (hasDurableSessionReader && evidence.persisted !== true) {
+              rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
+              pendingColdRoomReconstructions.add(room.id)
+              schedulePendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            if (
+              evidence.persisted === true
+              && pendingColdRoomReconstructions.has(room.id)
+              && (agent ?? ctx.get?.('agents')?.get?.(currentRoomSid))?.status !== 'running'
+            ) {
+              scannedNativeEvents = true
+              await reconstructOrphanedNativeRoomTurnsFromEvents(room, evidence.events, {
+                persistedEvents: evidence.events,
+                onBlockedOriginTime: noteBlockedNativeOrigin,
+              })
+            }
+            recordSessionRefs(currentRoomSid, evidence.events, evidence.persisted === true)
+            await reconcileRoomLedgerWithSessionEvents(
+              room,
+              evidence.events,
+              evidence.persisted === true ? { persistedEvents: evidence.events } : {},
+            )
+          } else if (evidence?.status === 'not_found') {
+            recordSessionRefs(currentRoomSid, undefined, true)
+          } else if (evidence?.status === 'error') {
+            rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is unreadable: %s', room.id, evidence.error?.message ?? evidence.error ?? 'error')
+            schedulePendingRoomLedgerRetry(room.id)
+            return 0
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
+          schedulePendingRoomLedgerRetry(room.id)
+          return 0
+        }
+      }
+    }
+    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+      clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
+    // Load persisted reference snapshots from any older room segment recorded on pending
+    // records (e.g. after changing the group folder rotated the room to a new Session).
+    const extraRefSessions = new Set()
+    let needsPartFallback = false
+    for (const item of initial) {
+      const srcSid = item.record?.eventSession
+      if (typeof srcSid === 'string' && srcSid !== '' && srcSid !== currentRoomSid) {
+        extraRefSessions.add(srcSid)
+      } else if (item.record?.hasReferences === true && !(typeof srcSid === 'string' && srcSid !== '')) {
+        needsPartFallback = true
+      }
+    }
+    if (needsPartFallback) {
+      for (const segment of room.parts ?? []) {
+        if (typeof segment?.sessionId === 'string' && segment.sessionId !== '' && segment.sessionId !== currentRoomSid) {
+          extraRefSessions.add(segment.sessionId)
+        }
+      }
+    }
+    for (const srcSid of extraRefSessions) {
+      const liveSrc = liveSessionOf(srcSid)
+      if (typeof liveSrc?.snapshotEvents === 'function') {
+        recordSessionRefs(srcSid, liveSrc.snapshotEvents(), true)
+        continue
+      }
+      if (typeof rt.readSessionEvidence !== 'function') {
+        recordSessionRefs(srcSid, undefined, false)
+        continue
+      }
+      try {
+        const evidence = await rt.readSessionEvidence(srcSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+          clearPendingRoomLedgerRetry(room.id)
+          return 0
+        }
+        if (evidence?.status === 'ok' && Array.isArray(evidence.events) && evidence.persisted === true) {
+          recordSessionRefs(srcSid, evidence.events, true)
+        } else {
+          recordSessionRefs(srcSid, undefined, false)
+        }
+      } catch {
+        recordSessionRefs(srcSid, undefined, false)
+      }
+    }
+    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+      clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
+    const resolveReferences = (record) => {
+      const identity = { inboxId: record?.messageId, rpcId: record?.rpcId }
+      const srcSid = typeof record?.eventSession === 'string' && record.eventSession !== ''
+        ? record.eventSession
+        : currentRoomSid
+      const direct = refsOfIdentity(refsBySession.get(srcSid), identity)
+      if (direct !== undefined) return direct
+      if (record?.hasReferences === true && !(typeof record?.eventSession === 'string' && record.eventSession !== '')) {
+        const parts = room.parts ?? []
+        for (let i = parts.length - 1; i >= 0; i -= 1) {
+          const partSid = parts[i]?.sessionId
+          if (typeof partSid !== 'string' || partSid === '') continue
+          const found = refsOfIdentity(refsBySession.get(partSid), identity)
+          if (found !== undefined) return found
+        }
+      }
+      return undefined
+    }
+    const beforeMemberCheck = pendingRoomLedgerDispatches(room, { resolveReferences })
+    if (beforeMemberCheck.length === 0) {
+      if (hasPendingRoomLedgerWork(room)) {
+        schedulePendingRoomLedgerRetry(room.id)
+      } else if (!inFlightRecoveredDispatches.has(room.id)) {
+        clearPendingRoomLedgerRetry(room.id)
+        return drainIdleLaterPostsIfUnblocked()
+      }
+      return 0
+    }
+    // Reconcile against target members' group sessions so a crash after member admission
+    // was flushed (but before `onDelivered` persisted `dispatched`) never re-executes the invite.
+    const { marked, claimedBySeq, unknownBySeq, cancelledBySeq } = await reconcileRoomLedgerWithMemberSessions(room, beforeMemberCheck)
+    if (marked > 0) {
+      try { await rt.ledger.written?.(bookOf(room.id)) } catch {}
+    }
+    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+      clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
+    // Re-read pending dispatches synchronously right before `trackRecoveredDispatches` (zero awaits
+    // between snapshot and claim) so concurrent callers can never double-dispatch the same seq.
+    // Include currently in-flight recovered items so a partial head that still has unassigned
+    // speakers keeps its FIFO barrier against any later suffix during concurrent/retry recoveries.
+    const recoveringSeqs = inFlightRecoveredDispatches.get(room.id)
+    let pending = pendingRoomLedgerDispatches(room, { resolveReferences, includeInFlight: true })
+    const activeBlockingHeads = pending.length > 0
+      ? pendingRoomLedgerDispatches(room, { includeInFlight: true, includeActiveSlots: true }).filter(
+          item => Number.isFinite(item.record?.originTime),
+        )
+      : []
+    let hasMissingReferences = false
+    let hasDeferredInFlightHead = false
+    let hasDeferredNativeHead = false
+    const liveRoomAgent = agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
+    if (liveRoomAgent?.status === 'running' && pending.length > 0) {
+      const claimedRoomSeqs = sessionClaimedSeqs.get(room.id)
+      const pendingHandoverSeqs = pendingSessionHandovers.get(room.id)
+      for (const item of pending) {
+        const seq = item.record.seq
+        const nativeInFlight = claimedRoomSeqs?.has(seq) === true
+          || (pendingHandoverSeqs !== undefined && [...pendingHandoverSeqs].some(entry => entry.seq === seq))
+        if (!nativeInFlight) continue
+        let set = claimedBySeq.get(seq)
+        if (set === undefined) { set = new Set(); claimedBySeq.set(seq, set) }
+        for (const peer of item.speakers) set.add(peer.id)
+      }
+    }
+    if (!scannedNativeEvents && minBlockedNativeOriginTime === undefined && pendingColdRoomReconstructions.has(room.id)) {
+      minBlockedNativeOriginTime = -Infinity
+    }
+    if (pending.length > 0) {
+      const orderTimeOfRecord = (rec) => (
+        Number.isFinite(rec?.originTime)
+          ? rec.originTime
+          : (Number.isFinite(rec?.time) ? rec.time : Infinity)
+      )
+      const runnable = []
+      for (const item of pending) {
+        const seq = item.record.seq
+        if (minBlockedNativeOriginTime !== undefined && orderTimeOfRecord(item.record) >= minBlockedNativeOriginTime) {
+          // An earlier persisted native turn could not yet be reconstructed into the ledger
+          // (e.g. cold append EIO or concurrent handover): keep its FIFO slot and block later items.
+          hasDeferredNativeHead = true
+          break
+        }
+        if (activeBlockingHeads.some((head) => {
+          if (head.record.seq === seq) return false
+          const th = orderTimeOfRecord(head.record)
+          const ti = orderTimeOfRecord(item.record)
+          return th < ti || (th === ti && head.record.seq < seq)
+        })) {
+          // An earlier cold-reconstructed or recovered head is still in an active round slot
+          // without durable target delivery proof yet: block strictly later items while still
+          // allowing remaining targets of that same head (`head.record.seq === seq`) to proceed.
+          hasDeferredInFlightHead = true
+          break
+        }
+        if (recoveringSeqs?.has(seq) === true) {
+          // Earlier item is already in-flight with remaining unassigned speaker(s): never
+          // double-dispatch it here, and block every later item from overtaking it in FIFO order.
+          hasDeferredInFlightHead = true
+          break
+        }
+        if (item.record.hasReferences === true && item.references === undefined) {
+          hasMissingReferences = true
+          break
+        }
+        const held = new Set([
+          ...(claimedBySeq.get(seq) ?? []),
+          ...(unknownBySeq.get(seq) ?? []),
+          ...(cancelledBySeq.get(seq) ?? []),
+        ])
+        if (held.size === 0) {
+          runnable.push(item)
+          continue
+        }
+        const hasTransientHold = item.speakers.some(peer => claimedBySeq.get(seq)?.has(peer.id) || unknownBySeq.get(seq)?.has(peer.id))
+        const speakers = item.speakers.filter(peer => !held.has(peer.id))
+        if (speakers.length === 0) {
+          // Non-terminal holds (in-flight claim or unreadable member receipt proof) block later
+          // items from jumping ahead; fully cancelled items are terminal and do not block FIFO.
+          if (hasTransientHold) break
+          continue
+        }
+        const skipSpeakerIds = new Set(item.skipSpeakerIds ?? [])
+        for (const id of held) skipSpeakerIds.add(id)
+        runnable.push({ ...item, speakers, skipSpeakerIds })
+        // Partially deliverable item whose remaining target(s) are transiently held may still
+        // dispatch its ready speakers now, while strictly later items wait behind it in FIFO order.
+        if (hasTransientHold) break
+      }
+      pending = runnable
+    }
+    const hasDeferred = hasMissingReferences || hasDeferredInFlightHead || hasDeferredNativeHead || unknownBySeq.size > 0 || claimedBySeq.size > 0 || hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id)
+    if (hasDeferred) {
+      schedulePendingRoomLedgerRetry(room.id)
+    } else if (pending.length === 0 && !inFlightRecoveredDispatches.has(room.id)) {
+      clearPendingRoomLedgerRetry(room.id)
+      return drainIdleLaterPostsIfUnblocked()
+    }
+    if (pending.length === 0) return 0
+    if (!hasDeferred) {
+      const retryEntry = pendingRoomLedgerRetries.get(room.id)
+      if (retryEntry?.timer !== undefined) {
+        clearTimeout(retryEntry.timer)
+        retryEntry.timer = undefined
+      }
+    }
+    ensureRoomLog(room)
+    const running = runningRound(room.id)
+    const runningHasReferences = roundHasReferences(running)
+    const canJoinRunning = running !== undefined && !running.starting && !running.closed && !running.abort?.signal.aborted
+    let batch
+    if (canJoinRunning) {
+      // Messages carrying session references require their own isolated round — and a running
+      // round that already carries session references must never admit unrelated messages, or
+      // their speakers would receive the first message's exclusive reference snapshot.
+      batch = canRoundAdmitNewUserLine(running) ? pending.filter(item => !postHasReferences(item)) : []
+      if (batch.length > 1 && Number.isFinite(batch[0]?.record?.originTime)) {
+        batch = [batch[0]]
+      }
+    } else {
+      batch = splitRoundBatch(pending).batch
+      if (batch.length > 1 && Number.isFinite(batch[0]?.record?.originTime)) {
+        // Isolate a cold-reconstructed native opener in its own earlier round so a warmer
+        // target member on a later message can never deliver ahead of the reconstructed opener.
+        batch = [batch[0]]
+      } else {
+        const firstSeqDrop = batch.findIndex((item, idx) => idx > 0
+          && Number.isInteger(batch[idx - 1]?.record?.seq)
+          && Number.isInteger(item?.record?.seq)
+          && batch[idx - 1].record.seq > item.record.seq)
+        if (firstSeqDrop > 0) batch = batch.slice(0, firstSeqDrop)
+      }
+    }
+    if (batch.length < pending.length) schedulePendingRoomLedgerRetry(room.id)
+    if (batch.length === 0) return 0
+    if (running === undefined && !finalizing.has(room.id)) {
+      const currentLater = laterPosts.get(room.id)
+      if (Array.isArray(currentLater) && currentLater.length > 0) {
+        const pendingBySeq = new Map(pending.map(item => [item.record.seq, item]))
+        const bookRecords = rt.ledger?.records?.(bookOf(room.id)) ?? []
+        const { dispatchedAll } = dispatchedStateOf(bookRecords)
+        const boundEntries = []
+        let laterChanged = false
+        for (const post of currentLater) {
+          if (post?.botId !== undefined || post?.kickoff === true) {
+            boundEntries.push({ post, seq: undefined })
+            continue
+          }
+          const rpcId = typeof post?.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+          const inboxId = typeof post?.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+          if (isRoomIdentityCancelled(room, { inboxId, rpcId })) {
+            laterChanged = true
+            continue
+          }
+          const matchedSeq = Number.isInteger(post?.ledgerDispatchSeq)
+            ? post.ledgerDispatchSeq
+            : findMatchingRoomLedgerDispatchRecord(room.id, { inboxId, rpcId })?.seq
+          if (Number.isInteger(matchedSeq) && dispatchedAll?.has(matchedSeq) === true) {
+            laterChanged = true
+            continue
+          }
+          if (!Number.isInteger(matchedSeq) && isAsyncRelayCoveredByCompletedRound(bookRecords, { inboxId, rpcId })) {
+            laterChanged = true
+            continue
+          }
+          const pendingItem = Number.isInteger(matchedSeq) ? pendingBySeq.get(matchedSeq) : undefined
+          if (pendingItem !== undefined) {
+            const prevSkip = post.skipSpeakerIds
+            const nextSkip = pendingItem.skipSpeakerIds
+            const skipChanged = (prevSkip?.size ?? 0) !== (nextSkip?.size ?? 0)
+              || (prevSkip !== undefined && [...prevSkip].some(id => !nextSkip?.has(id)))
+            if (post.logged !== matchedSeq || post.ledgerDispatchSeq !== matchedSeq || (pendingItem.references !== undefined && post.references === undefined) || skipChanged) {
+              laterChanged = true
+              const boundPost = {
+                ...post,
+                logged: matchedSeq,
+                ledgerDispatchSeq: matchedSeq,
+                ...(pendingItem.references !== undefined && post.references === undefined ? { references: pendingItem.references } : {}),
+                ...(nextSkip !== undefined ? { skipSpeakerIds: nextSkip } : {}),
+              }
+              if (nextSkip === undefined && 'skipSpeakerIds' in boundPost) delete boundPost.skipSpeakerIds
+              boundEntries.push({ post: boundPost, seq: matchedSeq })
+              continue
+            }
+          }
+          boundEntries.push({ post, seq: matchedSeq })
+        }
+        const laterSeqToIndex = new Map()
+        for (let i = 0; i < boundEntries.length; i += 1) {
+          const seq = boundEntries[i].seq
+          if (Number.isInteger(seq) && !laterSeqToIndex.has(seq)) laterSeqToIndex.set(seq, i)
+        }
+        const firstIdx = laterSeqToIndex.get(batch[0].record.seq)
+        if (firstIdx !== undefined && firstIdx > 0) {
+          const prefix = boundEntries.slice(0, firstIdx)
+          if (prefix.every(entry => entry.post?.botId !== undefined || entry.post?.kickoff === true)) {
+            const leadingBotPosts = prefix.map(entry => entry.post)
+            const remainingLater = boundEntries.slice(firstIdx).map(entry => entry.post)
+            if (remainingLater.length > 0) laterPosts.set(room.id, remainingLater)
+            else laterPosts.delete(room.id)
+            startRound(room, leadingBotPosts, agent)
+            return leadingBotPosts.length
+          }
+          // An earlier non-terminal user post in `laterPosts` is temporarily unready
+          // (e.g. awaiting ledger reconstruction or readable member receipt proof): keep its
+          // FIFO slot and defer `batch` until it becomes ready or terminates.
+          if (laterChanged) laterPosts.set(room.id, boundEntries.map(entry => entry.post))
+          if (prefix.some(entry => entry.post?.botId === undefined && entry.post?.kickoff !== true && !Number.isInteger(entry.seq))) {
+            pendingColdRoomReconstructions.add(room.id)
+          }
+          schedulePendingRoomLedgerRetry(room.id)
+          return 0
+        }
+        if (batch.length > 1) {
+          const keptBatch = []
+          let laterCursor = firstIdx === undefined ? 0 : firstIdx
+          for (let i = 0; i < batch.length; i += 1) {
+            const item = batch[i]
+            const idx = laterSeqToIndex.get(item.record.seq)
+            if (idx === undefined) {
+              if (i === 0 || laterCursor === 0) keptBatch.push(item)
+              else break
+            } else if (i === 0) {
+              keptBatch.push(item)
+              laterCursor = idx + 1
+            } else if (idx === laterCursor) {
+              keptBatch.push(item)
+              laterCursor = idx + 1
+            } else {
+              break
+            }
+          }
+          if (keptBatch.length < batch.length) {
+            batch = keptBatch
+            schedulePendingRoomLedgerRetry(room.id)
+          }
+        }
+        const selectedSeqSet = new Set(batch.map(item => item.record.seq))
+        const nextLater = []
+        for (const entry of boundEntries) {
+          if (Number.isInteger(entry.seq) && selectedSeqSet.has(entry.seq)) {
+            laterChanged = true
+            continue
+          }
+          nextLater.push(entry.post)
+        }
+        if (laterChanged) {
+          if (nextLater.length > 0) laterPosts.set(room.id, nextLater)
+          else laterPosts.delete(room.id)
+        }
+      }
+    }
+    const batchSeqSet = new Set(batch.map(item => item.record.seq))
+    const currentRoomInbox = rt.roomInbox.get(room.id)
+    if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
+      const keptInbox = currentRoomInbox.filter((post) => {
+        if (post?.botId !== undefined) return true
+        const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
+        return !(matched !== undefined && batchSeqSet.has(matched.seq))
+      })
+      if (keptInbox.length !== currentRoomInbox.length) {
+        if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
+        else rt.roomInbox.delete(room.id)
+      }
+    }
+    for (const { record } of batch) {
+      const alreadyInLog = room.log.some(line => (
+        line.seq === record.seq
+        || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
+        || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
+        || (Number.isInteger(record.eventSeq) && line.eventSeq === record.eventSeq && line.eventSession === record.eventSession)
+      ))
+      if (!alreadyInLog) {
+        const line = cutLine(record)
+        const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
+        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
+      }
+      if (Number.isInteger(record.seq) && record.seq > room.seq) room.seq = record.seq
+    }
+    const seqs = batch.map(item => item.record.seq)
+    trackRecoveredDispatches(room.id, seqs)
+    let handedOff = false
+    try {
+      const recoveredPosts = batch.map(({ record, skipSpeakerIds, references }) => ({
+        logged: record.seq,
+        text: record.text ?? '',
+        ...(record.via ? { via: record.via } : {}),
+        ...(record.files !== undefined ? { files: record.files } : {}),
+        ...(references !== undefined ? { references } : {}),
+        ...(typeof record.rpcId === 'string' && record.rpcId !== '' ? { rpcId: record.rpcId } : {}),
+        ...(typeof record.messageId === 'string' && record.messageId !== '' ? { messageId: record.messageId } : {}),
+        ledgerDispatchSeq: record.seq,
+        ...(skipSpeakerIds !== undefined ? { skipSpeakerIds } : {}),
+      }))
+      if (canJoinRunning) {
+        for (const item of batch) {
+          running.userIdentities ??= new Set()
+          for (const key of roomIdentityKeysOf({ inboxId: item.record.messageId, rpcId: item.record.rpcId })) running.userIdentities.add(key)
+          callIn(running, item.speakers, item.note, undefined, {
+            ordered: item.invite.ordered === true,
+            inviteText: item.record.text ?? '',
+            userOriginated: true,
+            ledgerDispatchSeq: item.record.seq,
+          })
+        }
+        const activeRuns = [...(roundRuns.get(room.id) ?? [])]
+        if (activeRuns.length > 0) {
+          handedOff = true
+          void Promise.allSettled(activeRuns).finally(() => {
+            untrackRecoveredDispatches(room.id, seqs)
+            if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
+              if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
+              else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
+            } else {
+              clearPendingRoomLedgerRetry(room.id)
+            }
+          })
+        } else {
+          untrackRecoveredDispatches(room.id, seqs)
+          handedOff = true
+          if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
+            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
+            else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
+          } else {
+            clearPendingRoomLedgerRetry(room.id)
+          }
+        }
+        return batch.length
+      }
+      if (finalizing.has(room.id) || running !== undefined) {
+        const existingLater = laterPosts.get(room.id) ?? []
+        const hasAnyRefs = runningHasReferences || recoveredPosts.some(post => post.references !== undefined) || existingLater.some(post => (post?.references?.length ?? 0) > 0)
+        if (hasAnyRefs && (runningHasReferences || existingLater.length > 0 || recoveredPosts.length > 1)) {
+          schedulePendingRoomLedgerRetry(room.id)
+          return 0
+        }
+        laterPosts.set(room.id, [...existingLater, ...recoveredPosts])
+        handedOff = true
+        return batch.length
+      }
+      startRound(room, recoveredPosts, agent)
+      handedOff = true
+      return batch.length
+    } finally {
+      if (!handedOff) {
+        untrackRecoveredDispatches(room.id, seqs)
+        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined && pendingRoomLedgerDispatches(room).length > 0) {
+          schedulePendingRoomLedgerRetry(room.id)
+        }
+      }
+    }
+  }
+  async function recoverPendingRoomLedgerDispatches(roomOrId, agent) {
+    const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
+      if (typeof roomOrId === 'string') clearPendingRoomLedgerRetry(roomOrId)
+      else if (room !== undefined) clearPendingRoomLedgerRetry(room.id)
+      return 0
+    }
+    const roomId = room.id
+    activeRoomLedgerRecoveries.set(roomId, (activeRoomLedgerRecoveries.get(roomId) ?? 0) + 1)
+    try {
+      return await recoverPendingRoomLedgerDispatchesInner(roomId, agent)
+    } finally {
+      const next = (activeRoomLedgerRecoveries.get(roomId) ?? 1) - 1
+      if (next <= 0) activeRoomLedgerRecoveries.delete(roomId)
+      else activeRoomLedgerRecoveries.set(roomId, next)
+    }
+  }
+  rt.recoverPendingRoomLedgerDispatches = recoverPendingRoomLedgerDispatches
+
+  const roomIdForAgent = (agent) => {
+    const id = agent?.id ?? agent?.session?.id
+    if (typeof id !== 'string' || id === '') return undefined
+    const direct = rt.roomOf(id)
+    if (direct !== undefined) return direct.id
+    const past = rt.pastOwners?.get?.(id)
+    if (past !== undefined && past.botId === undefined && typeof past.roomId === 'string') return past.roomId
+    return undefined
+  }
+
+  const reconstructOrphanedLedgerDispatch = (room, post, agent) => {
+    if (room === undefined || post === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) return undefined
+    const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+    const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+    const identity = { inboxId, rpcId }
+    const keys = roomIdentityKeysOf(identity)
+    if (keys.length === 0) return undefined
+    if (isRoomIdentityCancelled(room, identity)) {
+      clearFailedRoomLedgerHandover(room.id, identity)
+      return undefined
+    }
+    if (findMatchingRoomLedgerDispatchRecord(room.id, identity) !== undefined) return undefined
+    let inFlight = reconstructingRoomLedger.get(room.id)
+    if (inFlight !== undefined && keys.some(key => inFlight.has(key))) return undefined
+    if (inFlight === undefined) {
+      inFlight = new Set()
+      reconstructingRoomLedger.set(room.id, inFlight)
+    }
+    for (const key of keys) inFlight.add(key)
+    const book = bookOf(room.id)
+    const rec = appendLine(room, {
+      who: 'User',
+      text: post.text ?? '',
+      ...(post.via ? { via: post.via } : {}),
+      ...(rpcId !== undefined ? { rpcId } : {}),
+      ...(post.eventSeq !== undefined ? { eventSeq: post.eventSeq } : {}),
+      ...(post.eventSession !== undefined ? { eventSession: post.eventSession } : {}),
+      ...(inboxId !== undefined ? { messageId: inboxId } : {}),
+      dispatch: 'pending',
+    })
+    noteSessionClaimedSeq(room.id, rec.seq)
+    const write = lineWrites.get(lineWriteKey(room, rec.seq)) ?? rt.ledger.written?.(book)
+    const task = (async () => {
+      try {
+        if (write !== undefined) await write
+        if (typeof rt.ledger.isPersisted === 'function' && rt.ledger.isPersisted(book, rec) !== true) {
+          clearSessionClaimedSeq(room.id, rec.seq)
+          schedulePendingRoomLedgerRetry(room.id)
+          return
+        }
+        const currentInbox = rt.roomInbox.get(room.id)
+        if (Array.isArray(currentInbox) && currentInbox.length > 0) {
+          const kept = currentInbox.filter(item => item !== post)
+          if (kept.length !== currentInbox.length) {
+            if (kept.length > 0) rt.roomInbox.set(room.id, kept)
+            else rt.roomInbox.delete(room.id)
+          }
+        }
+        clearFailedRoomLedgerHandover(room.id, identity)
+        if (isRoomIdentityCancelled(room, identity)) {
+          markRoomLedgerDispatched(room, rec.seq, { all: true, cancelled: true })
+          try { await rt.ledger.written?.(book) } catch {}
+          return
+        }
+        const liveSession = agent?.session ?? liveSessionOf(post.eventSession ?? rt.sessionOfRoom(room))
+        await supersedeRoomLedgerLine(room, rec, 'session-claimed', liveSession !== undefined ? { session: liveSession } : {})
+        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
+          await recoverPendingRoomLedgerDispatches(room, agent)
+        }
+      } catch (error) {
+        clearSessionClaimedSeq(room.id, rec.seq)
+        rt.warn?.('ds-bot: reconstructing durable ledger dispatch for %s failed: %s', room.id, error?.message ?? error)
+        if (!disposed && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room && rt.readOnly?.() === undefined) {
+          schedulePendingRoomLedgerRetry(room.id)
+        }
+      } finally {
+        const set = reconstructingRoomLedger.get(room.id)
+        if (set !== undefined) {
+          for (const key of keys) set.delete(key)
+          if (set.size === 0) reconstructingRoomLedger.delete(room.id)
+        }
+      }
+    })()
+    return task
+  }
+
+  const handoffOrphanedRoomInboxLedgerPosts = (roomOrId, { ownerSessionId, agent, returnPromises = false } = {}) => {
+    const room = typeof roomOrId === 'string' ? rt.roomOf(roomOrId) : roomOrId
+    if (room === undefined || disposed || rt.deletingRooms?.has(room.id) || rt.readOnly?.() !== undefined) {
+      return returnPromises ? { count: 0, promises: [] } : 0
+    }
+    const inbox = rt.roomInbox.get(room.id)
+    if (!Array.isArray(inbox) || inbox.length === 0) {
+      return returnPromises ? { count: 0, promises: [] } : 0
+    }
+    const book = bookOf(room.id)
+    let released = 0
+    const promises = []
+    const kept = []
+    for (const post of inbox) {
+      if (post?.botId !== undefined) {
+        kept.push(post)
+        continue
+      }
+      if (
+        typeof ownerSessionId === 'string'
+        && ownerSessionId !== ''
+        && typeof post.eventSession === 'string'
+        && post.eventSession !== ''
+        && post.eventSession !== ownerSessionId
+      ) {
+        kept.push(post)
+        continue
+      }
+      const identity = {
+        inboxId: typeof post?.messageId === 'string' && post.messageId !== '' ? post.messageId : undefined,
+        rpcId: typeof post?.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined,
+      }
+      if (isRoomIdentityCancelled(room, identity)) {
+        clearFailedRoomLedgerHandover(room.id, identity)
+        released += 1
+        continue
+      }
+      const matched = findMatchingRoomLedgerDispatchRecord(room.id, identity)
+      // Only release the native queue copy once the ledger dispatch record is durably persisted
+      // on disk; if an uncommitted ledger append fails with EIO and rolls back, reconstruct a
+      // durable `dispatch: 'pending'` ledger record so both live and cold recovery share one identity.
+      const persisted = matched !== undefined
+        && (typeof rt.ledger?.isPersisted !== 'function' || rt.ledger.isPersisted(book, matched) === true)
+      if (persisted) {
+        clearFailedRoomLedgerHandover(room.id, identity)
+        released += 1
+        continue
+      }
+      if (
+        matched === undefined
+        && hasFailedRoomLedgerHandover(room.id, identity)
+        && findInFlightRoomDrain(room.id, identity) === undefined
+      ) {
+        const task = reconstructOrphanedLedgerDispatch(room, post, agent)
+        if (task !== undefined) promises.push(task)
+      }
+      kept.push(post)
+    }
+    if (released > 0) {
+      if (kept.length > 0) rt.roomInbox.set(room.id, kept)
+      else rt.roomInbox.delete(room.id)
+      schedulePendingRoomLedgerRetry(room.id)
+    }
+    const count = released + promises.length
+    return returnPromises ? { count, promises } : count
+  }
+
+  // Reconcile any missing ledger `supersede`, prune crash-surviving inbox entries whose
+  // room ledger handover already landed on disk, and resume any persisted `dispatch: 'pending'`
+  // user invites before DSH releases queued input (`agent/created` listeners are awaited serially).
+  ctx.on('agent/created', async ({ agent } = {}) => {
+    if (agent === undefined) return
+    await rt.load()
+    const roomId = roomIdForAgent(agent)
+    if (roomId === undefined) {
+      const sid = agent.id ?? agent.session?.id
+      const owner = typeof sid === 'string' && sid !== ''
+        ? (rt.groupOwners.get(sid) ?? rt.pastOwners?.get?.(sid))
+        : undefined
+      if (owner?.roomId !== undefined && owner?.botId !== undefined) {
+        if (pruneCancelledMemberRoomInbox(owner.roomId, owner.botId, agent) > 0) {
+          try { await ctx.sessions?.flush?.(agent.session) } catch {}
+        }
+      }
+      return
+    }
+    const restoredAborted = await restoreAbortedStoppedRoomClaims(roomId, agent)
+    const events = typeof agent.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined
+    if (Array.isArray(events)) {
+      await reconcileRoomLedgerWithSessionEvents(roomId, events, { session: agent.session })
+      await reconstructOrphanedNativeRoomTurnsFromEvents(roomId, events, { session: agent.session })
+    }
+    pruneCommittedRoomInbox(roomId, agent)
+    await recoverPendingRoomLedgerDispatches(roomId, agent)
+    if (restoredAborted > 0 && agent.status === 'idle' && !isStoppingRoom(roomId)) {
+      wakePendingRoomAgentInbox(rt.roomOf(roomId), agent)
+    }
+  })
+
+  // Observe native room session user/message writes and turn endings so any concurrent
+  // `drainRoomInbox` write-ahead yields synchronously to the DSH turn, and as defense-in-depth
+  // supersede any active matching ledger row if native `user/message` arrives after drain exit.
+  ctx.on('session/event', (session, event) => {
+    const sid = session?.id
+    if (typeof sid !== 'string' || sid === '') return
+    if (event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted) && event.data.inserted.length > 0) {
+      const room = rt.roomOf(sid)
+      const guards = room !== undefined ? activeStopGuards.get(room.id) : undefined
+      if (guards !== undefined && guards.size > 0) {
+        let anyRestoring = false
+        for (const guard of guards) {
+          if (guard.restoring) {
+            anyRestoring = true
+            break
+          }
+        }
+        if (!anyRestoring) {
+          for (const msg of event.data.inserted) {
+            if (msg?.source?.kind !== 'user') continue
+            const keys = roomIdentityKeysOf({ inboxId: msg?.id, rpcId: msg?.source?.rpcId })
+            for (const guard of guards) {
+              for (const k of keys) guard.postStopKeys.add(k)
+            }
+          }
+        }
+      }
+      return
+    }
+    if (event?.type === 'turn/start') {
+      sessionTurnSeq.set(sid, (sessionTurnSeq.get(sid) ?? 0) + 1)
+      return
+    }
+    if (event?.type === 'turn/end') {
+      strippedPreStepByTurn.delete(sid)
+      const room = rt.roomOf(sid)
+      if (room !== undefined) {
+        const endedTurn = Number.isInteger(event.data?.turn) ? event.data.turn : undefined
+        const drains = inFlightRoomDrains.get(room.id)
+        if (drains !== undefined) {
+          for (const entry of drains) {
+            if (entry.state === 'session-won' && !entry.userMessageLanded
+              && (endedTurn === undefined || !Number.isInteger(entry.claimedTurn) || endedTurn >= entry.claimedTurn)) {
+              entry.sessionAborted = true
+            }
+          }
+        }
+        const pendingHandovers = pendingSessionHandovers.get(room.id)
+        if (pendingHandovers !== undefined) {
+          for (const entry of [...pendingHandovers]) {
+            if (endedTurn === undefined || !Number.isInteger(entry.claimedTurn) || endedTurn >= entry.claimedTurn) {
+              pendingHandovers.delete(entry)
+              clearSessionClaimedSeq(room.id, entry.seq)
+            }
+          }
+          if (pendingHandovers.size === 0) pendingSessionHandovers.delete(room.id)
+        }
+        handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent: ctx.get?.('agents')?.get?.(sid) })
+      }
+      wakeSessionTurnWaiters(sid)
+      return
+    }
+    if (event?.type !== 'user/message') return
+    if (event.data?.source?.kind === SOURCE_KIND && Array.isArray(event.data?.source?.ledgerDispatchSeqs)) {
+      const memberRoomId = typeof event.data.source.roomId === 'string' ? event.data.source.roomId : undefined
+      const memberRoom = memberRoomId !== undefined ? rt.roomOf(memberRoomId) : undefined
+      const seqs = event.data.source.ledgerDispatchSeqs.filter(Number.isInteger)
+      if (
+        memberRoom !== undefined
+        && seqs.length > 0
+        && pendingRoomLedgerRetries.has(memberRoom.id)
+        && !disposed
+        && !rt.deletingRooms?.has(memberRoom.id)
+        && rt.readOnly?.() === undefined
+      ) {
+        const owner = rt.roomOwners?.get?.(sid)
+        const memberBotId = owner?.roomId === memberRoom.id
+          ? owner.botId
+          : Object.entries(memberRoom.sessions ?? {}).find(([, memberSid]) => memberSid === sid)?.[0]
+        if (typeof memberBotId === 'string' && memberBotId !== '') {
+          void (async () => {
+            const liveAgent = ctx.get?.('agents')?.get?.(sid)
+            const check = await confirmLiveMemberReceiptsPersisted(memberRoom, memberBotId, seqs, sid, liveAgent)
+            if (disposed || rt.deletingRooms?.has(memberRoom.id) || rt.roomOf(memberRoom.id) !== memberRoom || rt.readOnly?.() !== undefined) return
+            const records = rt.ledger?.records?.(bookOf(memberRoom.id))
+            const { dispatchedAll, dispatchedBots } = dispatchedStateOf(records)
+            let marked = false
+            for (const seq of check.persistedSeqs) {
+              if (
+                dispatchedAll?.has(seq) !== true
+                && dispatchedBots?.get(seq)?.has(memberBotId) !== true
+                && !isRoomLedgerSeqCancelled(memberRoom, seq, memberBotId)
+              ) {
+                markRoomLedgerDispatched(memberRoom, seq, { botId: memberBotId })
+                marked = true
+              }
+            }
+            if (marked) {
+              try { await rt.ledger.written?.(bookOf(memberRoom.id)) } catch {}
+            }
+            if (check.unpersistedSeqs.length > 0) {
+              schedulePendingRoomLedgerRetry(memberRoom.id)
+            }
+          })().catch(error => rt.warn?.('ds-bot: confirming persisted member ledger receipt for %s failed: %s', sid, error?.message ?? error))
+        }
+      }
+      return
+    }
+    if (event.data?.source?.kind !== 'user') return
+    const room = rt.roomOf(sid)
+    if (room === undefined) return
+    const inboxId = typeof event.data?.id === 'string' && event.data.id !== '' ? event.data.id : undefined
+    const rpcId = typeof event.data?.source?.rpcId === 'string' && event.data.source.rpcId.trim() !== ''
+      ? event.data.source.rpcId.trim()
+      : undefined
+    const identity = { inboxId, rpcId }
+    const inflight = findInFlightRoomDrain(room.id, identity)
+    if (inflight !== undefined && inflight.state !== 'ledger-won') {
+      inflight.state = 'session-won'
+      inflight.userMessageLanded = true
+      noteSessionClaimedSeq(room.id, inflight.seq)
+    }
+    removePendingSessionHandover(room.id, identity)
+    // Defense-in-depth: if no active drain owns writing `supersede` (or the drain already
+    // finished/exited), immediately persist `supersede` for any active matching ledger row once
+    // the native room `user/message` is confirmed persisted on disk.
+    if (inflight === undefined || inflight.state === 'ledger-won') {
+      for (const staleRecord of findRawActiveLedgerUserRecords(room.id, identity)) {
+        void supersedeRoomLedgerLine(room, staleRecord, 'session-claimed', { session })
+      }
+    }
+    wakeSessionTurnWaiters(sid)
+  })
+
+  // Observe room agent status transitions to wake ownership waiters on non-running exits
+  // and synchronously re-wake fresh queued inbox input when step-1 `agent/pre-step` stripped
+  // a stale committed head item (preventing DSH's empty-step exit from stranding later input).
+  ctx.on('agent/status', ({ agent, status } = {}) => {
+    if (agent === undefined) return
+    const sid = agent.id
+    if (typeof sid !== 'string' || sid === '') return
+    if (status !== 'running') {
+      const roomId = roomIdForAgent(agent)
+      const pendingHandovers = roomId !== undefined ? pendingSessionHandovers.get(roomId) : undefined
+      if (pendingHandovers !== undefined) {
+        const room = rt.roomOf(roomId)
+        for (const entry of [...pendingHandovers]) {
+          pendingHandovers.delete(entry)
+          if (sessionHasRoomUserMessage(agent, entry)) {
+            if (room !== undefined && entry.record !== undefined) {
+              void supersedeRoomLedgerLine(room, entry.record, 'session-claimed', { session: agent?.session })
+            }
+          } else {
+            clearSessionClaimedSeq(roomId, entry.seq)
+          }
+        }
+        if (pendingHandovers.size === 0) pendingSessionHandovers.delete(roomId)
+      }
+      if (roomId !== undefined) {
+        const room = rt.roomOf(roomId)
+        if (room !== undefined) {
+          const released = handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent })
+          if (
+            released === 0
+            && !disposed
+            && !rt.deletingRooms?.has(room.id)
+            && rt.readOnly?.() === undefined
+            && pendingRoomLedgerDispatches(room).length > 0
+          ) {
+            schedulePendingRoomLedgerRetry(room.id)
+          }
+        }
+      }
+      wakeSessionTurnWaiters(sid)
+    }
+    if (status !== 'idle') return
+    if (!rewakeAfterStrippedPreStep.delete(sid)) return
+    wakePendingRoomAgentInbox(roomIdForAgent(agent), agent)
+  })
+
+  // Commit Point B: mutual-exclusion gate on DSH's `agent/pre-step` boundary for group room
+  // sessions. Strips any claimed user message already committed in the persisted room ledger
+  // (preventing duplicate history and duplicate member execution after crash recovery or claim
+  // races), and atomically claims ownership when racing an in-flight uncommitted ledger write.
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const agent = payload?.agent
+    if (agent === undefined || !Array.isArray(payload.messages) || payload.messages.length === 0) {
+      return next()
+    }
+    await rt.load()
+    const roomId = roomIdForAgent(agent)
+    if (roomId === undefined) return next()
+
+    const isRoomUserMessage = message => message?.source?.kind === 'user'
+      && !(typeof message.source?.rpcId === 'string' && message.source.rpcId.startsWith('api:'))
+    const strippedIds = new Set()
+    const strippedRpcIds = new Set()
+    const claimedInFlight = []
+    const trackedPreStep = []
+    const matchesStripped = (message) => {
+      if (message?.source?.kind !== 'user') return false
+      if (typeof message.id === 'string' && strippedIds.has(message.id)) return true
+      const r = typeof message.source?.rpcId === 'string' ? message.source.rpcId.trim() : ''
+      return r !== '' && strippedRpcIds.has(r)
+    }
+    const armRewakeIfPending = () => {
+      pruneCommittedRoomInbox(roomId, agent)
+      const hasPending = (agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0
+      if (hasPending) rewakeAfterStrippedPreStep.set(agent.id, true)
+    }
+
+    const trackedColdGuards = []
+    try {
+      while (true) {
+        const guards = activeStopGuards.get(roomId)
+        if (guards === undefined || guards.size === 0) break
+        const pendingCold = []
+        for (const guard of guards) {
+          if (guard.coldBoundaryReady === undefined) continue
+          const hasPreStopCandidate = payload.messages.some((message) => {
+            if (message?.source?.kind !== 'user') return false
+            const keys = roomIdentityKeysOf({ inboxId: message?.id, rpcId: message?.source?.rpcId })
+            return keys.length > 0 && !keys.some(k => guard.postStopKeys.has(k))
+          })
+          if (hasPreStopCandidate) pendingCold.push(guard)
+        }
+        if (pendingCold.length === 0) break
+        for (const guard of pendingCold) {
+          if (!trackedColdGuards.some(item => item.guard === guard)) {
+            const stripDone = Promise.withResolvers()
+            guard.preStepStripDone.add(stripDone.promise)
+            trackedColdGuards.push({ guard, stripDone })
+          }
+        }
+        await Promise.allSettled(pendingCold.map(guard => guard.coldBoundaryReady))
+      }
+
+      for (const message of payload.messages) {
+        if (message?.source?.kind !== 'user') continue
+        const inboxId = typeof message.id === 'string' && message.id !== '' ? message.id : undefined
+        const rpcId = typeof message.source?.rpcId === 'string' && message.source.rpcId.trim() !== ''
+          ? message.source.rpcId.trim()
+          : undefined
+        if (inboxId === undefined && rpcId === undefined) continue
+        if (isRoomIdentityCancelled(roomId, { inboxId, rpcId })) {
+          if (inboxId !== undefined) strippedIds.add(inboxId)
+          if (rpcId !== undefined) strippedRpcIds.add(rpcId)
+          continue
+        }
+        if (isRoomUserMessage(message) && findRoomLedgerHandover(roomId, { inboxId, rpcId }).persisted === true) {
+          if (inboxId !== undefined) strippedIds.add(inboxId)
+          if (rpcId !== undefined) strippedRpcIds.add(rpcId)
+          continue
+        }
+        trackedPreStep.push({ inboxId, rpcId })
+        if (!isRoomUserMessage(message)) continue
+        const inflight = findInFlightRoomDrain(roomId, { inboxId, rpcId })
+        if (inflight !== undefined && inflight.state === 'writing') {
+          inflight.state = 'session-won'
+          inflight.claimedTurn = Number.isInteger(payload.turn) ? payload.turn : undefined
+          noteSessionClaimedSeq(roomId, inflight.seq)
+          claimedInFlight.push({ inflight, inboxId, rpcId })
+        }
+      }
+
+      if (strippedIds.size > 0 || strippedRpcIds.size > 0) {
+        const strippedKeys = [
+          ...[...strippedIds].map(id => `msg:${id}`),
+          ...[...strippedRpcIds].map(rid => `rpc:${rid}`),
+        ]
+        noteStrippedPreStep(agent.id, payload.turn, strippedKeys)
+        const remaining = payload.messages.filter(m => !matchesStripped(m))
+        if (payload.step === 1 && remaining.length === 0) {
+          armRewakeIfPending()
+          return { kind: 'enter', messages: [] }
+        }
+        payload.messages = remaining
+      }
+    } finally {
+      for (const { guard, stripDone } of trackedColdGuards) {
+        stripDone.resolve()
+        guard.preStepStripDone.delete(stripDone.promise)
+      }
+    }
+
+    const releaseClaimed = () => {
+      for (const { inflight, inboxId, rpcId } of claimedInFlight) {
+        if (inflight.state === 'session-won' && !inflight.userMessageLanded && !sessionHasRoomUserMessage(agent, { inboxId, rpcId })) {
+          inflight.state = 'writing'
+          inflight.sessionAborted = true
+          clearSessionClaimedSeq(roomId, inflight.seq)
+        }
+      }
+      if (claimedInFlight.length > 0 && typeof agent.id === 'string' && agent.id !== '') {
+        wakeSessionTurnWaiters(agent.id)
+      }
+    }
+
+    trackInFlightPreStep(roomId, trackedPreStep)
+    let decision
+    try {
+      decision = await next()
+    } catch (error) {
+      releaseClaimed()
+      throw error
+    } finally {
+      untrackInFlightPreStep(roomId, trackedPreStep)
+    }
+    if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) {
+      releaseClaimed()
+      return decision
+    }
+    for (const message of decision.messages) {
+      if (message?.source?.kind !== 'user') continue
+      const inboxId = typeof message.id === 'string' && message.id !== '' ? message.id : undefined
+      const rpcId = typeof message.source?.rpcId === 'string' && message.source.rpcId.trim() !== ''
+        ? message.source.rpcId.trim()
+        : undefined
+      if (inboxId === undefined && rpcId === undefined) continue
+      if (isRoomIdentityCancelled(roomId, { inboxId, rpcId })) {
+        if (inboxId !== undefined) strippedIds.add(inboxId)
+        if (rpcId !== undefined) strippedRpcIds.add(rpcId)
+      }
+    }
+    if (claimedInFlight.length > 0) {
+      let releasedAny = false
+      for (const { inflight, inboxId, rpcId } of claimedInFlight) {
+        const stillIncluded = decision.messages.some(m => (
+          isRoomUserMessage(m)
+          && ((inboxId !== undefined && m.id === inboxId)
+            || (rpcId !== undefined && typeof m.source?.rpcId === 'string' && m.source.rpcId.trim() === rpcId))
+        ))
+        if (!stillIncluded && inflight.state === 'session-won' && !inflight.userMessageLanded && !sessionHasRoomUserMessage(agent, { inboxId, rpcId })) {
+          inflight.state = 'writing'
+          inflight.sessionAborted = true
+          clearSessionClaimedSeq(roomId, inflight.seq)
+          releasedAny = true
+        }
+      }
+      if (releasedAny && typeof agent.id === 'string' && agent.id !== '') wakeSessionTurnWaiters(agent.id)
+    }
+    if (strippedIds.size === 0 && strippedRpcIds.size === 0) return decision
+    const filtered = decision.messages.filter(m => !matchesStripped(m))
+    if (filtered.length === decision.messages.length) return decision
+    if (filtered.some(m => m?.source?.kind !== 'runtime-context')) {
+      return { ...decision, messages: filtered }
+    }
+    armRewakeIfPending()
+    return { ...decision, messages: [] }
+  })
 
   ctx.on('llm/stream', (options, next) => {
     if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()

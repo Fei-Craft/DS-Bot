@@ -29,7 +29,7 @@ import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { checkShownView, showViewDescription, showViewParameters, viewCardText } from 'deep-view/core'
+import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -626,7 +626,7 @@ export function install(rt) {
             ...(follows ? { follows } : {}),
           },
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           ...(follows ? { follows } : {}),
           exchangeId,
           pairExchange: { id: exchangeId, from: sender.id, to: target.id },
@@ -695,6 +695,7 @@ export function install(rt) {
           sessionId: rt.chatOf(target.id),
           follows,
           length: long.length,
+          ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
           files: long.files,
           audience: 'user',
           delivered: typeof rt.markPairExchangeDelivered !== 'function' || userDeliveredNow,
@@ -745,7 +746,7 @@ export function install(rt) {
                 ...(follows ? { follows } : {}),
               },
               ...(long.files?.length ? { files: long.files } : {}),
-              ...(long.length !== undefined ? { length: long.length } : {}),
+              ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
               ...(follows ? { follows } : {}),
               when,
               exchangeId,
@@ -779,6 +780,7 @@ export function install(rt) {
           workRef: created.workRef,
           follows,
           length: long.length,
+          ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
           files: long.files,
           work: created.workId,
           delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -866,6 +868,7 @@ export function install(rt) {
       text: long.text,
       files: long.files,
       length: long.length,
+      ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       role: 'request',
       ...(follows ? { follows } : {}),
       steer: when !== 'queue' && !toUser,
@@ -1100,7 +1103,7 @@ export function install(rt) {
           toId: caller.id,
           text: long.text,
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           exchangeId: askExchangeId,
           pairExchange: { id: askExchangeId, from: sender.id, to: caller.id, work: resolved.id },
         },
@@ -1120,6 +1123,7 @@ export function install(rt) {
         text: long.text,
         workRef: resolved.work.ref,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
         files: long.files,
         work: resolved.id,
         delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -1187,7 +1191,7 @@ export function install(rt) {
           toId: worker.id,
           text: long.text,
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           exchangeId: answerExchangeId,
           pairExchange: { id: answerExchangeId, from: sender.id, to: worker.id, work: resolved.id },
         },
@@ -1202,6 +1206,7 @@ export function install(rt) {
         sessionId: resolved.work.toSession,
         workRef: resolved.work.ref,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
         files: long.files,
         work: resolved.id,
         delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -1344,6 +1349,7 @@ export function install(rt) {
         text: long.text,
         files: long.files,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       })
       return `Left a silent note for ${target.name}. It was not woken and will not reply; it will read this note next time it works.`
     },
@@ -1941,7 +1947,7 @@ export function install(rt) {
           } : {}),
           ...(member ? { member: true } : {}),
           ...(sub ? { sub } : {}),
-          ...(long.length ? { length: long.length, fullText: publicText } : {}),
+          ...(long.length ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}), fullText: publicText } : {}),
           ...(postMentionRefs === undefined ? {} : { postMentionRefs }),
           ...(wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs }),
         }, long.files)
@@ -2062,6 +2068,19 @@ export function install(rt) {
     },
   }))
 
+  const latestViews = new Map()
+  const MAX_LATEST_VIEWS = 256
+  const rememberViewSnapshot = (sessionId, viewId, snapshot) => {
+    const key = `${sessionId}\0${viewId}`
+    latestViews.delete(key)
+    latestViews.set(key, snapshot)
+    while (latestViews.size > MAX_LATEST_VIEWS) {
+      const oldest = latestViews.keys().next().value
+      if (oldest === undefined) break
+      latestViews.delete(oldest)
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'show_view',
     description: `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`,
@@ -2078,8 +2097,19 @@ export function install(rt) {
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'View cards only work in your own chat. In a group, ask in your message instead.'
       if (owner === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use show_view. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
       args = rt.redactGroupVault?.(id, args) ?? args
-      const checked = checkShownView(args.title, args.view)
-      if (checked.error !== undefined) return checked.error
+      const viewId = typeof args.view_id === 'string' && args.view_id.trim() !== '' ? args.view_id.trim() : undefined
+      const baseRevision = args.base_revision
+      if (baseRevision !== undefined && viewId === undefined) {
+        return 'base_revision requires view_id.'
+      }
+      const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
+      if (baseRevision !== undefined) {
+        if (existing === undefined) return `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
+        if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
+      }
+      const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
+      if (resolved.error !== undefined) return resolved.error
+      const checked = resolved.shown
       const title = checked.title
       const view = checked.view
       if (owner !== undefined && args.report_issue !== undefined) return 'Issue reports only work in your own chat.'
@@ -2087,13 +2117,36 @@ export function install(rt) {
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
       const issueDraft = args.report_issue === undefined ? undefined : rt.claimIssueDraft?.(id, args.report_issue, checked)
       if (args.report_issue !== undefined && issueDraft === undefined) return 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.'
+      const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
+      if (viewId !== undefined) {
+        rememberViewSnapshot(id, viewId, {
+          id: viewId,
+          title,
+          view,
+          interactive: checked.interactive,
+          revision,
+          ...(resolved.source !== undefined ? { source: resolved.source } : {}),
+        })
+      }
+      let recordedPatch = false
+      if (baseRevision !== undefined && exec.callId) {
+        if (state.resolvedViews === undefined) state.resolvedViews = {}
+        const nextBucket = { ...rt.own(state.resolvedViews, id), [exec.callId]: { title, view, interactive: checked.interactive } }
+        const keys = Object.keys(nextBucket)
+        while (keys.length > 64) delete nextBucket[keys.shift()]
+        state.resolvedViews[id] = nextBucket
+        recordedPatch = true
+      }
+      const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
           rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, text: viewCardText({ title, view }) || title })
           await rt.save()
+        } else if (recordedPatch) {
+          await rt.save()
         }
-        return 'The view is on screen.'
+        return `The view is on screen.${revisionNote}`
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
@@ -2166,7 +2219,8 @@ export function install(rt) {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
+    const canScriptSchedule = rt.canScriptSchedule?.(id)
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2176,6 +2230,7 @@ export function install(rt) {
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
+    if (!rt.canScriptSchedule?.(id)) hidden.add('schedule_script')
     if (!groupVaultShell(id)) hidden.add(VAULT_SHELL_TOOL)
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
@@ -3297,7 +3352,7 @@ export function install(rt) {
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
-      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
+      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

@@ -456,7 +456,7 @@ test('reloadWindowSafely guards failed-send bar attachments when composer is emp
     stdin: {
       contents: [
         "export { reloadWindowSafely } from './app/ui/src/retryable-lazy.js'",
-        "export { pendingFailedByChat, hasPendingFailedAttachments, clearFailedSends, pruneFailedSends } from './app/ui/src/failed-send-bar.js'",
+        "export { pendingFailedByChat, hasPendingFailedAttachments, hasUnpersistedFailedSends, upsertFailedSend, clearFailedSends, pruneFailedSends } from './app/ui/src/failed-send-bar.js'",
         "export { ReloadConfirmHost } from './ds-bot/src/client/reload-recovery.js'",
         "export { forgetKeptFiles, hasKeptDraftFiles } from './ds-bot/src/client/draft-keep.js'",
       ].join('\n'),
@@ -509,6 +509,8 @@ test('reloadWindowSafely guards failed-send bar attachments when composer is emp
     reloadWindowSafely,
     pendingFailedByChat,
     hasPendingFailedAttachments,
+    hasUnpersistedFailedSends,
+    upsertFailedSend,
     clearFailedSends,
     pruneFailedSends,
     ReloadConfirmHost,
@@ -585,6 +587,36 @@ test('reloadWindowSafely guards failed-send bar attachments when composer is emp
     assert.equal(hasPendingFailedAttachments(), false)
     assert.equal(reloadWindowSafely(), 'reloaded')
     assert.equal(reloaded, 3, 'dismissing/pruning failed sends must allow direct reload again')
+
+    // PR #3128 R51 P2-2: Unpersisted pure-text failed send opens ReloadConfirmHost with
+    // explicit message-loss warning (not attachment-only copy).
+    const origSetItem = fakeStorage.setItem
+    fakeStorage.setItem = () => { throw new Error('QuotaExceededError') }
+    try {
+      const persisted = upsertFailedSend('bot-unpersisted-text', { id: 'fail-unpersisted', text: 'unsaved pure text', items: [], error: 'offline' })
+      assert.equal(persisted, false)
+      assert.equal(hasPendingFailedAttachments(), false)
+      assert.equal(hasUnpersistedFailedSends(), true)
+
+      const container2 = document.createElement('div')
+      document.body.appendChild(container2)
+      const root2 = createRoot(container2)
+      try {
+        await React.act(async () => { root2.render(React.createElement(ReloadConfirmHost)) })
+        await React.act(async () => { outcome = reloadWindowSafely() })
+        assert.equal(outcome, 'confirming')
+        const dialog2 = document.querySelector('[role="alertdialog"]')
+        assert.ok(dialog2)
+        assert.match(dialog2.textContent, /Unsent messages could not be saved and will be lost/)
+        assert.doesNotMatch(dialog2.textContent, /^.*Unsent attachments will be removed\.$/)
+      } finally {
+        await React.act(async () => { root2.unmount() })
+        container2.remove()
+      }
+    } finally {
+      fakeStorage.setItem = origSetItem
+      clearFailedSends()
+    }
   } finally {
     if (mounted) await React.act(async () => { root.unmount() })
     container.remove()
@@ -843,4 +875,494 @@ test('createRetryableLazy.preload renders synchronously on first mount, deduplic
     await React.act(async () => { root.unmount() })
     container.remove()
   }
+})
+
+test('PR #3128 R3 P2-1: failed-send-bar-lazy reloads chunk after initial import failure on ChatErrorBoundary Retry and direct remount', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  // Bundle the real failed-send-bar-lazy.js + ChatErrorBoundary with an injectable dynamic import hook
+  // so we can deterministically fail the first chunk load and succeed on retry/remount.
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        export { FailedSendBar } from './ui/src/lazy-client/failed-send-bar-lazy.js'
+        export { ChatErrorBoundary } from './ui/src/error-boundary.js'
+      `,
+      resolveDir: appDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'inject-failed-send-bar-import',
+      setup(bundler) {
+        bundler.onResolve({ filter: /ds-bot\/src\/client\/error-boundary\.js$/ }, () => ({
+          path: 'error-boundary-stub',
+          namespace: 'stub',
+        }))
+        bundler.onLoad({ filter: /^error-boundary-stub$/, namespace: 'stub' }, () => ({
+          contents: 'export const renderCardErrorFallback = () => null',
+          loader: 'js',
+        }))
+        bundler.onLoad({ filter: /failed-send-bar-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../failed-send-bar.js')",
+            '() => globalThis.__TEST_LOAD_FAILED_SEND_BAR__()',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in failed-send-bar-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  let loadCalls = 0
+  let shouldFail = true
+  let retriedEntries = []
+  const RealFailedSendBar = ({ items, onRetry }) => React.createElement(
+    'div',
+    { className: 'dsb-failed-bar', 'data-failed-sends': '' },
+    items.map(item => React.createElement(
+      'button',
+      { key: item.id, type: 'button', className: 'dsb-failed-retry', onClick: () => onRetry?.(item) },
+      `Retry ${item.text}`,
+    )),
+  )
+  globalThis.__TEST_LOAD_FAILED_SEND_BAR__ = () => {
+    loadCalls += 1
+    if (shouldFail) return Promise.reject(new Error(`chunk load failed #${loadCalls}`))
+    return Promise.resolve({ FailedSendBar: RealFailedSendBar })
+  }
+
+  const modExports = {}
+  const mod = { exports: modExports }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(
+    (id) => {
+      if (id === 'react') return React
+      throw new Error(`Unexpected require: ${id}`)
+    },
+    mod,
+    modExports,
+  )
+  const { FailedSendBar, ChatErrorBoundary } = mod.exports
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    const failedItem = { id: 'f1', text: 'unsent msg', items: [], phase: 'delivered-unknown' }
+    const ComposerShell = () => React.createElement(
+      'div',
+      { className: 'composer-shell' },
+      React.createElement(FailedSendBar, { items: [failedItem], onRetry: item => retriedEntries.push(item.id) }),
+      React.createElement('textarea', { className: 'composer-input', defaultValue: 'draft' }),
+    )
+
+    // 1. First mount fails chunk load -> ChatErrorBoundary catches and shows Retry button.
+    await React.act(async () => {
+      root.render(React.createElement(ChatErrorBoundary, { name: 'composer', variant: 'compact' }, React.createElement(ComposerShell)))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(loadCalls, 1)
+    assert.equal(container.querySelector('.composer-input'), null, 'boundary should show fallback while failed')
+    const retryBtn = container.querySelector('button')
+    assert.ok(retryBtn && /Retry/i.test(retryBtn.textContent), 'ChatErrorBoundary should offer Retry')
+
+    // 2. Chunk becomes available -> click Retry on ChatErrorBoundary -> remounts, reloads chunk, restores input & FailedSendBar!
+    shouldFail = false
+    await React.act(async () => {
+      clickEl(retryBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(loadCalls, 2, 'ErrorBoundary Retry must re-invoke chunk loader')
+    assert.ok(container.querySelector('.composer-input'), 'composer input must be restored after Retry')
+    const failedRetryBtn = container.querySelector('.dsb-failed-retry')
+    assert.ok(failedRetryBtn, 'FailedSendBar must render after Retry succeeds')
+    await React.act(async () => { clickEl(failedRetryBtn) })
+    assert.deepEqual(retriedEntries, ['f1'], 'FailedSendBar Retry action must remain functional')
+
+    // 3. Also verify direct unmount + remount without ErrorBoundary.onRetry reloads after failure.
+    FailedSendBar.reset()
+    shouldFail = true
+    const callsBeforeDirect = loadCalls
+    await React.act(async () => {
+      root.render(React.createElement(ChatErrorBoundary, { name: 'direct', variant: 'compact' },
+        React.createElement(FailedSendBar, { items: [failedItem] })))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(loadCalls, callsBeforeDirect + 1)
+    await React.act(async () => { root.render(null) })
+    shouldFail = false
+    await React.act(async () => {
+      root.render(React.createElement(FailedSendBar, { items: [failedItem] }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(loadCalls, callsBeforeDirect + 2, 'direct remount after failure must reload chunk')
+    assert.ok(container.querySelector('.dsb-failed-bar'))
+  } finally {
+    console.error = origErr
+    delete globalThis.__TEST_LOAD_FAILED_SEND_BAR__
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('PR #3128 R3 P2-2: classic-lazy ClassicPromptTrace keeps mounted after first open and preserves Older steps pagination & step selection across tab switches', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  const origInnerWidth = window.innerWidth
+  const origInnerHeight = window.innerHeight
+  window.innerWidth = 1024
+  window.innerHeight = 768
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const traceRequests = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.endpoint === 'session-trace') {
+      traceRequests.push(body.payload)
+      const beforeSeq = body.payload.beforeSeq
+      if (beforeSeq === 10) {
+        const chosen = body.payload.turn === 1 && body.payload.step === 1
+          ? { turn: 1, step: 1 }
+          : { turn: 1, step: 2 }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            value: {
+              sessionId: 'classic-s1',
+              steps: [{ turn: 1, step: 1 }, { turn: 1, step: 2 }],
+              nextBeforeSeq: null,
+              selected: chosen,
+              prompt: { header: null, system: null, messages: [{ id: `m-${chosen.turn}-${chosen.step}`, role: 'user', content: [{ type: 'text', text: `older page turn ${chosen.turn} step ${chosen.step}` }] }], omitted: { header: false, system: false, messages: 0 } },
+            },
+          }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          value: {
+            sessionId: 'classic-s1',
+            steps: [{ turn: 2, step: 1 }],
+            nextBeforeSeq: 10,
+            selected: { turn: 2, step: 1 },
+            prompt: { header: null, system: null, messages: [{ id: 'm-2-1', role: 'user', content: [{ type: 'text', text: 'latest page turn 2 step 1' }] }], omitted: { header: false, system: false, messages: 0 } },
+          },
+        }),
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: {} }) }
+  }
+
+  const ReactDom = await import('react-dom')
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        export { ClassicPromptTrace } from './ui/src/lazy-client/classic-lazy.js'
+        export * as ClassicSessionUi from './ui/src/classic-session-ui.js'
+      `,
+      resolveDir: appDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [`${appDir}/node_modules`],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'inline-classic-session-ui',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({
+          path: fileURLToPath(new URL('../ui/src/primitives.js', import.meta.url)),
+        }))
+        bundler.onLoad({ filter: /classic-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          return {
+            contents: src.replace(
+              "() => import('../classic-session-ui.js')",
+              '() => Promise.resolve(globalThis.__TEST_CLASSIC_SESSION_UI__)',
+            ),
+            loader: 'js',
+          }
+        })
+      },
+    }],
+  })
+  const modExports = {}
+  const mod = { exports: modExports }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(
+    (id) => {
+      if (id === 'react') return React
+      if (id === 'react-dom') return ReactDom
+      throw new Error(`Unexpected require: ${id}`)
+    },
+    mod,
+    modExports,
+  )
+  globalThis.__TEST_CLASSIC_SESSION_UI__ = mod.exports.ClassicSessionUi
+  const { ClassicPromptTrace } = mod.exports
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const data = {
+    cursor: { subscribe: () => () => {}, getSnapshot: () => 20 },
+  }
+  const panelProps = { id: 'panel-trace', role: 'tabpanel' }
+
+  try {
+    // 1. Initially inactive -> returns null without fetching.
+    await React.act(async () => {
+      root.render(React.createElement(ClassicPromptTrace, { sessionId: 'classic-s1', data, active: false, panelProps }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(traceRequests.length, 0)
+    assert.equal(container.querySelector('.dsb-classic-trace'), null)
+
+    // 2. Open Prompt trace -> loads latest page (turn 2 step 1) with Older steps button.
+    await React.act(async () => {
+      root.render(React.createElement(ClassicPromptTrace, { sessionId: 'classic-s1', data, active: true, panelProps }))
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.equal(traceRequests.length, 1)
+    assert.equal(traceRequests[0].beforeSeq, undefined)
+    assert.match(container.textContent, /latest page turn 2 step 1/)
+
+    // 3. Click "Older steps" -> loads page beforeSeq=10, then select Turn 1 · Step 1.
+    const olderBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Older steps')
+    assert.ok(olderBtn, 'Older steps button must be present')
+    await React.act(async () => {
+      clickEl(olderBtn)
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.equal(traceRequests.at(-1).beforeSeq, 10)
+    assert.match(container.textContent, /older page turn 1 step 2/)
+
+    const stepBtn = Array.from(container.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Model step')
+    assert.ok(stepBtn, 'Model step SelectMenu trigger must be present')
+    await React.act(async () => {
+      clickEl(stepBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    const stepOpt = Array.from(document.body.querySelectorAll('button')).find(o => o.getAttribute('role') === 'option' && o.textContent.includes('Turn 1 · Step 1'))
+    assert.ok(stepOpt, 'Turn 1 · Step 1 option must be present in SelectMenu listbox')
+    await React.act(async () => {
+      clickEl(stepOpt)
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.equal(traceRequests.at(-1).beforeSeq, 10)
+    assert.equal(traceRequests.at(-1).turn, 1)
+    assert.equal(traceRequests.at(-1).step, 1)
+    assert.match(container.textContent, /older page turn 1 step 1/)
+
+    // 4. Switch back to Conversation (active: false) -> panel stays mounted (hidden), no reset!
+    await React.act(async () => {
+      root.render(React.createElement(ClassicPromptTrace, { sessionId: 'classic-s1', data, active: false, panelProps }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    const sectionHidden = container.querySelector('.dsb-classic-trace')
+    assert.ok(sectionHidden, 'ClassicPromptTrace must remain mounted when deactivated')
+    assert.equal(sectionHidden.hidden, true)
+
+    // 5. Switch back to Prompt trace (active: true) -> MUST preserve beforeSeq=10 and step 1:1 (NOT reset to latest page)!
+    const countBeforeReopen = traceRequests.length
+    await React.act(async () => {
+      root.render(React.createElement(ClassicPromptTrace, { sessionId: 'classic-s1', data, active: true, panelProps }))
+      await new Promise(r => setTimeout(r, 30))
+    })
+    assert.ok(traceRequests.length > countBeforeReopen)
+    assert.equal(traceRequests.at(-1).beforeSeq, 10, 'reopening Prompt trace must keep Older steps beforeSeq')
+    assert.equal(traceRequests.at(-1).turn, 1, 'reopening Prompt trace must keep selected turn')
+    assert.equal(traceRequests.at(-1).step, 1, 'reopening Prompt trace must keep selected step')
+    assert.match(container.textContent, /older page turn 1 step 1/)
+  } finally {
+    window.innerWidth = origInnerWidth
+    window.innerHeight = origInnerHeight
+    delete globalThis.__TEST_CLASSIC_SESSION_UI__
+    globalThis.fetch = origFetch
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('PR #3128 R54 P1-4: feedback-lazy renders ErrorToast synchronously without dynamic chunk load so toast errors never unmount the app', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const shimSrc = readFileSync(new URL('../ui/src/lazy-client/feedback-lazy.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(shimSrc, /\bimport\s*\(/, 'feedback-lazy must keep lightweight ErrorToast inline without dynamic import')
+  assert.match(shimSrc, /error-toast\.js/, 'feedback-lazy must re-export ErrorToast from error-toast.js')
+
+  const { outputFiles } = await build({
+    stdin: {
+      contents: "export { ErrorToast } from './app/ui/src/lazy-client/feedback-lazy.js'",
+      resolveDir: repoDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+  })
+  const mod = { exports: {} }
+  const fn = new Function('require', 'module', 'exports', outputFiles[0].text)
+  fn((id) => {
+    if (id === 'react') return React
+    throw new Error(`unexpected require: ${id}`)
+  }, mod, mod.exports)
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const dismissed = []
+  const opened = []
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(mod.exports.ErrorToast, {
+        useUi: pick => pick({ toast: { token: 1, text: 'Action failed' } }),
+        actions: { dismissToast: id => dismissed.push(id), openSettings: tab => opened.push(tab) },
+      }))
+    })
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast must render synchronously on first toast')
+    assert.match(alert.textContent, /Action failed/)
+    const detailsBtn = alert.querySelector('.bt-toast-link')
+    assert.ok(detailsBtn)
+    await React.act(async () => { clickEl(detailsBtn) })
+    assert.deepEqual(dismissed, [1])
+    assert.deepEqual(opened, ['feedback'])
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('PR #3128 R57 P2-2: text-annotation-lazy fires onReady on lazy chunk mount so Chat SelectionActionHost clamps left to measured width without resize', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { outputFiles } = await build({
+    stdin: {
+      contents: "export { TextSelectionAction, composeQuotedMessage, quotePreviewText } from './ui/src/lazy-client/text-annotation-lazy.js'",
+      resolveDir: appDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'delay-text-annotation',
+      setup(bundler) {
+        bundler.onLoad({ filter: /text-annotation-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          return {
+            contents: src.replace(
+              "() => import('../../../../ds-bot/src/client/text-annotation.js')",
+              '() => globalThis.__TEST_LOAD_TEXT_ANNOTATION__()',
+            ),
+            loader: 'js',
+          }
+        })
+      },
+    }],
+  })
+
+  let resolveChunk
+  globalThis.__TEST_LOAD_TEXT_ANNOTATION__ = () => new Promise((resolve) => { resolveChunk = resolve })
+  const mod = { exports: {} }
+  new Function('require', 'module', 'exports', outputFiles[0].text)(
+    (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
+    mod,
+    mod.exports,
+  )
+
+  // Verify synchronous quote helpers match contract.
+  assert.equal(mod.exports.composeQuotedMessage([{ quote: 'hi', note: 'n' }], 'body'), '> hi\n\nn\n\nbody')
+  assert.equal(mod.exports.quotePreviewText('hello world', 5), 'hell…')
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  let readyCalls = 0
+  let measuredLeft = null
+  const vw = 360
+  const selRect = { left: 300, width: 40, top: 100, bottom: 120 }
+  const Host = () => {
+    const hostRef = React.useRef(null)
+    const [left, setLeft] = React.useState(null)
+    const place = React.useCallback(() => {
+      const w = hostRef.current?.querySelector?.('.action-bar') ? 252 : 210
+      const next = Math.max(12, Math.min(vw - w - 12, Math.round(selRect.left + selRect.width / 2 - w / 2)))
+      measuredLeft = next
+      setLeft(next)
+    }, [])
+    React.useLayoutEffect(() => { place() }, [place])
+    const onReady = React.useCallback(() => { readyCalls += 1; place() }, [place])
+    return React.createElement('div', { ref: hostRef, 'data-left': String(left) },
+      React.createElement(mod.exports.TextSelectionAction, { onReady }))
+  }
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(Host))
+      await new Promise(r => setTimeout(r, 10))
+    })
+    assert.equal(readyCalls, 0, 'onReady must not fire while lazy chunk is suspended')
+    assert.equal(measuredLeft, 138, 'fallback 210 width clamps to 138 before chunk loads')
+
+    await React.act(async () => {
+      resolveChunk({ TextSelectionAction: () => React.createElement('div', { className: 'action-bar' }, 'Copy Quote') })
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(readyCalls, 1, 'onReady must fire immediately when lazy chunk mounts')
+    assert.equal(measuredLeft, 96, 'host must re-clamp left to 96 for actual 252 width without resize')
+  } finally {
+    delete globalThis.__TEST_LOAD_TEXT_ANNOTATION__
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('classic sidebar list scrollbar auto-hides when idle and reveals on scroll or thumb hover', () => {
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const classicSidebar = readFileSync(new URL('../ui/src/classic-sidebar.js', import.meta.url), 'utf8')
+
+  assert.match(appCss, /@property --bt-sb-alpha\{syntax:'<number>';inherits:true;initial-value:0\}/)
+  assert.match(appCss, /\.dsb-classic-list\{[^}]*margin-right:-12px;padding:0 0 6px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;--bt-sb-alpha:0;transition:--bt-sb-alpha \.32s ease\}/)
+  assert.match(appCss, /\.dsb-classic-list\[data-scrolling\]\{--bt-sb-alpha:\.22;transition-duration:\.08s\}/)
+  assert.match(appCss, /\.dsb-classic-list::-webkit-scrollbar-thumb\{border:4px solid transparent;border-radius:6px;background:color-mix\(in srgb,var\(--bt-ink\) calc\(var\(--bt-sb-alpha\) \* 100%\),transparent\) padding-box\}/)
+  assert.match(appCss, /\.dsb-classic-list::-webkit-scrollbar-thumb:hover,\.dsb-classic-list::-webkit-scrollbar-thumb:active\{background:color-mix\(in srgb,var\(--bt-ink\) 32%,transparent\) padding-box\}/)
+  assert.match(appCss, /@media \(prefers-reduced-motion:reduce\)\{\.dsb-classic-list\{transition:none\}\}/)
+  assert.match(classicSidebar, /useAutoHideScrollbar/)
+  assert.match(classicSidebar, /onScroll:\s*onListScroll/)
 })

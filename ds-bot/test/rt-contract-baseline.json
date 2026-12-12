@@ -65,6 +65,7 @@
     "schedulerReconcileIntervalMs": "test timing override in dsh-adapter.js",
     "schedulerRetryInitialMs": "test timing override in dsh-adapter.js",
     "schedulerRetryMaxMs": "test timing override in dsh-adapter.js",
+    "sendConfirmWaitMs": "test timing override in channel.js",
     "shellDetectOptions": "test shell detection override in workspace-panel.js",
     "watchPlatform": "test platform override in workspace-panel.js",
     "watchWorkspaceDir": "test watcher override in workspace-panel.js",

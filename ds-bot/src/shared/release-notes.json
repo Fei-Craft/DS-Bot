@@ -1,5 +1,101 @@
 [
   {
+    "version": "0.4.11",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "intro": "优化插话响应、本地预览与聊天体验，支持更多模型提供商。",
+        "items": [
+          "新增 ModelGo、Step 等多家模型提供商，支持使用 SpaceXSI 订阅模型",
+          "优化了插话，本地 Agent 也能立即生效",
+          "聊天里的本地预览链接，点一下就能在右侧内置浏览器直接打开",
+          "Alpha 测试版支持直接在线升级到正式版",
+          "设置里新增自动技能与规则建议开关，不想用时可以随时关闭",
+          "自动记忆和学习更精准克制，减少无用打扰",
+          "修复长对话滚动闪烁、发图缩略图加载、插话耗时显示及偶现 [PASS] 气泡的问题"
+        ],
+        "sponsor": {
+          "provider": "modelgo",
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "intro": "More model providers, faster mid-turn follow-ups, built-in local previews, and chat fixes.",
+        "items": [
+          "Added ModelGo, Step, and other model providers, plus SpaceXSI subscription models",
+          "Improved mid-turn follow-ups so local Agents respond right away too",
+          "Click local preview links in chat to open them directly in the right-side browser",
+          "Alpha builds can now update directly to the matching stable release",
+          "Added a Settings toggle to turn automatic skill and rule suggestions on or off",
+          "Automatic memory and learning are now more accurate and less noisy",
+          "Fixed long-chat scroll flicker, missing sent image thumbnails, elapsed-time resets, and stray [PASS] bubbles"
+        ],
+        "sponsor": {
+          "provider": "modelgo",
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
+    "version": "0.4.10",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "intro": "新增代码模式、多家模型提供商和本地网页预览，多项体验升级。",
+        "items": [
+          "新增 ModelGo、Step 等多家模型提供商，支持使用 SpaceXSI 订阅模型",
+          "新增 X 连接器，登录 SpaceXSI 账号即可拉取 X 数据",
+          "模型设置支持拉取模型列表与测试连接",
+          "本地工具支持多账号，额度用完可自动切换",
+          "新增代码模式，Bot 可通过写代码一次完成多步任务",
+          "定时任务支持按计划跑脚本，有结果再通知 Bot",
+          "右侧内置浏览器可直接预览本地网页，支持点选页面元素",
+          "桌面端支持在右侧边栏安装第三方插件",
+          "手机端支持发送文档和直接保存聊天图片",
+          "置顶聊天支持拖拽排序",
+          "交互卡片全新升级，审批与操作确认更统一",
+          "发消息立即清空输入框，发送失败可一键重发",
+          "修复偶发吞消息、切换引擎误显「例行任务开始」等多项问题"
+        ],
+        "sponsor": {
+          "provider": "modelgo",
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "intro": "Code Mode, new model providers, built-in web previews, and everyday polish.",
+        "items": [
+          "Added ModelGo, Step, and other model providers, plus SpaceXSI subscription models",
+          "Added the X connector — sign in with your SpaceXSI account to fetch X data",
+          "Fetch model lists and test connections right in Model settings",
+          "Manage multiple accounts for local CLI tools with automatic quota failover",
+          "Added Code Mode so Bots can write and run code for multi-step tasks",
+          "Added scheduled check scripts that only wake a Bot when something changes",
+          "Preview localhost pages and pick page elements right inside the sidebar browser",
+          "Install third-party sidebar plugins in the desktop app",
+          "Send documents and save chat images directly on mobile",
+          "Drag to reorder pinned chats",
+          "Upgraded interactive cards for cleaner, more consistent approvals and confirmations",
+          "Instant input clear on send with one-tap retry if sending fails",
+          "Fixed occasional dropped messages, spurious routine notices on engine switches, and more"
+        ],
+        "sponsor": {
+          "provider": "modelgo",
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
     "version": "0.4.9",
     "date": "2026-12-09",
     "notes": {
