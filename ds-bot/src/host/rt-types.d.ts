@@ -1548,6 +1548,8 @@ export interface HostRuntime {
   selectSessionModel: any
   /** @owner src/host/store.js */
   selfOf: any
+  /** @owner src/host/bot-tasks.js */
+  sendAdmissionKey: any
   /** @owner src/host/dsh-adapter.js */
   sendDirectContinuation: any
   /** @owner src/host/channel.js */
