@@ -662,6 +662,8 @@ export function install(rt) {
     memory: rt.memoryEnabled !== false,
     memoryReview: rt.memoryReviewEnabled?.() === true,
     memoryReviewAvailable: rt.memoryEnabled === true && rt.config?.memoryReview !== false,
+    learningEnabled: rt.learningEnabled?.() === true,
+    learningAvailable: rt.learningAvailable?.() === true,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
@@ -846,6 +848,7 @@ export function install(rt) {
       throw error
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+    if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
@@ -956,6 +959,11 @@ export function install(rt) {
       if (body.memoryReview === false) state.prefs.memoryReview = false
       else if (body.memoryReview === true) delete state.prefs.memoryReview
       else throw invalid('Automatic memory review must be on or off')
+    }
+    if (body.learning !== undefined) {
+      if (body.learning === false) state.prefs.learning = false
+      else if (body.learning === true) delete state.prefs.learning
+      else throw invalid('Automatic learning must be on or off')
     }
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel

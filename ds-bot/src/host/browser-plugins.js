@@ -267,7 +267,7 @@ export function install(rt) {
     slot: 'browser',
     supportsGrants: false,
     controlsPane: false,
-    toolPrefixes: ['read_browser'],
+    toolPrefixes: ['read_browser', 'open_browser'],
     locales: {
       zh: {
         name: '只读浏览器',

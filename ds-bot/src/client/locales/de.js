@@ -237,6 +237,8 @@ export const DE = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
   "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
   "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
+  "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
+  "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
   "Review for me": "Für mich prüfen",
   "Permissions: {permission}": "Berechtigungen: {permission}",
   "Read files only; changes require approval.": "Nur Lesen; Änderungen erfordern eine Genehmigung.",

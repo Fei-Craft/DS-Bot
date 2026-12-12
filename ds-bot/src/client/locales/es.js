@@ -237,6 +237,8 @@ export const ES = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
   "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
   "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
+  "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
+  "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
   "Review for me": "Revisar por mí",
   "Permissions: {permission}": "Permisos: {permission}",
   "Read files only; changes require approval.": "Solo lectura; los cambios requieren aprobación.",

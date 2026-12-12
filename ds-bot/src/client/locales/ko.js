@@ -237,6 +237,8 @@ export const KO = {
   "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
   "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
   "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
+  "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
+  "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
   "Review for me": "대신 검토",
   "Permissions: {permission}": "권한: {permission}",
   "Read files only; changes require approval.": "파일 읽기만 가능하며 변경 시 승인이 필요합니다.",

@@ -702,6 +702,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       pendingContext,
       flushedContext: undefined,
       turnConfirmed: true,
+      dispatched: true,
+      startPromptSeq: 0,
       handedRolledBack: false,
       idle: undefined,
       cwd: record?.cwd,
@@ -773,7 +775,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live.push = (event) => {
       if (live.dead) return
-      if (TURN_CONFIRMING_EVENTS.has(event?.type)) {
+      const canConfirm = live.dispatched
+        || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
+        || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
+      if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         const hadFlushed = live.flushedContext !== undefined
         live.turnConfirmed = true
         live.flushedContext = undefined
@@ -1243,6 +1248,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     return decision
   }
 
+  clearCancelledEvents(live) {
+    for (const event of live.events.splice(0)) {
+      if (event?.type === 'permission') event.reply?.(null)
+    }
+  }
+
   // The turn under way ends: the CLI stops, and a call it waits on gets an answer.
   stopTurn(live, reason) {
     live.state = 'idle'
@@ -1250,6 +1261,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // A stopped turn may hold the longer running-tool deadline; idle again starts the idle one.
     live.scheduleIdle?.()
     live.queue.length = 0
+    this.clearCancelledEvents(live)
     const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
     live.mcp?.failAll(new Error(reason))
     for (const pending of live.pending.values()) pending.resolve({ text: reason, isError: true })
@@ -2118,8 +2130,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.spec.kind === 'acp' && live.events.length === 0) live.turnConfirmed = false
       }
     }
+    const hasUserSteer = remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
+      && !settled.some(entry => entry.name === APPROVE_TOOL)
     if (promptBlocks.length > 0) {
-      await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext)
+      await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, { interruptAcp: hasUserSteer })
       if (sentInstructions) nextPromptHash = promptHash
       // ACP only counts instructions once they reach the agent with a prompt.
       if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
@@ -2129,7 +2143,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       nextPromptHash = promptHash
     }
 
-    // A queued ACP input is not handed until drain sends its prompt.
+    // A queued ACP/Claude input is not handed until drain sends its prompt.
     const last = messages.at(-1)
     const queued = live.queue.at(-1)
     if (queued !== undefined) {
@@ -2137,7 +2151,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     } else {
       const prevPromptHash = live.promptHash
       live.promptHash = nextPromptHash
-      if (last !== undefined && live.closeFailure === undefined) this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
+      const handedOnWire = live.dispatched
+        || live.turnConfirmed
+        || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
+        || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
+      if (last !== undefined && live.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)) {
+        this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
+      }
     }
 
     if (settled.length > 0 || remaining.length > 0 || needsReplay) live.orphanedPending = undefined
@@ -2157,12 +2177,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       // prompt must not count as delivered, in case the host retries or restarts next.
       this.rollbackUnread(live, sessionId)
       if (
-        live.spec.kind === 'acp'
+        (live.spec.kind === 'acp' || error?.cancelRecovery === true)
         && hadWarmEngineSession
         && !yieldedFromDrain
         && live.pending.size === 0
         && live.handedRolledBack === true
         && live.closeFailure === undefined
+        && live.promptFileRetry !== true
+        && live.cliFlagRetry !== true
+        && live.forkFallbackRetry !== true
+        && live.resumeLost !== true
         && options[EXIT_RETRIED] !== true
         && !options.signal?.aborted
         && toLlmError(error, live).code === 'LOCAL_AGENT_EXIT'
@@ -2303,7 +2327,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false } = {}) {
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
     live.mute = false
@@ -2314,6 +2338,29 @@ export class LocalAgentAdapter extends LlmAdapter {
       : mergeTextBlocks([{ type: 'text', text: settled }, ...blocks])
     if (live.state !== 'idle') {
       if (live.spec.kind === 'acp') {
+        if (interruptAcp) {
+          if (live.dead || signal?.aborted) return Promise.resolve()
+          // A human user steered while this ACP turn was suspended on a bridged
+          // tool call: cancel the stale turn now and start the steered prompt
+          // immediately (folding any earlier queued items ahead of it) instead
+          // of hiding it in `live.queue` until the old turn finishes.
+          live.continuation = undefined
+          const prior = live.queue.splice(0)
+          const priorBlocks = prior.flatMap(entry => entry.blocks ?? [])
+          const priorContext = prior.flatMap(entry => entry.flushedContext ?? [])
+          const combinedBlocks = priorBlocks.length > 0 ? mergeTextBlocks([...priorBlocks, ...body]) : body
+          const combinedContext = [...priorContext, ...(flushedContext ?? [])]
+          live.mcp?.failAll(new Error('interrupted by user'))
+          if (live.pending.size > 0) {
+            for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true })
+            live.pending.clear()
+          }
+          if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
+          this.clearCancelledEvents(live)
+          live.engine.cancel?.(live.engineSession)
+          if (combinedContext.length > 0) live.flushedContext = combinedContext
+          return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch })
+        }
         live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
         return Promise.resolve()
       }
@@ -2345,8 +2392,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       try {
         live.turnConfirmed = false
+        live.dispatched = false
         return Promise.resolve(live.engine.steer?.(live.engineSession, steerInput))
           .then(() => {
+            live.dispatched = true
             onDispatch?.()
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
@@ -2361,8 +2410,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-    this.startTurn(live, blocks, signal, effort, { onDispatch })
-    return Promise.resolve()
+    return this.startTurn(live, blocks, signal, effort, { onDispatch })
   }
 
   discardTurnOutput(live) {
@@ -2380,6 +2428,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     live.state = 'running'
     live.turnConfirmed = false
+    live.dispatched = false
+    live.startPromptSeq = live.engineSession?.promptSeq ?? 0
     if (!preserveReadOnlyRetry) {
       live.autoRefused = []
       live.textAfterAutoRefusal = false
@@ -2390,15 +2440,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     // events carry another id and are dropped instead of answering this one (#1513).
     live.turnTag = undefined
     try {
-      const promptOpts = live.spec.kind === 'acp'
-        ? { signal, effort, onProgress: live.scheduleIdle, onDispatch }
-        : { signal, effort, onProgress: live.scheduleIdle }
-      if (live.spec.kind !== 'acp') onDispatch?.()
+      const markDispatched = () => {
+        live.dispatched = true
+        onDispatch?.()
+      }
+      const promptOpts = { signal, effort, onProgress: live.scheduleIdle, onDispatch: markDispatched }
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
         .then((turnId) => {
           if (live.spec.kind === 'codex') {
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
+            live.dispatched = true
             live.flushedContext = undefined
             if (turnId !== undefined) live.turnTag = turnId
             if (hadFlushed) {
@@ -2553,6 +2605,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.autoRefused = []
         live.textAfterAutoRefusal = false
         live.readOnlyContinued = false
+        const wireAttempted = live.dispatched
+          || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
+          || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
+        if (!wireAttempted && !live.turnConfirmed) this.rollbackUnread(live, live.sessionId)
         this.stopTurn(live, 'the turn was stopped')
         yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
         return
@@ -2783,6 +2839,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.textAfterAutoRefusal = false
           live.readOnlyContinued = false
           const llmError = toLlmError(event.error, live)
+          if (event.error?.cancelRecovery === true) llmError.cancelRecovery = true
           if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
             llmError[QUOTA_REPORTED] = true
             this.deps.onQuotaExhausted?.(live.route, { error: llmError })
@@ -2828,13 +2885,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       const live = interruptSuspended ? this.live.get(String(sessionId)) : undefined
       if (live?.spec.kind === 'codex' && live.state === 'suspended') {
         signal?.throwIfAborted()
-        const turnId = live.turnTag
         // The host rejected the step that would have answered the bridged call.
-        // Interrupt that turn; the RPC acknowledgement can precede its completion.
-        void this.stopTurn(live, 'the conversation is moving to a new folder')
-        if (turnId !== undefined) {
+        // Interrupt that turn and wait for its completion before sending the note.
+        const stopped = this.stopTurn(live, 'the conversation is moving to a new folder')
+        if (stopped !== undefined) {
           const timeout = AbortSignal.timeout(HANDOFF_INTERRUPT_MS)
-          await this.collect(live, () => this.take(live), signal ? AbortSignal.any([signal, timeout]) : timeout, { turnId })
+          await awaitPromiseOrAbort(Promise.resolve(stopped), signal ? AbortSignal.any([signal, timeout]) : timeout)
         }
       }
       return await this.maintain(sessionId, signal, async (live, effectiveSignal) => {
