@@ -23,7 +23,7 @@ const MATRIX_USER_ID = /^@[^\s:]+:[^\s/]+$/
 const MATRIX_ROOM_ID = /^![^\s:]+:[^\s/]+$/
 const MATRIX_SERVER_NAME = /^[A-Za-z0-9._\-:[\]]+$/
 const MATRIX_MEDIA_ID = /^[A-Za-z0-9_-]+$/
-const MEDIA_FILE_NAME = /^[A-Za-z0-9._-]{1,200}$/
+const MEDIA_FILE_NAME = /^(?!\.+$)[A-Za-z0-9._-]{1,200}$/
 const TEXT_TYPES = new Set(['m.text', 'm.notice', 'm.emote'])
 const MEDIA_TYPES = new Set(['m.image', 'm.file', 'm.audio', 'm.video'])
 // A sender whose localpart says it is another bot or agent. Matrix has no
@@ -234,8 +234,11 @@ async function request(env, base, token, path, { method = 'GET', body, raw, cont
 
 async function callJson(env, base, token, path, options) {
   const response = await request(env, base, token, path, options)
-  const { value } = await readJson(response, { allowInvalid: true })
+  const { ok, value } = await readJson(response, { allowInvalid: true, signal: options?.signal })
   if (!response.ok) throw errorOf(response, value)
+  // A 200 with an empty or truncated body is not an empty answer: returning the
+  // fallback {} would look like success to the caller and hide the failure.
+  if (!ok) throw Object.assign(new Error('Matrix answered an unreadable response'), { retryable: true })
   return value
 }
 
@@ -325,10 +328,11 @@ export default {
     }
 
     const json = async (path, options) => {
-      const { response, done } = await call(path, options)
+      const { response, signal, done } = await call(path, options)
       try {
-        const { value } = await readJson(response, { allowInvalid: true })
+        const { ok, value } = await readJson(response, { allowInvalid: true, signal })
         if (!response.ok) throw errorOf(response, value)
+        if (!ok) throw Object.assign(new Error('Matrix answered an unreadable response'), { retryable: true })
         return value
       } finally {
         done()
@@ -347,11 +351,12 @@ export default {
 
     const kindOfRoom = roomId => (directRooms.has(roomId) ? 'direct' : 'group')
 
-    // `m.direct` is the account data that says which rooms are direct chats; the
-    // member count is not a substitute (a two-person room is not necessarily one).
+    // `m.direct` is the account data that says which rooms are direct chats; it
+    // is keyed by the user id (`{ '@bot:server': ['!room:server', …] }`), and the
+    // member count is not a substitute for it.
     const applyDirect = (roomsById) => {
       if (roomsById === null || typeof roomsById !== 'object') return
-      const ids = Array.isArray(roomsById['']) ? roomsById[''] : []
+      const ids = Array.isArray(roomsById[selfUserId]) ? roomsById[selfUserId] : []
       directRooms.clear()
       for (const id of ids) if (MATRIX_ROOM_ID.test(trimmed(id))) directRooms.add(trimmed(id))
       directLoaded = true
@@ -369,7 +374,7 @@ export default {
         // A homeserver without the account data answers 404 M_NOT_FOUND. A
         // network failure stays retryable: guessing here would misread a group.
         if (error?.permanent !== true) throw error
-        applyDirect({ '': [] })
+        applyDirect({})
       }
     }
 
@@ -425,6 +430,10 @@ export default {
         return rememberRoom(roomId, { title: rooms.get(roomId)?.title || roomId, stateLoaded: true, kind: kindOfRoom(roomId) })
       }
     }
+
+    // A configured room narrows the adapter to that room: nothing else is read
+    // or cached, not even its state.
+    const roomAllowed = roomId => allowedRoom === '' || roomId === allowedRoom
 
     const skipRoom = (roomId) => {
       if (skippedRooms.has(roomId)) return
@@ -588,7 +597,7 @@ export default {
       }
       const eventId = trimmed(event.event_id)
       if (eventId === '' || seen.has(eventId)) return
-      if (allowedRoom !== '' && roomId !== allowedRoom) {
+      if (!roomAllowed(roomId)) {
         skipRoom(roomId)
         markSeen(eventId)
         return
@@ -645,6 +654,9 @@ export default {
 
     const syncRooms = async (answer) => {
       for (const [roomId, join] of Object.entries(answer?.rooms?.join ?? {})) {
+        // A configured room is the only room this connection reads: never pull
+        // another room's state or let it into the bounded runtime.rooms cache.
+        if (!roomAllowed(roomId)) continue
         await ensureRoom(roomId)
         applyState(roomId, Array.isArray(join?.state?.events) ? join.state.events : [])
         const events = Array.isArray(join?.timeline?.events) ? join.timeline.events : []
@@ -664,6 +676,7 @@ export default {
         }
       }
       for (const roomId of Object.keys(answer?.rooms?.leave ?? {})) {
+        if (!roomAllowed(roomId)) continue
         if (rooms.delete(roomId)) saveRooms()
       }
       return true
@@ -687,8 +700,12 @@ export default {
       // the first sync only records the rooms and where they stand now, then the
       // cursor. The room state is read here, not by the first message.
       if (since === '') {
-        for (const roomId of Object.keys(answer?.rooms?.join ?? {})) await ensureRoom(roomId)
-        for (const roomId of Object.keys(answer?.rooms?.leave ?? {})) rooms.delete(roomId)
+        for (const roomId of Object.keys(answer?.rooms?.join ?? {})) {
+          if (roomAllowed(roomId)) await ensureRoom(roomId)
+        }
+        for (const roomId of Object.keys(answer?.rooms?.leave ?? {})) {
+          if (roomAllowed(roomId)) rooms.delete(roomId)
+        }
         saveRooms()
         rememberCursor(next)
         return { primed: true }
@@ -749,8 +766,11 @@ export default {
           body: { msgtype: 'm.text', body: chunk },
         })
         const id = trimmed(sent?.event_id)
-        messageId = id || messageId
-        parts.push({ ids: id === '' ? [] : [id], text: chunk })
+        // An answer without an event id is a failed send: the host must retry it
+        // rather than record an empty message id as delivered.
+        if (id === '') throw Object.assign(new Error('Matrix answered a send without an event id'), { retryable: true })
+        messageId = id
+        parts.push({ ids: [id], text: chunk })
       }
       return { messageId, parts }
     }
@@ -792,7 +812,7 @@ export default {
       sendFile: (chat, file) => sendMedia(chat, file),
       edit: async (chat, messageId, { text, sentLength }) => {
         const body = editedText(text, sentLength)
-        await json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
+        const sent = await json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
           method: 'PUT',
           body: {
             msgtype: 'm.text',
@@ -801,6 +821,9 @@ export default {
             'm.relates_to': { rel_type: 'm.replace', event_id: messageId },
           },
         })
+        // A 200 without the replacement event id means the edit was not written;
+        // swallowing it left the card silently stale.
+        if (trimmed(sent?.event_id) === '') throw Object.assign(new Error('Matrix answered an edit without an event id'), { retryable: true })
       },
       typing: chat => json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/typing/${encodeURIComponent(selfUserId)}`, {
         method: 'PUT',

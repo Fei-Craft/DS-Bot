@@ -21,6 +21,7 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     redirectTo: undefined,
     redirects: {},
     noClientMedia: false,
+    emptySend: false,
     batches: [],
     waiting: [],
     failures: [],
@@ -69,8 +70,9 @@ function fakeMatrix({ userId = USER_ID } = {}) {
         return
       }
       if (segments[5] === 'account_data' && segments[6] === 'm.direct') {
+        // The real structure is keyed by the user id, never by an empty key.
         if (session.direct === null) respond(res, 404, { errcode: 'M_NOT_FOUND', error: 'No direct rooms' })
-        else respond(res, 200, { '': session.direct })
+        else respond(res, 200, { [userId]: session.direct })
         return
       }
       if (segments[3] === 'rooms' && segments[5] === 'state' && req.method === 'GET') {
@@ -81,6 +83,12 @@ function fakeMatrix({ userId = USER_ID } = {}) {
       }
       if (segments[3] === 'rooms' && segments[5] === 'send') {
         session.sentCount += 1
+        if (session.emptySend === true) {
+          // A gateway that answers 200 with no body at all.
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('')
+          return
+        }
         respond(res, 200, { event_id: `$sent-${session.sentCount}` })
         return
       }
@@ -758,6 +766,54 @@ test('a reply quotes the message it answers and drops the old fallback prefix', 
   } finally { handle.stop(); await api.close() }
 })
 
+test('send refuses a 200 answer with no body instead of reporting an empty message id', async () => {
+  const api = await fakeMatrix()
+  api.emptySend = true
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    await assert.rejects(
+      handle.send({ key: ROOM }, { text: 'hello' }),
+      /unreadable response|without an event id/,
+      'a body-less 200 is a failed send, not a delivery',
+    )
+    const sendCall = api.calls.find(call => call.segments.includes('send'))
+    assert.ok(sendCall, 'the send was attempted')
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a dot-only upload name is dropped instead of used as a path segment', async () => {
+  const api = await fakeMatrix()
+  const got = []
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  api.media['example.test/dotname'] = png
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    api.push(batch('s1', [
+      {
+        type: 'm.room.message',
+        event_id: '$dots-body',
+        sender: '@ann:example.test',
+        content: { msgtype: 'm.image', body: '..', url: 'mxc://example.test/dotname', 'm.mentions': { user_ids: [USER_ID] } },
+      },
+      {
+        type: 'm.room.message',
+        event_id: '$dots-filename',
+        sender: '@ann:example.test',
+        content: { msgtype: 'm.image', body: 'real.png', filename: '..', url: 'mxc://example.test/dotname', 'm.mentions': { user_ids: [USER_ID] } },
+      },
+    ], { state: crewState }))
+    await until(() => got.length === 2)
+    assert.equal(got[0].images.length, 1, 'the media still downloads without the unsafe name')
+    assert.equal(got[1].images.length, 1)
+    const downloads = api.calls.filter(call => call.segments.includes('download'))
+    assert.equal(downloads.length, 2)
+    for (const call of downloads) assert.equal(call.path.includes('..'), false, `no traversal in ${call.path}`)
+  } finally { handle.stop(); await api.close() }
+})
+
 test('only the configured room is read; the other room is skipped', async () => {
   const api = await fakeMatrix()
   const got = []
@@ -781,5 +837,11 @@ test('only the configured room is read; the other room is skipped', async () => 
     })
     await until(() => got.length === 1)
     assert.equal(got[0].chat.key, ROOM)
+    // The configured room is the only one whose state is read or cached: an
+    // unrelated room must not push it out of the bounded runtime.rooms map.
+    const stateCalls = api.calls.filter(call => call.segments[5] === 'state')
+    assert.equal(stateCalls.length, 1, 'no state request for the skipped room')
+    assert.equal(stateCalls[0].segments[4], ROOM)
+    assert.deepEqual(Object.keys(runtime.data.rooms ?? {}), [ROOM])
   } finally { handle.stop(); await api.close() }
 })
