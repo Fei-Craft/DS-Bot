@@ -17,6 +17,7 @@ import {
 } from './oauth-provider.js'
 import {
   htmlResponse,
+  preferredLang,
   renderDeviceConfirmPage,
   renderDeviceRedirectPage,
   renderDeviceStatusPage,
@@ -115,6 +116,22 @@ function buildDeviceCsrfCookie(issuer, secret) {
 
 async function computeBoundCsrfToken(browserSecret, sessionId, sessionCsrfToken) {
   return sha256Hex(`${browserSecret}:${sessionId}:${sessionCsrfToken}`)
+}
+
+function deviceStatusResponse(request, { ok, title, message, zhTitle = '', zhMessage = '', status = 200, extraHeaders = {} }) {
+  const lang = preferredLang(request)
+  const scriptNonce = randomToken(16)
+  return htmlResponse(renderDeviceStatusPage({
+    ok,
+    title: lang === 'zh' && zhTitle ? zhTitle : title,
+    message: lang === 'zh' && zhMessage ? zhMessage : message,
+    lang,
+    scriptNonce,
+  }), {
+    status,
+    scriptNonce,
+    extraHeaders: { 'referrer-policy': 'no-referrer', ...extraHeaders },
+  })
 }
 
 // Fail closed: require an explicit same-origin proof on form POSTs so stripped headers
@@ -297,19 +314,25 @@ export async function handleDeviceVerifyGet(request, env, { issuer, nowMs }) {
   }
 
   if (session.status === 'approved') {
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: true,
       title: 'Signed in to DS Bot',
       message: 'You can close this tab and return to DS Bot.',
-    }), { status: 200 })
+      zhTitle: '已登录 DS Bot',
+      zhMessage: '你可以关闭此标签页并返回 DS Bot。',
+      status: 200,
+    })
   }
 
   if (session.status === 'denied') {
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in cancelled',
       message: 'You can close this tab and return to DS Bot.',
-    }), { status: 200 })
+      zhTitle: '已取消登录',
+      zhMessage: '你可以关闭此标签页并返回 DS Bot。',
+      status: 200,
+    })
   }
 
   const provider = getProvider(session.provider)
@@ -329,6 +352,7 @@ export async function handleDeviceVerifyGet(request, env, { issuer, nowMs }) {
     deviceLabel: session.device_label,
     txId: session.id,
     csrfToken: boundCsrf,
+    lang: preferredLang(request),
   }), {
     status: 200,
     extraHeaders: { 'set-cookie': buildDeviceCsrfCookie(issuer, browserSecret) },
@@ -423,17 +447,23 @@ export async function handleDeviceVerifyPost(request, env, { issuer, nowMs }) {
        WHERE id = ? AND status = 'pending' AND consumed_at IS NULL AND expires_at >= ?`,
     ).bind(session.id, nowMs).run()
     if ((denied?.meta?.changes ?? 0) !== 1) {
-      return htmlResponse(renderDeviceStatusPage({
+      return deviceStatusResponse(request, {
         ok: false,
         title: 'Sign-in not completed',
         message: 'This sign-in attempt has already finished or expired.',
-      }), { status: 400 })
+        zhTitle: '未完成登录',
+        zhMessage: '本次登录已结束或已过期。',
+        status: 400,
+      })
     }
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in cancelled',
       message: 'You can close this tab and return to DS Bot.',
-    }), { status: 200 })
+      zhTitle: '已取消登录',
+      zhMessage: '你可以关闭此标签页并返回 DS Bot。',
+      status: 200,
+    })
   }
 
   const provider = getProvider(session.provider)
@@ -464,12 +494,16 @@ export async function handleDeviceVerifyPost(request, env, { issuer, nowMs }) {
         code: 'too_many_attempts',
       }), { status: 400 })
     }
+    const lang = preferredLang(request)
     return htmlResponse(renderDeviceConfirmPage({
       providerLabel: provider.label,
       deviceLabel: session.device_label,
       txId: session.id,
       csrfToken: expectedCsrf,
-      errorMessage: 'Incorrect confirmation code. Check DS Bot and try again.',
+      errorMessage: lang === 'zh'
+        ? '确认码不正确，请核对 DS Bot 屏幕后重试。'
+        : 'Incorrect confirmation code. Check DS Bot and try again.',
+      lang,
     }), { status: 400 })
   }
 
@@ -505,6 +539,7 @@ export async function handleDeviceVerifyPost(request, env, { issuer, nowMs }) {
   return htmlResponse(renderDeviceRedirectPage({
     providerLabel: provider.label,
     authorizeUrl,
+    lang: preferredLang(request),
   }), {
     status: 200,
     extraHeaders: { 'set-cookie': nextCookie },
@@ -590,31 +625,47 @@ export async function handleDeviceOAuthCallback(request, env, {
          WHERE id = ? AND status = 'pending' AND consumed_at IS NULL AND expires_at >= ?`,
       ).bind(session.id, nowMs).run()
       if ((denied?.meta?.changes ?? 0) !== 1) {
-        return htmlResponse(renderDeviceStatusPage({
+        return deviceStatusResponse(request, {
           ok: false,
           title: 'Sign-in not completed',
           message: 'This sign-in attempt has already finished or expired.',
-        }), { status: 400, extraHeaders })
+          zhTitle: '未完成登录',
+          zhMessage: '本次登录已结束或已过期。',
+          status: 400,
+          extraHeaders,
+        })
       }
-      return htmlResponse(renderDeviceStatusPage({
+      return deviceStatusResponse(request, {
         ok: false,
         title: 'Sign-in cancelled',
         message: 'You can close this tab and return to DS Bot.',
-      }), { status: 200, extraHeaders })
+        zhTitle: '已取消登录',
+        zhMessage: '你可以关闭此标签页并返回 DS Bot。',
+        status: 200,
+        extraHeaders,
+      })
     }
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in failed',
       message: 'Return to DS Bot and try again.',
-    }), { status: 400, extraHeaders })
+      zhTitle: '登录失败',
+      zhMessage: '请返回 DS Bot 重试。',
+      status: 400,
+      extraHeaders,
+    })
   }
 
   if (!upstreamCode) {
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in failed',
       message: 'Return to DS Bot and try again.',
-    }), { status: 400, extraHeaders })
+      zhTitle: '登录失败',
+      zhMessage: '请返回 DS Bot 重试。',
+      status: 400,
+      extraHeaders,
+    })
   }
 
   const callbackUrl = `${issuer}/oauth/${provider.id}/callback`
@@ -622,11 +673,15 @@ export async function handleDeviceOAuthCallback(request, env, {
   try {
     profile = await provider.exchangeAndFetchProfile(env, { code: upstreamCode, callbackUrl, fetchFn })
   } catch {
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in failed',
       message: 'Could not verify your account with the provider. Return to DS Bot and try again.',
-    }), { status: 502, extraHeaders })
+      zhTitle: '登录失败',
+      zhMessage: '无法验证账号信息，请返回 DS Bot 重试。',
+      status: 502,
+      extraHeaders,
+    })
   }
 
   const nowIso = new Date(nowMs).toISOString()
@@ -639,26 +694,38 @@ export async function handleDeviceOAuthCallback(request, env, {
        WHERE id = ? AND status = 'pending' AND consumed_at IS NULL AND expires_at >= ?`,
     ).bind(userId, session.id, nowMs).run()
   } catch {
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in failed',
       message: 'A server error interrupted sign-in. Return to DS Bot and try again.',
-    }), { status: 500, extraHeaders })
+      zhTitle: '登录失败',
+      zhMessage: '服务器发生错误导致登录中断，请返回 DS Bot 重试。',
+      status: 500,
+      extraHeaders,
+    })
   }
 
   if ((approved?.meta?.changes ?? 0) !== 1) {
-    return htmlResponse(renderDeviceStatusPage({
+    return deviceStatusResponse(request, {
       ok: false,
       title: 'Sign-in not completed',
       message: 'This sign-in attempt expired or was cancelled. Return to DS Bot and try again.',
-    }), { status: 400, extraHeaders })
+      zhTitle: '未完成登录',
+      zhMessage: '本次登录已过期或被取消，请返回 DS Bot 重试。',
+      status: 400,
+      extraHeaders,
+    })
   }
 
-  return htmlResponse(renderDeviceStatusPage({
+  return deviceStatusResponse(request, {
     ok: true,
     title: 'Signed in to DS Bot',
     message: 'You can close this tab and return to DS Bot.',
-  }), { status: 200, extraHeaders })
+    zhTitle: '已登录 DS Bot',
+    zhMessage: '你可以关闭此标签页并返回 DS Bot。',
+    status: 200,
+    extraHeaders,
+  })
 }
 
 export async function handleDeviceTokenExchange(body, env, {

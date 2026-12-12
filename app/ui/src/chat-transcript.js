@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { isBareHandoffTurn } from './session-transcript.js'
+import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
@@ -436,6 +436,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   const gen = useRef(0)
   const hasLoaded = useRef(false)
   const knownUserIds = useRef(new Set())
+  const knownDurableUserIds = useRef(new Set())
   const onUserMatchRef = useRef(onUserMatch)
   onUserMatchRef.current = onUserMatch
 
@@ -498,14 +499,21 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         for (const item of pageItems) {
           if (item.kind !== 'user') continue
           const key = userItemKey(item)
-          if (knownUserIds.current.has(key)) continue
+          const alreadySeen = knownUserIds.current.has(key)
+          const newlyDurable = item.durable === true && !knownDurableUserIds.current.has(key)
+          if (alreadySeen && !newlyDurable) continue
           knownUserIds.current.add(key)
-          freshUsers.push(item)
+          if (item.durable === true) knownDurableUserIds.current.add(key)
+          freshUsers.push(alreadySeen ? { ...item, pendingAlreadyCleared: true } : item)
         }
         if (freshUsers.length > 0) onUserMatchRef.current?.(freshUsers, initial)
       } else {
         for (const item of pageItems) {
-          if (item.kind === 'user') knownUserIds.current.add(userItemKey(item))
+          if (item.kind === 'user') {
+            const key = userItemKey(item)
+            knownUserIds.current.add(key)
+            if (item.durable === true) knownDurableUserIds.current.add(key)
+          }
         }
         const earlierParams = {
           pageSessionId,
@@ -567,6 +575,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     ready.current = Boolean(cached)
     hasLoaded.current = false
     knownUserIds.current.clear()
+    knownDurableUserIds.current.clear()
     if (cached) {
       viewRef.current = cached.view
       cursorRef.current = cached.view.cursor ?? null
@@ -616,21 +625,16 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
 
 const PendingUserRows = memo(function PendingUserRows({ items, sessionId, classic = false, reconnecting = false }) {
   if (!items || items.length === 0) return null
-  const statusLabel = reconnecting ? t('Waiting to confirm…') : t('Sending…')
   const meta = h('div', { className: 'dsb-pending-meta', 'data-reconnecting': reconnecting || undefined },
     h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
-    h('span', null, statusLabel))
-  if (classic) {
-    return h('div', { className: 'dsb-pending' }, items.map((entry, index) => h('div', { key: `${entry.time}:${index}`, className: 'dsb-dsh-user' },
-      h('div', { className: 'dsb-dsh-user-stack' },
-        entry.attachments?.length ? h(UserAttachments, { attachments: entry.attachments, sessionId }) : null,
-        entry.text !== '' ? h('div', { className: 'dsb-dsh-user-bubble' }, h(UserMessageText, { text: entry.text, interactive: false })) : null,
-        meta))))
-  }
-  return h('div', { className: 'dsb-pending' }, items.map((entry, index) => h('div', { key: `${entry.time}:${index}`, className: 'bt-umsg' },
-    h('div', { className: 'bt-ustack' },
+    h('span', null, reconnecting ? t('Waiting to confirm…') : t('Sending…')))
+  const rowCls = classic ? 'dsb-dsh-user' : 'bt-umsg'
+  const stackCls = classic ? 'dsb-dsh-user-stack' : 'bt-ustack'
+  const bodyCls = classic ? 'dsb-dsh-user-bubble' : 'bt-ubody'
+  return h('div', { className: 'dsb-pending' }, items.map((entry, index) => h('div', { key: `${entry.time}:${index}`, className: rowCls },
+    h('div', { className: stackCls },
       entry.attachments?.length ? h(UserAttachments, { attachments: entry.attachments, sessionId }) : null,
-      entry.text !== '' ? h('div', { className: 'bt-ubody' }, h(UserMessageText, { text: entry.text, interactive: false })) : null,
+      entry.text !== '' ? h('div', { className: bodyCls }, h(UserMessageText, { text: entry.text, interactive: false })) : null,
       meta))))
 })
 
@@ -699,6 +703,7 @@ export const Transcript = memo(function Transcript({
   transcriptRef,
   onClearPendingUsers,
   onSessionUser,
+  onPendingInboxIdsChange,
   onWritingChange,
   onRetryableFailureChange,
   onOpenSubagent,
@@ -711,13 +716,15 @@ export const Transcript = memo(function Transcript({
   registry,
 }) {
   const roster = useRosterPick(hooks.useRoster, TRANSCRIPT_ROSTER_FIELDS)
-  const useSessions = hooks.useSessions ?? NO_SESSIONS_HOOK
-  const useWork = hooks.useWork ?? NO_WORK_HOOK
-  const useHeldCards = hooks.useHeldCards ?? NO_OBJ_HOOK
-  const useComputer = hooks.useComputer ?? NO_OBJ_HOOK
-  const useBrowserHolds = hooks.useBrowserHolds ?? NO_OBJ_HOOK
-  const useBrowserTabs = hooks.useBrowserTabs ?? NO_OBJ_HOOK
-  const useBrowserPages = hooks.useBrowserPages ?? NO_OBJ_HOOK
+  const {
+    useSessions = NO_SESSIONS_HOOK,
+    useWork = NO_WORK_HOOK,
+    useHeldCards = NO_OBJ_HOOK,
+    useComputer = NO_OBJ_HOOK,
+    useBrowserHolds = NO_OBJ_HOOK,
+    useBrowserTabs = NO_OBJ_HOOK,
+    useBrowserPages = NO_OBJ_HOOK,
+  } = hooks
 
   const sessionBlank = useSessions(list => list.byId[activeSessionId]?.blank === true)
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
@@ -853,6 +860,7 @@ export const Transcript = memo(function Transcript({
     }
   }
 
+  const subagentReadOnly = Boolean(viewingSubagent && viewingSubagent.mode !== 'continuable')
   const roomChat = useRoomChat(room?.id, sessionId, feed, keep, onClearPendingUsers)
   const dmChat = useSessionFollow({
     sessionId: viewedSessionId,
@@ -862,7 +870,8 @@ export const Transcript = memo(function Transcript({
     feed,
     readOnly,
     readOnlyUpdatedAt: readOnly ? viewedUpdatedAt : undefined,
-    onUserMessage: viewingSubagent ? undefined : onSessionUser,
+    onUserMessage: subagentReadOnly ? undefined : onSessionUser,
+    onPendingInboxIdsChange: subagentReadOnly ? undefined : onPendingInboxIdsChange,
     onClassicStats: viewingSubagent ? undefined : classicData?.onStats,
     keep,
     ownerKey: !isRoom && !viewingSubagent && bot ? bot.id : null,
@@ -1375,6 +1384,12 @@ export const Transcript = memo(function Transcript({
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
   }, [scrollerRef, messageJump, pinTail])
+  const onProgrammaticScroll = useCallback((delta) => {
+    const node = scrollerRef.current
+    if (!node || !Number.isFinite(delta) || delta === 0) return
+    lastScrollTopRef.current += delta
+    lastScrollEndRef.current = scrollEnd(node)
+  }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false) => {
     deferHeadRef.current = deferring
     dmVisibleRef.current = { count: visibleCount, hasEarlierBridge }
@@ -1439,18 +1454,16 @@ export const Transcript = memo(function Transcript({
     return h(UserAttachments, { attachments: blocks, sessionId: row.sessionId ?? activeSessionId })
   }, [activeSessionId])
 
-  const openRoomFile = useMemo(() => (typeof actions?.openFile === 'function'
-    ? target => actions.openFile(typeof target === 'string'
-      ? { path: target, sessionId: activeSessionId }
-      : { ...target, sessionId: target?.sessionId ?? activeSessionId })
-    : undefined), [actions, activeSessionId])
+  const scopeRoomTarget = (target, extra) => (typeof target === 'string'
+    ? { path: target, sessionId: activeSessionId, ...extra }
+    : { ...target, sessionId: target?.sessionId ?? activeSessionId, ...extra })
+  const openRoomFile = useMemo(
+    () => (typeof actions?.openFile === 'function' ? target => actions.openFile(scopeRoomTarget(target)) : undefined),
+    [actions, activeSessionId],
+  )
   const revealRoomFolder = useMemo(() => (typeof actions?.revealFolder === 'function'
-    ? target => actions.revealFolder(typeof target === 'string'
-      ? { path: target, sessionId: activeSessionId }
-      : { ...target, sessionId: target?.sessionId ?? activeSessionId })
-    : openRoomFile
-      ? target => openRoomFile(typeof target === 'string' ? { path: target, isDir: true } : { ...target, isDir: true })
-      : undefined), [actions, activeSessionId, openRoomFile])
+    ? target => actions.revealFolder(scopeRoomTarget(target))
+    : openRoomFile ? target => openRoomFile(scopeRoomTarget(target, { isDir: true })) : undefined), [actions, activeSessionId, openRoomFile])
   const roomMentionBots = useMemo(
     () => (Array.isArray(roster?.bots) ? mentionableBots(roster, activeSessionId) : []),
     [roster, activeSessionId],
@@ -1485,10 +1498,11 @@ export const Transcript = memo(function Transcript({
     onSubagentCatalogChange(rootSubagentCatalog)
   }, [rootSubagentCatalogKey, onSubagentCatalogChange])
 
-  const subagentReadOnly = Boolean(viewingSubagent && viewingSubagent.mode !== 'continuable')
-
-  const hasAgentMessages = !isRoom && Array.isArray(dmChat.log?.events)
-    && dmChat.log.events.some(ev => ev?.type === 'user/message' || ev?.type === 'assistant/message' || ev?.type === 'turn/start' || ev?.type === 'tool/call')
+  const hasAgentMessages = isAgent && !isRoom && (
+    (Array.isArray(dmChat.log?.events)
+      && dmChat.log.events.some(ev => ev?.type === 'user/message' || ev?.type === 'assistant/message' || ev?.type === 'turn/start' || ev?.type === 'tool/call'))
+    || resolvePendingInboxUsers(dmChat.log).length > 0
+  )
   const showAgentHero = isAgent
     && (!dmChat.loading || sessionBlank)
     && !dmChat.failed
@@ -1609,6 +1623,7 @@ export const Transcript = memo(function Transcript({
               following,
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
+              onProgrammaticScroll,
               registry,
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,

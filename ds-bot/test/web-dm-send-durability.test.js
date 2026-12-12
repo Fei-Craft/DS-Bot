@@ -1,397 +1,26 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { after, test } from 'node:test'
+import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-import SessionController from '@deepseek-ai/dsh-api-session-controller'
-import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
-import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
-import SessionTitleService from '@deepseek-ai/dsh-session-title'
-import Storage from '@deepseek-ai/dsh-storage'
-import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
-import * as StorageJson from '@deepseek-ai/dsh-storage-json'
-import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
-import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
-import { createRuntime } from '../index.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS } from '../src/host/constants.js'
-
-const SessionPersistence = typeof Jsonl.apply === 'function' ? Jsonl : Jsonl.default
-
-const tempDirs = []
-after(() => {
-  for (const dir of tempDirs) {
-    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) } catch {}
-  }
-})
-
-const textOf = message => (message?.content ?? []).map(block => block.text ?? '').join('\n')
-
-const settle = async (check, ms = 5000, label = 'condition not reached') => {
-  const until = Date.now() + ms
-  while (!check() && Date.now() < until) await delay(15)
-  assert.ok(check(), typeof label === 'function' ? label() : label)
-}
-
-// Atomic writers stage every durable file under a throwaway name and then rename or
-// hardlink it into place. Nothing durable ever lives at a staging name, so a crash
-// snapshot may freely drop one that vanishes mid-copy: it was either never committed
-// or its committed replacement is copied at the target name instead.
-//   ds-bot store/ledger/home-lock/phone: `<target>.<pid>.<random>.tmp`
-//   ds-bot home-lock staging:            `<target>.tmp.<pid>.<uuid>`
-//   ds-bot kill-list cache staging:      `<cachePath>.tmp-<pid>`
-//   dsh session-persistence-jsonl:       `<finalPath>.<hex>.tmp`, `session.migration.<token>.jsonl.tmp`
-//   dsh storage-json:                    `.<uuid>.tmp`, batch delete `<key>.json.deleting`
-//   dsh mkdir staging (win32):           `.dsh-mkdir-XXXXXX` directories
-const isTransientStagingName = name =>
-  name.endsWith('.tmp') ||
-  name.includes('.tmp.') ||
-  name.includes('.tmp-') ||
-  name.endsWith('.deleting') ||
-  name.startsWith('.dsh-mkdir-')
-
-// How long a copy retries a NON-staging entry that vanishes or locks mid-operation.
-// ENOENT: POSIX renames atomically replace their target, so a durable file never
-// disappears through replacement; a short window still bridges delete-plus-recreate
-// or unlink-then-rename sequences before concluding the file was truly deleted.
-// EPERM/EBUSY: Windows transiently locks entries mid-rename, so allow real disk time.
-const SNAPSHOT_ENOENT_RETRY_MS = 150
-const SNAPSHOT_BUSY_RETRY_MS = 2000
-// Brief blocking backoff between retries. `Atomics.wait` parks ONLY this thread: it
-// never runs this host's microtasks, libuv callbacks, or timers (notably the jsonl
-// persistence LIVE_WRITE_BATCH_MAX_DELAY_MS flush), so no in-memory event can commit
-// mid-copy, while libuv C++ worker threads and child processes still finish their
-// in-flight syscalls — exactly what a real SIGKILL interrupts. Same pattern as
-// ds-bot/src/host/files.js's synchronous rename retry.
-const SYNC_WAIT = new Int32Array(new SharedArrayBuffer(4))
-// Windows lock errors a rename-in-progress or indexer can raise transiently. EACCES
-// only counts as a lock error on Windows: on POSIX it is a real permission failure
-// that must surface loudly instead of being retried.
-const isSnapshotBusyError = code =>
-  code === 'EPERM' || code === 'EBUSY' || (process.platform === 'win32' && code === 'EACCES')
-
-// Recursive crash-snapshot copy of a LIVE tree whose background writers keep staging,
-// renaming, and deleting entries while the copy runs. Unlike `fs.cpSync` — which fails
-// the whole copy when any entry disappears between its readdir and stat/copy steps —
-// entries that vanish or sit mid-rename are retried or skipped exactly as a real
-// SIGKILL snapshot would capture them:
-// - staging files (`*.tmp*`/`.dsh-mkdir-*`/`*.deleting`) carry no committed state and
-//   are skipped the instant they vanish or lock, since their content either never
-//   committed or already landed at the rename target, which is copied on its own;
-// - durable files deleted outright are skipped only after a short retry window, so an
-//   entry caught inside a delete-plus-recreate or unlink-then-rename gap is still
-//   captured instead of silently dropped;
-// - durable files that stay locked past the busy window make the copy fail loudly
-//   rather than silently corrupt the snapshot.
-// No graceful shutdown or write quiescing ever happens: the copy races live writers
-// exactly like an immediate SIGKILL, and per-file timing smears are crash-consistent
-// states the host must survive anyway. EVERY step is synchronous on purpose —
-// yielding to the event loop even once would let un-awaited flush timers commit
-// in-memory events mid-copy and invalidate the instantaneous-crash guarantee.
-// Returns `{ copied, skipped }` entry counts. `fsOps` can inject alternate fs
-// primitives so tests script exact fault sequences.
-const copyCrashSnapshotTree = (srcRoot, destRoot, {
-  fsOps = {},
-  now = Date.now,
-  wait = ms => Atomics.wait(SYNC_WAIT, 0, 0, ms),
-} = {}) => {
-  const ops = {
-    lstatSync: fsOps.lstatSync ?? lstatSync,
-    readdirSync: fsOps.readdirSync ?? readdirSync,
-    mkdirSync: fsOps.mkdirSync ?? mkdirSync,
-    readlinkSync: fsOps.readlinkSync ?? readlinkSync,
-    symlinkSync: fsOps.symlinkSync ?? symlinkSync,
-    copyFileSync: fsOps.copyFileSync ?? copyFileSync,
-  }
-  const stats = { copied: 0, skipped: 0 }
-  const copyEntry = (src, dest, name, inTransient) => {
-    // Entries inside a transient staging tree are themselves transient: when their
-    // `.dsh-mkdir-*` parent vanishes they all vanish together, and none of them may
-    // burn the durable-entry retry window on their way out.
-    const transient = inTransient || isTransientStagingName(name)
-    const enoentDeadline = now() + SNAPSHOT_ENOENT_RETRY_MS
-    const busyDeadline = now() + SNAPSHOT_BUSY_RETRY_MS
-    for (;;) {
-      let children
-      try {
-        const st = ops.lstatSync(src)
-        if (st.isDirectory()) {
-          // Read before creating: when the whole transient directory vanishes between
-          // the parent's readdir and this step, copying it must skip WITHOUT leaving
-          // an empty ghost directory behind in the snapshot.
-          const entries = ops.readdirSync(src)
-          ops.mkdirSync(dest, { recursive: true })
-          children = entries.map(entry => [join(src, entry), join(dest, entry), entry])
-        } else if (st.isSymbolicLink()) {
-          // Verbatim, matching fs.cpSync's default handling of symlinks.
-          ops.symlinkSync(ops.readlinkSync(src), dest)
-        } else if (st.isFile()) {
-          ops.copyFileSync(src, dest)
-        } else {
-          // Sockets/FIFOs/devices carry no durable state a crash snapshot could use.
-          stats.skipped += 1
-          return
-        }
-      } catch (error) {
-        const code = error?.code
-        if (code === 'ENOENT') {
-          if (transient || now() >= enoentDeadline) {
-            stats.skipped += 1
-            return
-          }
-        } else if (isSnapshotBusyError(code)) {
-          if (transient) {
-            stats.skipped += 1
-            return
-          }
-          if (now() >= busyDeadline) throw error
-        } else {
-          throw error
-        }
-        wait(5)
-        continue
-      }
-      stats.copied += 1
-      // Recurse outside this directory's retry try/catch: a child entry's failure is
-      // never misread as a reason to retry the parent directory itself.
-      if (children) {
-        for (const [childSrc, childDest, entry] of children) copyEntry(childSrc, childDest, entry, transient)
-      }
-      return
-    }
-  }
-  for (const entry of ops.readdirSync(srcRoot)) {
-    copyEntry(join(srcRoot, entry), join(destRoot, entry), entry, false)
-  }
-  return stats
-}
-
-async function createRealDshWebHost(t, {
-  baseDir: existingBaseDir,
-  holdStreamFor,
-  onStream,
-} = {}) {
-  const baseDir = existingBaseDir ?? mkdtempSync(join(tmpdir(), 'ds-bot-3035-'))
-  if (!existingBaseDir) tempDirs.push(baseDir)
-  const home = join(baseDir, 'bot-home')
-  const dshDir = join(baseDir, 'dsh')
-  const teamDir = join(baseDir, 'team')
-  mkdirSync(home, { recursive: true })
-  mkdirSync(teamDir, { recursive: true })
-
-  const root = new Context()
-  await mountAgentLoopTestDependencies(root)
-  await root.plugin(Storage)
-  await root.plugin(StorageJson, { root: join(dshDir, 'storage') })
-  await root.plugin(StorageDomain, { backend: 'json' })
-  await root.plugin(SessionPersistence, { root: join(dshDir, 'sessions') })
-  await root.plugin(SqliteSessionQueryEngine, { path: ':memory:', openAt: 'never' })
-  await root.plugin(SessionTitleService, { fallbackMaxWords: 8, fallbackMaxBytes: 120, maxTitleBytes: 120 })
-  await root.plugin(WorkspaceRegistry)
-
-  const holdGate = Promise.withResolvers()
-  const holdStarted = Promise.withResolvers()
-  let heldOnce = false
-
-  class DurabilityTestAdapter extends LlmAdapter {
-    async listModels(provider) {
-      return [{ provider, id: 'm1', name: 'm1', inputModalities: ['text', 'image'], context: { contextWindow: 128_000 } }]
-    }
-    async resolveModel(provider, id) {
-      return { provider, id, name: id, inputModalities: ['text', 'image'], context: { contextWindow: 128_000 } }
-    }
-    async *stream(options) {
-      onStream?.(options)
-      const userTexts = options.messages.filter(m => m.role === 'user').map(textOf)
-      const lastText = userTexts.at(-1) ?? ''
-      if (holdStreamFor && !heldOnce && userTexts.some(t => t.includes(holdStreamFor))) {
-        heldOnce = true
-        holdStarted.resolve(options.sessionId)
-        await new Promise((resolve) => {
-          if (options.signal?.aborted) { resolve(); return }
-          const onAbort = () => resolve()
-          options.signal?.addEventListener('abort', onAbort, { once: true })
-          holdGate.promise.then(() => {
-            options.signal?.removeEventListener('abort', onAbort)
-            resolve()
-          })
-        })
-        if (options.signal?.aborted) {
-          yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted' } } }
-          return
-        }
-      }
-      const reply = `Ack: ${lastText.slice(0, 64)}`
-      yield { type: 'block-start', index: 0, blockType: 'text' }
-      yield { type: 'text-delta', index: 0, text: reply }
-      yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    }
-  }
-  root.llm.registerAdapter(['durability-test'], new DurabilityTestAdapter())
-  await mountAgentLoopTestHarness(root)
-
-  const defaultSelection = { provider: 'durability-test', model: 'm1' }
-  root.provide('agentDefaultModel', {
-    currentSelection: () => ({ ...defaultSelection }),
-    saveSelection: async (next) => { Object.assign(defaultSelection, next) },
-  })
-
-  const routes = new Map()
-  root.provide('connection', {
-    fetch: {
-      register: (route) => {
-        routes.set(route.path, route)
-        return () => { if (routes.get(route.path) === route) routes.delete(route.path) }
-      },
-    },
-    listen: () => () => {},
-  })
-
-  await root.plugin(TypertRegistry)
-  root.provide('typertGateway', {})
-  root.provide('remoteAccess', { allows: () => true })
-  root.provide('attachments', {
-    imageLimits: {
-      maxImageBytes: 5_000_000,
-      maxImagesPerMessage: 4,
-      maxMessageImageBytes: 20_000_000,
-      maxImagePixels: 16_000_000,
-      maxImageDimension: 4096,
-      mediaTypes: ['image/png', 'image/jpeg'],
-    },
-    admitPromptContent: async content => content,
-  })
-
-  const uploadedFiles = new Map()
-  const boundReceipts = new Set()
-  root.provide('fileUploads', {
-    registerAgentResolver: () => () => {},
-    uploadStream: async ({ sessionId, name, data }) => {
-      const chunks = []
-      for await (const chunk of data) chunks.push(Buffer.from(chunk))
-      const receiptId = `rcpt-${randomUUID()}`
-      uploadedFiles.set(receiptId, { sessionId, name, bytes: Buffer.concat(chunks) })
-      return { receiptId }
-    },
-    resolve: (agent, receiptId) => {
-      const entry = uploadedFiles.get(receiptId)
-      if (!entry || entry.sessionId !== agent.id || boundReceipts.has(receiptId)) return undefined
-      return { type: 'file', attachment: { attachmentId: `att-${receiptId}`, name: entry.name, bytes: entry.bytes.length } }
-    },
-    bindPrompt: (_agent, receiptIds) => {
-      let committed = false
-      return {
-        commit() {
-          committed = true
-          for (const id of receiptIds) boundReceipts.add(id)
-        },
-        [Symbol.dispose]() {
-          if (!committed) return
-        },
-      }
-    },
-  })
-  root.provide('skills', { register: () => () => {} })
-  root.provide('fs', {
-    processPathFromHostPath: p => p,
-    processPath: p => p,
-    resolve: async p => p,
-  })
-  await root.plugin(SessionController, { nativeOpen: false })
-
-  await (root.workspaceRegistry.resolveByPath(teamDir) ?? root.workspaceRegistry.create(teamDir, 'DS Bot'))
-
-  let rt
-  const plugin = {
-    name: 'ds-bot-durability-test',
-    inject: ['llm', 'tools', 'systemPrompt', 'sessionController', 'sessions', 'sessionTitle', 'workspaceRegistry', 'connection'],
-    apply(ctx) {
-      rt = createRuntime(ctx, { home, memory: false })
-    },
-  }
-  const fiber = root.plugin(plugin)
-  await settle(() => rt !== undefined && routes.has('/api/bot'), 5000, 'ds-bot /api/bot route did not mount')
-
-  const postBot = async (endpoint, payload) => {
-    const route = routes.get('/api/bot')
-    const response = await route.fetch(new Request('http://127.0.0.1/api/bot', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ endpoint, payload }),
-    }))
-    return { status: response.status, body: await response.json() }
-  }
-
-  const uploadBinary = async ({ sessionId, name, bytes }) => {
-    const route = routes.get('/api/bot/upload')
-    const response = await route.fetch(new Request('http://127.0.0.1/api/bot/upload', {
-      method: 'POST',
-      headers: {
-        'x-upload-kind': 'file',
-        'x-file-name': encodeURIComponent(name),
-        'x-session-id': sessionId,
-        'content-type': 'application/octet-stream',
-      },
-      body: bytes,
-    }))
-    return { status: response.status, body: await response.json() }
-  }
-
-  // Copies on-disk state immediately without running graceful host shutdown/flush,
-  // faithfully simulating an immediate SIGKILL right after HTTP 200.
-  const snapshotCrashDisk = () => {
-    const crashDir = mkdtempSync(join(tmpdir(), 'ds-bot-3035-crash-'))
-    tempDirs.push(crashDir)
-    copyCrashSnapshotTree(baseDir, crashDir)
-    rmSync(join(crashDir, 'bot-home', 'state.lock'), { force: true })
-    return crashDir
-  }
-
-  t.after(async () => {
-    holdGate.resolve()
-    try { await fiber?.dispose?.() } catch {}
-    try { await root.stop() } catch {}
-  })
-
-  return {
-    root,
-    rt,
-    fiber,
-    baseDir,
-    home,
-    dshDir,
-    postBot,
-    uploadBinary,
-    snapshotCrashDisk,
-    holdGate,
-    holdStarted,
-    uploadedFiles,
-  }
-}
-
-async function readAllHistoryEvents(host, sessionId) {
-  const events = []
-  let beforeSeq
-  for (;;) {
-    const page = await host.root.sessionController.page({
-      address: { kind: 'session', sessionId },
-      ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-      maxMessages: 50,
-    }, AbortSignal.timeout(5000))
-    const batch = (page.records ?? []).map(r => r.event)
-    events.unshift(...batch)
-    if (!page.hasMore || batch.length === 0) break
-    beforeSeq = batch[0].seq
-  }
-  return events
-}
+import {
+  SYNC_WAIT,
+  addFsOpenHook,
+  blockSessionDiskWrites,
+  copyCrashSnapshotTree,
+  createRealDshWebHost,
+  readAllHistoryEvents,
+  settle,
+  tempDirs,
+  textOf,
+} from './web-dm-send-durability-helpers.js'
 
 // Scripts exact fs fault sequences for the deterministic #3202 tests: every listed
 // operation throws the injected error on the first `times` calls (default: forever)
@@ -3414,4 +3043,84 @@ test('Issue #3442 / PR #3554 R2 P1: flush resolving after absolute deadline befo
     delete host.rt.sendConfirmWaitMs
     host.root.sessions.flush = origFlush
   }
+})
+
+test('blockSessionDiskWrites Windows fallback blocks background JsonlSessionHandle writes and recovers on unblock', async (t) => {
+  const host = await createRealDshWebHost(t)
+  const roster = (await host.postBot('state', {})).body.value
+  const chief = roster.bots.find(bot => bot.id === roster.mainBotId)
+  assert.ok(chief)
+  const sid = chief.sessionId
+  const { agent } = await host.root.sessionController.resolveAgent(sid)
+  assert.equal(await host.root.sessions.flush(agent.session), true)
+
+  const block = blockSessionDiskWrites(host.dshDir, sid, { useRealEacces: false })
+  t.after(() => block.unblock())
+
+  const rid = `win-eacces-${randomUUID()}`
+  const msg = createUserMessage({
+    content: [{ type: 'text', text: `WIN-EACCES-${randomUUID()}` }],
+    source: { kind: 'ds-bot-test', rpcId: rid },
+  })
+  agent.session.append('user/message', msg, { surfaceOp: 'append' })
+
+  // Exceed JsonlSessionHandle's 200ms background write-behind delay: disk must still hold 0 copies.
+  await delay(350)
+  await assert.rejects(host.root.sessions.flush(agent.session), { code: 'EACCES' })
+  const blockedCold = await createRealDshWebHost(t, { baseDir: host.snapshotCrashDisk() })
+  const blockedEv = await blockedCold.rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
+  assert.equal(blockedEv.status, 'ok')
+  assert.equal(blockedEv.events.filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid).length, 0)
+
+  // Once unblocked, flush persists the buffered event cleanly.
+  block.unblock()
+  assert.equal(await host.root.sessions.flush(agent.session), true)
+  const healedCold = await createRealDshWebHost(t, { baseDir: host.snapshotCrashDisk() })
+  const healedEv = await healedCold.rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
+  assert.equal(healedEv.status, 'ok')
+  assert.equal(healedEv.events.filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid).length, 1)
+})
+
+test('addFsOpenHook pins base open across out-of-order removal while an async hook is suspended', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-open-hook-'))
+  tempDirs.push(dir)
+  const target = join(dir, 'sample.txt')
+  writeFileSync(target, 'ok', 'utf8')
+
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const order = []
+  const removeA = addFsOpenHook(async (path, _flags, _rest, next) => {
+    if (path === target) {
+      order.push('A-enter')
+      entered.resolve()
+      await release.promise
+      order.push('A-resume')
+    }
+    return next()
+  })
+  const removeB = addFsOpenHook(async (path, _flags, _rest, next) => {
+    if (path === target) order.push('B')
+    return next()
+  })
+  t.after(() => {
+    release.resolve()
+    removeA()
+    removeB()
+  })
+
+  const pendingOpen = fsPromises.open(target, 'r')
+  await entered.promise
+  // Remove hooks out of order (all active hooks cleared) while A is still suspended before next().
+  removeA()
+  removeB()
+  release.resolve()
+
+  const fh = await pendingOpen
+  try {
+    assert.equal(await fh.readFile('utf8'), 'ok')
+  } finally {
+    await fh.close()
+  }
+  assert.deepEqual(order, ['A-enter', 'A-resume', 'B'])
 })
