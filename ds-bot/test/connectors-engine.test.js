@@ -3576,3 +3576,56 @@ test('connector-set offFor on mail persists in mailView, preserves multiple bots
   assert.deepEqual(rt.connectorOffFor('m1'), [])
   assert.deepEqual(rt.connectorOffFor('m2'), ['mail_'])
 })
+
+test('list_connectors inspects peer Bot connector availability and enforces private Bot boundaries', async (t) => {
+  const home = teamHome({
+    bots: {
+      ...TEAM.bots,
+      m2: { id: 'm2', sessionId: 'm2', name: 'Reviewer', role: 'Reviewer', instructions: '', createdAt: 2 },
+      m3: { id: 'm3', sessionId: 'm3', name: 'LocalCodex', role: 'Coder', model: 'local-codex-cli/gpt-5', instructions: '', createdAt: 3 },
+      p1: { id: 'p1', sessionId: 'p1', name: 'Diary', role: 'Notes', private: true, instructions: '', createdAt: 4 },
+    },
+  })
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false, mail: { connect: async () => fakeSession() } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+  await rt.connectorEndpoint('mail-account-add', { address: addressAt('163.com'), password: 'APP-PASSWORD' })
+  await rt.connectorEndpoint('connector-set', { id: 'mail', offFor: ['m2', 'p1'] })
+  rt.state.connectors.custom_secret = {
+    custom: { name: 'SecretMCP', url: 'https://user:rawpass@mcp.example.test/hook?token=rawtok' },
+    offFor: ['m1'],
+  }
+
+  const listConnectors = rt.teamTools.find(d => d.name === 'list_connectors')
+
+  // Team listing shows non-private offFor Bots, local-agent limitations, hides private Bot, and never leaks custom connector URLs.
+  const fromM1 = String(await listConnectors.execute({}, { agent: { id: 'm1' } }))
+  assert.match(fromM1, /Mailbox \(mail\)[^\n]*— connected; turned off for Reviewer(?:\n|$)/)
+  assert.match(fromM1, /Notion \(notion\)[^\n]*unavailable on local-agent Bots \(LocalCodex\)/)
+  assert.match(fromM1, /SecretMCP \(custom_secret\) — custom HTTP MCP server — (?:not connected|connecting); turned off for you; unavailable on local-agent Bots \(LocalCodex\)/)
+  assert.doesNotMatch(fromM1, /Diary|rawpass|rawtok|mcp\.example\.test/)
+
+  // Per-Bot inspection shows turned-off status for Reviewer and local-agent availability for LocalCodex.
+  const forReviewer = String(await listConnectors.execute({ bot: 'Reviewer' }, { agent: { id: 'm1' } }))
+  assert.match(forReviewer, /^Connectors for Reviewer:/)
+  assert.match(forReviewer, /Mailbox \(mail\)[^\n]*— connected; turned off for Reviewer/)
+  assert.doesNotMatch(forReviewer, /rawpass|rawtok|mcp\.example\.test/)
+
+  const forLocal = String(await listConnectors.execute({ bot: 'LocalCodex' }, { agent: { id: 'm1' } }))
+  assert.match(forLocal, /^Connectors for LocalCodex:/)
+  assert.match(forLocal, /Mailbox \(mail\)[^\n]*— connected; enabled for LocalCodex/)
+  assert.match(forLocal, /Notion \(notion\)[^\n]*; unavailable on local-agent Bots/)
+
+  // Private Bot cannot be inspected by others, but can inspect itself.
+  assert.equal(
+    await listConnectors.execute({ bot: 'Diary' }, { agent: { id: 'm1' } }),
+    'Diary is a private Bot; other Bots cannot inspect its connectors.',
+  )
+  const selfDiary = String(await listConnectors.execute({ bot: 'Diary' }, { agent: { id: 'p1' } }))
+  assert.match(selfDiary, /^Connectors for Diary \(you\):/)
+  assert.match(selfDiary, /Mailbox \(mail\)[^\n]*— connected; turned off for you/)
+
+  // Unknown Bot returns a clear message.
+  assert.match(String(await listConnectors.execute({ bot: 'Nobody' }, { agent: { id: 'm1' } })), /No Bot named Nobody\. Team:/)
+})

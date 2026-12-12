@@ -23,6 +23,7 @@ import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
+import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
 import { splitRef, unquote } from './text.js'
 import { foregroundAddress, ownChatSessions } from './threads.js'
@@ -292,14 +293,28 @@ export function install(rt) {
   }
 
   const canSeeBotDetails = (bot, self) => bot.private !== true || bot.id === self
-  const botLine = (bot, self) => {
+  const capabilitySummary = (bot, byName) => {
+    const format = (names) => [...new Set(names ?? [])]
+      .map(name => byName.get(name))
+      .filter(Boolean)
+      .map(item => `${item.name} (${item.kind})`)
+    const attached = format(bot.capabilities)
+    const catalog = format(bot.packs)
+    if (attached.length === 0 && catalog.length === 0) return ''
+    const parts = []
+    if (attached.length > 0) parts.push(`capabilities: ${attached.join(', ')}`)
+    if (catalog.length > 0) parts.push(`catalog: ${catalog.join(', ')}`)
+    return `\n  ${parts.join('; ')}`
+  }
+  const botLine = (bot, self, byName) => {
     if (!canSeeBotDetails(bot, self)) return `- ${bot.name} (${[bot.role, 'private Bot, closed to other Bots'].filter(Boolean).join(', ')})`
     const model = bot.appliedModel ?? bot.model
     const section = sectionNameOf(bot.sectionId)
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
-    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}`
+    const caps = capabilitySummary(bot, byName)
+    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}${caps}`
   }
   const listScope = (args, self) => {
     const all = Object.values(state.bots)
@@ -318,7 +333,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'list_bots',
-    description: 'List every Bot on the user\'s team with its role, what it does and what it is doing right now, and the group chats you can see. Give bot or group to list only that Bot or that group\'s members; with both, the Bot must be in the group.',
+    description: 'List every Bot on the user\'s team with its role, attached capabilities (MCP servers, skills, packs), what it does and what it is doing right now, and the group chats you can see. Give bot or group to list only that Bot or that group\'s members; with both, the Bot must be in the group.',
     parameters: {
       bot: { type: 'string', description: 'Exact name of one Bot to list, with the group chats you can see that it is in' },
       group: { type: 'string', description: 'Exact group chat name: list only its members and that group' },
@@ -330,9 +345,10 @@ export function install(rt) {
       if (Object.keys(state.bots).length === 0) return 'No Bots yet.'
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
+      const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
       return [
         'Bots:',
-        ...bots.map(bot => botLine(bot, self)),
+        ...bots.map(bot => botLine(bot, self, byName)),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
@@ -3587,26 +3603,225 @@ export function install(rt) {
     keptUp.delete(id)
   })
 
+  const formatCapabilityStatus = (status, includeError = true) => (status
+    ? ` (${status.state}${includeError && status.error ? `: ${status.error}` : ''})`
+    : '')
+  const formatCapabilityExtra = (item, byName) => {
+    if (item.kind === 'pack') {
+      const members = (item.items ?? []).map((child) => {
+        const entry = byName.get(child)
+        return entry ? `${child} (${entry.kind})` : child
+      })
+      return `; includes ${members.join(', ') || 'nothing'}`
+    }
+    if (item.kind === 'mcp') {
+      return item.transport === 'stdio'
+        ? `; stdio, ${item.approved ? 'allowed' : 'needs user approval'}`
+        : '; http'
+    }
+    return ''
+  }
+  const capabilityHolders = (item, bots, byName, allStatuses, self) => {
+    const attached = []
+    const catalog = []
+    for (const candidate of bots) {
+      const label = candidate.id === self ? 'you' : candidate.name
+      const includeError = candidate.id === self
+      const alwaysNames = candidate.capabilities ?? []
+      const catalogNames = candidate.packs ?? []
+      if (alwaysNames.includes(item.name)) {
+        attached.push(`${label}${formatCapabilityStatus(allStatuses[candidate.id]?.[item.name], includeError)}`)
+      } else if (item.kind !== 'pack') {
+        const viaAlways = [...new Set(alwaysNames)].filter((packName) => {
+          const pack = byName.get(packName)
+          return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
+        })
+        if (viaAlways.length > 0) attached.push(`${label} (via ${viaAlways.join(', ')})`)
+      }
+      if (catalogNames.includes(item.name)) {
+        catalog.push(label)
+      } else if (item.kind !== 'pack') {
+        const viaCatalog = [...new Set(catalogNames)].filter((packName) => {
+          const pack = byName.get(packName)
+          return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
+        })
+        if (viaCatalog.length > 0) catalog.push(`${label} (via ${viaCatalog.join(', ')})`)
+      }
+    }
+    return { attached, catalog }
+  }
+  const formatHoldersSuffix = ({ attached, catalog }) => {
+    const attachedPart = attached.length > 0 ? `; attached to ${attached.join(', ')}` : ''
+    const catalogPart = catalog.length === 1 && catalog[0] === 'you'
+      ? '; in your catalog'
+      : catalog.length > 0
+        ? `; in catalog: ${catalog.join(', ')}`
+        : ''
+    return `${attachedPart}${catalogPart}`
+  }
+  const safeMcpSummaryLines = (item) => {
+    const redact = value => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(value ?? '')) : String(value ?? ''))
+    if (item.transport === 'stdio') {
+      return [
+        `Transport: stdio (${item.approved ? 'allowed' : 'needs user approval'})`,
+      ]
+    }
+    let endpoint = ''
+    try {
+      const parsed = new URL(String(item.url ?? ''))
+      endpoint = (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+        ? redact(parsed.origin)
+        : '(invalid URL)'
+    } catch {
+      endpoint = '(invalid URL)'
+    }
+    return [
+      'Transport: streamable-http',
+      `Endpoint: ${endpoint}`,
+    ]
+  }
+  const sessionSkillsFor = async (target, mountedItems, byName, execSignal) => {
+    const catalog = serviceOf(ctx, 'sessionSkillCatalog')
+    const sessionId = rt.chatOf(target.id)
+    if (typeof catalog?.list !== 'function' || !sessionId) return []
+    const mountedSkillNames = new Set()
+    for (const item of mountedItems) {
+      if (item.kind === 'skill') mountedSkillNames.add(item.name)
+      else if (item.kind === 'pack') {
+        for (const childName of item.items ?? []) {
+          if (byName.get(childName)?.kind === 'skill') mountedSkillNames.add(childName)
+        }
+      }
+    }
+    try {
+      const timeout = AbortSignal.timeout(3_000)
+      const signal = execSignal instanceof AbortSignal ? AbortSignal.any([execSignal, timeout]) : timeout
+      const value = await catalog.list({ sessionId }, signal)
+      const raw = Array.isArray(value?.skills) ? value.skills : []
+      const seen = new Set()
+      const skills = []
+      for (const entry of raw) {
+        const name = typeof entry?.name === 'string' ? entry.name.trim() : ''
+        if (!name || mountedSkillNames.has(name) || seen.has(name)) continue
+        seen.add(name)
+        const description = typeof entry?.description === 'string' ? entry.description.replace(/\s+/g, ' ').trim() : ''
+        skills.push({ name, description })
+      }
+      return skills
+    } catch {
+      return []
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'list_capabilities',
-    description: 'List shared MCP servers, skills, and packs, plus the capabilities attached to you.',
-    parameters: {},
+    description: 'List shared MCP servers, skills, and packs, and which Bots have them attached or in their catalog. Give bot to inspect one Bot\'s capabilities and skills, or name to inspect one capability in detail.',
+    parameters: {
+      bot: { type: 'string', description: 'Optional exact Bot name from list_bots: inspect that Bot\'s attached and catalog capabilities (MCP servers, skills, packs) and session skills' },
+      name: { type: 'string', description: 'Optional capability name to inspect in detail (including skill instructions or pack members)' },
+    },
     output,
-    async execute(_args, exec) {
+    async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       const bot = rt.botOf(self)
       if (!bot) return 'Only Bots on the team can use list_capabilities.'
+      const botRef = typeof args?.bot === 'string' ? args.bot.trim() : ''
+      const capName = typeof args?.name === 'string' ? args.name.trim() : ''
+      let target
+      if (botRef) {
+        target = rt.findBot(botRef)
+        if (!target) return `No Bot named ${botRef}. Team: ${teamNames()}`
+        if (!canSeeBotDetails(target, self)) return `${target.name} is a private Bot; other Bots cannot inspect its capabilities.`
+      }
       const items = rt.capabilityLibraryView()
+      const byName = new Map(items.map(item => [item.name, item]))
+      const allStatuses = rt.capabilityStatusesView()
+      const visibleBots = target
+        ? [target]
+        : Object.values(state.bots)
+          .filter(candidate => canSeeBotDetails(candidate, self))
+          .sort((a, b) => Number(b.id === self) - Number(a.id === self))
+
+      if (capName) {
+        const item = byName.get(capName)
+        if (!item) return `No capability named ${capName}.`
+        const holders = capabilityHolders(item, visibleBots, byName, allStatuses, self)
+        const lines = [
+          `Capability: ${item.name} (${item.kind})${item.builtin ? ' [built-in, catalog only]' : ''}`,
+          ...(item.description ? [`Description: ${item.description}`] : []),
+        ]
+        if (item.kind === 'mcp') lines.push(...safeMcpSummaryLines(item))
+        if (item.kind === 'pack') {
+          const members = (item.items ?? []).map((childName) => {
+            const child = byName.get(childName)
+            return child ? `- ${child.name} (${child.kind})${child.description ? ` — ${child.description}` : ''}` : `- ${childName}`
+          })
+          lines.push('Includes:', ...(members.length > 0 ? members : ['(none)']))
+        }
+        if (holders.attached.length > 0) lines.push(`Attached to: ${holders.attached.join(', ')}`)
+        if (holders.catalog.length > 0) lines.push(`In catalog: ${holders.catalog.join(', ')}`)
+        if (holders.attached.length === 0 && holders.catalog.length === 0) {
+          lines.push(target ? `Not attached to ${target.id === self ? 'you' : target.name}.` : 'Not attached to any visible Bot.')
+        }
+        if (item.kind === 'skill') {
+          lines.push('', 'Instructions:', item.content || '(empty)')
+        }
+        return lines.join('\n')
+      }
+
+      if (target) {
+        const statuses = allStatuses[target.id] ?? {}
+        const attachedItems = [...new Set(target.capabilities ?? [])].map(name => byName.get(name)).filter(Boolean)
+        const catalogItems = [...new Set(target.packs ?? [])].map(name => byName.get(name)).filter(Boolean)
+        const loadedInChat = rt.loadedPacksOf?.(rt.chatOf(target.id))
+        const mountedItems = [
+          ...attachedItems,
+          ...catalogItems.filter(item => loadedInChat?.has(item.name)),
+        ]
+        const extraSkills = await sessionSkillsFor(target, mountedItems, byName, exec?.signal)
+        // Re-check privacy after the async skill catalog lookup in case the Bot was made private or deleted mid-flight.
+        const currentTarget = rt.botOf(target.id)
+        if (!currentTarget) return `No Bot named ${botRef}. Team: ${teamNames()}`
+        if (!canSeeBotDetails(currentTarget, self)) return `${currentTarget.name} is a private Bot; other Bots cannot inspect its capabilities.`
+        const header = `Capabilities for ${currentTarget.name}${currentTarget.id === self ? ' (you)' : ''}:`
+        if (attachedItems.length === 0 && catalogItems.length === 0 && extraSkills.length === 0) {
+          return `${header}\nNone attached or in catalog.`
+        }
+        const sections = [header]
+        if (attachedItems.length > 0) {
+          const includeError = currentTarget.id === self
+          sections.push('Attached (always on):')
+          for (const item of attachedItems) {
+            const extra = formatCapabilityExtra(item, byName)
+            const builtin = item.builtin ? '; built in, catalog only' : ''
+            const st = formatCapabilityStatus(statuses[item.name], includeError)
+            sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${st}`)
+          }
+        }
+        if (catalogItems.length > 0) {
+          sections.push('In catalog (use_pack):')
+          for (const item of catalogItems) {
+            const extra = formatCapabilityExtra(item, byName)
+            const builtin = item.builtin ? '; built in, catalog only' : ''
+            const loaded = loadedInChat?.has(item.name) ? '; loaded in chat' : ''
+            sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${loaded}`)
+          }
+        }
+        if (extraSkills.length > 0) {
+          sections.push('Session skills (workspace / host):')
+          for (const skill of extraSkills) {
+            sections.push(`- ${skill.name}${skill.description ? ` — ${skill.description}` : ''}`)
+          }
+        }
+        return sections.join('\n')
+      }
+
       if (items.length === 0) return 'No shared capabilities are saved yet.'
-      const statuses = rt.capabilityStatusesView()[bot.id] ?? {}
       const lines = items.map((item) => {
-        const extra = item.kind === 'pack' ? `; includes ${(item.items ?? []).join(', ') || 'nothing'}`
-          : item.kind === 'mcp' && item.transport === 'stdio' ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
-        const itemStatus = statuses[item.name]
-        const st = itemStatus ? ` (${itemStatus.state}${itemStatus.error ? `: ${itemStatus.error}` : ''})` : ''
-        const status = bot.capabilities?.includes(item.name) ? `; attached to you${st}` : bot.packs?.includes(item.name) ? '; in your catalog' : ''
+        const extra = formatCapabilityExtra(item, byName)
         const builtin = item.builtin ? '; built in, catalog only' : ''
+        const status = formatHoldersSuffix(capabilityHolders(item, visibleBots, byName, allStatuses, self))
         return `- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${status}`
       })
       return ['Shared capabilities:', ...lines].join('\n')

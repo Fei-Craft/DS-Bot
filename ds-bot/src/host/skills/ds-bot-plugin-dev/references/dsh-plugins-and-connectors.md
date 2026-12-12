@@ -10,7 +10,7 @@ Connectors provide user-managed OAuth, API-key, or custom MCP integrations share
   - Built-in catalog definitions (`CATALOG` in `catalog.js`, including `github`, `mail`, and OAuth / API-key / keyless remote services), plus custom connectors keyed by `customId`.
   - IDE MCP import discovers `claude_desktop_config.json`, `~/.cursor/mcp.json`, and VS Code `mcp.json` when initiated in Settings.
 - **Bot Tools & Per-Bot Filtering:**
-  - `list_connectors` inspects configured connectors and connection status.
+  - `list_connectors` inspects configured connectors, connection status, and per-Bot availability (pass `bot` to inspect one visible Bot).
   - `request_connector` (callable in the Bot's own chat only) asks the user to authorize/connect a needed service in `Settings → Connect → Connectors`.
   - `offFor` hides connector tools (`mcp__<id>__*` and `mail_*`) from Bots that should not access a connector.
 - **Loopback Gateway (`gateway.js`):**

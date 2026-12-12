@@ -954,7 +954,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       requireScope(principal, 'read')
       const bots = Object.values(state.bots)
         .filter(bot => principal.canAccessBot(bot.id))
-        .map(botSummary)
+        .map(bot => ({
+          ...botSummary(bot),
+          capabilities: Array.isArray(bot.capabilities) ? [...bot.capabilities] : [],
+          packs: Array.isArray(bot.packs) ? [...bot.packs] : [],
+        }))
       return { bots }
     },
 
@@ -981,6 +985,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       }
       return {
         ...botSummary(bot),
+        capabilities: Array.isArray(bot.capabilities) ? [...bot.capabilities] : [],
+        packs: Array.isArray(bot.packs) ? [...bot.packs] : [],
         ...(principal.hasScope('team:manage') ? { instructions: bot.instructions ?? '' } : {}),
         tasks: rt.taskViewOf?.(bot) ?? [],
         pendingActions,
