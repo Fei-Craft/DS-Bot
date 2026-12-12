@@ -49,6 +49,10 @@ export const IM_PLATFORMS = [
       { key: 'secret', label: 'Secret', secret: true },
     ],
     buttons: true,
+    // The vote_interaction checkbox card (mode 1) answers a multi-pick vote in
+    // one submit, so multi-select questions get buttons here; platforms whose
+    // buttons answer one tap per pick keep the number-reply path for them.
+    multiPickButtons: true,
     groups: true,
   },
   {
