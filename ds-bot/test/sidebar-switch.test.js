@@ -1396,6 +1396,51 @@ test('advanced Darwin applies the Bot rail margin to its conversation surface', 
   })
 })
 
+test('installFrameWatch reserves the live width of a docked preview and releases it on close', async () => {
+  await withDom('<main><aside data-rightbar-col></aside></main>', async ({ document, getComputedStyle }) => {
+    sandbox.getComputedStyle = getComputedStyle
+    viewport.innerWidth = 865
+    const right = document.querySelector('aside')
+    const shell = right.parentElement
+    let width = 389
+    right.getBoundingClientRect = () => ({ width })
+    let notify
+    const observed = new Set()
+    sandbox.ResizeObserver = class {
+      constructor(callback) { notify = callback }
+      observe(column) { observed.add(column) }
+      disconnect() {}
+    }
+    const frame = createSource({ sidebarWidth: 280 })
+    const stop = installFrameWatch(frame)
+    const settle = () => new Promise(resolve => setTimeout(resolve, 30))
+    try {
+      assert.equal(frame.getSnapshot().viewport, 476)
+      assert.ok(observed.has(right))
+      width = 409
+      notify()
+      await settle()
+      assert.equal(frame.getSnapshot().viewport, 456)
+      shell.setAttribute('data-rightbar-fullscreen', '')
+      await settle()
+      assert.equal(frame.getSnapshot().viewport, 865)
+      shell.removeAttribute('data-rightbar-fullscreen')
+      shell.setAttribute('data-rightbar-collapsed', '')
+      await settle()
+      assert.equal(frame.getSnapshot().viewport, 865)
+      shell.removeAttribute('data-rightbar-collapsed')
+      await settle()
+      assert.equal(frame.getSnapshot().viewport, 456)
+      for (const position of ['absolute', 'fixed', 'static']) {
+        right.style.position = position
+        notify()
+        await settle()
+        assert.equal(frame.getSnapshot().viewport, position === 'static' ? 456 : 865)
+      }
+    } finally { stop(); delete sandbox.ResizeObserver; delete sandbox.getComputedStyle }
+  })
+})
+
 test('installFrameWatch rescans the columns only when one it watches was replaced', async () => {
   await withDom('<!doctype html><body><div class="frame"><div class="x_sidebarCol"></div><div class="x_centerCol"><div class="other"></div></div></div></body>', async ({ document }) => {
     sandbox.Element = document.defaultView.Element

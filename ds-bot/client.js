@@ -82180,7 +82180,7 @@ function TeamSidebar(props) {
     };
     const track = (x) => {
       const prev = last;
-      last = dragColumn(x, window.innerWidth);
+      last = dragColumn(x, frameSnap.viewport);
       if (last.left !== liveLeft) {
         liveLeft = last.left;
         if (!reducedMotion()) springOn();
@@ -107897,13 +107897,45 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
 `;
 
+// src/client/right-panel.js
+var RIGHTBAR_ATTRIBUTES = ["data-rightbar-collapsed", "data-rightbar-fullscreen"];
+function rightColumnOpen(doc) {
+  if (doc.querySelector("[data-rightbar-fullscreen]")) return true;
+  if (doc.querySelector("[data-rightbar-collapsed]")) return false;
+  return doc.querySelector("[data-rightbar-col]") !== null;
+}
+function drawerOpened(columnOpen) {
+  return columnOpen ? "collapse-column" : null;
+}
+function columnOpened(drawerOpen, moved) {
+  if (!drawerOpen) return null;
+  return moved ? "collapse-column" : "close-drawer";
+}
+function createSwitchWindow(settle) {
+  let token = null;
+  return {
+    moved() {
+      const self = token = {};
+      settle(() => {
+        if (token === self) token = null;
+      });
+    },
+    get pending() {
+      return token !== null;
+    }
+  };
+}
+
 // src/client/frame-watch.js
 var DESKTOP_SIDEBAR_SURFACE = ".dshDesktopSidebarSurface";
+function reservesTrack(track) {
+  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
+  return position !== "absolute" && position !== "fixed";
+}
 var sidebarTrackWidth = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (!column) return null;
   const track = column.closest?.(DESKTOP_SIDEBAR_SURFACE) ?? column;
-  const position = typeof getComputedStyle === "function" ? getComputedStyle(track).position : "";
-  if (position === "absolute" || position === "fixed") return 0;
+  if (!reservesTrack(track)) return 0;
   return trackRoom(track.getBoundingClientRect());
 };
 var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
@@ -107911,13 +107943,15 @@ var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.
   return column ? column.closest("[data-sidebar-collapsed]") !== null : null;
 };
 var collapsedTrackWidth = () => document.documentElement.hasAttribute("data-windows-titlebar") || document.documentElement.dataset.platform === "darwin" ? 0 : 56;
-var COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE}`;
+var RIGHT_COLUMN = "[data-rightbar-col]";
+var COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE},${RIGHT_COLUMN}`;
 function installFrameWatch(frame3) {
   const offCollapsed = registerHostCollapsed(() => dshCollapsed2());
   let collapsedWidth = collapsedTrackWidth();
   let raf = 0;
   const watched = /* @__PURE__ */ new Set();
   let sidebarColumn = null;
+  let rightColumn = null;
   let scanned = false;
   let added = false;
   const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
@@ -107927,8 +107961,10 @@ function installFrameWatch(frame3) {
     const width = animating ? null : sidebarTrackWidth(column);
     const collapsed = dshCollapsed2(column);
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth });
+    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest("[data-rightbar-collapsed],[data-rightbar-fullscreen]") ? rightColumn.getBoundingClientRect().width : 0;
+    const viewport = Math.max(0, window.innerWidth - reserved);
     frame3.set((state) => {
-      const next = { ...state, viewport: window.innerWidth, collapsedWidth, collapsed: collapsed === true };
+      const next = { ...state, viewport, collapsedWidth, collapsed: collapsed === true };
       return state.viewport === next.viewport && state.collapsedWidth === next.collapsedWidth && state.collapsed === next.collapsed ? state : next;
     });
   };
@@ -107940,6 +107976,7 @@ function installFrameWatch(frame3) {
         watched.delete(column);
         observer2?.unobserve(column);
         if (column === sidebarColumn) sidebarColumn = null;
+        if (column === rightColumn) rightColumn = null;
         scan = true;
       }
     }
@@ -107954,6 +107991,7 @@ function installFrameWatch(frame3) {
           column.setAttribute("data-bt-center", "");
         }
         if (!sidebarColumn?.isConnected && column.matches?.('[class*="_sidebarCol"]')) sidebarColumn = column;
+        if (column.matches?.(RIGHT_COLUMN)) rightColumn = column;
       }
     }
     read();
@@ -107983,7 +108021,7 @@ function installFrameWatch(frame3) {
   const mutations = new MutationObserver((records) => {
     if (relevant(records)) schedule();
   });
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating"] });
+  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", ...RIGHTBAR_ATTRIBUTES] });
   window.addEventListener("resize", schedule);
   return () => {
     offCollapsed();
@@ -121469,35 +121507,6 @@ function newPartSource({ roster, actions }) {
         if (outcome === void 0 || !hasActionFor(outcome.resolved?.kind)) return void 0;
         return { claim: claimFor(session.sessionId, { line }) };
       });
-    }
-  };
-}
-
-// src/client/right-panel.js
-var RIGHTBAR_ATTRIBUTES = ["data-rightbar-collapsed", "data-rightbar-fullscreen"];
-function rightColumnOpen(doc) {
-  if (doc.querySelector("[data-rightbar-fullscreen]")) return true;
-  if (doc.querySelector("[data-rightbar-collapsed]")) return false;
-  return doc.querySelector("[data-rightbar-col]") !== null;
-}
-function drawerOpened(columnOpen) {
-  return columnOpen ? "collapse-column" : null;
-}
-function columnOpened(drawerOpen, moved) {
-  if (!drawerOpen) return null;
-  return moved ? "collapse-column" : "close-drawer";
-}
-function createSwitchWindow(settle) {
-  let token = null;
-  return {
-    moved() {
-      const self = token = {};
-      settle(() => {
-        if (token === self) token = null;
-      });
-    },
-    get pending() {
-      return token !== null;
     }
   };
 }
