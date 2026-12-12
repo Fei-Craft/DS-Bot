@@ -8,6 +8,7 @@ import { parsePatch } from '@deepseek-ai/dsh-fs-patch'
 import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
 import { SandboxPolicyService, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { createRuntime } from '../index.js'
+import { install as installExtraFolders } from '../src/host/extra-folders.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -55,6 +56,21 @@ function canonicalDir(dir) {
   }
 }
 
+const INITIAL_ENV = Object.freeze({
+  TMPDIR: process.env.TMPDIR,
+  TEMP: process.env.TEMP,
+  TMP: process.env.TMP,
+  DSH_HOME: process.env.DSH_HOME,
+})
+const INITIAL_TMPDIR = canonicalDir(tmpdir())
+
+function restoreInitialEnv() {
+  for (const [key, value] of Object.entries(INITIAL_ENV)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+}
+
 function isWithin(target, base) {
   const rel = relative(base, target)
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
@@ -67,10 +83,10 @@ function isWithin(target, base) {
 function createFencedRoot() {
   const slashTmp = canonicalDir('/tmp')
   const candidates = [
-    canonicalDir(tmpdir()),
+    INITIAL_TMPDIR,
+    ...(process.platform === 'win32' ? [] : [canonicalDir('/var/tmp')]),
     canonicalDir(dirname(import.meta.dirname)),
     canonicalDir(process.cwd()),
-    ...(process.platform === 'win32' ? [] : [canonicalDir('/var/tmp')]),
   ]
   let root
   for (const base of new Set(candidates)) {
@@ -83,23 +99,10 @@ function createFencedRoot() {
   assert.ok(root, 'could not create a fenced test root outside /tmp')
   const platformTmp = join(root, 'platform-tmp')
   mkdirSync(platformTmp, { recursive: true })
-  const savedEnv = {
-    TMPDIR: process.env.TMPDIR,
-    TEMP: process.env.TEMP,
-    TMP: process.env.TMP,
-  }
   process.env.TMPDIR = platformTmp
   process.env.TEMP = platformTmp
   process.env.TMP = platformTmp
-  return {
-    root,
-    restoreEnv() {
-      for (const [key, value] of Object.entries(savedEnv)) {
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
-      }
-    },
-  }
+  return { root }
 }
 
 function makeSession(id, cwd) {
@@ -117,8 +120,8 @@ function makeSession(id, cwd) {
   }
 }
 
-async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false, team: saved = TEAM } = {}) {
-  const { root, restoreEnv } = createFencedRoot()
+async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false, injectPolicy = false, team: saved = TEAM } = {}) {
+  const { root } = createFencedRoot()
   const dsh = join(root, 'dsh')
   const home = join(dsh, 'bot')
   const team = join(home, 'workspace')
@@ -130,7 +133,6 @@ async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false
   assert.equal(isWithin(project, canonicalDir(tmpdir())), false, 'project must lie outside os.tmpdir()')
   writeFileSync(join(home, 'state.json'), JSON.stringify(saved))
 
-  const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = dsh
 
   const host = new Context()
@@ -180,8 +182,41 @@ async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false
   }
 
   const ctx = fakeContext({
-    services: { fs, sandboxPolicy, approval, agents: agentsService },
+    services: { fs, ...(injectPolicy ? {} : { sandboxPolicy }), approval, agents: agentsService },
   })
+  const injectedDisposers = []
+  if (injectPolicy) {
+    ctx.inject = (deps, callback) => {
+      if (!Array.isArray(deps) || !deps.includes('sandboxPolicy')) return () => {}
+      const scopeDisposers = []
+      const scope = {
+        sandboxPolicy,
+        get: name => (name === 'sandboxPolicy' ? sandboxPolicy : ctx.get(name)),
+        on(name, listener, options) {
+          ctx.on(name, listener, options)
+          const remove = () => {
+            const list = ctx.listeners.get(name)
+            if (list) ctx.listeners.set(name, list.filter(fn => fn !== listener))
+          }
+          scopeDisposers.push(remove)
+          return remove
+        },
+        effect(execute) {
+          const dispose = execute()
+          if (typeof dispose === 'function') scopeDisposers.push(dispose)
+        },
+      }
+      callback(scope)
+      const disposeScope = () => {
+        for (const dispose of scopeDisposers.splice(0).reverse()) dispose()
+      }
+      injectedDisposers.push(disposeScope)
+      return disposeScope
+    }
+  }
+  const disposeInjectedScopes = () => {
+    for (const dispose of injectedDisposers.splice(0).reverse()) dispose()
+  }
   const registry = new Map([['w1', { id: 'w1', path: team, title: 'DS Bot' }]])
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
@@ -282,13 +317,20 @@ async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false
     return chain(ctx.listeners.get('tools/execute') ?? [], () => ask({ agent: exec.agent, toolName: name, callId: exec.callId, reason }))(exec)
   }
 
-  const stop = async () => {
-    await ctx.dispose()
-    await host.fiber.dispose()
-    if (previousHome === undefined) delete process.env.DSH_HOME
-    else process.env.DSH_HOME = previousHome
-    restoreEnv()
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  let stopPromise
+  const stop = () => {
+    if (stopPromise !== undefined) return stopPromise
+    stopPromise = (async () => {
+      try {
+        disposeInjectedScopes()
+        await ctx.dispose()
+        await host.fiber.dispose()
+      } finally {
+        restoreInitialEnv()
+        rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+      }
+    })()
+    return stopPromise
   }
 
   return {
@@ -304,6 +346,7 @@ async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false
     fs,
     sandboxPolicy,
     approvalRequests,
+    agents,
     agentOf,
     call,
     tool,
@@ -311,6 +354,7 @@ async function startSandboxTeam({ mode = 'workspace-write', legacyPolicy = false
     runPreStep,
     runFirstAttemptFileTool,
     runEscalatedWriteCall,
+    disposeInjectedScopes,
     stop,
   }
 }
@@ -525,6 +569,9 @@ test('bot-extra-folders prompt distinguishes direct file tools from Windows shel
   assert.match(modernText, /windows|pwsh|powershell/i)
   assert.match(modernText, /shell|command|process|pwsh|powershell/i)
 
+  // Stop `modern` before starting `legacy` so global env vars and temp roots never nest.
+  await modern.stop()
+
   // Legacy host without sandboxPolicy.registerWritableRoot preserves fallback auto-approval & legacy prompt copy.
   const legacy = await startSandboxTeam({ legacyPolicy: true })
   t.after(legacy.stop)
@@ -539,4 +586,211 @@ test('bot-extra-folders prompt distinguishes direct file tools from Windows shel
     'allowed-once',
   )
   assert.equal(legacy.approvalRequests.length, 0)
+})
+
+test('archived group segments, deleted-room tasks, and rt.onSessionReleased drop writable roots without fallback escalation or blocking reuse', async (t) => {
+  const env = await startSandboxTeam()
+  t.after(env.stop)
+
+  const away = join(env.root, 'away-group')
+  mkdirSync(away)
+  assert.equal((await env.call('update-bot', { id: 'b', extraDirs: [env.project] })).ok, true)
+  env.rt.state.rooms.r1.workDir = away
+  env.rt.state.rooms.r1.extraDirs = [env.shared]
+  await env.rt.save()
+  await env.emitCreated('b')
+  await env.emitCreated('gb')
+
+  // Active group member with room.workDir gets room.extraDirs only.
+  assert.deepEqual(env.sandboxPolicy.resolve({ session: env.agentOf('gb').session }).additionalWritableRoots, [env.shared])
+
+  // 1. Archiving a group member segment into pastOwners (removed from groupOwners via real indexSessions)
+  //    must release roots and never fall back to bot.extraDirs via rt.selfOf().
+  delete env.rt.state.rooms.r1.sessions.b
+  env.rt.state.rooms.r1.segments = { b: [{ sessionId: 'gb' }] }
+  await env.rt.save()
+  assert.equal(env.rt.groupOwners.has('gb'), false)
+  assert.equal(env.rt.pastOwners.get('gb')?.botId, 'b')
+  assert.equal(env.rt.selfOf('gb'), 'b')
+  await env.runPreStep('gb')
+  assert.equal(env.sandboxPolicy.resolve({ session: env.agentOf('gb').session }).additionalWritableRoots, undefined)
+  await assert.rejects(
+    () => env.runFirstAttemptFileTool('gb', { name: 'write', filePath: join(env.project, 'past-escalated.txt'), content: 'no' }),
+    { code: 'FS_SANDBOX_DENIED' },
+  )
+  await assert.rejects(
+    () => env.runFirstAttemptFileTool('gb', { name: 'write', filePath: join(env.shared, 'past-shared.txt'), content: 'no' }),
+    { code: 'FS_SANDBOX_DENIED' },
+  )
+
+  // 2. A group task whose room was deleted (roomId !== undefined && rt.roomOf(roomId) === undefined)
+  //    must release roots immediately instead of falling back to private-chat bot.extraDirs.
+  const orphanTask = 'orphan-room-task'
+  env.rt.chatOwners.set(orphanTask, 'b')
+  env.rt.taskOwners.set(orphanTask, { botId: 'b', taskId: 'task-orphan', roomId: 'r1' })
+  await env.emitCreated(orphanTask)
+  assert.deepEqual(env.sandboxPolicy.resolve({ session: env.agentOf(orphanTask).session }).additionalWritableRoots, [env.shared])
+  delete env.rt.state.rooms.r1
+  await env.runPreStep(orphanTask)
+  assert.equal(env.sandboxPolicy.resolve({ session: env.agentOf(orphanTask).session }).additionalWritableRoots, undefined)
+  await assert.rejects(
+    () => env.runFirstAttemptFileTool(orphanTask, { name: 'write', filePath: join(env.project, 'deleted-room-escalated.txt'), content: 'no' }),
+    { code: 'FS_SANDBOX_DENIED' },
+  )
+  await assert.rejects(
+    () => env.runFirstAttemptFileTool(orphanTask, { name: 'write', filePath: join(env.shared, 'deleted-room-shared.txt'), content: 'no' }),
+    { code: 'FS_SANDBOX_DENIED' },
+  )
+
+  // 3. rt.onSessionReleased immediately releases handles (with or without a live agent lookup)
+  //    without permanently marking the session disposed, so unarchiving/reuse registers again cleanly.
+  assert.deepEqual(env.sandboxPolicy.resolve({ session: env.agentOf('b').session }).additionalWritableRoots, [env.project])
+  env.rt.chatOwners.delete('b')
+  assert.equal(env.rt.releaseSession('b', { reason: 'archived' }), true)
+  assert.equal(env.sandboxPolicy.resolve({ session: env.agentOf('b').session }).additionalWritableRoots, undefined)
+
+  // Re-activate and verify reuse works on first attempt.
+  env.rt.chatOwners.set('b', 'b')
+  await env.runFirstAttemptFileTool('b', { name: 'write', filePath: join(env.project, 'reused-after-release.txt'), content: 'ok' })
+  assert.equal(readFileSync(join(env.project, 'reused-after-release.txt'), 'utf8'), 'ok')
+  assert.deepEqual(env.sandboxPolicy.resolve({ session: env.agentOf('b').session }).additionalWritableRoots, [env.project])
+
+  // Release again while agents.get('b') cannot find the agent: trackedSessions fallback by session.id still cleans up.
+  const cachedAgent = env.agentOf('b')
+  env.agents.delete('b')
+  env.rt.chatOwners.delete('b')
+  assert.equal(env.rt.releaseSession('b', { reason: 'archived' }), true)
+  assert.equal(env.sandboxPolicy.resolve({ session: cachedAgent.session }).additionalWritableRoots, undefined)
+})
+
+test('concurrent onSaved shares single-flight sync so tools/execute never races into FS_SANDBOX_DENIED, and unloaded install skips eager rt.load()', async (t) => {
+  // 1. Passive install-time and onSaved syncAllLiveAgents() must skip when rt.hasLoaded() is false,
+  //    deferring rt.load() until an actual pre-step or tools/execute hook runs.
+  let loadCalls = 0
+  let loaded = false
+  let savedCb
+  const plainSession = makeSession('plain-dsh-session', '/tmp')
+  const plainAgent = { id: 'plain-dsh-session', session: plainSession }
+  const unloadedCtx = fakeContext({
+    services: {
+      sandboxPolicy: { registerWritableRoot: () => () => {} },
+      agents: { list: () => [plainAgent] },
+    },
+  })
+  const unloadedRt = {
+    ctx: unloadedCtx,
+    hasLoaded: () => loaded,
+    load: async () => {
+      loadCalls += 1
+      loaded = true
+    },
+    onSaved: (cb) => {
+      savedCb = cb
+      return () => {}
+    },
+    onSessionReleased: () => () => {},
+    chatOwners: new Map(),
+    groupOwners: new Map(),
+    taskOwners: new Map(),
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    guarded: async () => false,
+    privateClash: async () => false,
+  }
+  installExtraFolders(unloadedRt)
+  savedCb?.()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loadCalls, 0)
+  await chain(unloadedCtx.listeners.get('agent/pre-step') ?? [], async () => ({ kind: 'enter', messages: [] }))({ agent: plainAgent })
+  assert.equal(loadCalls, 1)
+  await unloadedCtx.dispose()
+
+  // 2. Concurrent rt.onSaved during an in-flight tools/execute sync must not cause tools/execute
+  //    to return early before registration finishes.
+  const env = await startSandboxTeam()
+  t.after(env.stop)
+
+  assert.equal((await env.call('update-bot', { id: 'b', extraDirs: [env.project] })).ok, true)
+  // Clear prior roots so tools/execute must register env.project from scratch.
+  env.rt.releaseSession('b', { force: true })
+  assert.equal(env.sandboxPolicy.resolve({ session: env.agentOf('b').session }).additionalWritableRoots, undefined)
+
+  const defer = () => {
+    let resolve
+    const promise = new Promise((res) => { resolve = res })
+    return { promise, resolve }
+  }
+  const enteredFirst = defer()
+  const releaseFirst = defer()
+  const enteredSecond = defer()
+  const releaseSecond = defer()
+
+  const origGuarded = env.rt.guarded
+  let projectChecks = 0
+  env.rt.guarded = async (dir) => {
+    if (dir === env.project) {
+      projectChecks += 1
+      if (projectChecks === 1) {
+        enteredFirst.resolve()
+        await releaseFirst.promise
+      } else if (projectChecks === 2) {
+        enteredSecond.resolve()
+        await releaseSecond.promise
+      }
+    }
+    return origGuarded(dir)
+  }
+
+  let writeSettled = false
+  const writePromise = env.runFirstAttemptFileTool('b', {
+    name: 'write',
+    filePath: join(env.project, 'race-safe.txt'),
+    content: 'single-flight',
+  }).finally(() => {
+    writeSettled = true
+  })
+
+  await enteredFirst.promise
+
+  // Trigger rt.onSaved -> syncAllLiveAgents() while tools/execute is awaiting rt.guarded(env.project),
+  // also adding env.shared so the dirty follow-up pass must observe and register the latest state.
+  env.rt.botOf('b').extraDirs = [env.project, env.shared]
+  await env.rt.save()
+
+  // Releasing only the first pass starts the dirty rerun; tools/execute must still wait for it.
+  releaseFirst.resolve()
+  await enteredSecond.promise
+  assert.equal(writeSettled, false)
+
+  releaseSecond.resolve()
+  await writePromise
+  assert.equal(readFileSync(join(env.project, 'race-safe.txt'), 'utf8'), 'single-flight')
+  assert.deepEqual(
+    env.sandboxPolicy.resolve({ session: env.agentOf('b').session }).additionalWritableRoots,
+    [env.project, env.shared],
+  )
+  env.rt.guarded = origGuarded
+})
+
+test('bot-extra-folders prompt tracks ctx.inject(["sandboxPolicy"]) activation and scope disposal', async (t) => {
+  const env = await startSandboxTeam({ injectPolicy: true })
+  t.after(env.stop)
+
+  assert.equal(env.ctx.get('sandboxPolicy'), undefined)
+  assert.equal((await env.call('update-bot', { id: 'b', extraDirs: [env.project] })).ok, true)
+
+  // Active injected scope: prompt advertises direct file tools even though ctx.get('sandboxPolicy') is undefined.
+  const activeText = env.ctx.sections.get('bot-extra-folders').text({ agent: env.agentOf('b') })
+  assert.equal(activeText.includes('When the sandbox denies'), false, activeText)
+  assert.equal(activeText.includes('sandbox_permissions'), false, activeText)
+  await env.runFirstAttemptFileTool('b', { name: 'write', filePath: join(env.project, 'injected-ok.txt'), content: 'ok' })
+  assert.equal(readFileSync(join(env.project, 'injected-ok.txt'), 'utf8'), 'ok')
+
+  // Disposing the injected sandboxPolicy scope clears writable roots and falls back to legacy prompt copy.
+  env.disposeInjectedScopes()
+  assert.equal(env.sandboxPolicy.resolve({ session: env.agentOf('b').session }).additionalWritableRoots, undefined)
+  const disposedText = env.ctx.sections.get('bot-extra-folders').text({ agent: env.agentOf('b') })
+  assert.match(disposedText, /sandbox_permissions/)
+  assert.ok(disposedText.includes('When the sandbox denies'), disposedText)
 })

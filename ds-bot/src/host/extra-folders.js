@@ -84,6 +84,7 @@ export function install(rt) {
     let disposed = false
     const trackedSessions = new Map()
     const sessionGens = new WeakMap()
+    const syncStates = new Map()
     const disposedSessions = new WeakSet()
 
     const safeDispose = (dispose) => {
@@ -102,39 +103,64 @@ export function install(rt) {
       entry.handles.clear()
     }
 
-    const clearWritableRoots = (agent) => {
-      const session = agent?.session
-      if (!session) return
-      disposedSessions.add(session)
+    const invalidateSession = (session) => {
+      const state = syncStates.get(session)
+      if (state !== undefined) {
+        state.dirty = false
+        syncStates.delete(session)
+      }
       sessionGens.set(session, (sessionGens.get(session) ?? 0) + 1)
       releaseSessionRoots(session)
     }
 
-    const clearAllWritableRoots = () => {
-      for (const session of trackedSessions.keys()) {
-        sessionGens.set(session, (sessionGens.get(session) ?? 0) + 1)
-        releaseSessionRoots(session)
-      }
+    const clearWritableRoots = (agent) => {
+      const session = agent?.session
+      if (!session) return
+      disposedSessions.add(session)
+      invalidateSession(session)
     }
 
-    const syncWritableRoots = async (agent) => {
-      const session = agent?.session
-      const sessionId = session?.id ?? agent?.id
-      if (!session || sessionId === undefined || disposed || disposedSessions.has(session)) return
-      const gen = (sessionGens.get(session) ?? 0) + 1
-      sessionGens.set(session, gen)
+    const clearAllWritableRoots = () => {
+      const sessions = new Set([...trackedSessions.keys(), ...syncStates.keys()])
+      for (const session of sessions) invalidateSession(session)
+    }
+
+    const releaseBySessionId = (releasedId, { agent } = {}) => {
+      if (disposed) return
+      const matched = new Set()
+      if (agent?.session) matched.add(agent.session)
+      if (typeof releasedId === 'string' && releasedId !== '') {
+        for (const session of trackedSessions.keys()) {
+          if (session?.id === releasedId) matched.add(session)
+        }
+        for (const session of syncStates.keys()) {
+          if (session?.id === releasedId) matched.add(session)
+        }
+      }
+      for (const session of matched) invalidateSession(session)
+    }
+
+    const isStale = (session, gen) => disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen
+
+    const syncWritableRootsOnce = async (agent, session, sessionId, gen) => {
       if (!rt.hasLoaded?.()) {
         await rt.load()
-        if (disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen) return
+        if (isStale(session, gen)) return
       }
-      const botId = rt.selfOf(sessionId)
+      const groupOwner = rt.groupOwners.get(sessionId)
+      const taskOwner = rt.taskOwners?.get(sessionId)
+      const botId = rt.chatOwners.get(sessionId) ?? groupOwner?.botId ?? taskOwner?.botId
       const bot = botId === undefined ? undefined : rt.botOf(botId)
       if (bot === undefined || bot.private === true || onLocalAgent(bot)) {
         releaseSessionRoots(session)
         return
       }
-      const roomId = rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId
+      const roomId = groupOwner?.roomId ?? taskOwner?.roomId
       const room = rt.roomOf(roomId)
+      if (roomId !== undefined && room === undefined) {
+        releaseSessionRoots(session)
+        return
+      }
       const rawExtras = extraDirsOf({ botId, roomId })
       if (rawExtras.length === 0) {
         releaseSessionRoots(session)
@@ -168,13 +194,16 @@ export function install(rt) {
       const clashOpts = room?.workDir !== undefined ? {} : { except: botId }
       const allowed = []
       for (const physical of physicalCandidates) {
-        if (await rt.guarded(physical)) continue
-        if (await rt.privateClash?.(physical, clashOpts)) continue
-        if (disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen) return
+        const guarded = await rt.guarded(physical)
+        if (isStale(session, gen)) return
+        if (guarded) continue
+        const clashed = await rt.privateClash?.(physical, clashOpts)
+        if (isStale(session, gen)) return
+        if (clashed) continue
         if (physicalWritableDir(physical) !== physical) continue
         allowed.push(physical)
       }
-      if (disposed || disposedSessions.has(session) || sessionGens.get(session) !== gen) return
+      if (isStale(session, gen)) return
 
       const allowedSet = new Set(allowed)
       let entry = trackedSessions.get(session)
@@ -208,7 +237,40 @@ export function install(rt) {
       if (entry.handles.size === 0) trackedSessions.delete(session)
     }
 
+    const syncWritableRoots = (agent) => {
+      const session = agent?.session
+      const sessionId = session?.id ?? agent?.id
+      if (!session || sessionId === undefined || disposed || disposedSessions.has(session)) return Promise.resolve()
+      const existing = syncStates.get(session)
+      if (existing !== undefined) {
+        existing.agent = agent
+        existing.dirty = true
+        return existing.promise
+      }
+      const state = { agent, dirty: false, promise: undefined }
+      const run = async () => {
+        try {
+          do {
+            state.dirty = false
+            const currentAgent = state.agent
+            const currentSessionId = session.id ?? currentAgent?.id
+            if (currentSessionId === undefined || disposed || disposedSessions.has(session)) return
+            const gen = (sessionGens.get(session) ?? 0) + 1
+            sessionGens.set(session, gen)
+            await syncWritableRootsOnce(currentAgent, session, currentSessionId, gen)
+            if (isStale(session, gen)) return
+          } while (state.dirty)
+        } finally {
+          if (syncStates.get(session) === state) syncStates.delete(session)
+        }
+      }
+      state.promise = run()
+      syncStates.set(session, state)
+      return state.promise
+    }
+
     const syncAllLiveAgents = () => {
+      if (rt.hasLoaded?.() === false) return
       const seen = new Set()
       const targets = []
       for (const { agent } of trackedSessions.values()) {
@@ -243,10 +305,14 @@ export function install(rt) {
     const offSaved = rt.onSaved?.(() => {
       syncAllLiveAgents()
     })
+    const offReleased = rt.onSessionReleased?.((releasedId, info) => {
+      releaseBySessionId(releasedId, info)
+    })
     scope.effect(() => () => {
       disposed = true
       if (syncActiveWritableRoots === syncWritableRoots) syncActiveWritableRoots = undefined
       offSaved?.()
+      offReleased?.()
       clearAllWritableRoots()
     }, 'ds-bot: extra folder writable roots')
     syncAllLiveAgents()
@@ -333,7 +399,7 @@ export function install(rt) {
     }
     const fileTools = patchParserAvailable ? 'write, edit or apply_patch' : 'write or edit'
     const workingDirHint = hasWorkingDirectoryTool(agent) ? ' working_directory can take this conversation into one of these folders.' : ''
-    if (typeof ctx.get?.('sandboxPolicy')?.registerWritableRoot === 'function') {
+    if (syncActiveWritableRoots !== undefined) {
       return [
         '## Your extra folders',
         `Besides your working folder, you also work in ${extras.length === 1 ? 'this folder' : 'these folders'}:`,
