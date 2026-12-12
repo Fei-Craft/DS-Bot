@@ -1132,6 +1132,12 @@ test('PR #3128 R19 P1-2: transient EIO during cold orphan reconstruction retains
   let coldDiskDown = true
   let coldAttempts = 0
   let coldFailures = 0
+  // Resolved on the 2nd transient cold EIO so the >= 2 contract below waits for the
+  // host's OWN scheduled retry (200ms backoff timer in groups.js) instead of racing
+  // `adoptLiveWork` against that timer. A slow CI runner can stretch the gap between
+  // the cold host's first reconstruction attempt and its scheduled retry past a
+  // fixed `ledger.flush()` await, which previously made the count read 1 (#3699).
+  const secondColdFailure = Promise.withResolvers()
 
   realAppendFile.set(async (path, data, proceed) => {
     if (typeof path === 'string' && typeof data === 'string' && data.includes(rid) && data.includes('"dispatch":"pending"')) {
@@ -1150,6 +1156,7 @@ test('PR #3128 R19 P1-2: transient EIO during cold orphan reconstruction retains
         coldAttempts += 1
         if (coldDiskDown) {
           coldFailures += 1
+          if (coldFailures === 2) secondColdFailure.resolve()
           throw Object.assign(new Error('R19 P1-2 transient cold reconstruction EIO'), { code: 'EIO' })
         }
       }
@@ -1212,6 +1219,10 @@ test('PR #3128 R19 P1-2: transient EIO during cold orphan reconstruction retains
   await cold.root.sessionController.resolveAgent(sid)
   await cold.rt.adoptLiveWork({ lazy: true })
   await cold.rt.ledger.flush().catch(() => {})
+  // Event-driven gate: the 2nd cold failure only happens once the host's scheduled
+  // retry timer fires and re-attempts reconstruction, so wait for that signal
+  // (with a hard ceiling) instead of assuming it landed during the flush above.
+  await Promise.race([secondColdFailure.promise, delay(8000).then(() => assert.fail(`second transient cold failure not reached (coldFailures=${coldFailures})`))])
   assert.ok(coldFailures >= 2, `expected transient cold failures >= 2, got ${coldFailures}`)
   assert.equal(cold.rt.ledger.records(book).filter(r => r.rpcId === rid && r.dispatch === 'pending').length, 0)
 
