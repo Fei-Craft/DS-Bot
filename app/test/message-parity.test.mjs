@@ -535,6 +535,28 @@ test('folded user messages, URL credentials, group chats, and earlier parts neve
   }
 })
 
+test('desktop messages keep API routes literal alongside real and explicit file references', () => {
+  const prose = 'GET /api/v1/users，/tmp/users.md and /v2/teams/42?file=a.json'
+  for (const path of ['/api/users.js', '/api/tools/README', '/api/tools/build:7', '/usr/local/bin/node', './api/v1/users']) {
+    assert.equal(isInlineCodeFilePath(path)?.display, path)
+    assert.deepEqual(plain(extractProseFileRefs(path).map(ref => ref.target.display)), [path])
+  }
+  for (const [Component, suffix] of [
+    [MarkdownText, '`/api/posts/` [local](file:///api/tools/build)'],
+    [UserMessageText, '/api/posts/ @/api/tools/build'],
+  ]) {
+    const view = mountDom(React.createElement(Component, { text: prose + ' ' + suffix, onOpenFile() {} }))
+    try {
+      const chips = Array.from(view.host.querySelectorAll('.dsb-file-ref'))
+      assert.deepEqual(chips.map(el => el.getAttribute('data-file-ref')), ['/tmp/users.md', '/api/tools/build'])
+      assert.ok(view.host.textContent.includes('GET /api/v1/users，'))
+      assert.ok(view.host.textContent.includes('/api/posts/'))
+    } finally {
+      view.unmount()
+    }
+  }
+})
+
 test('file and folder references parse cleanly with no false positives and open files or reveal folders', async () => {
   assert.deepEqual(plain(parseFileTarget('src/app.js:42')), { path: 'src/app.js', line: 42, endLine: null, isDir: false, display: 'src/app.js:42' })
   assert.deepEqual(plain(parseFileTarget('app/ui/src/')), { path: 'app/ui/src', line: null, endLine: null, isDir: true, display: 'app/ui/src/' })

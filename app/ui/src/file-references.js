@@ -108,6 +108,13 @@ function isDomainLike(segment) {
   return typeof segment === 'string' && DOMAIN_LIKE_RE.test(segment)
 }
 
+// Only for automatic detection: explicit file links and @ references can name any path.
+function looksLikeApiRoute(raw, { path, line }) {
+  if (!/^\/(?:api|v\d+)\//i.test(raw)) return false
+  const base = basenameOf(path)
+  return /[?#]/.test(path) || (line === null && extOf(base) === '' && !SPECIAL_BASENAMES.has(base))
+}
+
 function isExternalUrlScheme(value) {
   if (WINDOWS_DRIVE_RE.test(value)) return false
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) return true
@@ -201,7 +208,7 @@ export function isInlineCodeFilePath(raw) {
   if (isDateLike(trimmed) || isMimeLike(trimmed)) return null
 
   const parsed = parseFileTarget(trimmed)
-  if (!parsed) return null
+  if (!parsed || looksLikeApiRoute(trimmed, parsed)) return null
   const { path, line, isDir } = parsed
 
   // Reject scoped npm package names like `@scope/pkg` (no extension, no trailing slash, no line, single slash).
@@ -315,7 +322,7 @@ function isExplicitPathCandidate(raw, { allowAt = false } = {}) {
   // Standalone path (not `@`): require explicit `./`, `../`, Windows drive, Unix absolute with ≥2 segments,
   // or workspace-relative path containing `/` with extension / trailing `/` / `:line`.
   const parsed = parseFileTarget(raw)
-  if (!parsed) return null
+  if (!parsed || looksLikeApiRoute(raw, parsed)) return null
   if (WINDOWS_DRIVE_RE.test(raw)) return parsed
   if (raw.startsWith('./') || raw.startsWith('../')) return parsed
   if (raw.startsWith('/')) {
