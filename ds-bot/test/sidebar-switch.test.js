@@ -635,6 +635,100 @@ test('a zero-width advanced Darwin sidebar resets the inner sidebar for either h
   }
 })
 
+test('a collapsed shell sidebar stays hidden without overriding grid tracks while the right sidebar is open', () => {
+  const { document: cssDoc } = new JSDOM('<style></style>').window
+  cssDoc.querySelector('style').textContent = DSH_SHELL_CSS
+  const mediaRules = (pattern) => {
+    const out = []
+    for (const rule of cssDoc.styleSheets[0].cssRules) {
+      if (rule.media && pattern.test(rule.media.mediaText)) out.push(...rule.cssRules)
+    }
+    return out
+  }
+  const scopes = [
+    ['wide', /^\(min-width:\s*1024px\)$/, false],
+    ['narrow', /^\(max-width:\s*1023px\)$/, true],
+  ]
+  const makeShell = (kind) => {
+    const html = kind === 'desktop'
+      ? `<div class="dshDesktopFrame" data-sidebar-collapsed>
+          <aside class="dshDesktopSidebarSurface"><div class="dshDesktopUpstreamSidebar dshDesktop_sidebarCol" data-pane="sidebar"></div></aside>
+          <main class="dshDesktopConversationSurface"><div class="bt-head"></div></main>
+        </div>`
+      : `<div class="x_frame" data-sidebar-collapsed>
+          <div class="x_sidebarCol"><div class="x_root x_collapsed"></div></div>
+          <div class="x_centerCol"><div class="bt-head"></div></div>
+        </div>`
+    const { document } = new JSDOM(html).window
+    return {
+      frame: document.querySelector(kind === 'desktop' ? '.dshDesktopFrame' : '.x_frame'),
+      sidebar: document.querySelector(kind === 'desktop' ? '.dshDesktopSidebarSurface' : '.x_sidebarCol'),
+      center: document.querySelector(kind === 'desktop' ? '.dshDesktopConversationSurface' : '.x_centerCol'),
+    }
+  }
+  const matchesSafe = (el, selector) => {
+    try { return Boolean(selector && el.matches(selector)) } catch { return false }
+  }
+
+  for (const [label, pattern, narrow] of scopes) {
+    const rules = mediaRules(pattern)
+    for (const kind of ['web', 'desktop']) {
+      const { frame, sidebar, center } = makeShell(kind)
+      const gridOverrides = rules.filter(rule => matchesSafe(frame, rule.selectorText) && rule.style?.getPropertyValue('grid-template-columns'))
+      assert.equal(gridOverrides.length, 0, `${label}/${kind}: must not override frame grid-template-columns while rightbar is open`)
+
+      const sidebarRules = rules.filter(rule => matchesSafe(sidebar, rule.selectorText))
+      const hidesSidebar = sidebarRules.find(rule =>
+        /^0(?:px)?$/.test(rule.style.getPropertyValue('width'))
+        && /^0(?:px)?$/.test(rule.style.getPropertyValue('border-right-width'))
+        && /^(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))$/.test(rule.style.getPropertyValue('background-color') || rule.style.getPropertyValue('background'))
+        && rule.style.getPropertyValue('visibility') === 'hidden'
+        && rule.style.getPropertyValue('pointer-events') === 'none'
+      )
+      assert.ok(hidesSidebar, `${label}/${kind}: collapsed left sidebar track must be hidden (zero width/border, transparent, hidden, pointer-events:none) while rightbar is open`)
+
+      const centerRules = rules.filter(rule => matchesSafe(center, rule.selectorText))
+      const spansLeftTrack = centerRules.find(rule => /^1\s*\/\s*3$/.test(rule.style.getPropertyValue('grid-column')))
+      assert.ok(spansLeftTrack, `${label}/${kind}: center column must span grid-column 1 / 3 to close the 56px collapsed track while rightbar is open`)
+
+      // Guard: drawer mode leaves the host sidebar and center column untouched.
+      frame.setAttribute('data-sidebar-drawer', '')
+      assert.equal(sidebar.matches(hidesSidebar.selectorText), false, `${label}/${kind}: drawer must not match sidebar-hide rule`)
+      assert.equal(center.matches(spansLeftTrack.selectorText), false, `${label}/${kind}: drawer must not match center-span rule`)
+      frame.removeAttribute('data-sidebar-drawer')
+
+      // Guard: expanding DSH's left sidebar restores both columns.
+      frame.removeAttribute('data-sidebar-collapsed')
+      assert.equal(sidebar.matches(hidesSidebar.selectorText), false, `${label}/${kind}: expanded sidebar must not match sidebar-hide rule`)
+      assert.equal(center.matches(spansLeftTrack.selectorText), false, `${label}/${kind}: expanded sidebar must not match center-span rule`)
+      frame.setAttribute('data-sidebar-collapsed', '')
+
+      // Guard: narrow non-Bot views (without .bt-head) and narrow frames without a sidebar track stay untouched.
+      if (narrow) {
+        const head = center.querySelector('.bt-head')
+        head.remove()
+        assert.equal(sidebar.matches(hidesSidebar.selectorText), false, `${label}/${kind}: narrow non-Bot view must not match sidebar-hide rule`)
+        assert.equal(center.matches(spansLeftTrack.selectorText), false, `${label}/${kind}: narrow non-Bot view must not match center-span rule`)
+        center.appendChild(head)
+
+        if (kind === 'desktop') {
+          const anchor = sidebar.querySelector('[data-pane="sidebar"]')
+          anchor.remove()
+          assert.equal(sidebar.matches(hidesSidebar.selectorText), false, `${label}/${kind}: narrow frame without sidebar anchor must not match sidebar-hide rule`)
+          assert.equal(center.matches(spansLeftTrack.selectorText), false, `${label}/${kind}: narrow frame without sidebar anchor must not match center-span rule`)
+        }
+        sidebar.remove()
+        assert.equal(sidebar.matches(hidesSidebar.selectorText), false, `${label}/${kind}: narrow frame without sidebar track must not match sidebar-hide rule`)
+        assert.equal(center.matches(spansLeftTrack.selectorText), false, `${label}/${kind}: narrow frame without sidebar track must not match center-span rule`)
+      }
+    }
+  }
+
+  // Guard: Classic mode Settings (botOwnCss) must never receive the shell sidebar/center override rules.
+  const own = botOwnCss(DSH_SHELL_CSS)
+  assert.doesNotMatch(own, /data-rightbar-collapsed|data-sidebar-drawer|dshDesktopSidebarSurface|grid-column\s*:\s*1\s*\/\s*3/)
+})
+
 test('rail control enlargement leaves short screens compact', () => {
   const { document } = new JSDOM('<style></style>').window
   document.querySelector('style').textContent = SHELL_CSS
