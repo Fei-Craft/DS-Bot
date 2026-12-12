@@ -14,7 +14,7 @@ import { makeStatefulReact } from './stateful-react.js'
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { ContextMenu } from './src/client/context-menu.js'\nexport { loadDropKit, SIDEBAR_CSS, TeamSidebar } from './src/client/sidebar.js'\nexport { SHELL_CSS } from './src/client/styles.js'\nexport { SPRING_SLIDE } from './src/client/motion.js'",
+    contents: "export { ContextMenu } from './src/client/context-menu.js'\nexport { SIDEBAR_CSS, TeamSidebar } from './src/client/sidebar.js'\nexport { SHELL_CSS } from './src/client/styles.js'\nexport { SPRING_SLIDE } from './src/client/motion.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -42,9 +42,7 @@ runInNewContext(outputFiles[0].text, {
   window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
   document: { body: {}, documentElement: { hasAttribute: () => false }, addEventListener() {}, removeEventListener() {} },
 })
-const { ContextMenu, SHELL_CSS, SIDEBAR_CSS, SPRING_SLIDE, TeamSidebar, loadDropKit } = mod.exports
-// 落点算法是按需加载的：这里先取一次，拖拽用例就能照旧同步调 handler。
-await loadDropKit()
+const { ContextMenu, SHELL_CSS, SIDEBAR_CSS, SPRING_SLIDE, TeamSidebar } = mod.exports
 
 function start(saved) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-sections-'))

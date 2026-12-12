@@ -28161,58 +28161,6 @@ var init_text = __esm({
   }
 });
 
-// src/shared/conversation-order.js
-function activityTime(value) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-}
-function mergeActivityTime(previous, incoming) {
-  return Math.max(activityTime(previous), activityTime(incoming)) || previous;
-}
-function comparePinOrder(a, b2) {
-  const aHas = typeof a === "number" && Number.isFinite(a);
-  const bHas = typeof b2 === "number" && Number.isFinite(b2);
-  if (aHas && bHas) return a - b2;
-  if (aHas) return -1;
-  if (bHas) return 1;
-  return 0;
-}
-function orderConversations(entries3, activityOf, options) {
-  const sections = options?.sections;
-  const sectionIndex = Array.isArray(sections) && sections.length > 0 ? new Map(sections.map((section, index) => [section.id, index])) : null;
-  const bucketOf = (item) => {
-    if (!sectionIndex) return 0;
-    const secId = item.sectionId;
-    return typeof secId === "string" && sectionIndex.has(secId) ? sectionIndex.get(secId) : -1;
-  };
-  return entries3.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => {
-    const pinnedDiff = Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
-    if (pinnedDiff !== 0) return pinnedDiff;
-    if (a.entry.item.pinned && b2.entry.item.pinned) {
-      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b2.entry.item);
-      if (bucketDiff !== 0) return bucketDiff;
-      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b2.entry.item.pinOrder);
-      if (orderDiff !== 0) return orderDiff;
-    }
-    return b2.at - a.at;
-  }).map(({ entry }) => entry);
-}
-function reorderIdList(ids, dragId, targetId, pos) {
-  if (!dragId || !targetId || dragId === targetId) return null;
-  if (pos !== "before" && pos !== "after") return null;
-  if (!ids.includes(targetId)) return null;
-  const without = ids.filter((id) => id !== dragId);
-  const insertBase = without.indexOf(targetId);
-  if (insertBase < 0) return null;
-  const insertAt = pos === "after" ? insertBase + 1 : insertBase;
-  const next = [...without.slice(0, insertAt), dragId, ...without.slice(insertAt)];
-  if (next.length === ids.length && next.every((id, index) => id === ids[index])) return null;
-  return next;
-}
-var init_conversation_order = __esm({
-  "src/shared/conversation-order.js"() {
-  }
-});
-
 // src/client/read-page.js
 var read_page_exports = {};
 __export(read_page_exports, {
@@ -28556,232 +28504,6 @@ var init_read_page = __esm({
     };
     readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
     READ_PAGE_SCRIPT = readPageScript();
-  }
-});
-
-// src/shared/sidebar-slots.js
-function slotKey2(kind, id) {
-  return `${kind}:${id}`;
-}
-function parseSlotKey(key) {
-  if (typeof key !== "string") return void 0;
-  const at3 = key.indexOf(":");
-  if (at3 <= 0) return void 0;
-  const kind = key.slice(0, at3);
-  const id = key.slice(at3 + 1);
-  if (!SLOT_KINDS.includes(kind) || id === "") return void 0;
-  return { kind, id };
-}
-function cleanSlotOrder(value) {
-  if (!Array.isArray(value)) return [];
-  const seen = /* @__PURE__ */ new Set();
-  const keys = [];
-  for (const key of value) {
-    if (parseSlotKey(key) === void 0 || seen.has(key)) continue;
-    seen.add(key);
-    keys.push(key);
-  }
-  return keys;
-}
-function sectionOrderFromSlots(sections, keys) {
-  const byId = new Map(sections.map((section) => [section.id, section]));
-  const seen = /* @__PURE__ */ new Set();
-  const ordered = [];
-  for (const key of keys) {
-    const slot = parseSlotKey(key);
-    if (slot === void 0 || slot.kind !== "section" || seen.has(slot.id)) continue;
-    const section = byId.get(slot.id);
-    if (section === void 0) continue;
-    seen.add(slot.id);
-    ordered.push(section);
-  }
-  for (const section of sections) {
-    if (seen.has(section.id)) continue;
-    seen.add(section.id);
-    ordered.push(section);
-  }
-  return ordered;
-}
-function fillSectionSlots(keys, sectionIds) {
-  const queue2 = [...new Set(sectionIds)];
-  const out = [];
-  for (const key of keys) {
-    const slot = parseSlotKey(key);
-    if (slot === void 0 || slot.kind !== "section") {
-      out.push(key);
-      continue;
-    }
-    const id = queue2.shift();
-    if (id !== void 0) out.push(slotKey2("section", id));
-  }
-  for (const id of queue2) out.push(slotKey2("section", id));
-  return out;
-}
-function expandSectionSlot(keys, sectionKey, memberKeys) {
-  const members = [...new Set(memberKeys)];
-  const at3 = keys.indexOf(sectionKey);
-  if (at3 === -1) {
-    const fresh = members.filter((key) => !keys.includes(key));
-    return [...keys, ...fresh];
-  }
-  const memberSet = new Set(members);
-  const before = [];
-  const after = [];
-  let opened = false;
-  for (const key of keys) {
-    if (key === sectionKey) {
-      opened = true;
-      continue;
-    }
-    if (memberSet.has(key)) continue;
-    if (opened) after.push(key);
-    else before.push(key);
-  }
-  return [...before, ...members, ...after];
-}
-function mixSidebar(entries3, sections, slots) {
-  const sectionIds = new Set(sections.map((section) => section.id));
-  const topEntries = entries3.filter((entry) => entry.item.sectionId === void 0 || !sectionIds.has(entry.item.sectionId));
-  const nodeOfEntry = (entry) => ({ type: "entry", kind: entry.kind, id: entry.item.id, entry });
-  const nodeOfSection = (section) => ({ type: "section", kind: "section", id: section.id, section });
-  const legacy = [...topEntries.map(nodeOfEntry), ...sections.map(nodeOfSection)];
-  if (slots.length === 0) return legacy;
-  const byKey = /* @__PURE__ */ new Map();
-  for (const entry of topEntries) byKey.set(slotKey2(entry.kind, entry.item.id), nodeOfEntry(entry));
-  for (const section of sections) byKey.set(slotKey2("section", section.id), nodeOfSection(section));
-  const shown = /* @__PURE__ */ new Set();
-  const mixed = [];
-  for (const key of slots) {
-    const node = byKey.get(key);
-    if (node === void 0 || shown.has(key)) continue;
-    shown.add(key);
-    mixed.push(node);
-  }
-  for (const node of legacy) {
-    const key = node.type === "section" ? slotKey2("section", node.id) : slotKey2(node.kind, node.id);
-    if (shown.has(key)) continue;
-    shown.add(key);
-    mixed.push(node);
-  }
-  return mixed;
-}
-var SLOT_KINDS;
-var init_sidebar_slots = __esm({
-  "src/shared/sidebar-slots.js"() {
-    SLOT_KINDS = Object.freeze(["bot", "room", "agent", "section"]);
-  }
-});
-
-// src/client/sidebar-order.js
-function orderedTeamEntries(roster, updatedAtOf) {
-  const entries3 = [
-    ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
-    ...(roster.rooms ?? []).map((item) => ({ kind: "room", item })),
-    ...(roster.agents ?? []).map((item) => ({ kind: "agent", item }))
-  ];
-  return orderConversations(entries3, ({ kind, item }) => {
-    if (kind !== "agent") {
-      const savedAt = kind === "bot" ? roster.botTails?.[item.id]?.lastAt : item.lastAt;
-      return Math.max(activityTime(updatedAtOf(currentPart(item))), activityTime(savedAt));
-    }
-    const ids = Array.isArray(item.sessions) ? item.sessions : [];
-    return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
-  }, { sections: roster.sections });
-}
-var LIST_END, mainSlotKey;
-var init_sidebar_order = __esm({
-  "src/client/sidebar-order.js"() {
-    init_conversation_order();
-    init_sidebar_slots();
-    init_text();
-    LIST_END = "__end__";
-    mainSlotKey = (mainBotId) => mainBotId ? slotKey2("bot", mainBotId) : null;
-  }
-});
-
-// src/client/sidebar-drop.js
-var sidebar_drop_exports = {};
-__export(sidebar_drop_exports, {
-  dropIndicatorBoundary: () => dropIndicatorBoundary,
-  dropPointAt: () => dropPointAt,
-  dropSlotKeys: () => dropSlotKeys,
-  nodeKeyOf: () => nodeKeyOf,
-  nodeOfKey: () => nodeOfKey,
-  slotAtPoint: () => slotAtPoint
-});
-function nodeKeyOf(element) {
-  for (const node of [element, ...element?.children ?? []]) {
-    if (typeof node?.getAttribute !== "function") continue;
-    for (const field in SLOT_FIELDS) {
-      const id = node.dataset?.[field];
-      if (id) return slotKey2(SLOT_FIELDS[field], id);
-    }
-  }
-}
-function nodeOfKey(list, key) {
-  return [...list?.children ?? []].find((node) => nodeKeyOf(node) === key) ?? null;
-}
-function slotAtPoint(list, target, y, dragId, mainKey) {
-  if (!list) return null;
-  if (parseSlotKey(dragId)?.kind !== "section" && typeof target?.closest === "function") {
-    const box = target.closest("[data-sec-id]");
-    if (box !== null) return { key: box.getAttribute("data-sec-id"), side: "inside" };
-  }
-  const rows2 = [];
-  for (const node of list.children ?? []) {
-    const key = nodeKeyOf(node);
-    const rect = node.getBoundingClientRect();
-    if (key === void 0 || rect.height === 0) continue;
-    rows2.push({ top: rect.top, bottom: rect.bottom, key });
-  }
-  for (const row of rows2) {
-    if (y > row.bottom) continue;
-    const side2 = y < row.top || y < row.top + (row.bottom - row.top) / 2 ? "before" : "after";
-    if (row.key === mainKey && side2 === "before") return { key: row.key, side: "after" };
-    return { key: row.key, side: side2 };
-  }
-  return { key: LIST_END, side: "after" };
-}
-function dropPointAt(rows2, y) {
-  for (let index = 0; index < rows2.length; index += 1) {
-    const row = rows2[index];
-    if (y < row.top) return { index, side: "before" };
-    if (y <= row.bottom) {
-      const middle = row.top + (row.bottom - row.top) / 2;
-      return { index, side: y < middle ? "before" : "after" };
-    }
-  }
-  return { index: rows2.length, side: "after" };
-}
-function dropSlotKeys(keys, key, target, side2 = "before", anchor = null) {
-  if (key === target) return [...keys];
-  const rest = keys.filter((other) => other !== key);
-  if (target !== null && target === anchor) return [key, ...rest];
-  const at3 = target === null ? -1 : rest.indexOf(target);
-  if (at3 === -1) return [...rest, key];
-  const from = keys.indexOf(key);
-  const onto = keys.indexOf(target);
-  const downwards = from !== -1 && onto !== -1 && from < onto;
-  if (side2 === "after" || downwards) return [...rest.slice(0, at3 + 1), key, ...rest.slice(at3 + 1)];
-  return [...rest.slice(0, at3), key, ...rest.slice(at3)];
-}
-function dropIndicatorBoundary(keys, key, target, side2 = "before", anchor = null) {
-  if (key === target) return null;
-  const next = dropSlotKeys(keys, key, target, side2, anchor);
-  const at3 = next.indexOf(key);
-  if (at3 === 0) {
-    if (anchor !== null) return { key: anchor, side: "after" };
-    return next.length > 1 ? { key: next[1], side: "before" } : null;
-  }
-  if (at3 > 0) return { key: next[at3 - 1], side: "after" };
-  return null;
-}
-var SLOT_FIELDS;
-var init_sidebar_drop = __esm({
-  "src/client/sidebar-drop.js"() {
-    init_sidebar_slots();
-    init_sidebar_order();
-    SLOT_FIELDS = { secId: "section", botId: "bot", roomId: "room", agentId: "agent" };
   }
 });
 
@@ -37354,6 +37076,54 @@ ${text}`, seq });
   };
 }
 
+// src/shared/conversation-order.js
+function activityTime(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+function mergeActivityTime(previous, incoming) {
+  return Math.max(activityTime(previous), activityTime(incoming)) || previous;
+}
+function comparePinOrder(a, b2) {
+  const aHas = typeof a === "number" && Number.isFinite(a);
+  const bHas = typeof b2 === "number" && Number.isFinite(b2);
+  if (aHas && bHas) return a - b2;
+  if (aHas) return -1;
+  if (bHas) return 1;
+  return 0;
+}
+function orderConversations(entries3, activityOf, options) {
+  const sections = options?.sections;
+  const sectionIndex = Array.isArray(sections) && sections.length > 0 ? new Map(sections.map((section, index) => [section.id, index])) : null;
+  const bucketOf = (item) => {
+    if (!sectionIndex) return 0;
+    const secId = item.sectionId;
+    return typeof secId === "string" && sectionIndex.has(secId) ? sectionIndex.get(secId) : -1;
+  };
+  return entries3.map((entry) => ({ entry, at: activityTime(activityOf(entry)) || activityTime(entry.item.createdAt) })).sort((a, b2) => {
+    const pinnedDiff = Number(Boolean(b2.entry.item.pinned)) - Number(Boolean(a.entry.item.pinned));
+    if (pinnedDiff !== 0) return pinnedDiff;
+    if (a.entry.item.pinned && b2.entry.item.pinned) {
+      const bucketDiff = bucketOf(a.entry.item) - bucketOf(b2.entry.item);
+      if (bucketDiff !== 0) return bucketDiff;
+      const orderDiff = comparePinOrder(a.entry.item.pinOrder, b2.entry.item.pinOrder);
+      if (orderDiff !== 0) return orderDiff;
+    }
+    return b2.at - a.at;
+  }).map(({ entry }) => entry);
+}
+function reorderIdList(ids, dragId, targetId, pos) {
+  if (!dragId || !targetId || dragId === targetId) return null;
+  if (pos !== "before" && pos !== "after") return null;
+  if (!ids.includes(targetId)) return null;
+  const without = ids.filter((id) => id !== dragId);
+  const insertBase = without.indexOf(targetId);
+  if (insertBase < 0) return null;
+  const insertAt = pos === "after" ? insertBase + 1 : insertBase;
+  const next = [...without.slice(0, insertAt), dragId, ...without.slice(insertAt)];
+  if (next.length === ids.length && next.every((id, index) => id === ids[index])) return null;
+  return next;
+}
+
 // src/client/reload-action.js
 init_i18n();
 var hostListeners = /* @__PURE__ */ new Set();
@@ -38381,7 +38151,6 @@ function pruneRemovedChatDrafts(gone, questionDrafts, { storage = globalThis.loc
 }
 
 // src/client/team-core/feed.js
-init_conversation_order();
 init_text();
 var DEFAULT_RECONNECT_NOTICE_MS = 2e3;
 function createFeedController({
@@ -50075,6 +49844,202 @@ function installDshAdapter(doc = document, subscribeCovered) {
 
 // src/client/dsh-primitives.js
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
+
+// src/shared/sidebar-slots.js
+var SLOT_KINDS = Object.freeze(["bot", "room", "agent", "section"]);
+function slotKey2(kind, id) {
+  return `${kind}:${id}`;
+}
+function parseSlotKey(key) {
+  if (typeof key !== "string") return void 0;
+  const at3 = key.indexOf(":");
+  if (at3 <= 0) return void 0;
+  const kind = key.slice(0, at3);
+  const id = key.slice(at3 + 1);
+  if (!SLOT_KINDS.includes(kind) || id === "") return void 0;
+  return { kind, id };
+}
+function cleanSlotOrder(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const keys = [];
+  for (const key of value) {
+    if (parseSlotKey(key) === void 0 || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+function dropSlotKeys(keys, key, target, side2 = "before", anchor = null) {
+  if (key === target) return [...keys];
+  const rest = keys.filter((other) => other !== key);
+  if (target !== null && target === anchor) return [key, ...rest];
+  const at3 = target === null ? -1 : rest.indexOf(target);
+  if (at3 === -1) return [...rest, key];
+  const from = keys.indexOf(key);
+  const onto = keys.indexOf(target);
+  const downwards = from !== -1 && onto !== -1 && from < onto;
+  if (side2 === "after" || downwards) return [...rest.slice(0, at3 + 1), key, ...rest.slice(at3 + 1)];
+  return [...rest.slice(0, at3), key, ...rest.slice(at3)];
+}
+function dropIndicatorBoundary(keys, key, target, side2 = "before", anchor = null) {
+  if (key === target) return null;
+  const next = dropSlotKeys(keys, key, target, side2, anchor);
+  const at3 = next.indexOf(key);
+  if (at3 === 0) {
+    if (anchor !== null) return { key: anchor, side: "after" };
+    return next.length > 1 ? { key: next[1], side: "before" } : null;
+  }
+  if (at3 > 0) return { key: next[at3 - 1], side: "after" };
+  return null;
+}
+function dropPointAt(rows2, y) {
+  for (let index = 0; index < rows2.length; index += 1) {
+    const row = rows2[index];
+    if (y < row.top) return { index, side: "before" };
+    if (y <= row.bottom) {
+      const middle = row.top + (row.bottom - row.top) / 2;
+      return { index, side: y < middle ? "before" : "after" };
+    }
+  }
+  return { index: rows2.length, side: "after" };
+}
+function sectionOrderFromSlots(sections, keys) {
+  const byId = new Map(sections.map((section) => [section.id, section]));
+  const seen = /* @__PURE__ */ new Set();
+  const ordered = [];
+  for (const key of keys) {
+    const slot = parseSlotKey(key);
+    if (slot === void 0 || slot.kind !== "section" || seen.has(slot.id)) continue;
+    const section = byId.get(slot.id);
+    if (section === void 0) continue;
+    seen.add(slot.id);
+    ordered.push(section);
+  }
+  for (const section of sections) {
+    if (seen.has(section.id)) continue;
+    seen.add(section.id);
+    ordered.push(section);
+  }
+  return ordered;
+}
+function fillSectionSlots(keys, sectionIds) {
+  const queue2 = [...new Set(sectionIds)];
+  const out = [];
+  for (const key of keys) {
+    const slot = parseSlotKey(key);
+    if (slot === void 0 || slot.kind !== "section") {
+      out.push(key);
+      continue;
+    }
+    const id = queue2.shift();
+    if (id !== void 0) out.push(slotKey2("section", id));
+  }
+  for (const id of queue2) out.push(slotKey2("section", id));
+  return out;
+}
+function expandSectionSlot(keys, sectionKey, memberKeys) {
+  const members = [...new Set(memberKeys)];
+  const at3 = keys.indexOf(sectionKey);
+  if (at3 === -1) {
+    const fresh = members.filter((key) => !keys.includes(key));
+    return [...keys, ...fresh];
+  }
+  const memberSet = new Set(members);
+  const before = [];
+  const after = [];
+  let opened = false;
+  for (const key of keys) {
+    if (key === sectionKey) {
+      opened = true;
+      continue;
+    }
+    if (memberSet.has(key)) continue;
+    if (opened) after.push(key);
+    else before.push(key);
+  }
+  return [...before, ...members, ...after];
+}
+function mixSidebar(entries3, sections, slots) {
+  const sectionIds = new Set(sections.map((section) => section.id));
+  const topEntries = entries3.filter((entry) => entry.item.sectionId === void 0 || !sectionIds.has(entry.item.sectionId));
+  const nodeOfEntry = (entry) => ({ type: "entry", kind: entry.kind, id: entry.item.id, entry });
+  const nodeOfSection = (section) => ({ type: "section", kind: "section", id: section.id, section });
+  const legacy = [...topEntries.map(nodeOfEntry), ...sections.map(nodeOfSection)];
+  if (slots.length === 0) return legacy;
+  const byKey = /* @__PURE__ */ new Map();
+  for (const entry of topEntries) byKey.set(slotKey2(entry.kind, entry.item.id), nodeOfEntry(entry));
+  for (const section of sections) byKey.set(slotKey2("section", section.id), nodeOfSection(section));
+  const shown = /* @__PURE__ */ new Set();
+  const mixed = [];
+  for (const key of slots) {
+    const node = byKey.get(key);
+    if (node === void 0 || shown.has(key)) continue;
+    shown.add(key);
+    mixed.push(node);
+  }
+  for (const node of legacy) {
+    const key = node.type === "section" ? slotKey2("section", node.id) : slotKey2(node.kind, node.id);
+    if (shown.has(key)) continue;
+    shown.add(key);
+    mixed.push(node);
+  }
+  return mixed;
+}
+
+// src/client/sidebar-order.js
+init_text();
+function orderedTeamEntries(roster, updatedAtOf) {
+  const entries3 = [
+    ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
+    ...(roster.rooms ?? []).map((item) => ({ kind: "room", item })),
+    ...(roster.agents ?? []).map((item) => ({ kind: "agent", item }))
+  ];
+  return orderConversations(entries3, ({ kind, item }) => {
+    if (kind !== "agent") {
+      const savedAt = kind === "bot" ? roster.botTails?.[item.id]?.lastAt : item.lastAt;
+      return Math.max(activityTime(updatedAtOf(currentPart(item))), activityTime(savedAt));
+    }
+    const ids = Array.isArray(item.sessions) ? item.sessions : [];
+    return ids.reduce((latest, id) => Math.max(latest, activityTime(updatedAtOf(id))), 0);
+  }, { sections: roster.sections });
+}
+var LIST_END = "__end__";
+var SLOT_FIELDS = { secId: "section", botId: "bot", roomId: "room", agentId: "agent" };
+function nodeKeyOf(element) {
+  for (const node of [element, ...element?.children ?? []]) {
+    if (typeof node?.getAttribute !== "function") continue;
+    for (const field in SLOT_FIELDS) {
+      const id = node.dataset?.[field];
+      if (id) return slotKey2(SLOT_FIELDS[field], id);
+    }
+  }
+}
+var mainSlotKey = (mainBotId) => mainBotId ? slotKey2("bot", mainBotId) : null;
+function nodeOfKey(list, key) {
+  return [...list?.children ?? []].find((node) => nodeKeyOf(node) === key) ?? null;
+}
+function slotAtPoint(list, target, y, dragId, mainKey) {
+  if (!list) return null;
+  if (parseSlotKey(dragId)?.kind !== "section" && typeof target?.closest === "function") {
+    const box = target.closest("[data-sec-id]");
+    if (box !== null) return { key: box.getAttribute("data-sec-id"), side: "inside" };
+  }
+  const rows2 = [];
+  for (const node of list.children ?? []) {
+    const key = nodeKeyOf(node);
+    const rect = node.getBoundingClientRect();
+    if (key === void 0 || rect.height === 0) continue;
+    rows2.push({ top: rect.top, bottom: rect.bottom, key });
+  }
+  for (const row of rows2) {
+    if (y > row.bottom) continue;
+    const side2 = y < row.top || y < row.top + (row.bottom - row.top) / 2 ? "before" : "after";
+    if (row.key === mainKey && side2 === "before") return { key: row.key, side: "after" };
+    return { key: row.key, side: side2 };
+  }
+  return { key: LIST_END, side: "after" };
+}
 
 // src/shared/agent-logos.js
 var AGENT_LOGOS = {
@@ -81149,14 +81114,8 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
 var import_react67 = require("react");
 var import_react_dom15 = require("react-dom");
 init_text();
-init_conversation_order();
-init_sidebar_order();
-init_sidebar_slots();
 init_i18n();
 var MAX_COLLAPSE_RETRIES = 3;
-var dropKitPromise = null;
-var dropKit = null;
-var loadDropKit = () => dropKitPromise ??= Promise.resolve().then(() => (init_sidebar_drop(), sidebar_drop_exports)).then((kit) => dropKit = kit);
 function useMarkedUnread(id, active, marked2, actions) {
   (0, import_react67.useEffect)(() => {
     if (active && marked2) actions.clearUnread(id);
@@ -81967,10 +81926,6 @@ function TeamSidebar(props) {
     }) : sections2;
   }, [roster.sections, sectionFolds]);
   const sectionSet = (0, import_react67.useMemo)(() => new Set(sections.map((sec) => sec.id)), [sections]);
-  const ungrouped = (0, import_react67.useMemo)(
-    () => order.filter((entry) => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
-    [order, sectionSet]
-  );
   const slots = (0, import_react67.useMemo)(() => roster.sidebarSlots ?? [], [roster.sidebarSlots]);
   const mixed = (0, import_react67.useMemo)(() => mixSidebar(order, sections, slots), [order, sections, slots]);
   const main = roster.byId[roster.mainBotId];
@@ -82008,7 +81963,6 @@ function TeamSidebar(props) {
     if (!ctx || ctx.readOnly) return;
     const slot = parseSlotKey(key);
     if (slot === void 0) return;
-    void loadDropKit();
     dragLiveRef.current = { key, kind: slot.kind, id: slot.id };
     setDragKey(key);
     setDropAt(null);
@@ -82047,6 +82001,7 @@ function TeamSidebar(props) {
     void Promise.resolve(actions.reorderSlots(keys)).catch(fail2("sidebar"));
   };
   const restoreOrder = () => {
+    if (live2.current?.readOnly) return;
     void Promise.resolve(actions.reorderSlots([])).catch(fail2("sidebar"));
   };
   const ownerSectionOf = (entry, secSet) => entry.item.sectionId && secSet.has(entry.item.sectionId) ? entry.item.sectionId : null;
@@ -82078,10 +82033,9 @@ function TeamSidebar(props) {
       if (index2 < 0 || targetIndex2 < 0 || targetIndex2 >= ids.length) return;
       event.preventDefault();
       event.stopPropagation();
-      void Promise.resolve(ctx.actions.reorderPinned({ moveId: id, targetId: ids[targetIndex2], position: up ? "before" : "after", sectionId: secId, baseOrder: ids })).catch((error) => ctx.actions.reportError(error, "pin-order"));
+      void Promise.resolve(ctx.actions.reorderPinned({ moveId: id, targetId: ids[targetIndex2], position: up ? "before" : "after", sectionId: secId, baseOrder: ids })).catch(fail2("pin-order"));
       return;
     }
-    if (event.altKey === false) return;
     const key = slotKey2(entry.kind, id);
     const keys = topKeysRef.current;
     const index = keys.indexOf(key);
@@ -82093,7 +82047,7 @@ function TeamSidebar(props) {
     const next = [...keys];
     next.splice(index, 1);
     next.splice(targetIndex, 0, key);
-    void Promise.resolve(ctx.actions.reorderSlots(next)).catch((error) => ctx.actions.reportError(error, "sidebar"));
+    void Promise.resolve(ctx.actions.reorderSlots(next)).catch(fail2("sidebar"));
   }, []);
   const canPinDrop = (source, target, secSet) => {
     if (!source || !target) return false;
@@ -82137,15 +82091,14 @@ function TeamSidebar(props) {
     const next = reorderIdList(ids, active.id, targetId, pos);
     clearDrag();
     if (!next) return;
-    void Promise.resolve(ctx.actions.reorderPinned({ moveId: active.id, targetId, position: pos, sectionId: secId, baseOrder: ids })).catch((error) => ctx.actions.reportError(error, "pin-order"));
+    void Promise.resolve(ctx.actions.reorderPinned({ moveId: active.id, targetId, position: pos, sectionId: secId, baseOrder: ids })).catch(fail2("pin-order"));
   }, [clearDrag]);
   const onDragOver = (event) => {
     const active = dragLiveRef.current;
     if (!active) return;
     event.preventDefault();
     if (dropRow !== null) setDropRow(null);
-    if (dropKit === null) return;
-    const at3 = dropKit.slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey);
+    const at3 = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey);
     const ctx = live2.current;
     const dragged = ctx ? entryOfId(ctx.order, parseSlotKey(active.key)?.id ?? "") : void 0;
     const home = ctx && dragged ? ownerSectionOf(dragged, ctx.sectionSet) : null;
@@ -82153,21 +82106,18 @@ function TeamSidebar(props) {
       if (dropAt) setDropAt(null);
       return;
     }
-    const next = !at3 || at3.side === "inside" || at3.key === LIST_END ? at3 : dropKit.dropIndicatorBoundary(topKeys, active.key, at3.key, at3.side, mainKey);
+    const next = !at3 || at3.side === "inside" || at3.key === LIST_END ? at3 : dropIndicatorBoundary(topKeys, active.key, at3.key, at3.side, mainKey);
     if (!next) {
       if (dropAt) setDropAt(null);
       return;
     }
     if (!dropAt || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next);
   };
-  const applyDrop = async (event) => {
+  const applyDrop = (event) => {
     const active = dragLiveRef.current;
     if (!active) return;
-    const target = event.target;
-    const y = event.clientY;
-    const kit = dropKit ?? await loadDropKit();
     const slot = parseSlotKey(active.key);
-    const at3 = kit.slotAtPoint(listRef.current, target, y, active.key, mainKey);
+    const at3 = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey);
     clearDrag();
     if (slot === void 0 || at3 === null) return;
     if (at3.side === "inside") {
@@ -82175,7 +82125,7 @@ function TeamSidebar(props) {
       joinSection(slot.id, at3.key);
       return;
     }
-    const keys = kit.dropSlotKeys(topKeys, active.key, at3.key === LIST_END ? null : at3.key, at3.side, mainKey);
+    const keys = dropSlotKeys(topKeys, active.key, at3.key === LIST_END ? null : at3.key, at3.side, mainKey);
     const leaves = slot.kind !== "section" && entryOfId(order, slot.id)?.item.sectionId != null;
     if (keys.join("\n") === topKeys.join("\n") && !leaves) return;
     if (leaves) {
@@ -82188,12 +82138,12 @@ function TeamSidebar(props) {
     event.preventDefault();
     event.stopPropagation();
     if (dragLiveRef.current === null) return;
-    void applyDrop(event);
+    applyDrop(event);
   };
   (0, import_react67.useEffect)(() => {
     const list = listRef.current;
-    if (!list || dropKit === null || !dropAt || dropAt.side === "inside" || dropAt.key === LIST_END) return void 0;
-    const row = dropKit.nodeOfKey(list, dropAt.key);
+    if (!list || !dropAt || dropAt.side === "inside" || dropAt.key === LIST_END) return void 0;
+    const row = nodeOfKey(list, dropAt.key);
     if (row === null) return void 0;
     const property = dropAt.side === "after" ? "dropAfter" : "dropBefore";
     row.dataset[property] = "true";
@@ -82677,7 +82627,7 @@ function TeamSidebar(props) {
   const foot = wideContent ? (0, import_react67.createElement)(
     "div",
     { className: "bt-leftcol-foot" },
-    slots.length > 0 ? (0, import_react67.createElement)(
+    slots.length > 0 && !roster.readOnly ? (0, import_react67.createElement)(
       "button",
       {
         type: "button",
@@ -82739,7 +82689,7 @@ function TeamSidebar(props) {
       },
       props.renderPluginRows?.(wideContent),
       wideContent ? main ? (0, import_react67.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react67.createElement)(BootFailed, { actions }) : (0, import_react67.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
-      wideContent ? mixed.map((node) => node.type === "section" ? sectionBlock(node.section) : renderSidebarEntry(node.entry, rowProps, markedUnread, rowDrag)) : [...ungrouped.map((entry) => renderSidebarEntry(entry, rowProps, markedUnread)), ...sections.map((sec) => sectionBlock(sec))],
+      wideContent ? mixed.map((node) => node.type === "section" ? sectionBlock(node.section) : renderSidebarEntry(node.entry, rowProps, markedUnread, rowDrag)) : [...order.filter((entry) => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)).map((entry) => renderSidebarEntry(entry, rowProps, markedUnread)), ...sections.map((sec) => sectionBlock(sec))],
       // While something is dragged, the end of the column is a place to drop it: out
       // of every section, last in the list.
       dragKey !== null && wideContent ? (0, import_react67.createElement)("div", {
@@ -84704,10 +84654,7 @@ function settingsPreferences(ctx) {
 }
 
 // src/client/shortcuts-model.js
-init_sidebar_order();
-init_sidebar_slots();
 init_text();
-init_conversation_order();
 var STORAGE_KEY = STORAGE.shortcuts;
 function isMacPlatform() {
   if (typeof navigator === "undefined") return false;
@@ -106736,7 +106683,6 @@ function notificationRows({ statuses, roster }) {
 }
 
 // src/client/tray-status.js
-init_conversation_order();
 init_i18n();
 init_text();
 var STATE_PRIORITY = { waiting: 3, working: 2, unread: 1, idle: 0 };
@@ -112587,7 +112533,6 @@ function fileMentionSource(ctx, sessionId) {
 // src/client/palette.js
 var import_react122 = require("react");
 init_text();
-init_conversation_order();
 init_i18n();
 var PALETTE_EXIT_MS = 160;
 function CommandPalette({ start, token, roster, actions, useSessions }) {
