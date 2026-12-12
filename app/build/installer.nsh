@@ -651,6 +651,9 @@
 ; to the directory page when it cannot.
 !macro customPageAfterChangeDir
   !ifdef allowToChangeInstallationDirectory
+    ; NSIS uses the last component of InstallDir when Browse returns, before
+    ; validating the field. initMultiUser still supplies the initial location.
+    InstallDir "$LOCALAPPDATA\Programs\${APP_FILENAME}"
     Var /GLOBAL dsbCheckTarget
 
     ; The builder's default instFilesPre appends APP_FILENAME when the chosen path
@@ -742,5 +745,17 @@
       ${EndIf}
       Abort
     FunctionEnd
+  !endif
+!macroend
+
+; electron-builder opens .onInit with SetOutPath $INSTDIR. InstallDir gives that a
+; value, so remove the folder it creates when nothing is installed there.
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    !ifdef allowToChangeInstallationDirectory
+      SetOutPath "$TEMP"
+      RMDir "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+      ClearErrors
+    !endif
   !endif
 !macroend
