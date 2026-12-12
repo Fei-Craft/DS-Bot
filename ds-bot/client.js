@@ -40665,6 +40665,19 @@ var SETTINGS_PANEL_IDS = /* @__PURE__ */ new Set([
   "privacy",
   "feedback"
 ]);
+function changedFileTarget(changes) {
+  const files = Array.isArray(changes?.files) ? changes.files.filter((file) => file !== null && typeof file === "object") : [];
+  const deleted = (file) => Number(file.added) === 0 && Number(file.deleted) > 0;
+  if (typeof changes?.initialPath === "string" && changes.initialPath !== "") {
+    const asked = files.find((file) => file.path === changes.initialPath);
+    return asked !== void 0 && deleted(asked) ? void 0 : changes.initialPath;
+  }
+  const alive = files.filter((file) => !deleted(file));
+  for (const file of alive) {
+    if (typeof file.path === "string" && file.path !== "") return file.path;
+  }
+  return void 0;
+}
 function assembleTeamActions({
   call: call2,
   after,
@@ -40731,7 +40744,7 @@ function assembleTeamActions({
       }])
     ) : {},
     openChanges: async (changes) => {
-      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq) || host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
+      if (changes === null || typeof changes !== "object" || typeof changes.sessionId !== "string" || !Number.isInteger(changes.seq)) return;
       let available = false;
       try {
         available = await call2("changes-check", { sessionId: changes.sessionId, seq: changes.seq }) === true;
@@ -40739,9 +40752,27 @@ function assembleTeamActions({
         available = false;
       }
       if (!available) {
+        const target = changedFileTarget(changes);
+        const openFile = host.openFile ?? actions.openFile;
+        if (target !== void 0 && typeof openFile === "function") {
+          try {
+            await openFile({
+              path: target,
+              sessionId: changes.sessionId,
+              onUnavailable: () => actions.notice(t("These changes are no longer available"))
+            });
+            return;
+          } catch {
+          }
+        }
+        if (target !== void 0 && actions.canOpenFiles?.() === true) {
+          actions.openFiles();
+          return;
+        }
         actions.notice(t("These changes are no longer available"));
         return;
       }
+      if (host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return;
       await host.openChanges?.(changes, actions);
     },
     steerQueued: async (sessionId) => {

@@ -1374,6 +1374,24 @@ export const SETTINGS_PANEL_IDS = new Set([
   'plugins', 'usage', 'about', 'privacy', 'feedback',
 ])
 
+// Which file a change row should open once its diff is gone. A row clicked directly names its own
+// path; the card header names none, so the first file that still exists wins: a rename or a
+// refactor leaves deleted files at the top of the list, and those cannot be opened.
+export function changedFileTarget(changes) {
+  const files = Array.isArray(changes?.files) ? changes.files.filter(file => file !== null && typeof file === 'object') : []
+  const deleted = file => Number(file.added) === 0 && Number(file.deleted) > 0
+  if (typeof changes?.initialPath === 'string' && changes.initialPath !== '') {
+    // A clicked row keeps its own path unless that row is a deletion: the file is gone.
+    const asked = files.find(file => file.path === changes.initialPath)
+    return asked !== undefined && deleted(asked) ? undefined : changes.initialPath
+  }
+  const alive = files.filter(file => !deleted(file))
+  for (const file of alive) {
+    if (typeof file.path === 'string' && file.path !== '') return file.path
+  }
+  return undefined
+}
+
 // Shared action assembler: builds the complete shared-view action surface from
 // team-core controllers plus narrow host callbacks, so neither adapter defines
 // shared-view actions directly.
@@ -1448,11 +1466,37 @@ export function assembleTeamActions({
     openChanges: async (changes) => {
       if (changes === null || typeof changes !== 'object'
         || typeof changes.sessionId !== 'string'
-        || !Number.isInteger(changes.seq)
-        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
+        || !Number.isInteger(changes.seq)) return
       let available = false
       try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (!available) { actions.notice(t('These changes are no longer available')); return }
+      if (!available) {
+        // The diff lives in the Host's memory and goes with the Session that produced it; the
+        // files are still on disk. Open one the way a file click does (the sandboxed preview),
+        // never through the external-open entry, which the desktop app hands to the system program.
+        const target = changedFileTarget(changes)
+        // The app shell passes `openFile` in `extra`, so it lands on the action surface, not on
+        // the host; the plugin host has no per-file open at all.
+        const openFile = host.openFile ?? actions.openFile
+        if (target !== undefined && typeof openFile === 'function') {
+          try {
+            await openFile({
+              path: target,
+              sessionId: changes.sessionId,
+              onUnavailable: () => actions.notice(t('These changes are no longer available')),
+            })
+            return
+          } catch { /* fall through to the Files tab or the plain notice */ }
+        }
+        // Without a per-file open the Files tab is the closest place to find the file.
+        if (target !== undefined && actions.canOpenFiles?.() === true) {
+          actions.openFiles()
+          return
+        }
+        actions.notice(t('These changes are no longer available'))
+        return
+      }
+      // The turn number is only needed to open the review tab, so it is checked after the fallback.
+      if (host.requireChangesTurn === true && !Number.isInteger(changes.turn)) return
       await host.openChanges?.(changes, actions)
     },
 
