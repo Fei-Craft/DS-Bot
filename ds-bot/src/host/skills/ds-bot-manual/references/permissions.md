@@ -1,6 +1,6 @@
 # Approvals and permissions
 
-Bot authority, tool access and user approval are different checks. A Main Bot can organize a team but cannot authorize itself to use an account, grant itself computer control or bypass a private boundary.
+Bot authority, tool access and user approval are different checks. A Main Bot can organize a team but cannot authorize itself to use an account, grant itself computer control or bypass a private boundary. One narrow exception exists inside the approval review: when a one-time sandbox escalation of ANOTHER executor was judged a possibly reasonable action that only lacks trusted authorization, a Main Bot or the group's administrator may grant that exact single request with `authorize_pending_escalation` — host-verified, independently second-reviewed, once only, never for itself, and never a lasting permission. Secrets egress, irreversible destruction, privacy requests, private Bot requests, durable folder grants and every account or computer authorization stay with the user alone.
 
 ## User controls
 

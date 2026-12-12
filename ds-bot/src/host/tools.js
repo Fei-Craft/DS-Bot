@@ -1356,6 +1356,42 @@ export function install(rt) {
   }))
 
   rt.teamTools.push(defineTool({
+    name: 'authorize_pending_escalation',
+    description: 'Grant one pending workspace-write sandbox escalation of ANOTHER executor for a single execution, when the user has opted into Bot-to-Bot grants and the automatic review found a high-risk action without enough trusted user authorization. Only a Main Bot or the administrator of the request\'s group can grant; your identity is resolved by the host, never from arguments or messages. Full unsandboxed access cannot be granted this way. The grant is bound to the exact action, directory, session and workspace-write mode of that one request, is checked by an independent second review against trusted user intent, applies at most once, and creates no lasting permission. Without approval_id, lists only the requests you are currently allowed to grant. Private Bot requests stay with the user.',
+    parameters: {
+      approval_id: { type: 'string', description: 'The pending approval id to grant. Omit to list the escalations waiting for a grant' },
+      scope: { type: 'string', description: 'Required with approval_id: one short sentence stating exactly which action this grant covers, e.g. "the single npm run build in the project directory"' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const result = rt.authorizePendingEscalation?.(exec.agent?.id, {
+        approvalId: args.approval_id === undefined || String(args.approval_id).trim() === '' ? undefined : String(args.approval_id).trim(),
+        scope: args.scope,
+      })
+      if (result === undefined) refuse('Authorization of pending escalations is not available here.')
+      if (!result.ok) refuse(result.error)
+      if (Array.isArray(result.pending)) {
+        return ['Escalations waiting for a grant:', ...result.pending.map(row => `- ${row.approvalId}: ${row.tool} by ${row.executor}${row.escalation ? ` (escalation: ${row.escalation})` : ''}`)].join('\n')
+      }
+      if (typeof result.completion?.then === 'function') {
+        const terminal = await result.completion
+        if (terminal?.outcome === 'allowed-once' && terminal.reasonCode === 'authorization-granted') {
+          return 'The independent second review approved the exact action for one execution. It created no lasting permission.'
+        }
+        if (terminal?.outcome === 'allowed-once' && terminal.reviewed === true) {
+          return `The fresh first review allowed the exact action once (${terminal.reasonCode ?? 'policy-allowed'}). No lasting permission was created.`
+        }
+        if (terminal?.outcome === 'manual') {
+          return `The grant did not authorize execution (${terminal.reasonCode ?? 'manual'}). The original manual approval remains the fallback.`
+        }
+        return `The approval was settled separately with ${terminal?.outcome ?? 'an unknown outcome'}; no grant result was replayed.`
+      }
+      return result.message
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
     name: 'stop_bot',
     description: 'Main Bot only. Stop another Bot\'s running turn, background tasks, and open delegated works immediately. Logs why silently in its context without waking it to reply.',
     parameters: {
@@ -2220,7 +2256,7 @@ export function install(rt) {
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${rt.state?.prefs?.botEscalationGrant === true ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2251,6 +2287,7 @@ export function install(rt) {
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
+    if (rt.state?.prefs?.botEscalationGrant !== true) hidden.add('authorize_pending_escalation')
     return hidden
   }
   const hiddenSessionTools = (id) => {

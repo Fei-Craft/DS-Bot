@@ -246,6 +246,9 @@ var init_zh = __esm({
       "Refresh external secrets": "刷新外部密钥",
       "Approvals": "审批",
       "Approval model": "审批模型",
+      "Bot-to-Bot workspace-write grants": "Bot 之间的工作区写入授权",
+      "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "开启后，主 Bot 或群管理员可在独立复核后，为另一个 Bot 授予一次工作区写入提权。完全访问仍必须由你亲自点击。默认关闭。",
+      "Bot-to-Bot workspace-write grants must be on or off": "请开启或关闭 Bot 之间的工作区写入授权",
       "Automatic memory review": "自动审查记忆",
       "Automatic memory review model": "自动审查记忆的模型",
       "Use Bot model": "使用 Bot 的模型",
@@ -4413,6 +4416,9 @@ var init_ja = __esm({
       "Refresh external secrets": "外部シークレットを更新",
       "Approvals": "承認",
       "Approval model": "承認モデル",
+      "Bot-to-Bot workspace-write grants": "Bot 間のワークスペース書き込み許可",
+      "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "オンにすると、Main Bot またはグループ管理者は独立した再審査のあと、別の Bot に一度きりのワークスペース書き込み昇格を許可できます。フルアクセスは必ずあなたがクリックして承認します。既定はオフです。",
+      "Bot-to-Bot workspace-write grants must be on or off": "Bot 間のワークスペース書き込み許可をオンまたはオフにしてください",
       "Automatic memory review": "メモリの自動レビュー",
       "Automatic memory review model": "メモリの自動レビュー用モデル",
       "Use Bot model": "Bot のモデルを使う",
@@ -8984,6 +8990,9 @@ var init_ko = __esm({
       "Refresh external secrets": "외부 시크릿 새로고침",
       "Approvals": "승인",
       "Approval model": "승인 모델",
+      "Bot-to-Bot workspace-write grants": "Bot 간 작업 공간 쓰기 승인",
+      "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "켜면 Main Bot 또는 그룹 관리자가 독립 재검토 후 다른 Bot에 작업 공간 쓰기 권한 상승을 한 번 허용할 수 있습니다. 전체 액세스는 항상 직접 클릭해야 합니다. 기본값은 꺼짐입니다.",
+      "Bot-to-Bot workspace-write grants must be on or off": "Bot 간 작업 공간 쓰기 승인을 켜거나 끄세요",
       "Automatic memory review": "자동 메모리 검토",
       "Automatic memory review model": "자동 메모리 검토 모델",
       "Use Bot model": "Bot 모델 사용",
@@ -13600,6 +13609,9 @@ var init_es = __esm({
       "Refresh external secrets": "Actualizar secretos externos",
       "Approvals": "Aprobaciones",
       "Approval model": "Modelo de aprobación",
+      "Bot-to-Bot workspace-write grants": "Concesiones workspace-write entre Bots",
+      "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "Si está activado, el Bot principal o un administrador del grupo puede conceder una escalada workspace-write a otro Bot tras una revisión independiente. El acceso completo siempre requiere tu clic. Desactivado por defecto.",
+      "Bot-to-Bot workspace-write grants must be on or off": "Las concesiones workspace-write entre Bots deben estar activadas o desactivadas",
       "Automatic memory review": "Revisión automática de la memoria",
       "Automatic memory review model": "Modelo para la revisión automática de la memoria",
       "Use Bot model": "Usar el modelo del Bot",
@@ -18216,6 +18228,9 @@ var init_fr = __esm({
       "Refresh external secrets": "Actualiser les secrets externes",
       "Approvals": "Approbations",
       "Approval model": "Modèle d’approbation",
+      "Bot-to-Bot workspace-write grants": "Autorisations workspace-write entre Bots",
+      "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "Une fois activé, le Bot principal ou un administrateur du groupe peut accorder une élévation workspace-write unique à un autre Bot après un second examen indépendant. L’accès complet exige toujours votre clic. Désactivé par défaut.",
+      "Bot-to-Bot workspace-write grants must be on or off": "Les autorisations workspace-write entre Bots doivent être activées ou désactivées",
       "Automatic memory review": "Révision automatique de la mémoire",
       "Automatic memory review model": "Modèle de révision automatique de la mémoire",
       "Use Bot model": "Utiliser le modèle du Bot",
@@ -22787,6 +22802,9 @@ var init_de = __esm({
       "Refresh external secrets": "Externe Geheimnisse aktualisieren",
       "Approvals": "Genehmigungen",
       "Approval model": "Genehmigungsmodell",
+      "Bot-to-Bot workspace-write grants": "Bot-zu-Bot-workspace-write-Freigaben",
+      "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "Wenn aktiv, darf der Main Bot oder ein Gruppenadmin nach unabhängiger Zweitprüfung eine einmalige workspace-write-Erweiterung für einen anderen Bot gewähren. Voller Zugriff braucht immer deinen Klick. Standardmäßig aus.",
+      "Bot-to-Bot workspace-write grants must be on or off": "Bot-zu-Bot-workspace-write-Freigaben müssen ein- oder ausgeschaltet sein",
       "Automatic memory review": "Automatische Speicherprüfung",
       "Automatic memory review model": "Modell für die automatische Speicherprüfung",
       "Use Bot model": "Bot-Modell verwenden",
@@ -101241,6 +101259,7 @@ var SEARCH_ENTRIES = [
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
+  { id: "bot-escalation-grant", label: "Bot-to-Bot workspace-write grants", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "bot-escalation-grant", keywords: "approval grant escalation workspace-write bot admin second review 二审 提权 授权 工作区" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
   { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
@@ -103615,6 +103634,20 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
           onPick: (ref) => run2(actions.setPrefs({ approvalModel: ref }))
         }),
         prefs.approvalModel ? (0, import_react104.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ approvalModel: null })) }, t("Follow team default")) : null
+      ),
+      (0, import_react104.createElement)(
+        SettingRow,
+        {
+          label: t("Bot-to-Bot workspace-write grants"),
+          hint: t("When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default."),
+          settingId: "bot-escalation-grant"
+        },
+        (0, import_react104.createElement)(Switch, {
+          label: t("Bot-to-Bot workspace-write grants"),
+          on: prefs.botEscalationGrant === true,
+          disabled: readOnly,
+          onChange: (botEscalationGrant) => run2(actions.setPrefs({ botEscalationGrant }))
+        })
       )
     ),
     (0, import_react104.createElement)(LocationsSection, { key: "places", actions, run: run2, readOnly }),

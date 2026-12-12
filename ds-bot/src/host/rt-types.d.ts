@@ -130,6 +130,8 @@ export interface HostRuntime {
   assistantMentionRefs: any
   /** @owner src/host/delivery.js */
   attachLong: any
+  /** @owner src/host/approvals.js */
+  authorizePendingEscalation: any
   /** @owner src/host/roster.js */
   autoRoomName: any
   /** @owner src/host/avatar-library.js */
