@@ -81,7 +81,16 @@ const roomChainWorkId = roomId => `rw_chain:${roomId}`
 const SHOWN_ONLY = new Set(['working', 'approval'])
 // Kind rows that stay visible after a refused write (a notice carries its own kind).
 const KIND_RESIDUE = new Set(['done', 'stopped', 'cut', 'resumed', 'lookup'])
-const memberLine = record => record !== undefined && record !== null && record.event === undefined && !SHOWN_ONLY.has(record.kind)
+// Ledger lifecycle records (`round`, `anchor`, `dispatched`, `supersede`) carry `event` with
+// neither `kind` nor `seq`, unlike structured goal notices (`kind: 'notice', reason: 'goal', event: 'start'|'pause', seq`).
+const isLedgerLifecycleEvent = record => (
+  record !== null
+  && typeof record === 'object'
+  && record.event !== undefined
+  && record.kind === undefined
+  && !Number.isInteger(record.seq)
+)
+const memberLine = record => record !== undefined && record !== null && !isLedgerLifecycleEvent(record) && !SHOWN_ONLY.has(record.kind)
 
 const unseenWindow = (room, memberId) => {
   const seen = Number.isInteger(room.seen?.[memberId]) ? room.seen[memberId] : undefined
@@ -2941,7 +2950,7 @@ export function install(rt) {
       }
     }
     for (const rec of lines) {
-      if (rec === null || typeof rec !== 'object' || rec.event !== undefined) continue
+      if (rec === null || typeof rec !== 'object' || isLedgerLifecycleEvent(rec)) continue
       if (Number.isInteger(rec.seq) && coldReconstructedSeqs.has(rec.seq)) continue
       if (list.length === 0 && book !== undefined && isPersistedLegacyUserRow(book, rec, true)) {
         hasLegacyUserRow = true
