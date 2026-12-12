@@ -1758,7 +1758,7 @@ test('real DSH runtime: idle compactNow overflow wraps cause in ManualCompaction
   const { rt, agent, calls, archived, runTurn } = await bootRealDshBot(t, {
     contextWindow: 64_000,
     defaultMaxTokens: 2_000,
-    checkRatio: 0.5,
+    checkRatio: 0.45,
     withPruner: false,
     onTurn: async (step) => {
       if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 34_000, outputTokens: 200 } }

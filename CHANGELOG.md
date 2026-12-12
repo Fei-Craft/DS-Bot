@@ -5,6 +5,50 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.11] - 2026-12-11
+
+### Added
+
+- **Automatic skill & AGENTS.md suggestion toggle**: added a Settings toggle to turn automatic skill and `AGENTS.md` learning suggestions on or off ([#3725](https://github.com/Fei-Craft/DS-Bot/pull/3725)).
+- **Local preview link routing & `open_browser` tool**: clicking localhost preview links in chat now opens them directly in the right-side built-in browser panel, paired with the host `open_browser` tool ([#3724](https://github.com/Fei-Craft/DS-Bot/pull/3724)).
+
+### Changed
+
+- **Pinned release-notes sponsor card**: pinned the sponsor card directly above the footer in `ReleaseNotesDialog` and mobile `ReleaseNotesModal` so it remains visible on first paint without scrolling ([#3713](https://github.com/Fei-Craft/DS-Bot/pull/3713)).
+- **Precision-first memory & learning restraint**: tightened automatic memory review and learning extraction to reduce noisy suggestions and skip dead local-agent skills ([#3723](https://github.com/Fei-Craft/DS-Bot/pull/3723)).
+- **Desktop cold-start eager JS optimization**: lazily loaded `READ_PAGE_SCRIPT` in `bot-browsers.js` to keep desktop eager JS comfortably under the cold-start budget ([#3730](https://github.com/Fei-Craft/DS-Bot/pull/3730)).
+
+### Fixed
+
+- **Alpha-to-stable same-core updates**: allowed Alpha prerelease builds (`vX.Y.Z-alpha.N`) to update directly to the matching stable release (`vX.Y.Z`) across desktop, host, and mobile ([#3711](https://github.com/Fei-Craft/DS-Bot/pull/3711)).
+- **Immediate mid-turn steer for local CLI agents**: sending a follow-up message while a local CLI agent (ACP, Claude Code, Codex) is running now interrupts and applies the steer immediately ([#3712](https://github.com/Fei-Craft/DS-Bot/pull/3712), [#3733](https://github.com/Fei-Craft/DS-Bot/pull/3733)).
+- **Long-transcript scroll flicker & turn elapsed timer**: eliminated 30Hz scroll flicker in virtualized long conversations ([#3715](https://github.com/Fei-Craft/DS-Bot/pull/3715)) and preserved real turn elapsed time until a mid-turn follow-up is actually read ([#3714](https://github.com/Fei-Craft/DS-Bot/pull/3714)).
+- **Claim-window user image thumbnails**: resolved user images during the inbox claim-to-commit window on the host and added bounded backoff + click retry for desktop thumbnail loads and decode errors ([#3722](https://github.com/Fei-Craft/DS-Bot/pull/3722)).
+- **Hide `[PASS]` sentinel bubbles in Bot DM**: suppressed internal `[PASS]` / `【PASS】` sentinel bubbles across host projections, desktop live/committed transcripts, IM forwarding, and mobile notices while preserving human `pass` answers, human-steered turns, and Classic mode verbatim ([#3718](https://github.com/Fei-Craft/DS-Bot/pull/3718)).
+
+
+## [0.4.10] - 2026-12-11
+
+### Added
+
+- **Code Mode v2 & zero-token scheduled check scripts**: QuickJS-ng WASM sandbox with taint dry-run oracle, per-Bot live switcher, and read-only Code Mode scheduled check scripts ([#3635](https://github.com/Fei-Craft/DS-Bot/pull/3635), [#3590](https://github.com/Fei-Craft/DS-Bot/pull/3590)).
+- **Built-in X connector & sidebar browser localhost preview**: added headless SpaceXSI X connector with host-isolated credentials ([#3583](https://github.com/Fei-Craft/DS-Bot/pull/3583)) and integrated auto-detected localhost web previews with interactive element picking into the sidebar browser ([#3630](https://github.com/Fei-Craft/DS-Bot/pull/3630), [#3680](https://github.com/Fei-Craft/DS-Bot/pull/3680)).
+- **Model provider presets, live fetch & SpaceXSI subscription**: added built-in popular provider presets including ModelGo and Step with the ModelGo release-notes sponsor card ([#3603](https://github.com/Fei-Craft/DS-Bot/pull/3603), [#3649](https://github.com/Fei-Craft/DS-Bot/pull/3649)), live model fetch, direct row deletion, connection/model tests ([#3541](https://github.com/Fei-Craft/DS-Bot/pull/3541)), SpaceXSI OAuth subscription provider ([#3584](https://github.com/Fei-Craft/DS-Bot/pull/3584)), and automatic same-engine local CLI multi-account quota failover ([#3628](https://github.com/Fei-Craft/DS-Bot/pull/3628)).
+- **Desktop third-party UI plugins, sidebar plugin hooks & consent gate**: added DSH Web third-party plugin UI support and right-sidebar plugin hooks in desktop (removing built-in `chat-map` from core; [#2784](https://github.com/Fei-Craft/DS-Bot/pull/2784), [#3659](https://github.com/Fei-Craft/DS-Bot/pull/3659)), gated behind content-hash verification, kill-list checks, explicit user consent, and upgrade rejection hardening ([#3157](https://github.com/Fei-Craft/DS-Bot/pull/3157), [#3655](https://github.com/Fei-Craft/DS-Bot/pull/3655)).
+- **Inbox dismiss & pinned chat drag reorder**: added Dismiss and Dismiss all actions for blocked items in Needs a fix ([#2776](https://github.com/Fei-Craft/DS-Bot/pull/2776)) and drag-to-reorder support for pinned chats.
+
+### Changed
+
+- **Frontend structural unification & Dynamic Island**: unified `DeepView`, `Dialog`, `SelectMenu`, `LAYER` z-index tokens, `RequestTail`, and mobile `DeepView` 0.4.0 parity (by @klarkxy; [#3440](https://github.com/Fei-Craft/DS-Bot/pull/3440)) with zero legacy composer docks and fail-closed AST guards ([#3566](https://github.com/Fei-Craft/DS-Bot/pull/3566), [#3567](https://github.com/Fei-Craft/DS-Bot/pull/3567), [#3580](https://github.com/Fei-Craft/DS-Bot/pull/3580), [#3568](https://github.com/Fei-Craft/DS-Bot/pull/3568)); moved member and cross-group work status into `DynamicIsland` ([#3644](https://github.com/Fei-Craft/DS-Bot/pull/3644)), unified inline tool approvals onto `DeepView` ([#3423](https://github.com/Fei-Craft/DS-Bot/pull/3423)), and polished engine-switch confirmations, OAuth callback pages, and redundant UI copy ([#3661](https://github.com/Fei-Craft/DS-Bot/pull/3661), [#3679](https://github.com/Fei-Craft/DS-Bot/pull/3679), [#3666](https://github.com/Fei-Craft/DS-Bot/pull/3666)).
+- **Rendering performance, interaction polish & mobile media**: shipped runtime rendering optimizations ([#3370](https://github.com/Fei-Craft/DS-Bot/pull/3370)), hover intent / scroll fades / micro-motion polish ([#3579](https://github.com/Fei-Craft/DS-Bot/pull/3579)), smooth Settings page transitions ([#3374](https://github.com/Fei-Craft/DS-Bot/pull/3374)), Classic DSH Agent 1:1 layout parity ([#3570](https://github.com/Fei-Craft/DS-Bot/pull/3570)), slimmed `team-core` host adapters ([#2546](https://github.com/Fei-Craft/DS-Bot/pull/2546)), and staged remote/mobile media uploads with Android document picker and direct chat image saving ([#3201](https://github.com/Fei-Craft/DS-Bot/pull/3201), [#3330](https://github.com/Fei-Craft/DS-Bot/pull/3330); by @klarkxy: [#3368](https://github.com/Fei-Craft/DS-Bot/pull/3368)).
+
+### Fixed
+
+- **Messaging durability, schedule noise & composer stability**: cleared composer immediately on submit with safe failed-send recovery ([#3593](https://github.com/Fei-Craft/DS-Bot/pull/3593), [#3128](https://github.com/Fei-Craft/DS-Bot/pull/3128)), kept pending steering and claimed user messages visible ([#3626](https://github.com/Fei-Craft/DS-Bot/pull/3626)), stopped `[SCHEDULE CHANGE]` sync messages from waking rooms or rendering spurious routine-start notices on engine switches ([#3676](https://github.com/Fei-Craft/DS-Bot/pull/3676)), eliminated card-click scroll jumps ([#3549](https://github.com/Fei-Craft/DS-Bot/pull/3549)), waited on real progress for durable DM sends ([#3554](https://github.com/Fei-Craft/DS-Bot/pull/3554)), and recovered large group ledgers safely ([#3493](https://github.com/Fei-Craft/DS-Bot/pull/3493)).
+- **Remote auth, mobile reconnects, Windows/CI & packaging checks**: added remote/NAS device sign-in fallback ([#3560](https://github.com/Fei-Craft/DS-Bot/pull/3560)), stabilized mobile streaming reconnects and Android network recovery ([#3257](https://github.com/Fei-Craft/DS-Bot/pull/3257), [#3553](https://github.com/Fei-Craft/DS-Bot/pull/3553)), bounded updater proxy header timeouts ([#3520](https://github.com/Fei-Craft/DS-Bot/pull/3520), [#3650](https://github.com/Fei-Craft/DS-Bot/pull/3650)), updated packed-app model-choice checks for `DeepView` ([#3656](https://github.com/Fei-Craft/DS-Bot/pull/3656)), and fixed Windows Vite POSIX path resolution, Node 22 durability suite splitting, and cross-platform cleanup hooks ([#3658](https://github.com/Fei-Craft/DS-Bot/pull/3658), [#3673](https://github.com/Fei-Craft/DS-Bot/pull/3673), [#3684](https://github.com/Fei-Craft/DS-Bot/pull/3684)).
+- **Alpha release notes**: matched prerelease versions (`vX.Y.Z-alpha.N`) to their release-notes entry in desktop, plugin, mobile, and automated Alpha GitHub Pre-releases ([#3667](https://github.com/Fei-Craft/DS-Bot/pull/3667)).
+
+
 ## [0.4.9] - 2026-12-09
 
 ### Removed

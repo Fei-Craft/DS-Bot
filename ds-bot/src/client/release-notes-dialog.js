@@ -164,8 +164,8 @@ export function ReleaseNotesDialog({
               h('span', { className: 'bt-rn-dot', 'aria-hidden': true }),
               h('span', { className: 'bt-rn-text' }, item)))),
           block.outro ? h('p', { className: 'bt-rn-outro' }, block.outro) : null)
-      : h('p', { className: 'bt-rn-empty' }, t('No release notes for this version yet.')),
-    entry && sponsor
+      : h('p', { className: 'bt-rn-empty' }, t('No release notes for this version yet.'))),
+  entry && sponsor
       ? h('aside', { className: 'bt-rn-sponsor', 'aria-label': t('Sponsored') },
           h('div', { className: 'bt-rn-sponsor-head' },
             sponsorLogo ? h('span', { className: 'bt-rn-sponsor-logo', 'aria-hidden': true }, sponsorLogo) : null,
@@ -190,7 +190,7 @@ export function ReleaseNotesDialog({
                     }, sponsorLinkLabel, h(ArrowUpRightIcon))
                   : null)
             : null)
-      : null),
+      : null,
   h('div', { className: 'bt-rn-foot' },
     h('a', {
       className: 'bt-rn-link',

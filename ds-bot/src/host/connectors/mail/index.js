@@ -10,6 +10,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { PRESETS, presetOf, mailSecretName } from './presets.js'
 import { connectImap, connectGmail } from './transport.js'
 import { output } from '../../tools.js'
+import { preferredCallbackLang, sendOAuthCallbackPage } from '../../oauth-callback-page.js'
 import { matchSecretRefs } from '../../secret-refs.js'
 import { refreshTokens, invalidGrant, discover, rediscover, beginBrowser, exchange } from '../oauth.js'
 
@@ -1628,13 +1629,27 @@ export function install(rt, host) {
         let url
         try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
         if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' })
+        const lang = preferredCallbackLang(req.headers['accept-language'])
         if (!url.searchParams.get('code')) {
-          res.end('<p style="font-family:sans-serif">Google sign-in did not finish — go back to DS Bot and try again.</p>')
+          sendOAuthCallbackPage(res, {
+            status: 200,
+            ok: false,
+            title: lang === 'zh' ? 'Google 登录未完成' : 'Google sign-in not completed',
+            body: lang === 'zh' ? '请返回 DS Bot 重试。' : 'Go back to DS Bot and try again.',
+            lang,
+            closeConnection: true,
+          })
           rt.warn('ds-bot: mail Google sign-in failed: %s', url.searchParams.get('error') ?? 'no code')
           return
         }
-        res.end('<p style="font-family:sans-serif">Signed in — you can close this tab.</p>')
+        sendOAuthCallbackPage(res, {
+          status: 200,
+          ok: true,
+          title: lang === 'zh' ? '已登录 Google' : 'Signed in',
+          body: lang === 'zh' ? '你可以关闭此标签页并返回 DS Bot。' : 'You can close this tab and return to DS Bot.',
+          lang,
+          closeConnection: true,
+        })
         void googleCode({ address, input: url.toString() }, { response: res }).catch(error => rt.warn('ds-bot: mail Google sign-in failed: %s', host.reason(error)))
       })
       activeGoogleListeners.add(listener)

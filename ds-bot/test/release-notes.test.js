@@ -18,6 +18,7 @@ import {
 import {
   cleanSemver,
   compareSemver,
+  getReleaseEntry,
   pendingReleaseVersions,
   RELEASE_NOTES,
   selectReleaseNotes,
@@ -96,10 +97,14 @@ test('validateReleaseNotes enforces plain, scannable user-facing copy for v0.4.7
     { version: '0.4.7', date: '2026-12-04', notes: { zh: { intro: '这是一段过长的开场介绍文字写了一大堆东西已经超过弹窗一屏简洁导语的上限了', items: ['短句'] } } },
   ]), /intro is too long/)
 
-  // Rejects more than 7 items on v0.4.7+.
+  // Rejects more than 20 items on v0.4.7+.
   assert.throws(() => validateReleaseNotes([
-    { version: '0.4.7', date: '2026-12-04', notes: { zh: ['一', '二', '三', '四', '五', '六', '七', '八'] } },
-  ]), /max 7/)
+    {
+      version: '0.4.7',
+      date: '2026-12-04',
+      notes: { zh: Array.from({ length: 21 }, (_, idx) => `条目 ${idx + 1}`) },
+    },
+  ]), /max 20/)
 
   // Historical entries <= 0.4.6 remain accepted without rewriting history.
   const legacy = validateReleaseNotes([
@@ -168,12 +173,79 @@ test('SemVer comparison, current-only pending version selection, and locale fall
   assert.deepEqual(pendingReleaseVersions({ current: '0.3.10+meta', lastSeenVersion: '0.3.10', releases: sample }), [])
   assert.deepEqual(pendingReleaseVersions({ current: '0.3.8', lastSeenVersion: '0.3.10', releases: sample }), [])
 
+  // Prerelease lookup falls back to base release when no exact prerelease entry exists,
+  // shows once when upgrading into the cycle, stays quiet across consecutive fallback alphas,
+  // still shows for an exact prerelease entry or promotion to stable, and ignores downgrades.
+  assert.equal(getReleaseEntry('0.3.10-alpha.4', sample)?.version, '0.3.10')
+  assert.equal(getReleaseEntry('0.3.11-alpha.1', sample), null)
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.4', lastSeenVersion: '0.3.9', releases: sample }), ['0.3.10-alpha.4'])
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.5', lastSeenVersion: '0.3.10-alpha.4', releases: sample }), [])
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10', lastSeenVersion: '0.3.10-alpha.4', releases: sample }), ['0.3.10'])
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.4', lastSeenVersion: '0.3.10', releases: sample }), [])
+  const withExactAlpha = [
+    { version: '0.3.10-alpha.5', date: '2026-11-22', notes: { en: { items: ['alpha 5 only'] } } },
+    ...sample,
+  ]
+  assert.equal(getReleaseEntry('0.3.10-alpha.5', withExactAlpha)?.version, '0.3.10-alpha.5')
+  assert.deepEqual(pendingReleaseVersions({ current: '0.3.10-alpha.5', lastSeenVersion: '0.3.10-alpha.4', releases: withExactAlpha }), ['0.3.10-alpha.5'])
+
   // Locale fallback: zh-TW -> zh -> en; unknown -> en.
   assert.equal(selectReleaseNotes(sample[0], 'zh-TW').locale, 'zh')
   assert.equal(selectReleaseNotes(sample[2], 'zh-TW').locale, 'en')
   assert.equal(selectReleaseNotes(sample[0], 'ja').locale, 'en')
   assert.equal(selectReleaseNotes(sample[0], 'zh-CN').locale, 'zh')
   assert.ok(RELEASE_NOTES.some(entry => entry.version === '0.3.10'))
+  assert.equal(getReleaseEntry('0.4.10-alpha.4')?.version, '0.4.10')
+})
+
+test('host: upgrading from stable to prerelease alpha claims and persists the alpha version cleanly', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-rn-alpha-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  const prevEnv = process.env.DS_BOT_APP_VERSION
+  delete process.env.DS_BOT_APP_VERSION
+  t.after(() => { if (prevEnv === undefined) delete process.env.DS_BOT_APP_VERSION; else process.env.DS_BOT_APP_VERSION = prevEnv })
+
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    lastSeenVersion: '0.4.9',
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: '', instructions: '', capabilities: [], packs: [] } },
+    rooms: {},
+    agents: {},
+    sections: [],
+    capabilities: { items: {} },
+    exchanges: [],
+    exchangeTurns: {},
+    prefs: {},
+    revision: 3,
+  }))
+
+  const started = startHost({ home: dir, appVersion: '0.4.10-alpha.4' })
+  ctx = started.ctx
+  const { rt } = started
+  const before = await rt.channelCall('state', {})
+  assert.equal(before.ok, true)
+  assert.deepEqual(before.value.releaseNotes, {
+    current: '0.4.10-alpha.4',
+    lastSeenVersion: '0.4.9',
+    pending: ['0.4.10-alpha.4'],
+  })
+
+  const claimed = await rt.channelCall('release-notes-claim', { version: '0.4.10-alpha.4' })
+  assert.equal(claimed.ok, true)
+  assert.deepEqual(claimed.value, { claimed: true, version: '0.4.10-alpha.4' })
+
+  const after = await rt.channelCall('state', {})
+  assert.deepEqual(after.value.releaseNotes, {
+    current: '0.4.10-alpha.4',
+    lastSeenVersion: '0.4.10-alpha.4',
+    pending: [],
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -1204,6 +1276,14 @@ test('ReleaseNotesDialog renders embedded sponsor block with logo, Sponsored bad
 
   const sponsor = dom.window.document.querySelector('.bt-rn-sponsor')
   assert.ok(sponsor, 'renders sponsor block when configured on the current version')
+  // Pinned structure (#3713): sponsor must live OUTSIDE the scrollable body and
+  // directly above the footer — if release-notes-dialog.js moves it back inside
+  // .bt-rn-body (the origin/dev layout), these assertions must go red.
+  assert.equal(sponsor.closest('.bt-rn-body'), null, 'sponsor must sit outside the scrollable .bt-rn-body')
+  const foot = dom.window.document.querySelector('.bt-rn-dialog .bt-rn-foot')
+  assert.ok(foot, 'dialog renders footer')
+  assert.equal(sponsor.nextElementSibling, foot, 'sponsor is the element immediately above .bt-rn-foot')
+  assert.equal(foot.parentElement, sponsor.parentElement, 'sponsor and footer share the dialog as parent')
   assert.ok(sponsor.querySelector('.bt-rn-sponsor-logo svg'), 'renders built-in ModelGo vector logo')
   assert.match(sponsor.querySelector('.bt-rn-sponsor-tag').textContent, /Sponsored/)
   assert.match(sponsor.textContent, /ModelGo built in/)

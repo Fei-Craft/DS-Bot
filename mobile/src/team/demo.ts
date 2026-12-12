@@ -4,7 +4,7 @@ import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
 import { demoFolderListing, demoUpdateRoom } from './demo-folders.ts'
 import { ensureUnlock } from './gate'
-import { validateViewAnswer } from 'deep-view/core'
+import { validateViewAnswer } from '../../../ds-bot/src/deep-view/core-lite.js'
 import type { ChatItem } from '../screens/chat/items.tsx'
 
 // Demo mode (EXPO_PUBLIC_DSB_DEMO=1): no computer, no link. The fixture answers
@@ -151,7 +151,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         const pending = state.views?.[sid]
         // Same check as the computer, so a wrong answer shape fails here too.
         const checked = pending === undefined ? { error: 'This view is no longer open' } : validateViewAnswer(pending.view, body.action, body.values)
-        if (checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
+        if ('error' in checked && checked.error !== undefined) throw Object.assign(new Error(checked.error), { code: 'bot/invalid' })
         const pages = chatOf(sid)
         if (pages?.[0] !== undefined) {
           const items = pages[0].items.filter(item => !(item.kind === 'view' && item.id === pending!.id))
