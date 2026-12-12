@@ -721,6 +721,17 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
     output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: value }] },
     execute: async args => `content:${args.file_path}`,
   }))
+  let bashCalls = 0
+  ctx.tools.register(defineTool({
+    name: 'bash',
+    description: 'bash',
+    parameters: { command: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: value }] },
+    execute: async args => {
+      bashCalls += 1
+      return `ran:${args.command}`
+    },
+  }))
   const executor = new CodeModeExecutor(ctx, { mode: 'hybrid' })
   t.after(() => executor.dispose())
   const session = ctx.sessions.create('a', { meta: { cwd: teamDir } })
@@ -755,4 +766,26 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   })
   assert.equal(blockedNested.results[0].result.isError, true)
   assert.match(content(blockedNested), /private Bot/)
+
+  // 4. Nested tools.bash through real NodePtcRuntime dispatches through privacy.js: exact 8-item loop succeeds,
+  // while >8 expansion overflow is blocked before tool execution with the actionable static-analysis-limit error (#3639).
+  const okEightLoop = await executor.execute({
+    calls: [program('return await tools.bash({ command: "for bu in A B C D E F G H; do ls \\"$bu\\"; done" })')],
+    agent,
+    log: { turn: 1, step: 4 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(okEightLoop.results[0].result.isError, false, content(okEightLoop))
+  assert.equal(bashCalls, 1)
+
+  const blockedNineLoop = await executor.execute({
+    calls: [program('return await tools.bash({ command: "for bu in A B C D E F G H I; do ls \\"$bu\\"; done" })')],
+    agent,
+    log: { turn: 1, step: 5 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(blockedNineLoop.results[0].result.isError, true)
+  assert.equal(bashCalls, 1, 'blocked nested tools.bash must not execute downstream tool')
+  assert.match(content(blockedNineLoop), /static analysis limit \(8 variants \/ depth 8\)/i)
+  assert.doesNotMatch(content(blockedNineLoop), /API token|private Bot/i)
 })
