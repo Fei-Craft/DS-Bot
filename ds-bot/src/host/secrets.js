@@ -1028,7 +1028,9 @@ export function install(rt) {
     return names.length === 0 ? 'no Bot' : names.join(', ')
   }
   const variableOf = name => (shellMode() === 'file' ? envFileName(name) : envName(name))
-  const referenceRule = variable => `A command receives the variable only when its own text names it, so a script that reads it internally sees nothing: name it in the command, for example \`${variable}="$${variable}" python script.py\``
+  // Assigning the variable inline (VAR="$VAR" cmd) is POSIX-only and breaks in PowerShell;
+  // a trailing comment names it in both shells, and child processes inherit the shell's env.
+  const referenceRule = variable => `A command receives ${variable} only when its own text names that full variable, so a script that reads it internally sees nothing. Name it in the command, a trailing comment is enough: \`python script.py # $${variable}\` in bash, or \`python script.py # $env:${variable}\` in PowerShell`
   const usage = (name) => {
     const variable = variableOf(name)
     const how = shellMode() === 'file'
