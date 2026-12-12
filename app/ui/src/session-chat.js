@@ -12,7 +12,7 @@ import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
@@ -24,7 +24,7 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
@@ -1221,6 +1221,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       sentAt ? h('span', { className: 'dsb-dsh-msg-time', title: timeTitle }, sentAt) : null,
       row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
   }
+  const tools = row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText }))
   const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   return h('div', {
     ref: container,
@@ -1230,7 +1231,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   },
   h('div', { className: 'bt-ustack' },
     attachNode,
-    bubbleNode,
+    userMessageBody(bubbleNode, tools),
     refLine,
     (metaText || row.via) ? h('div', {
       className: 'bt-utime',
@@ -1238,8 +1239,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       'data-pending-steering-label': pendingSteering ? '' : undefined,
     },
     row.via ? h(ViaTag, { via: row.via }) : null,
-    metaText) : null),
-  row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText })))
+    metaText) : null))
 })
 
 function SpeakerHead({ bot, time }) {
@@ -1489,7 +1489,7 @@ function hasBotToolInTree(block) {
 // row itself renders, so a committed tool card renders once per roster or language change
 // and never per stream chunk. `lang` rides along because the cards carry translated copy.
 const SessionToolRow = memo(function SessionToolRow({
-  row, classic = false, cwd, sessionId, bot, roster, actions, registry, lang,
+  row, classic = false, cwd, sessionId, bot, roster, actions, registry,
   loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
 }) {
