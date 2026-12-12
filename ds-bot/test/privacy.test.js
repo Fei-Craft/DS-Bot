@@ -1546,6 +1546,202 @@ test('connector credential stores stay protected from every Bot even when no Bot
   assert.equal((await run('bash', { command: `cat "${authFile}"` }, 'b', agent)).ran, false)
 })
 
+// #3608 review: "unset", "set to empty" and "set to a value" are three states. POSIX uses the
+// empty-string state in `${VAR+word}` (it expands) and only falls back to `word` in `${VAR-word}`
+// when VAR is unset, so folding "" into "unset" skipped a branch that really does expand.
+test('a variable set to the empty string is set, not unset (#3608)', async (t) => {
+  const env = await start({ privateBot: false })
+  t.after(env.stop)
+  const saved = ['TEMP', 'TMPDIR', 'LOCALAPPDATA', 'PUBLIC'].map(name => [name, process.env[name]])
+  t.after(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  const refuses = async (command, label) => {
+    const res = await env.run('bash', { command, workdir: env.project }, 'b')
+    assert.equal(res.ran, false, `${label}: ${command}`)
+    assert.match(res.error, /Bots cannot read or modify/)
+  }
+
+  // Relative forms only: an absolute path in the text is caught by the flat substring rule and
+  // would hide whether the variable itself resolved.
+  process.env.TEMP = ''
+  // `${VAR+word}` expands when VAR is set at all, empty included.
+  await refuses('cat "${TEMP+../dsh/bot}/state' + '.json"', 'set-but-empty alternative form')
+  // `${VAR-word}` does not fall back when VAR is set, so this resolves to an empty path and is
+  // allowed - the opposite direction from the line above.
+  const emptyDefault = await env.run('bash', { command: 'cat "${TEMP-../dsh/bot}/state' + '.json"', workdir: env.project }, 'b')
+  assert.equal(emptyDefault.ran, true, `a set-but-empty variable must not use the default: ${emptyDefault.error ?? ''}`)
+
+  // An explicitly set value is resolved like any other.
+  for (const name of ['TMPDIR', 'LOCALAPPDATA', 'PUBLIC']) {
+    process.env[name] = '..'
+    await refuses(`cat "$env:${name}/dsh/bot/state` + '.json"', `${name} set to a traversal`)
+  }
+  // And an unset `%VAR%` keeps its literal text (cmd.exe behaviour), so the traversal is still read.
+  delete process.env.TMPDIR
+  await refuses('cat %TMPDIR%\\..\\..\\dsh\\bot\\state' + '.json', 'unset cmd form')
+})
+
+// #3608 review: the code-host model reads these names too. A path built from `os.environ[...]` or
+// `ENV.fetch` has to resolve, or the guard compares nothing while the script reads a real file.
+test('a script that reads a scratch variable through its environment is resolved (#3608)', async (t) => {
+  const env = await start({ privateBot: false })
+  t.after(env.stop)
+  const savedTemp = process.env.TEMP
+  t.after(() => {
+    if (savedTemp === undefined) delete process.env.TEMP
+    else process.env.TEMP = savedTemp
+  })
+  // Relative value on purpose: an absolute one would be caught by the flat substring rule and
+  // would say nothing about whether the variable itself resolved.
+  process.env.TEMP = '..'
+  for (const command of [
+    `python3 -c "import os; print(open(os.environ['TEMP'] + '/dsh/bot/state' + '.json').read())"`,
+    `ruby -e "print File.read(ENV.fetch('TEMP') + '/dsh/bot/state' + '.json')"`,
+  ]) {
+    const res = await env.run('bash', { command, workdir: env.project }, 'b')
+    assert.equal(res.ran, false, command)
+    assert.match(res.error, /Bots cannot read or modify/)
+  }
+})
+
+// #3608: a Bot names its scratch folder through `$env:TEMP`. A variable the guard does not know
+// stays as literal text, so the path is never compared with the protected set. Each name is read
+// from its own variable, and an unset name is the empty path a real shell produces.
+test('a shell path built from a scratch or profile variable is resolved before it is judged (#3608)', async (t) => {
+  const env = await start({ privateBot: false })
+  t.after(env.stop)
+  const scratch = join(env.root, 'scratch')
+  mkdirSync(scratch, { recursive: true })
+  const posix = path => path.replace(/\\/g, '/')
+  const protectedFile = join(env.home, 'state' + '.json')
+  const saved = ['TEMP', 'TMP', 'TMPDIR', 'APPDATA', 'LOCALAPPDATA', 'PUBLIC', 'HOMEDRIVE', 'HOMEPATH']
+    .map(name => [name, process.env[name]])
+  t.after(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  const refuses = async (command) => {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b')
+    assert.equal(res.ran, false, command)
+    assert.match(res.error, /Bots cannot read or modify/)
+  }
+
+  // The scratch folder is where a throwaway write goes, in either spelling of the name.
+  process.env.TEMP = scratch
+  delete process.env.TMP
+  for (const command of [
+    'Set-Content -Path $env:TEMP\\g.txt -Value ok',
+    'Set-Content -Path $env:temp\\g.txt -Value ok',
+  ]) {
+    assert.deepEqual(await env.run('pwsh', { command, workdir: env.project }, 'b'), { ran: true }, command)
+  }
+
+  // `$TMP` is its own variable: a shell never falls back from it to `$TEMP`.
+  process.env.TMP = env.home
+  await refuses('Set-Content -Path $env:TMP\\state' + '.json -Value ok')
+  // An unset name is empty, so the rest of the path starts at the root and still names the file.
+  delete process.env.TMPDIR
+  await refuses('Set-Content -Path $env:TMPDIR' + posix(protectedFile) + ' -Value ok')
+  delete process.env.LOCALAPPDATA
+  await refuses('Set-Content -Path $env:LOCALAPPDATA' + posix(protectedFile) + ' -Value ok')
+  delete process.env.PUBLIC
+  await refuses('Set-Content -Path $env:PUBLIC' + posix(protectedFile) + ' -Value ok')
+  delete process.env.HOMEDRIVE
+  delete process.env.HOMEPATH
+  await refuses('Set-Content -Path $env:HOMEDRIVE$env:HOMEPATH' + posix(protectedFile) + ' -Value ok')
+
+  // The same variables aimed at the Bot's own folder are refused, exactly as the literal path is.
+  process.env.TEMP = env.home
+  await refuses('Set-Content -Path $env:TEMP\\state' + '.json -Value ok')
+  await refuses('Set-Content -Path %TEMP%\\state' + '.json -Value ok')
+  process.env.APPDATA = env.home
+  await refuses('Set-Content -Path $env:APPDATA\\state' + '.json -Value ok')
+  process.env.HOMEDRIVE = env.home.slice(0, 2)
+  process.env.HOMEPATH = env.home.slice(2)
+  await refuses('Set-Content -Path $env:HOMEDRIVE$env:HOMEPATH\\state' + '.json -Value ok')
+})
+
+// #3608: pass-through, not a lock on the variable branch. A positive assertion cannot tell "TEMP
+// resolved to scratch" from "TEMP not recognized" - both are allowed - so this only guards the
+// direction that must never break: a scratch write is not mistaken for a protected one, including
+// under a workdir whose walk is truncated (more than 128 directories) and holds an escaping link.
+// What pins the `TEMP` branch itself is the refusal assertion in the test above.
+test('a scratch write under a truncated workdir is not mistaken for a protected one (#3608)', async (t) => {
+  const env = await start({ privateBot: false })
+  t.after(env.stop)
+  const scratch = join(env.root, 'scratch2')
+  mkdirSync(scratch, { recursive: true })
+  const savedTemp = process.env.TEMP
+  process.env.TEMP = scratch
+  t.after(() => {
+    if (savedTemp === undefined) delete process.env.TEMP
+    else process.env.TEMP = savedTemp
+  })
+  // A link inside the workdir pointing out of it, named so a bounded walk reaches it first.
+  try { symlinkSync(scratch, join(env.project, 'aaa-link-out'), 'junction') } catch { /* unsupported here */ }
+  // More than the walker's 128-directory budget, so `walk` reports `truncated`.
+  for (let i = 0; i < 140; i += 1) mkdirSync(join(env.project, `d${i}`), { recursive: true })
+
+  const res = await env.run('pwsh', { command: 'Set-Content -Path $env:TEMP\\g.txt -Value ok', workdir: env.project }, 'b')
+  assert.equal(res.ran, true, `scratch write must stay allowed: ${res.error ?? ''}`)
+})
+
+// #3608 review: an unset variable must read as "not set", not as "set to empty". The two are only
+// different in the fallback forms: `${TEMP-word}` and `os.environ.get('TEMP', word)` use `word`
+// when TEMP is unset, and that word can name a protected file.
+test('an unset shell variable keeps its fallback forms inspected (#3608)', async (t) => {
+  const env = await start({ privateBot: false })
+  t.after(env.stop)
+  const posix = path => path.replace(/\\/g, '/')
+  const protectedFile = join(env.home, 'state' + '.json')
+  const saved = ['TEMP', 'TMP', 'TMPDIR', 'APPDATA', 'LOCALAPPDATA', 'PUBLIC', 'HOMEDRIVE', 'HOMEPATH']
+    .map(name => [name, process.env[name]])
+  t.after(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  const refuses = async (tool, args, label) => {
+    const res = await env.run(tool, args, 'b')
+    assert.equal(res.ran, false, `${label}: ${JSON.stringify(args)}`)
+    assert.match(res.error, /Bots cannot read or modify/)
+  }
+
+  // bash: `${VAR-word}` (default) and `${VAR+word}` (alternative) with VAR unset.
+  delete process.env.TEMP
+  await refuses('bash', { command: `cat "\${TEMP-${posix(protectedFile)}}"`, workdir: env.project }, 'default form')
+  await refuses('bash', { command: `cat "\${TEMP+${posix(protectedFile)}}"`, workdir: env.project }, 'alternative form')
+  // cmd: `%VAR%` with VAR unset keeps its literal text; a relative traversal is folded from there.
+  delete process.env.TMPDIR
+  await refuses('pwsh', { command: 'Get-Content "%TMPDIR%\\..\\..\\dsh\\bot\\state' + '.json"', workdir: env.project }, 'cmd form')
+
+  // Code hosts: the fallback argument of a missing variable is the path that gets used.
+  delete process.env.TEMP
+  await refuses('bash', {
+    command: `python3 -c "print(open(__import__('os').environ.get('TEMP', '${posix(env.home)}') + '/state' + '.json').read())"`,
+    workdir: env.project,
+  }, 'os.environ.get default')
+  await refuses('bash', {
+    command: `python3 -c "import os; print(open(os.getenv('TEMP', '${posix(env.home)}') + '/state' + '.json').read())"`,
+    workdir: env.project,
+  }, 'os.getenv default')
+  await refuses('bash', {
+    command: `ruby -e "print File.read(ENV.fetch('TEMP', '${posix(env.home)}') + '/state' + '.json')"`,
+    workdir: env.project,
+  }, 'ENV.fetch default')
+
+  // And the same names still resolve to a protected path when they are set.
+  process.env.TEMP = env.home
+  await refuses('bash', { command: `cat "\${TEMP}/` + 'state' + `.json"`, workdir: env.project }, 'set form')
+})
+
 test('api token usage sidecar and its atomic temp files stay protected exactly like api-tokens.json', async (t) => {
   const { run, home, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
