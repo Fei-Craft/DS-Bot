@@ -6,7 +6,7 @@ import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
-import { validateViewAnswer } from 'deep-view/core'
+import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
@@ -24,7 +24,6 @@ import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
 import { sideAppRoutes } from './side-app.js'
 import { scheduleRoutes } from './schedules.js'
-import { chatMapRoutes } from './chat-map.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
@@ -601,6 +600,7 @@ export function install(rt) {
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
     views: publicCards(state.views),
+    resolvedViews: state.resolvedViews ?? {},
     closedCards: state.closedCards ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
@@ -663,6 +663,8 @@ export function install(rt) {
     memory: rt.memoryEnabled !== false,
     memoryReview: rt.memoryReviewEnabled?.() === true,
     memoryReviewAvailable: rt.memoryEnabled === true && rt.config?.memoryReview !== false,
+    learningEnabled: rt.learningEnabled?.() === true,
+    learningAvailable: rt.learningAvailable?.() === true,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
@@ -794,7 +796,6 @@ export function install(rt) {
     },
   })
   registerChannelRoutes('side-app', sideAppRoutes(rt))
-  registerChannelRoutes('chat-map', chatMapRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
   registerChannelRoutes('staged-uploads', {
     'stage-upload-start': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.start(body, meta)) },
@@ -849,6 +850,7 @@ export function install(rt) {
       throw error
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+    if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
@@ -959,6 +961,11 @@ export function install(rt) {
       if (body.memoryReview === false) state.prefs.memoryReview = false
       else if (body.memoryReview === true) delete state.prefs.memoryReview
       else throw invalid('Automatic memory review must be on or off')
+    }
+    if (body.learning !== undefined) {
+      if (body.learning === false) state.prefs.learning = false
+      else if (body.learning === true) delete state.prefs.learning
+      else throw invalid('Automatic learning must be on or off')
     }
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel

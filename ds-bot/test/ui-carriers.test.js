@@ -105,7 +105,7 @@ test('DeepView renders one card anatomy for host cards, settled cards and show_v
   assert.match(frame[0].props.className, /bt-view-card/)
   assert.equal(textOf(findAll(blueprint, n => n.props?.className === 'bt-q-title')[0]), 'Pick a lane')
   assert.equal(findAll(blueprint, n => /(^| )dv-q( |$)/.test(String(n.props?.className ?? ''))).length, 0, 'no second card frame inside')
-  assert.equal(findAll(blueprint, n => n.props?.className === 'dv-q-opt').length, 2)
+  assert.equal(findAll(blueprint, n => String(n.props?.className || '').split(/\s+/).includes('dv-q-opt')).length, 2)
   findAll(blueprint, n => n.props?.className === 'bt-q-x')[0].props.onClick()
   assert.equal(viewDismissed, 1)
 })

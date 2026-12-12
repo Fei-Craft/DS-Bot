@@ -9,7 +9,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isSilentTurnText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
@@ -439,9 +439,16 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         sessionUserItems.add(userItem)
         items.push(userItem)
       } else if (source?.kind === 'schedule') {
+        // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
+        // the task": the phone transcript never renders it as a phantom routine row.
+        // Genuine [SCHEDULE REMINDER] deliveries frame their prompts as JSON fields,
+        // so this first-line test can never swallow one (same matcher the host keeps
+        // in schedules.js; this module cannot import it without a cycle).
         const text = textOf(content)
-        items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
-          text: text === '[hidden until vault unlocks]' ? text : reminderText(text), time: event.time ?? null })
+        if (!/^\[SCHEDULE CHANGE\](?:\r?\n|$)/.test(text.trimStart())) {
+          items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
+            text: text === '[hidden until vault unlocks]' ? text : reminderText(text), time: event.time ?? null })
+        }
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         // A post a running round logged shows inside that round; a member's late failure,
         // picked-up work, stopped work or finished work is an event of the round it opens.
@@ -572,9 +579,17 @@ export function install(rt) {
     if (event.type !== 'assistant/message') return
     const botId = rt.chatOwners.get(id)
     if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
-    const text = textOf(event.data?.message?.content)
-    const info = rt.live?.get(id)?.info
-    if (info?.kind === SOURCE_KIND && info.audience !== 'user' && isSilentTurnText(text)) return
+    const liveEntry = rt.live?.get(id)
+    const info = liveEntry?.info
+    const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
+      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff'].includes(info.role)
+    const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const text = content
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .filter(part => part.trim() !== '' && !shouldHideSilentText(part, botTriggered))
+      .join('\n')
+      .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
     if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
   })
@@ -991,7 +1006,9 @@ export function install(rt) {
   }
 
   const throughSeqOf = async (targetId) => {
-    const live = ctx.sessions?.get?.(targetId)
+    // A session held only in the live agents map may not be in ctx.sessions yet;
+    // fall back to its agent session so the scan bound is not read off stale disk.
+    const live = ctx.sessions?.get?.(targetId) ?? serviceOf(ctx, 'agents')?.get?.(targetId)?.session
     const rawLive = live?.seq
     if (typeof rawLive === 'number' && Number.isSafeInteger(rawLive) && rawLive >= 0) return rawLive - 1
     if (rt.readSessionSeq !== undefined) {
@@ -1008,6 +1025,14 @@ export function install(rt) {
     const out = []
     if (Array.isArray(event?.data?.content)) out.push(...event.data.content)
     if (Array.isArray(event?.data?.message?.content)) out.push(...event.data.message.content)
+    // The claim-to-commit window: the message is already claimed out of the inbox
+    // (so the inbox scan above misses it) but its `user/message` event is not on
+    // disk yet. Its image block still rides the `agent/inbox/spliced` record.
+    if (event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted)) {
+      for (const item of event.data.inserted) {
+        if (Array.isArray(item?.content)) out.push(...item.content)
+      }
+    }
     return out
   }
 

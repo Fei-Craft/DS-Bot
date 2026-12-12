@@ -14077,6 +14077,90 @@ var import_subprotocol = __toESM(require_subprotocol(), 1);
 var import_websocket = __toESM(require_websocket(), 1);
 var import_websocket_server = __toESM(require_websocket_server(), 1);
 
+// src/upgrade-reject.ts
+var DEFAULT_UPGRADE_REJECT_TIMEOUT_MS = 1e3;
+var noopError = () => {
+};
+function normalizeUpgradeRejectTimeoutMs(timeoutMs) {
+  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? Math.max(0, Math.floor(timeoutMs)) : DEFAULT_UPGRADE_REJECT_TIMEOUT_MS;
+}
+function createUpgradeRejector(timeoutMs) {
+  const destroyMs = normalizeUpgradeRejectTimeoutMs(timeoutMs);
+  const tracked = /* @__PURE__ */ new Map();
+  const reject = (socket, response) => {
+    rejectUpgradeSocket(socket, response, tracked, destroyMs);
+  };
+  const destroyAll = () => {
+    for (const [socket, cleanup] of [...tracked.entries()]) {
+      cleanup();
+      try {
+        socket.destroy();
+      } catch {
+      }
+    }
+  };
+  return {
+    reject,
+    destroyAll,
+    get size() {
+      return tracked.size;
+    }
+  };
+}
+function rejectUpgradeSocket(socket, response, tracked, timeoutMs) {
+  if (socket.destroyed || socket.closed) return;
+  if (tracked?.has(socket)) return;
+  const destroyMs = normalizeUpgradeRejectTimeoutMs(timeoutMs);
+  const detachError = () => {
+    socket.off?.("error", noopError);
+  };
+  socket.on("error", noopError);
+  socket.once("close", detachError);
+  let cleaned = false;
+  let destroyTimer;
+  const onClose = () => {
+    cleanup();
+  };
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (destroyTimer !== void 0) {
+      clearTimeout(destroyTimer);
+      destroyTimer = void 0;
+    }
+    tracked?.delete(socket);
+    socket.off?.("close", onClose);
+  };
+  tracked?.set(socket, cleanup);
+  socket.once("close", onClose);
+  destroyTimer = setTimeout(() => {
+    cleanup();
+    try {
+      socket.destroy();
+    } catch {
+    }
+  }, destroyMs);
+  destroyTimer.unref?.();
+  if (socket.writableEnded) {
+    cleanup();
+    try {
+      socket.destroy();
+    } catch {
+    }
+    return;
+  }
+  try {
+    socket.resume();
+    socket.end(response);
+  } catch {
+    cleanup();
+    try {
+      socket.destroy();
+    } catch {
+    }
+  }
+}
+
 // src/direct-host.ts
 var SERVER_VERSION = "ds-bot-direct/0.1.0";
 var MAX_CALLS_PER_TUNNEL2 = 32;
@@ -14101,6 +14185,7 @@ var DirectError = class extends Error {
 };
 var DirectHostLink = class {
   options;
+  upgradeRejector;
   server;
   wss;
   heartbeat;
@@ -14110,12 +14195,14 @@ var DirectHostLink = class {
   socketsByAddr = /* @__PURE__ */ new Map();
   physicalSockets = /* @__PURE__ */ new Set();
   admissionOverdrafts = 0;
+  generation = 0;
   running = false;
   currentStatus = "stopped";
   lastError;
   boundHost;
   boundPort;
   startPromise;
+  stopPromise;
   statusWaiters = /* @__PURE__ */ new Set();
   constructor(options) {
     if (typeof options.host !== "string" || options.host.trim() === "") {
@@ -14125,6 +14212,7 @@ var DirectHostLink = class {
       throw new Error("The computer's device id does not match its identity key.");
     }
     this.options = { ...options, host: options.host.trim() };
+    this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs);
   }
   get status() {
     return this.currentStatus;
@@ -14150,16 +14238,12 @@ var DirectHostLink = class {
   }
   start() {
     if (this.running) return;
+    const gen = ++this.generation;
     this.running = true;
+    this.stopPromise = void 0;
     this.lastError = void 0;
     this.setStatus("connecting");
-    this.startPromise = this.listen().catch((error) => {
-      this.cleanupServerOnFailure();
-      if (!this.running) return;
-      this.running = false;
-      this.lastError = error instanceof Error ? error.message : String(error);
-      this.setStatus("offline");
-    });
+    this.startPromise = this.listen(gen);
   }
   async waitOnline(timeoutMs = 1e4) {
     const started = Date.now();
@@ -14181,6 +14265,9 @@ var DirectHostLink = class {
     }
   }
   async stop() {
+    if (!this.running && this.stopPromise !== void 0) return this.stopPromise;
+    const stoppedGen = this.generation;
+    const stopToken = ++this.generation;
     this.running = false;
     const pending = this.startPromise;
     this.startPromise = void 0;
@@ -14189,43 +14276,66 @@ var DirectHostLink = class {
       this.heartbeat = void 0;
     }
     for (const peer of [...this.peers]) {
-      this.closePeer(peer);
+      if (peer.record.generation <= stoppedGen) this.closePeer(peer);
     }
-    this.peers.clear();
+    const rejector = this.upgradeRejector;
+    this.upgradeRejector = createUpgradeRejector(this.options.upgradeRejectTimeoutMs);
+    rejector.destroyAll();
+    this.destroyPhysicalSockets(stoppedGen);
     const wss = this.wss;
     this.wss = void 0;
     wss?.close();
     const server = this.server;
     this.server = void 0;
-    if (server !== void 0) {
-      server.closeAllConnections();
-      await new Promise((resolve) => {
-        if (!server.listening) {
-          try {
-            server.close(() => resolve());
-          } catch {
-            resolve();
-          }
-          return;
-        }
-        server.close(() => resolve());
-      });
-    }
-    if (pending !== void 0) await pending.catch(() => {
-    });
     this.boundHost = void 0;
     this.boundPort = void 0;
-    this.setStatus("stopped");
+    const closing = (async () => {
+      if (server !== void 0) {
+        server.closeAllConnections();
+        await new Promise((resolve) => {
+          if (!server.listening) {
+            try {
+              server.close(() => resolve());
+            } catch {
+              resolve();
+            }
+            return;
+          }
+          server.close(() => resolve());
+        });
+      }
+      if (pending !== void 0) await pending.catch(() => {
+      });
+      for (const peer of [...this.peers]) {
+        if (peer.record.generation <= stoppedGen) this.closePeer(peer);
+      }
+      rejector.destroyAll();
+      this.destroyPhysicalSockets(stoppedGen);
+      if (this.generation === stopToken) {
+        this.boundHost = void 0;
+        this.boundPort = void 0;
+        this.setStatus("stopped");
+      }
+    })();
+    this.stopPromise = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.stopPromise === closing) this.stopPromise = void 0;
+    }
   }
-  cleanupServerOnFailure() {
-    const wss = this.wss;
-    this.wss = void 0;
+  cleanupListener(gen, server, wss, rejector) {
+    for (const peer of [...this.peers]) {
+      if (peer.record.generation === gen) this.closePeer(peer);
+    }
+    rejector?.destroyAll();
+    this.destroyPhysicalSockets(gen, true);
+    if (this.wss === wss) this.wss = void 0;
     try {
       wss?.close();
     } catch {
     }
-    const server = this.server;
-    this.server = void 0;
+    if (this.server === server) this.server = void 0;
     if (server !== void 0) {
       try {
         server.closeAllConnections();
@@ -14236,8 +14346,28 @@ var DirectHostLink = class {
       } catch {
       }
     }
-    this.boundHost = void 0;
-    this.boundPort = void 0;
+    if (this.generation === gen) {
+      if (this.heartbeat !== void 0) {
+        clearInterval(this.heartbeat);
+        this.heartbeat = void 0;
+      }
+      this.boundHost = void 0;
+      this.boundPort = void 0;
+    }
+  }
+  destroyPhysicalSockets(generation, exact = false) {
+    for (const record of [...this.physicalSockets]) {
+      if (exact ? record.generation !== generation : record.generation > generation) continue;
+      this.releasePhysicalSocket(record);
+      if (!record.socket.destroyed) {
+        if (record.socket.listenerCount("error") === 0) record.socket.on("error", () => {
+        });
+        try {
+          record.socket.destroy();
+        } catch {
+        }
+      }
+    }
   }
   connectedDevices() {
     return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
@@ -14362,95 +14492,132 @@ var DirectHostLink = class {
     if (current <= 1) this.socketsByAddr.delete(record.address);
     else this.socketsByAddr.set(record.address, current - 1);
   }
-  async listen() {
-    const wss = new import_websocket_server.default({
-      noServer: true,
-      maxPayload: MAX_RELAY_FRAME_BYTES,
-      perMessageDeflate: false
-    });
-    const server = createServer((req, res) => {
-      const pathname = (req.url ?? "").split("?")[0];
-      if (req.method === "GET" && pathname === "/healthz") {
-        res.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
-        return;
-      }
-      if (req.method === "GET" && pathname === "/v1/auth-info") {
-        res.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-          "x-content-type-options": "nosniff"
-        }).end(JSON.stringify({ authMode: "off" }));
-        return;
-      }
-      res.writeHead(404).end();
-    });
-    server.on("upgrade", (req, socket, head) => {
-      let pathname = "";
-      try {
-        pathname = new URL(req.url ?? "/", "http://local").pathname;
-      } catch {
-        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-        return;
-      }
-      if (pathname !== LINK_PATH) {
-        socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-        return;
-      }
-      if (req.headers.origin !== void 0) {
-        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-        return;
-      }
-      const address = req.socket.remoteAddress ?? "unknown";
-      if (!this.admitPhysicalSocket(address)) {
-        const status = this.physicalSockets.size >= this.maxPhysicalSockets() ? "503 Service Unavailable" : "429 Too Many Requests";
-        socket.end(`HTTP/1.1 ${status}\r
+  async listen(gen) {
+    let wss;
+    let server;
+    let rejector;
+    try {
+      wss = new import_websocket_server.default({
+        noServer: true,
+        maxPayload: MAX_RELAY_FRAME_BYTES,
+        perMessageDeflate: false
+      });
+      rejector = createUpgradeRejector(this.options.upgradeRejectTimeoutMs);
+      server = createServer((req, res) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (req.method === "GET" && pathname === "/healthz") {
+          res.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
+          return;
+        }
+        if (req.method === "GET" && pathname === "/v1/auth-info") {
+          res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff"
+          }).end(JSON.stringify({ authMode: "off" }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      const activeWss = wss;
+      const activeServer = server;
+      const activeRejector = rejector;
+      activeServer.on("upgrade", (req, socket, head) => {
+        if (socket.destroyed || socket.closed) return;
+        if (!this.running || this.generation !== gen || this.server !== activeServer) {
+          socket.on("error", () => {
+          });
+          try {
+            socket.destroy();
+          } catch {
+          }
+          return;
+        }
+        let pathname = "";
+        try {
+          pathname = new URL(req.url ?? "/", "http://local").pathname;
+        } catch {
+          activeRejector.reject(socket, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        if (pathname !== LINK_PATH) {
+          activeRejector.reject(socket, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        if (req.headers.origin !== void 0) {
+          activeRejector.reject(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          return;
+        }
+        const address = req.socket.remoteAddress ?? "unknown";
+        if (!this.admitPhysicalSocket(address)) {
+          const status = this.physicalSockets.size >= this.maxPhysicalSockets() ? "503 Service Unavailable" : "429 Too Many Requests";
+          activeRejector.reject(socket, `HTTP/1.1 ${status}\r
 Connection: close\r
 \r
 `);
+          return;
+        }
+        if (socket.destroyed || socket.closed) return;
+        const record = { socket, address, openedAt: Date.now(), admissionOverdraft: false, generation: gen };
+        this.physicalSockets.add(record);
+        this.socketsByAddr.set(address, (this.socketsByAddr.get(address) ?? 0) + 1);
+        socket.once("close", () => this.releasePhysicalSocket(record));
+        activeWss.handleUpgrade(req, socket, head, (ws) => {
+          if (!this.running || this.generation !== gen || this.server !== activeServer) {
+            this.releasePhysicalSocket(record);
+            try {
+              ws.terminate();
+            } catch {
+            }
+            return;
+          }
+          this.acceptPeer(ws, address, record);
+        });
+      });
+      this.wss = activeWss;
+      this.server = activeServer;
+      this.upgradeRejector = activeRejector;
+      await new Promise((resolve, reject) => {
+        const cleanup = () => {
+          activeServer.off("error", onError);
+          activeServer.off("listening", onListening);
+          activeServer.off("close", onClose);
+        };
+        const onError = (error) => {
+          cleanup();
+          reject(error);
+        };
+        const onListening = () => {
+          cleanup();
+          resolve();
+        };
+        const onClose = () => {
+          cleanup();
+          resolve();
+        };
+        activeServer.once("error", onError);
+        activeServer.once("listening", onListening);
+        activeServer.once("close", onClose);
+        activeServer.listen(this.options.port, this.options.host);
+      });
+      if (!this.running || this.generation !== gen || this.server !== activeServer || !activeServer.listening) {
+        this.cleanupListener(gen, activeServer, activeWss, activeRejector);
         return;
       }
-      const record = { socket, address, openedAt: Date.now(), admissionOverdraft: false };
-      this.physicalSockets.add(record);
-      this.socketsByAddr.set(address, (this.socketsByAddr.get(address) ?? 0) + 1);
-      socket.once("close", () => this.releasePhysicalSocket(record));
-      wss.handleUpgrade(req, socket, head, (ws) => this.acceptPeer(ws, address, record));
-    });
-    this.wss = wss;
-    this.server = server;
-    await new Promise((resolve, reject) => {
-      const cleanup = () => {
-        server.off("error", onError);
-        server.off("listening", onListening);
-        server.off("close", onClose);
-      };
-      const onError = (error) => {
-        cleanup();
-        reject(error);
-      };
-      const onListening = () => {
-        cleanup();
-        resolve();
-      };
-      const onClose = () => {
-        cleanup();
-        resolve();
-      };
-      server.once("error", onError);
-      server.once("listening", onListening);
-      server.once("close", onClose);
-      server.listen(this.options.port, this.options.host);
-    });
-    if (!this.running || !server.listening) {
-      this.cleanupServerOnFailure();
-      return;
+      const addr = activeServer.address();
+      this.boundHost = addr.address;
+      this.boundPort = addr.port;
+      this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_MS);
+      this.heartbeat.unref();
+      this.lastError = void 0;
+      this.setStatus("online");
+    } catch (error) {
+      this.cleanupListener(gen, server, wss, rejector);
+      if (!this.running || this.generation !== gen) return;
+      this.running = false;
+      this.lastError = error instanceof Error ? error.message : String(error);
+      this.setStatus("offline");
     }
-    const addr = server.address();
-    this.boundHost = addr.address;
-    this.boundPort = addr.port;
-    this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_MS);
-    this.heartbeat.unref();
-    this.lastError = void 0;
-    this.setStatus("online");
   }
   beat() {
     const now = Date.now();
