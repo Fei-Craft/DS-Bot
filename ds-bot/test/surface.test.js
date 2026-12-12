@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { freePriority, groupsFor, readMode, surfaceGroups, writeMode } from '../src/client/surface.js'
-import { STORAGE } from '../src/client/storage.js'
+import { freePriority, groupsFor, readBotSession, readMode, surfaceGroups, writeBotSession, writeMode } from '../src/client/surface.js'
+import { SESSION_STORAGE, STORAGE } from '../src/client/storage.js'
 
 test('Bot mode mounts both groups; Agent mode mounts neither', () => {
   assert.deepEqual(groupsFor({ mode: 'bot' }), { shell: true, conversation: true })
@@ -171,4 +171,47 @@ test('a shadow goes below every entry of its cell, so a same-priority plugin doe
 
 test('readMode falls back to bot when storage throws', () => {
   assert.equal(readMode({ getItem: () => { throw new Error('denied') } }), 'bot')
+})
+
+test('readBotSession and writeBotSession persist non-empty ids per window and clear on empty/invalid input', () => {
+  const store = new Map()
+  const storage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, value),
+    removeItem: key => store.delete(key),
+  }
+  assert.equal(readBotSession(storage), null)
+  writeBotSession('room-ops', storage)
+  assert.equal(store.get(SESSION_STORAGE.botSession), 'room-ops')
+  assert.equal(readBotSession(storage), 'room-ops')
+
+  writeBotSession('', storage)
+  assert.equal(store.has(SESSION_STORAGE.botSession), false)
+  assert.equal(readBotSession(storage), null)
+
+  writeBotSession('bot-helper', storage)
+  writeBotSession(null, storage)
+  assert.equal(store.has(SESSION_STORAGE.botSession), false)
+
+  writeBotSession('bot-helper', storage)
+  writeBotSession(undefined, storage)
+  assert.equal(store.has(SESSION_STORAGE.botSession), false)
+
+  store.set(SESSION_STORAGE.botSession, '')
+  assert.equal(readBotSession(storage), null)
+})
+
+test('readBotSession and writeBotSession tolerate missing or throwing sessionStorage', () => {
+  assert.equal(readBotSession(null), null)
+  assert.equal(readBotSession(undefined), null)
+  assert.doesNotThrow(() => writeBotSession('room-ops', null))
+  assert.doesNotThrow(() => writeBotSession(null, undefined))
+  const broken = {
+    getItem: () => { throw new Error('denied') },
+    setItem: () => { throw new Error('quota') },
+    removeItem: () => { throw new Error('denied') },
+  }
+  assert.equal(readBotSession(broken), null)
+  assert.doesNotThrow(() => writeBotSession('room-ops', broken))
+  assert.doesNotThrow(() => writeBotSession(null, broken))
 })
