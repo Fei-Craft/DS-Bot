@@ -10078,6 +10078,21 @@ export function install(rt) {
     const member = rt.botOf(botId)
     if (room === undefined || member === undefined) return false
     const target = scope ?? snapshotMemberStopScope(room, botId)
+    // Killing a job can emit job/settled before the member's stopped line is saved.
+    if (target.jobsRunning) enterLate(roomId)
+    try {
+      return await stopMemberTarget(room, member, target, wake, scope)
+    } finally {
+      if (target.jobsRunning) {
+        leaveLate(roomId)
+        if (wake) void settleRoomReports(roomId).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      }
+    }
+  }
+
+  async function stopMemberTarget(room, member, target, wake, scope) {
+    const roomId = room.id
+    const botId = member.id
     // Direct member stop parks any active goal synchronously at stop entry (matching
     // `stopRoomWork`), so partial failures still park it while post-stop messages wake it.
     const goalParkSave = wake ? rt.goalUserStopped?.(room.id) : undefined

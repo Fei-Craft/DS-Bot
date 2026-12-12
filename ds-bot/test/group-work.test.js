@@ -5820,6 +5820,115 @@ test('post_to_group defaults to reporting back once finished, and report_back fa
   assert.equal(host.agentOf('a').calls.length, 1, 'report_back false sends nothing back to the caller')
 })
 
+async function startJobReport(t) {
+  const jobs = []
+  const host = await start(t, {}, {
+    jobs: {
+      list: id => id === 'gb' ? jobs : [],
+      kill: id => finishJob(id, 'killed'),
+    },
+  })
+  const startJob = (id) => {
+    const job = { id, owner: 'gb', status: 'running', startedAt: Date.now(), toolCall: { callId: id } }
+    host.emit('gb', 'tool/call', { name: 'pwsh', callId: id, arguments: '{"run_in_background":true}' })
+    jobs.push(job)
+    const worked = activeRoomReports('r1')[0]?.apiMeta?.worked
+    host.emit('gb', 'job/registered', { ...job, jobId: id })
+    assert.equal(activeRoomReports('r1')[0]?.apiMeta?.worked, worked, 'registering a job is not a successful tool result')
+    host.emit('gb', 'tool/result', { callId: id })
+  }
+  const finishJob = (id, status = 'completed') => {
+    const job = jobs.find(item => item.id === id)
+    job.status = status
+    host.emit('gb', 'job/settled', { ...job, jobId: id, cause: 'producer' })
+  }
+  const request = async (...ids) => {
+    const n = host.agentOf('gb').calls.length
+    await host.tool('post_to_group', { group: 'Ops', intent: 'request', report_back: true, message: '@Writer Run the checks' }, 'a')
+    const round = host.round('checks', host.takePost())
+    await settle(() => host.agentOf('gb').calls.length === n + 1)
+    host.begin('gb')
+    for (const id of ids) startJob(id)
+    host.finish('gb', 'The checks are running.')
+    await waitRound(round)
+    await rt.settleRoomReports('r1')
+    assert.equal(activeRoomReports('r1').length, 1, 'the interim reply must not close the report')
+    assert.equal(host.agentOf('a').calls.length, 0)
+  }
+  const wake = () => {
+    finishJob('pwsh-1')
+    host.agentOf('gb').followup({
+      content: [{ type: 'text', text: 'background job pwsh-1 (pwsh: checks) finished [status: completed]' }],
+      source: { kind: 'tool-jobs', form: 'notice' },
+    })
+  }
+  return { host, startJob, finishJob, request, wake }
+}
+
+test('post_to_group returns a final member reply after its native job completes (#3791)', async (t) => {
+  const { host, request, wake } = await startJobReport(t)
+  await request('pwsh-1')
+  wake()
+  host.begin('gb')
+  host.finish('gb', 'All checks passed.')
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  await waitRound(host.round('final', host.takePost()))
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /Writer: All checks passed\./)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
+test('post_to_group waits for the native job wake and reviewer before reporting once (#3791)', async (t) => {
+  const { host, request, wake } = await startJobReport(t)
+  await request('pwsh-1')
+  rt.liveAgent = host.agentOf
+  wake()
+  await rt.settleRoomReports('r1')
+  assert.equal(activeRoomReports('r1').length, 1, 'the completion wake is queued')
+  host.begin('gb')
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Review the checks' }, 'gb')
+  host.finish('gb', '[PASS]')
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  const review = host.round('review', host.takePost())
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  assert.equal(host.agentOf('a').calls.length, 0)
+  host.begin('gc')
+  host.finish('gc', 'Verified the checks.')
+  await settle(() => host.agentOf('gb').calls.length === 3)
+  host.begin('gb')
+  host.finish('gb', 'All checks passed.')
+  await waitRound(review)
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /Writer: All checks passed\./)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
+test('post_to_group waits for all its jobs but not a prior job of the same member (#3791)', async (t) => {
+  const { host, request, startJob, finishJob } = await startJobReport(t)
+  const prior = host.round('prior', host.say('@Writer start the server'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  startJob('server')
+  host.finish('gb', 'The server is up.')
+  await waitRound(prior)
+  await request('pwsh-1', 'pwsh-2')
+  finishJob('pwsh-1')
+  await rt.settleRoomReports('r1')
+  assert.equal(host.agentOf('a').calls.length, 0)
+  finishJob('pwsh-2')
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
+test('stopping the member releases the native job report with a stopped outcome (#3791)', async (t) => {
+  const { host, request } = await startJobReport(t)
+  await request('pwsh-1')
+  assert.equal((await host.call('stop-member-work', { roomId: 'r1', botId: 'b' })).value, true)
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /Stopped before finishing: Writer/)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
 test('post_to_group from Chief outside a group waits across >15s parallel work, batch wake, and admin summary', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const lab = { id: 'r2', name: 'Lab', members: ['b', 'c', 'd'], mode: 'admin', admin: 'b', named: true, sessions: { b: 'lb', c: 'lc', d: 'ld' }, log: [], seq: 0, seen: {} }

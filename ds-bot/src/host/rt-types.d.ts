@@ -1776,6 +1776,8 @@ export interface HostRuntime {
   touchRoomWorkGrace: any
   /** @owner src/host/session-pool.js */
   touchSession: any
+  /** @owner src/host/room-reports.js */
+  trackingRoomReportIds: any
   /** @owner src/host/changes.js */
   turnChanges: any
   /** @owner src/host/turns.js */
