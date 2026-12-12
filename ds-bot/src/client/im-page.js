@@ -262,10 +262,13 @@ function AddView({ platform, roster, actions, onBack }) {
           field.options.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': value === id, onClick: () => set(field.key, id) }, t(label)))))
     }
     const label = t(field.label)
+    // A field with a hint shows the expected shape as its placeholder, and an
+    // optional one says so there, so an empty box never looks like a mistake.
+    const placeholder = `${field.hint ?? label}${field.optional === true ? ` · ${t('Optional')}` : ''}`
     return h(Row, { key: field.key, label, className: 'bt-im-field' },
       field.secret
         ? h('span', { className: 'bt-q-field bt-secret-field bt-im-secret' }, h(MaskedInput, { value: fields[field.key] ?? '', onChange: value => set(field.key, value), onEnter: add, label: field.hint ? `${field.hint}…` : label }))
-        : h('input', { className: 'bt-input', 'aria-label': label, placeholder: label, spellCheck: false, autoComplete: 'off', value: fields[field.key] ?? '', onChange: event => set(field.key, event.target.value), onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) add() } }))
+        : h('input', { className: 'bt-input', 'aria-label': `${label}${field.optional === true ? ` (${t('Optional')})` : ''}`, placeholder, title: field.optional === true ? t('Optional') : undefined, spellCheck: false, autoComplete: 'off', value: fields[field.key] ?? '', onChange: event => set(field.key, event.target.value), onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) add() } }))
   }
   return h(Subview, { title: t(shown.name), onBack },
     h('div', { className: 'bt-im-hero' }, h(ImMark, { id: platform, size: 44 }), h(Guide, { platform, domain: fields.domain })),

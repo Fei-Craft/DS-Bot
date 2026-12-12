@@ -19,6 +19,7 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     media: {},
     direct: null,
     redirectTo: undefined,
+    redirects: {},
     noClientMedia: false,
     batches: [],
     waiting: [],
@@ -96,13 +97,19 @@ function fakeMatrix({ userId = USER_ID } = {}) {
       if (isClientMedia || isLegacyMedia) {
         const serverName = segments[isClientMedia ? 5 : 4]
         const mediaId = segments[isClientMedia ? 6 : 5]
+        // The authenticated path can be missing entirely on older homeservers;
+        // that is the only case that may fall back to v3.
+        if (isClientMedia && session.noClientMedia === true) {
+          respond(res, 404, { errcode: 'M_UNRECOGNIZED', error: 'Unknown media path' })
+          return
+        }
         const bytes = session.media[`${serverName}/${mediaId}`]
-        if (bytes === undefined || (isClientMedia && session.noClientMedia === true)) {
-          respond(res, 404, { errcode: isClientMedia ? 'M_UNRECOGNIZED' : 'M_NOT_FOUND', error: 'Unknown media' })
+        if (bytes === undefined) {
+          respond(res, 404, { errcode: 'M_NOT_FOUND', error: 'Unknown media' })
           return
         }
         if (bytes === 'REDIRECT') {
-          respond(res, 302, {}, { location: session.redirectTo })
+          respond(res, 302, {}, { location: session.redirects?.[`${serverName}/${mediaId}`] ?? session.redirectTo })
           return
         }
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(bytes.length) })
@@ -520,11 +527,39 @@ test('a homeserver without the authenticated media endpoint falls back to v3', a
   } finally { handle.stop(); await api.close() }
 })
 
-test('a media redirect to a private address is refused', async () => {
+test('an image the homeserver refuses degrades to a note instead of wedging the cursor', async () => {
+  const api = await fakeMatrix()
+  const runtime = makeRuntime()
+  const got = []
+  const handle = matrix.connect(fields, envFor(api.api, runtime), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    api.push(batch('s1', [{
+      type: 'm.room.message',
+      event_id: '$gone',
+      sender: '@ann:example.test',
+      content: { msgtype: 'm.image', body: 'gone.png', url: 'mxc://example.test/gone', 'm.mentions': { user_ids: [USER_ID] } },
+    }], { state: crewState }))
+    await until(() => got.length === 1)
+    assert.deepEqual(got[0].images, [])
+    assert.deepEqual(got[0].files, [])
+    assert.match(got[0].text, /could not be downloaded/)
+    assert.match(got[0].text, /Unknown media/, 'the 404 body is read once and becomes the note')
+    // M_NOT_FOUND means the media is gone, not that the endpoint is missing.
+    assert.equal(api.calls.filter(call => call.segments.includes('download')).length, 1)
+    // The important part: the cursor moves on, so later messages still arrive.
+    await until(() => runtime.data.since === 's1')
+    api.push(batch('s2', [textEvent('$after', 'still here', { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
+    await until(() => got.length === 2)
+    assert.equal(got[1].text, 'still here')
+  } finally { handle.stop(); await api.close() }
+})
+
+test('an edit of an earlier message does not start a second turn', async () => {
   const api = await fakeMatrix()
   const got = []
-  api.media['example.test/media2'] = 'REDIRECT'
-  api.redirectTo = 'http://127.0.0.1:1/steal'
   const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
     onMessage: msg => got.push(msg),
     onStatus: () => {},
@@ -532,13 +567,52 @@ test('a media redirect to a private address is refused', async () => {
   try {
     api.push(batch('s1', [{
       type: 'm.room.message',
-      event_id: '$img2',
+      event_id: '$edited',
       sender: '@ann:example.test',
-      content: { msgtype: 'm.image', body: 'moved.png', url: 'mxc://example.test/media2', 'm.mentions': { user_ids: [USER_ID] } },
+      content: {
+        msgtype: 'm.text',
+        body: '* fixed a typo',
+        'm.new_content': { msgtype: 'm.text', body: 'fixed a typo' },
+        'm.relates_to': { rel_type: 'm.replace', event_id: '$original' },
+        'm.mentions': { user_ids: [USER_ID] },
+      },
     }], { state: crewState }))
+    api.push(batch('s2', [textEvent('$after', `@${USER_ID.slice(1)} next`, { mentions: { user_ids: [USER_ID] } })], { state: crewState }))
     await until(() => got.length === 1)
-    assert.match(got[0].text, /private address/)
-    assert.equal(api.calls.filter(call => call.path.includes('/steal')).length, 0, 'the redirect target was never requested')
+    assert.equal(got[0].messageId, '$after')
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a media redirect to a private address is refused in its dotted and IPv6 forms', async () => {
+  const api = await fakeMatrix()
+  const got = []
+  const targets = [
+    'http://127.0.0.1:1/steal',
+    'http://localhost.:1/steal',
+    'http://[::1]:1/steal',
+    'http://[::]:1/steal',
+    'http://[::ffff:127.0.0.1]:1/steal',
+    'http://[::ffff:7f00:1]:1/steal',
+  ]
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    for (const [index, target] of targets.entries()) {
+      const key = `example.test/m${index}`
+      api.media[key] = 'REDIRECT'
+      api.redirects[key] = target
+      api.push(batch(`s${index + 1}`, [{
+        type: 'm.room.message',
+        event_id: `$img-${index}`,
+        sender: '@ann:example.test',
+        content: { msgtype: 'm.image', body: `moved-${index}.png`, url: `mxc://${key}`, 'm.mentions': { user_ids: [USER_ID] } },
+      }], { state: crewState }))
+      await until(() => got.length === index + 1)
+      assert.match(got[index].text, /private address/, target)
+    }
+    assert.equal(api.calls.filter(call => call.path.includes('/steal')).length, 0, 'no redirect target was requested')
   } finally { handle.stop(); await api.close() }
 })
 

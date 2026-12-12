@@ -80,15 +80,18 @@ const errorOf = (response, body) => {
   return error
 }
 
-// IPv4 / IPv6 ranges a media redirect must never point at: a homeserver that
-// bounces a download to an internal address is the SSRF shape this refuses.
-const isPrivateHost = (hostname) => {
-  const host = String(hostname ?? '').replace(/^\[|\]$/g, '').toLowerCase()
-  if (host === '') return true
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true
-  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true
-  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true
-  if (/^fe[89ab][0-9a-f]:/.test(host)) return true
+// Expand an IPv6 literal to eight zero-padded groups so a mapped or unspecified
+// address compares the same however it was written (::1, 0:0:0:0:0:0:0:1,
+// ::ffff:7f00:1). A dotted tail (::ffff:127.0.0.1) is handled by the caller.
+const expandIpv6 = (host) => {
+  const [head, tail] = host.split('::')
+  const left = head === '' ? [] : head.split(':')
+  const right = tail === undefined ? [] : tail.split(':')
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+  return groups.map(group => group.padStart(4, '0')).join(':')
+}
+
+const ipv4IsPrivate = (host) => {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (v4 === null) return false
   const [a, b] = [Number(v4[1]), Number(v4[2])]
@@ -97,6 +100,39 @@ const isPrivateHost = (hostname) => {
     || (a === 172 && b >= 16 && b <= 31)
     || (a === 192 && b === 168)
     || (a === 100 && b >= 64 && b <= 127)
+}
+
+// IPv4 / IPv6 ranges a media redirect must never point at: a homeserver that
+// bounces a download to an internal address is the SSRF shape this refuses.
+// A host name that resolves to an internal address is not caught here: that
+// needs the resolver, and the redirect target is otherwise a public http(s) URL.
+const isPrivateHost = (hostname) => {
+  let host = String(hostname ?? '').trim().toLowerCase()
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  // The WHATWG URL keeps a trailing dot (localhost. is still localhost), so it
+  // goes before every name comparison.
+  host = host.replace(/\.+$/, '')
+  if (host === '') return true
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true
+  if (host.includes('.')) {
+    // An IPv4-mapped literal (::ffff:127.0.0.1) is checked as the address it maps.
+    const mapped = host.slice(host.lastIndexOf(':') + 1)
+    if (host.includes(':') && ipv4IsPrivate(mapped)) return true
+    return ipv4IsPrivate(host)
+  }
+  if (!host.includes(':')) return false
+  const groups = expandIpv6(host).split(':')
+  if (groups.length !== 8 || groups.some(group => !/^[0-9a-f]{4}$/.test(group))) return true
+  if (groups.every(group => group === '0000')) return true
+  if (groups.slice(0, 7).every(group => group === '0000') && groups[7] === '0001') return true
+  if (/^f[cd]/.test(groups[0])) return true
+  if (/^fe[89ab]/.test(groups[0])) return true
+  // ::ffff:7f00:1 is 127.0.0.1 written as groups; check the mapped IPv4 too.
+  if (groups.slice(0, 5).every(group => group === '0000') && groups[5] === 'ffff') {
+    const [hi, lo] = [Number.parseInt(groups[6], 16), Number.parseInt(groups[7], 16)]
+    return ipv4IsPrivate(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)
+  }
+  return false
 }
 
 // An mxc:// URL names one media id on one server. Both parts go into a request
@@ -411,9 +447,14 @@ export default {
       const first = await call(primary, { redirect: 'manual' })
       try {
         let response = first.response
+        let parsed
         if (response.status === 404) {
-          const { value } = await readJson(response, { allowInvalid: true })
-          if (trimmed(value?.errcode) === 'M_UNRECOGNIZED') {
+          // The body of a 404 is read once: a response cannot be read twice, and
+          // a deleted media id (M_NOT_FOUND) must degrade to a note, not wedge
+          // the cursor in a permanent "Body is unusable" retry (#3706).
+          const read = await readJson(response, { allowInvalid: true })
+          parsed = read.value
+          if (trimmed(parsed?.errcode) === 'M_UNRECOGNIZED') {
             const second = await call(legacy, { redirect: 'manual' })
             try {
               response = second.response
@@ -423,7 +464,7 @@ export default {
             }
           }
         }
-        return await consumeMedia(response, first.signal, limit)
+        return await consumeMedia(response, first.signal, limit, parsed)
       } finally {
         first.done()
       }
@@ -432,7 +473,8 @@ export default {
     // A media download may be answered with a redirect to object storage. The
     // target must be a public http(s) address, and the hop is made without the
     // access token: the homeserver's credential must not travel to a third party.
-    const consumeMedia = async (response, signal, limit) => {
+    // `parsed` is a body already read by the caller, so nothing is consumed twice.
+    const consumeMedia = async (response, signal, limit, parsed) => {
       let answer = response
       if (answer.status >= 300 && answer.status < 400) {
         const location = answer.headers?.get?.('location')
@@ -453,7 +495,7 @@ export default {
         }
       }
       if (!answer.ok) {
-        const { value } = await readJson(answer, { allowInvalid: true })
+        const value = parsed ?? (await readJson(answer, { allowInvalid: true })).value
         throw errorOf(answer, value)
       }
       const got = await readCappedBytes(answer, limit)

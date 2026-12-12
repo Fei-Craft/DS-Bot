@@ -91614,10 +91614,11 @@ function AddView({ platform, roster, actions, onBack }) {
       );
     }
     const label = t(field.label);
+    const placeholder = `${field.hint ?? label}${field.optional === true ? ` · ${t("Optional")}` : ""}`;
     return (0, import_react84.createElement)(
       Row2,
       { key: field.key, label, className: "bt-im-field" },
-      field.secret ? (0, import_react84.createElement)("span", { className: "bt-q-field bt-secret-field bt-im-secret" }, (0, import_react84.createElement)(MaskedInput, { value: fields[field.key] ?? "", onChange: (value) => set(field.key, value), onEnter: add, label: field.hint ? `${field.hint}…` : label })) : (0, import_react84.createElement)("input", { className: "bt-input", "aria-label": label, placeholder: label, spellCheck: false, autoComplete: "off", value: fields[field.key] ?? "", onChange: (event) => set(field.key, event.target.value), onKeyDown: (event) => {
+      field.secret ? (0, import_react84.createElement)("span", { className: "bt-q-field bt-secret-field bt-im-secret" }, (0, import_react84.createElement)(MaskedInput, { value: fields[field.key] ?? "", onChange: (value) => set(field.key, value), onEnter: add, label: field.hint ? `${field.hint}…` : label })) : (0, import_react84.createElement)("input", { className: "bt-input", "aria-label": `${label}${field.optional === true ? ` (${t("Optional")})` : ""}`, placeholder, title: field.optional === true ? t("Optional") : void 0, spellCheck: false, autoComplete: "off", value: fields[field.key] ?? "", onChange: (event) => set(field.key, event.target.value), onKeyDown: (event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing) add();
       } })
     );
