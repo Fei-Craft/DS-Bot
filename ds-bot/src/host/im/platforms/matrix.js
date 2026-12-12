@@ -234,8 +234,18 @@ async function request(env, base, token, path, { method = 'GET', body, raw, cont
 
 async function callJson(env, base, token, path, options) {
   const response = await request(env, base, token, path, options)
+  if (!response.ok) {
+    // An error page whose body stalls or resets must still map to its status and
+    // Retry-After: a failed read here is not the failure the caller needs.
+    let value
+    try {
+      ({ value } = await readJson(response, { allowInvalid: true, signal: options?.signal }))
+    } catch {
+      value = undefined
+    }
+    throw errorOf(response, value)
+  }
   const { ok, value } = await readJson(response, { allowInvalid: true, signal: options?.signal })
-  if (!response.ok) throw errorOf(response, value)
   // A 200 with an empty or truncated body is not an empty answer: returning the
   // fallback {} would look like success to the caller and hide the failure.
   if (!ok) throw Object.assign(new Error('Matrix answered an unreadable response'), { retryable: true })
@@ -330,10 +340,55 @@ export default {
     const json = async (path, options) => {
       const { response, signal, done } = await call(path, options)
       try {
+        if (!response.ok) {
+          // Keep the status and Retry-After even when the error body stalls or
+          // resets: losing them turned a 429 into an endless retry and a 401 into
+          // a transient-looking failure.
+          let value
+          try {
+            ({ value } = await readJson(response, { allowInvalid: true, signal }))
+          } catch {
+            value = undefined
+          }
+          throw errorOf(response, value)
+        }
         const { ok, value } = await readJson(response, { allowInvalid: true, signal })
-        if (!response.ok) throw errorOf(response, value)
         if (!ok) throw Object.assign(new Error('Matrix answered an unreadable response'), { retryable: true })
         return value
+      } finally {
+        done()
+      }
+    }
+
+    // A write is not idempotent and carries a fresh txn id every time: once the
+    // 2xx head arrived, a body-stage failure means the write may already have
+    // landed, so it is `unknown` (the host must not replay it with a new txn id)
+    // and a multi-part send carries the parts that did land.
+    const lostWrite = (message, parts) => Object.assign(
+      new Error(message),
+      { unknown: true, ...(parts !== undefined ? { parts } : {}) },
+    )
+
+    const writeJson = async (path, body, parts) => {
+      const { response, signal, done } = await call(path, { method: 'PUT', body })
+      try {
+        if (!response.ok) {
+          let value
+          try {
+            ({ value } = await readJson(response, { allowInvalid: true, signal }))
+          } catch {
+            value = undefined
+          }
+          throw errorOf(response, value)
+        }
+        let parsed
+        try {
+          parsed = await readJson(response, { allowInvalid: true, signal })
+        } catch {
+          throw lostWrite('Matrix accepted the write but the answer was lost', parts)
+        }
+        if (!parsed.ok) throw lostWrite('Matrix accepted the write but the answer was unreadable', parts)
+        return parsed.value
       } finally {
         done()
       }
@@ -764,14 +819,14 @@ export default {
       const parts = []
       let messageId
       for (const chunk of chunks) {
-        const sent = await json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
-          method: 'PUT',
-          body: { msgtype: 'm.text', body: chunk },
-        })
+        const sent = await writeJson(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
+          msgtype: 'm.text',
+          body: chunk,
+        }, parts)
         const id = trimmed(sent?.event_id)
-        // An answer without an event id is a failed send: the host must retry it
-        // rather than record an empty message id as delivered.
-        if (id === '') throw Object.assign(new Error('Matrix answered a send without an event id'), { retryable: true })
+        // A 2xx without an event id may still have been written: replaying it
+        // under a new txn id would duplicate the message.
+        if (id === '') throw lostWrite('Matrix accepted a send but its event id was lost', parts)
         messageId = id
         parts.push({ ids: [id], text: chunk })
       }
@@ -783,11 +838,19 @@ export default {
       if (bytes.byteLength === 0) throw permanent('Empty file')
       const name = String(file?.name ?? 'upload')
       const mediaType = String(file?.mediaType ?? 'application/octet-stream')
-      const uploaded = await json(`${MEDIA_API}/upload?filename=${encodeURIComponent(name)}`, {
-        method: 'POST',
-        raw: bytes,
-        contentType: mediaType,
-      })
+      let uploaded
+      try {
+        uploaded = await json(`${MEDIA_API}/upload?filename=${encodeURIComponent(name)}`, {
+          method: 'POST',
+          raw: bytes,
+          contentType: mediaType,
+        })
+      } catch (error) {
+        // Uploading again only leaves an orphan blob, so a timeout here is
+        // retryable: marking it unknown made the host drop the whole reply.
+        if (error?.unknown === true) throw Object.assign(new Error(error.message), { retryable: true })
+        throw error
+      }
       const contentUri = trimmed(uploaded?.content_uri)
       if (!contentUri.startsWith('mxc://')) throw new Error('Matrix did not return a content URI')
       return { contentUri, name, mediaType, size: bytes.byteLength, chat }
@@ -796,20 +859,17 @@ export default {
     const sendMedia = async (chat, file) => {
       const uploaded = await upload(chat, file)
       const isImage = uploaded.mediaType.startsWith('image/')
-      const sent = await json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
-        method: 'PUT',
-        body: {
-          msgtype: isImage ? 'm.image' : 'm.file',
-          body: uploaded.name,
-          ...(isImage ? {} : { filename: uploaded.name }),
-          url: uploaded.contentUri,
-          info: { mimetype: uploaded.mediaType, size: uploaded.size },
-        },
+      const sent = await writeJson(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
+        msgtype: isImage ? 'm.image' : 'm.file',
+        body: uploaded.name,
+        ...(isImage ? {} : { filename: uploaded.name }),
+        url: uploaded.contentUri,
+        info: { mimetype: uploaded.mediaType, size: uploaded.size },
       })
       const id = trimmed(sent?.event_id)
-      // A media send without an event id was not delivered: an empty message id
-      // would let the host record it as sent, so it fails like a text send.
-      if (id === '') throw Object.assign(new Error('Matrix answered a media send without an event id'), { retryable: true })
+      // A media send without an event id may still have been written; retrying
+      // under a new txn id could post the image twice.
+      if (id === '') throw lostWrite('Matrix accepted a media send but its event id was lost')
       return { messageId: id }
     }
 
@@ -819,18 +879,15 @@ export default {
       sendFile: (chat, file) => sendMedia(chat, file),
       edit: async (chat, messageId, { text, sentLength }) => {
         const body = editedText(text, sentLength)
-        const sent = await json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
-          method: 'PUT',
-          body: {
-            msgtype: 'm.text',
-            body: `* ${body}`,
-            'm.new_content': { msgtype: 'm.text', body },
-            'm.relates_to': { rel_type: 'm.replace', event_id: messageId },
-          },
+        const sent = await writeJson(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/send/m.room.message/${txnId()}`, {
+          msgtype: 'm.text',
+          body: `* ${body}`,
+          'm.new_content': { msgtype: 'm.text', body },
+          'm.relates_to': { rel_type: 'm.replace', event_id: messageId },
         })
-        // A 200 without the replacement event id means the edit was not written;
-        // swallowing it left the card silently stale.
-        if (trimmed(sent?.event_id) === '') throw Object.assign(new Error('Matrix answered an edit without an event id'), { retryable: true })
+        // A 200 without the replacement event id may still have been written;
+        // replaying it under a new txn id could apply the edit twice.
+        if (trimmed(sent?.event_id) === '') throw lostWrite('Matrix accepted an edit but its event id was lost')
       },
       typing: chat => json(`${CLIENT_API}/rooms/${encodeURIComponent(chat.key)}/typing/${encodeURIComponent(selfUserId)}`, {
         method: 'PUT',

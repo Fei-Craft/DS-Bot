@@ -24,6 +24,8 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     emptySend: false,
     emptyEdit: false,
     emptyMediaSend: false,
+    truncateCheck: false,
+    truncateWriteAfter: undefined,
     batches: [],
     waiting: [],
     failures: [],
@@ -34,6 +36,14 @@ function fakeMatrix({ userId = USER_ID } = {}) {
     if (at !== -1) session.waiting.splice(at, 1)
     res.writeHead(status, { 'content-type': 'application/json', ...headers })
     res.end(JSON.stringify(payload))
+  }
+  // Answer headers, then let the body die mid-stream: the head reached the
+  // client, so a read failure is a body-stage failure.
+  const truncate = (res, status, head) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'content-length': '64' })
+    res.write(head)
+    res.flushHeaders?.()
+    setTimeout(() => res.destroy(), 30)
   }
   const server = createServer((req, res) => {
     const chunks = []
@@ -56,6 +66,10 @@ function fakeMatrix({ userId = USER_ID } = {}) {
       }
       const path = url.pathname
       if (path === '/_matrix/client/v3/account/whoami') {
+        if (session.truncateCheck === true) {
+          truncate(res, 401, '{"errcode":"M_UNK')
+          return
+        }
         respond(res, 200, { user_id: userId })
         return
       }
@@ -85,6 +99,10 @@ function fakeMatrix({ userId = USER_ID } = {}) {
       }
       if (segments[3] === 'rooms' && segments[5] === 'send') {
         session.sentCount += 1
+        if (session.truncateWriteAfter !== undefined && session.sentCount > session.truncateWriteAfter) {
+          truncate(res, 200, '{"event_id":"$cut-')
+          return
+        }
         let body = {}
         try { body = JSON.parse(String(call.body ?? '{}')) } catch { body = {} }
         const isEdit = body?.['m.relates_to']?.rel_type === 'm.replace'
@@ -777,15 +795,15 @@ test('a reply quotes the message it answers and drops the old fallback prefix', 
   } finally { handle.stop(); await api.close() }
 })
 
-test('send refuses a 200 answer with no body instead of reporting an empty message id', async () => {
+test('send refuses a 200 answer with no body as an unknown write, not a delivery', async () => {
   const api = await fakeMatrix()
   api.emptySend = true
   const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), { onMessage: () => {}, onStatus: () => {} })
   try {
     await assert.rejects(
       handle.send({ key: ROOM }, { text: 'hello' }),
-      /unreadable response|without an event id/,
-      'a body-less 200 is a failed send, not a delivery',
+      error => error?.unknown === true,
+      'a body-less 200 is a write that may have landed, so it must not be replayed',
     )
     const sendCall = api.calls.find(call => call.segments.includes('send'))
     assert.ok(sendCall, 'the send was attempted')
@@ -799,8 +817,8 @@ test('a media send without an event id fails instead of reporting an empty messa
   try {
     await assert.rejects(
       handle.sendImage({ key: ROOM }, { data: Buffer.from('png'), mediaType: 'image/png' }),
-      error => error?.retryable === true,
-      'a media send needs an event id, exactly like a text send',
+      error => error?.unknown === true && /event id was lost/.test(error.message),
+      'a 2xx media send without an event id may have landed: replay would duplicate it',
     )
   } finally { handle.stop(); await api.close() }
 })
@@ -812,8 +830,8 @@ test('an edit without an event id fails instead of looking applied', async () =>
   try {
     await assert.rejects(
       handle.edit({ key: ROOM }, '$sent-1', { text: 'the answer' }),
-      error => error?.retryable === true,
-      'an edit that never got an event id was not written',
+      error => error?.unknown === true && /event id was lost/.test(error.message),
+      'a 2xx edit without an event id may have landed',
     )
   } finally { handle.stop(); await api.close() }
 })
@@ -843,6 +861,54 @@ test('an external direct message keeps its direct kind', async () => {
     await until(() => got.length === 1)
     assert.equal(got[0].chat.key, DIRECT)
     assert.equal(got[0].chat.kind, 'direct', 'an m.direct room is a direct chat even though it has two members')
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a send whose 2xx body is cut short is unknown and keeps the parts already sent', async () => {
+  const api = await fakeMatrix()
+  api.truncateWriteAfter = 2
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    // Three chunks: the first two land, the third gets 200 headers then a dead body.
+    const text = '中'.repeat(40000)
+    await assert.rejects(handle.send({ key: ROOM }, { text }), error => {
+      assert.equal(error?.unknown, true, 'a write that may have landed must not be replayed')
+      assert.equal(error?.parts?.length, 2, 'the parts that landed are reported')
+      assert.ok(error.parts.every(part => part.ids.length === 1 && part.text.length > 0))
+      return true
+    })
+  } finally { handle.stop(); await api.close() }
+})
+
+test('a 401 whose error body resets stays permanent and keeps its status', async () => {
+  const api = await fakeMatrix()
+  api.truncateCheck = true
+  try {
+    await assert.rejects(
+      matrix.check({ ...fields, homeserver: api.api }, envFor(api.api, makeRuntime())),
+      error => error?.permanent === true && error?.status === 401,
+      'a dead error body must not erase the status the host acts on',
+    )
+  } finally { await api.close() }
+})
+
+test('an upload timeout stays retryable instead of being dropped as unknown', async () => {
+  const api = await fakeMatrix()
+  const timingOut = (url, init) => {
+    if (String(url).includes('/media/v3/upload')) {
+      const error = new Error('The operation was aborted due to timeout')
+      error.name = 'TimeoutError'
+      throw error
+    }
+    return globalThis.fetch(url, init)
+  }
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime(), {}, timingOut), { onMessage: () => {}, onStatus: () => {} })
+  try {
+    await assert.rejects(
+      handle.sendImage({ key: ROOM }, { data: Buffer.from('png'), mediaType: 'image/png' }),
+      error => error?.unknown !== true,
+      'a timed-out upload is safe to retry',
+    )
   } finally { handle.stop(); await api.close() }
 })
 
