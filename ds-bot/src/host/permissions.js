@@ -26,7 +26,8 @@ export function install(rt) {
   }
 
   const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
-  const stagedSessions = new WeakMap()
+  // An adopted team rehydrates Bot and room objects while edits can be in flight.
+  const stagedSessions = new Map()
 
   // `name` may be a function: it is read once the agent resolves, so a change asked
   // for while the resolve ran wins over the one still being applied.
@@ -57,8 +58,19 @@ export function install(rt) {
   // without one keeps DSH's default. `room` is for a group Session not indexed yet.
   // Returns the preset it set, or undefined when it set none.
   async function applyPermission(bot, sessionId, room = roomOfSession(sessionId)) {
-    stagedSessions.get(bot)?.sessions.set(sessionId, room)
-    const name = () => room?.permission ?? bot.permission
+    const roomId = room?.id
+    const newBot = rt.botOf(bot.id) === undefined ? bot : undefined
+    const newRoom = rt.roomOf(roomId) === undefined ? room : undefined
+    stagedSessions.get(bot.id)?.sessions.set(sessionId, roomId)
+    const name = () => {
+      // A Session can be prepared before registration. Once registered, only
+      // the live owner supplies its preset, including after a store adoption.
+      const current = rt.botOf(bot.id) ?? newBot
+      const currentRoom = rt.roomOf(roomId) ?? newRoom
+      if (current === undefined || (roomId !== undefined && currentRoom === undefined)) return undefined
+      if (currentRoom?.members?.includes(bot.id) === false) return undefined
+      return currentRoom?.permission ?? current.permission
+    }
     if (presets() !== undefined && name()) return setPreset(sessionId, name)
     if (rt.state?.approvalPolicies?.[sessionId] !== undefined) await applyReviewPolicy(await rt.resolveAgent(sessionId))
   }
@@ -89,11 +101,11 @@ export function install(rt) {
     // The Bot's own chat may have background parts opened while it was busy: a stricter
     // preset must reach those live Sessions too, or the user would think it applied.
     // Group tasks follow their group's permission below (inheriting bot.permission if unset).
-    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId)]
+    const own = (current = bot) => [rt.chatOf(bot.id), ...activeTasksOf(current).filter(task => task.roomId === undefined).map(task => task.sessionId)]
       .filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
-    const groupSessions = () => [
+    const groupSessions = (current = bot) => [
       ...rt.groupSessionsOf(bot.id),
-      ...activeTasksOf(bot).filter(task => task.roomId !== undefined).map(task => task.sessionId),
+      ...activeTasksOf(current).filter(task => task.roomId !== undefined).map(task => task.sessionId),
     ].filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const cancelReviews = () => {
       rt.cancelApprovalReviews?.({ botId: bot.id })
@@ -104,17 +116,20 @@ export function install(rt) {
     }
     if (prepareOnly) {
       // New parts can initialize their preset before their current Session pointer is published.
-      const starting = stagedSessions.get(bot) ?? { edits: 0, sessions: new Map() }
-      stagedSessions.set(bot, starting)
+      const starting = stagedSessions.get(bot.id) ?? { edits: 0, sessions: new Map() }
+      stagedSessions.set(bot.id, starting)
       starting.edits++
       const ready = new Map()
-      const sessionKinds = () => {
-        const sessions = new Map(own().map(id => [id, false]))
-        const groups = new Map(groupSessions().map(id => [id, roomOfSession(id)]))
-        for (const [id, room] of starting.sessions) {
+      const sessionKinds = current => {
+        const sessions = new Map(own(current).map(id => [id, false]))
+        const groups = new Map(groupSessions(current).map(id => [id, roomOfSession(id)]))
+        for (const [id, roomId] of starting.sessions) {
           if (groups.has(id) || sessions.has(id)) continue
-          if (room === undefined) sessions.set(id, false)
-          else if (rt.roomOf(room.id) === room) groups.set(id, room)
+          if (roomId === undefined) sessions.set(id, false)
+          else {
+            const room = rt.roomOf(roomId)
+            if (room !== undefined && room.members?.includes(bot.id) !== false) groups.set(id, room)
+          }
         }
         for (const [id, room] of groups) if (!sessions.has(id) && room?.permission === undefined) sessions.set(id, true)
         return sessions
@@ -130,20 +145,23 @@ export function install(rt) {
         ready.set(id, { id, group, write })
       }
       const checkRequest = () => {
+        const current = rt.botOf(bot.id)
+        if (current === undefined) throw new Error('Unknown Bot')
         if (request.seq > mine) throw new Error('The permission changed while editing the Bot. Try again.')
+        return current
       }
       const refresh = async () => {
-        checkRequest()
-        for (const [id, group] of sessionKinds()) {
+        const current = checkRequest()
+        for (const [id, group] of sessionKinds(current)) {
           if (ready.get(id)?.group !== group) await prepare(id, group)
         }
       }
       const apply = () => {
-        checkRequest()
-        const current = sessionKinds()
+        const currentBot = checkRequest()
+        const current = sessionKinds(currentBot)
         if ([...current].some(([id, group]) => ready.get(id)?.group !== group)) return undefined
         const applied = []
-        const fallback = request.applied ?? presets().catalog().defaultPreset
+        const fallback = currentBot.permission ?? presets().catalog().defaultPreset
         try {
           for (const id of current.keys()) {
             const entry = ready.get(id)
@@ -169,7 +187,7 @@ export function install(rt) {
         }
         for (const { id } of applied) if (rt.state?.approvalPolicies) delete rt.state.approvalPolicies[id]
         cancelReviews()
-        bot.permission = wanted
+        currentBot.permission = wanted
         request.applied = wanted
         request.seq = mine
         return Promise.all([...current.keys()].map(async id => {
@@ -181,7 +199,7 @@ export function install(rt) {
         }))
       }
       const dispose = () => {
-        if (--starting.edits === 0) stagedSessions.delete(bot)
+        if (--starting.edits === 0 && stagedSessions.get(bot.id) === starting) stagedSessions.delete(bot.id)
       }
       return { refresh, apply, dispose }
     }
@@ -341,7 +359,10 @@ export function install(rt) {
     return next()
   }, { prepend: true })
 
-  const forgetBotPermissions = botId => requests.delete(botId)
+  const forgetBotPermissions = botId => {
+    requests.delete(botId)
+    stagedSessions.delete(botId)
+  }
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
   Object.assign(rt, { permissionCatalog, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy })
