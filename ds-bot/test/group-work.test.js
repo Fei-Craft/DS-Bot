@@ -1643,6 +1643,153 @@ test('a notice with no round running still explains the unwoken @ (#2659)', asyn
   assert.equal(host.agentOf('gc').calls.length, 0)
 })
 
+test('must_reach refuses a main bot post that would otherwise be delivered as a notice', async (t) => {
+  const host = await start(t)
+  const before = rt.roomOf('r1').log.length
+  // The admin and the Main Bot are exactly the callers the "Nobody would answer" guard skips,
+  // so without must_reach this post lands as a notice and wakes nobody, and only says so after.
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: 'Writer 应该接手文档', must_reach: true }, 'ga')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /wakes nobody/)
+  assert.equal(rt.roomOf('r1').log.length, before, 'a refused post writes no line')
+  assert.equal(host.agentOf('gb').calls.length, 0, 'and it calls nobody')
+})
+
+test('must_reach refuses a member post that reaches nobody, even without report_back', async (t) => {
+  const host = await start(t)
+  // The existing guard only runs for a member who asked for a report back (tools.js:1901);
+  // a member without one is posted silently today, so must_reach has to cover it too.
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: 'Writer 应该接手文档', must_reach: true }, 'gb')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.equal(host.agentOf('ga').calls.length, 0)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+})
+
+test('must_reach refuses a post that explicitly asked to be a notice', async (t) => {
+  const host = await start(t)
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '@Writer 只是通知', intent: 'notice', must_reach: true }, 'ga')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /"request"/, 'the only cure on this path is intent "request"')
+})
+
+test('must_reach is not cured by naming a member while reporting in the group', async (t) => {
+  const host = await start(t)
+  rt.live.set('ga', { info: { role: 'report', roomId: 'r1' } })
+  // While reporting in the room the post is a notice even with @Name in it, so the refusal
+  // must not offer "@Name" as the cure here.
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '@Writer 我这边跑完了', must_reach: true }, 'ga')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /"request"/, 'the only cure on this path is intent "request"')
+  assert.equal(host.agentOf('gb').calls.length, 0)
+})
+
+test('must_reach lets a post through once it names who should answer', async (t) => {
+  const host = await start(t)
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '@Writer 整理文档', must_reach: true }, 'ga')
+  assert.match(posted, /^Posted in "Ops"/)
+  assert.doesNotMatch(posted, /Refused|as a notice/)
+})
+
+test('must_reach lets an explicit request through, and it really wakes the room', async (t) => {
+  const host = await start(t)
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '大家看下这周的进度', intent: 'request', must_reach: true }, 'ga')
+  assert.match(posted, /^Posted in "Ops"/)
+  assert.doesNotMatch(posted, /Refused|as a notice/)
+  // Passing the guard has to mean somebody is reached. Without driving the round it starts and
+  // checking that its members were called, this test would also pass on a guard that let the
+  // post through and woke nobody -- the very regression must_reach exists to prevent.
+  const round = host.round('c-reach', host.takePost())
+  // The room is invited in order, one member at a time, so the first has to be called before
+  // the next one is.
+  await settle(() => host.agentOf('gb').calls.length === 1, SETTLE_MS, 'the request reaches the first member')
+  host.begin('gb')
+  host.finish('gb', '看过了，没问题。')
+  await settle(() => host.agentOf('gc').calls.length === 1, SETTLE_MS, 'and then the next member')
+  host.begin('gc')
+  host.finish('gc', '我这边也没问题。')
+  await waitRound(round)
+})
+
+test('must_reach lets a member post through when it names who should answer', async (t) => {
+  const host = await start(t)
+  // A member reaches exactly the members it names, so naming one must not be refused.
+  // Writer posts, so naming Writer itself would be excluded as the sender; name Tester.
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '@Tester 帮我看下文档', must_reach: true }, 'gb')
+  assert.match(posted, /^Posted in "Ops"/)
+  assert.doesNotMatch(posted, /Refused|as a notice/)
+})
+
+test('must_reach lets an @all post through from a main bot', async (t) => {
+  const host = await start(t)
+  // @all from a Main Bot or admin really does address every member, so refusing it would be
+  // the guard crying wolf on a post that reaches people.
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '@all 大家看下', must_reach: true }, 'ga')
+  assert.match(posted, /^Posted in "Ops"/)
+  assert.doesNotMatch(posted, /Refused|as a notice/)
+})
+
+test('must_reach refuses a member request that names nobody', async (t) => {
+  const host = await start(t)
+  // A member's "request" opens no call at all: openingCall only returns the members it names,
+  // so with no name nobody is woken even though the post is not a notice.
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '大家看下这周的进度', intent: 'request', must_reach: true }, 'gb')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /Main Bot|admin/)
+})
+
+test('must_reach refuses a member @all, which calls nobody either', async (t) => {
+  const host = await start(t)
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '@all 大家看下', must_reach: true }, 'gb')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /"@all"/, 'the refusal says a member @all reaches nobody')
+  assert.equal(host.agentOf('ga').calls.length, 0)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+})
+
+test('must_reach gives a member both cures, so following it once is enough', async (t) => {
+  const host = await start(t)
+  // Both causes at once: an explicit notice and a member who named nobody. Telling it only to
+  // change the intent would walk it straight into the member refusal below, so the message
+  // must carry both cures -- and doing exactly what it says must work.
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '大家看下这周的进度', intent: 'notice', must_reach: true }, 'gb')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /intent "request"/, 'it says to change the intent')
+  assert.match(refused, /As a member you must also name/, 'and that the member still has to name someone')
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '@Tester 看下这周的进度', intent: 'request', must_reach: true }, 'gb')
+  assert.match(posted, /^Posted in "Ops"/)
+  assert.doesNotMatch(posted, /Refused/)
+})
+
+test('must_reach gives a reporting member the same two cures', async (t) => {
+  const host = await start(t)
+  rt.live.set('gb', { info: { role: 'report', roomId: 'r1' } })
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '我这边跑完了', must_reach: true }, 'gb')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.match(refused, /intent "request"/, 'it says to change the intent')
+  assert.match(refused, /As a member you must also name/, 'and that the member still has to name someone')
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '@Tester 我这边跑完了', intent: 'request', must_reach: true }, 'gb')
+  assert.match(posted, /^Posted in "Ops"/)
+})
+
+test('must_reach answers a member before the older report_back guard does', async (t) => {
+  const host = await start(t)
+  // report_back: true takes this post out of the notice branch, so the older "Nobody would
+  // answer" guard is the one that would speak. The must_reach refusal answers first, and its
+  // advice has to be the one that actually works for a member.
+  const refused = await host.tool('post_to_group', { group: 'Ops', message: '只留个记录', report_back: true, must_reach: true }, 'gb')
+  assert.match(refused, /^Refused: nothing was posted\./)
+  assert.doesNotMatch(refused, /^Nobody would answer:/, 'the must_reach refusal speaks, not the older guard')
+  assert.match(refused, /A member wakes only the members it names/, 'and it carries the member guidance')
+})
+
+test('without must_reach a silent post is still delivered as a notice, unchanged', async (t) => {
+  const host = await start(t)
+  const posted = await host.tool('post_to_group', { group: 'Ops', message: '只留个记录' }, 'ga')
+  assert.equal(posted, 'Posted in "Ops" as a notice. Nobody answers it.')
+  const off = await host.tool('post_to_group', { group: 'Ops', message: '这条也一样', must_reach: false }, 'ga')
+  assert.equal(off, 'Posted in "Ops" as a notice. Nobody answers it.', 'an explicit false behaves exactly like leaving it out')
+})
+
 test('a member with no room thread is told in its own chat rather than losing the hint (#2659)', async (t) => {
   const host = await start(t)
   // No room thread: the round invited this member, so there is no room work to queue into.
