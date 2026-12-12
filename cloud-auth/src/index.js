@@ -1044,7 +1044,13 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
   try {
     return await routeRequest(request, env, url, { nowMs, fetchFn })
   } catch (err) {
-    console.error('cloud-auth unhandled error:', err?.message ?? String(err))
+    console.error('cloud-auth unhandled error:', JSON.stringify({
+      method: request.method,
+      pathname: url.pathname.slice(0, 128),
+      errorName: err?.name ?? 'Error',
+      message: err?.message ?? String(err),
+      stack: typeof err?.stack === 'string' ? err.stack : undefined,
+    }))
     return serviceUnavailableResponse(request, env, url.pathname)
   }
 }

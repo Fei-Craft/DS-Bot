@@ -838,11 +838,64 @@ test('D1 runtime errors return 503 error page for browser routes and 503 JSON fo
     assert.equal(tokenRes.headers.get('access-control-allow-origin'), 'https://relay.dsbot.app')
     assert.deepEqual(await tokenRes.json(), { error: 'temporarily_unavailable' })
 
-    // 5. refresh_tokens omits unused expires_at index to avoid extra D1 row writes per rotation
-    const idx = await baseEnv.DB.prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_refresh_tokens_expires'",
-    ).bind().first()
-    assert.equal(idx, null)
+    // 5. Browser form POST routes (/oauth2/authorize and /v1/device/verify) also return 503 HTML
+    const authorizePost = await handleRequest(new Request(`${ISSUER}/oauth2/authorize`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'text/html,application/xhtml+xml',
+        origin: ISSUER,
+      },
+      body: 'tx=dummy&csrf_token=dummy&decision=allow',
+    }), env, { nowMs: now + 4_000 })
+    assert.equal(authorizePost.status, 503)
+    assert.match(authorizePost.headers.get('content-type') ?? '', /^text\/html/i)
+    assert.match(await authorizePost.text(), /temporarily_unavailable/)
+
+    const deviceVerifyPost = await handleRequest(new Request(`${ISSUER}/v1/device/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'text/html,application/xhtml+xml',
+        origin: ISSUER,
+        cookie: `__Host-dsb_device_csrf=${'a'.repeat(32)}`,
+      },
+      body: 'tx=dev_dummy&csrf_token=dummy&decision=continue&user_code=ABCD-EFGH',
+    }), env, { nowMs: now + 5_000 })
+    assert.equal(deviceVerifyPost.status, 503)
+    assert.match(deviceVerifyPost.headers.get('content-type') ?? '', /^text\/html/i)
+    assert.match(await deviceVerifyPost.text(), /temporarily_unavailable/)
+
+    // 6. Synchronous throw from D1 binding is also caught and converted to 503
+    const syncThrowEnv = {
+      ...baseEnv,
+      DB: {
+        prepare() { throw new Error('sync D1 binding failure') },
+      },
+    }
+    const syncRes = await handleRequest(new Request(startUrl, {
+      headers: { accept: 'text/html' },
+    }), syncThrowEnv, { nowMs: now + 6_000 })
+    assert.equal(syncRes.status, 503)
+    assert.match(await syncRes.text(), /temporarily_unavailable/)
+
+    // 7. Reapplying schema.sql on an existing DB with idx_refresh_tokens_expires drops the unused index
+    const legacySql = new DatabaseSync(':memory:')
+    try {
+      legacySql.exec(SCHEMA)
+      legacySql.exec('CREATE INDEX idx_refresh_tokens_expires ON refresh_tokens(expires_at);')
+      const before = legacySql.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_refresh_tokens_expires'",
+      ).get()
+      assert.equal(before?.name, 'idx_refresh_tokens_expires')
+      legacySql.exec(SCHEMA)
+      const after = legacySql.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_refresh_tokens_expires'",
+      ).get()
+      assert.equal(after, undefined)
+    } finally {
+      legacySql.close()
+    }
   } finally {
     console.error = origError
     resetRateLimits()
