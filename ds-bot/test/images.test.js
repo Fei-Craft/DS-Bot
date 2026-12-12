@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { getEventListeners } from 'node:events'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { install as imagesInstall, assistantAnsweredMessages, formatOffloadedImageBlock, offloadedImageDeliveryHistory, offloadTargets } from '../src/host/images.js'
 import { install as servicesInstall } from '../src/host/deepseek-services.js'
 import { assembleLlmStream } from '../src/host/models.js'
@@ -73,6 +75,69 @@ test('image OCR retries transient TRANSPORT failures instead of caching a 2-minu
   const [line] = await rt.imagesForGroup([{ attachmentId: 'sha256:abcdef1234567890', name: 'shot.png' }], 'g1')
   assert.equal(calls, 2)
   assert.match(line, /Image: Retry banner\./)
+})
+
+test('a group stops waiting for a shared image without cancelling the reading', { timeout: 5_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const reading = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const signals = []
+  const warnings = []
+  const rt = {
+    ctx: { on: () => () => {}, llm: { resolveModelInfo: async () => ({ inputModalities: ['image'] }) } },
+    config: {}, home,
+    warn: (...args) => warnings.push(args),
+    catalog: async () => [{ ref: 'vision/mock', name: 'Vision', input: ['image'] }],
+    defaultRef: () => 'vision/mock',
+    tagUsage: messages => messages,
+    assembleLlm({ signal }) {
+      signals.push(signal)
+      started.resolve()
+      return reading.promise
+    },
+  }
+  imagesInstall(rt)
+  const attachment = { attachmentId: 'shared-image', name: 'shot.png' }
+  const formatFailure = new Error('attachment label unavailable')
+  const lateFormat = Promise.withResolvers()
+  const brokenLabel = {
+    ...attachment,
+    get name() {
+      lateFormat.resolve()
+      throw formatFailure
+    },
+  }
+  const stopped = new AbortController()
+  const continuing = new AbortController()
+  assert.equal(await rt.imagesForGroup([attachment], 'r0', AbortSignal.abort()), undefined)
+  assert.deepEqual(signals, [])
+
+  const first = rt.imagesForGroup([brokenLabel], 'r1', stopped.signal)
+  await started.promise
+  const second = rt.imagesForGroup([attachment], 'r2', continuing.signal)
+  assert.equal(getEventListeners(continuing.signal, 'abort').length, 1)
+  try {
+    stopped.abort()
+    assert.equal(await first, undefined)
+    assert.equal(getEventListeners(stopped.signal, 'abort').length, 0)
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].aborted, false)
+  } finally {
+    reading.resolve({ finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'Shared image text' }] })
+  }
+  const [line] = await second
+  assert.match(line, /Shared image text/)
+  await lateFormat.promise
+  await assert.rejects(rt.imagesForGroup([brokenLabel], 'r3', continuing.signal), formatFailure)
+  assert.equal(getEventListeners(continuing.signal, 'abort').length, 0)
+  continuing.abort()
+  assert.equal(signals[0].aborted, false)
+  assert.deepEqual(await rt.imagesForGroup([attachment], 'r3'), [line])
+  assert.equal(signals.length, 1)
+  const cache = join(home, 'ocr.json')
+  while (!existsSync(cache)) await delay(5, undefined, { signal: t.signal })
+  assert.deepEqual(warnings, [])
 })
 
 test('image OCR preserves failure.code and failure.status when vision LLM stream returns error', async (t) => {
