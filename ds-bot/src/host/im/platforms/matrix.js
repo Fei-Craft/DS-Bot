@@ -351,14 +351,17 @@ export default {
 
     const kindOfRoom = roomId => (directRooms.has(roomId) ? 'direct' : 'group')
 
-    // `m.direct` is the account data that says which rooms are direct chats; it
-    // is keyed by the user id (`{ '@bot:server': ['!room:server', …] }`), and the
-    // member count is not a substitute for it.
+    // `m.direct` is the account data that says which rooms are direct chats. The
+    // spec keys it by the other user (`{ '@peer:server': ['!room:server', …] }`),
+    // not by our own id, so every array in it names a direct room; the member
+    // count is no substitute.
     const applyDirect = (roomsById) => {
       if (roomsById === null || typeof roomsById !== 'object') return
-      const ids = Array.isArray(roomsById[selfUserId]) ? roomsById[selfUserId] : []
       directRooms.clear()
-      for (const id of ids) if (MATRIX_ROOM_ID.test(trimmed(id))) directRooms.add(trimmed(id))
+      for (const rooms of Object.values(roomsById)) {
+        if (!Array.isArray(rooms)) continue
+        for (const id of rooms) if (MATRIX_ROOM_ID.test(trimmed(id))) directRooms.add(trimmed(id))
+      }
       directLoaded = true
       saveDirect()
       for (const [roomId, meta] of rooms) rooms.set(roomId, { ...meta, kind: kindOfRoom(roomId) })

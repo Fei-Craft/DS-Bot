@@ -72,9 +72,9 @@ function fakeMatrix({ userId = USER_ID } = {}) {
         return
       }
       if (segments[5] === 'account_data' && segments[6] === 'm.direct') {
-        // The real structure is keyed by the user id, never by an empty key.
+        // The real structure is keyed by the other user's id, not by our own.
         if (session.direct === null) respond(res, 404, { errcode: 'M_NOT_FOUND', error: 'No direct rooms' })
-        else respond(res, 200, { [userId]: session.direct })
+        else respond(res, 200, { '@ann:example.test': session.direct })
         return
       }
       if (segments[3] === 'rooms' && segments[5] === 'state' && req.method === 'GET') {
@@ -815,6 +815,34 @@ test('an edit without an event id fails instead of looking applied', async () =>
       error => error?.retryable === true,
       'an edit that never got an event id was not written',
     )
+  } finally { handle.stop(); await api.close() }
+})
+
+test('an external direct message keeps its direct kind', async () => {
+  const api = await fakeMatrix()
+  const DIRECT = '!external-dm:example.test'
+  const got = []
+  // The account data keys each direct chat by the OTHER user, never by our id.
+  api.direct = [DIRECT]
+  api.stateEvents[DIRECT] = [{ type: 'm.room.member', state_key: '@ann:example.test', content: { membership: 'join' } }]
+  const handle = matrix.connect(fields, envFor(api.api, makeRuntime()), {
+    onMessage: msg => got.push(msg),
+    onStatus: () => {},
+  })
+  try {
+    api.push({
+      next_batch: 's1',
+      rooms: {
+        join: {
+          [DIRECT]: {
+            timeline: { events: [textEvent('$dm', 'hello without a mention')] },
+          },
+        },
+      },
+    })
+    await until(() => got.length === 1)
+    assert.equal(got[0].chat.key, DIRECT)
+    assert.equal(got[0].chat.kind, 'direct', 'an m.direct room is a direct chat even though it has two members')
   } finally { handle.stop(); await api.close() }
 })
 
