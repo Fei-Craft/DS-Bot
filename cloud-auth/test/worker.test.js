@@ -212,6 +212,8 @@ test('full Google desktop PKCE sign-in, /v1/me, refresh rotation, replay revocat
     })
     assert.equal(verified.ok, true)
     assert.equal(verified.claims.sub, tokens.user.id)
+    assert.equal(tokens.expires_in, 3600)
+    assert.equal(verified.claims.exp - verified.claims.iat, 3600)
 
     const meRes = await handleRequest(new Request(`${ISSUER}/v1/me`, {
       headers: { authorization: `Bearer ${tokens.access_token}` },
@@ -228,6 +230,7 @@ test('full Google desktop PKCE sign-in, /v1/me, refresh rotation, replay revocat
     assert.equal(refreshRes.status, 200)
     const rotated = await refreshRes.json()
     assert.notEqual(rotated.refresh_token, tokens.refresh_token)
+    assert.equal(rotated.expires_in, 3600)
 
     // 8. Replaying old refresh token revokes the entire family (including the newest token)
     const replayRefresh = await handleRequest(new Request(`${ISSUER}/v1/token`, {
@@ -767,5 +770,82 @@ test('mobile browser OAuth callback renders nonce-locked HTML handoff page with 
   } finally {
     resetRateLimits()
     env.DB.close()
+  }
+})
+
+test('D1 runtime errors return 503 error page for browser routes and 503 JSON for API routes instead of crashing the Worker', async () => {
+  const baseEnv = await makeEnv()
+  const now = Date.parse('2026-12-12T01:17:00Z')
+  const { challenge } = await pkcePair('d1-failure-verifier-'.padEnd(50, 'e'))
+  const brokenDb = {
+    prepare() {
+      const fail = async () => { throw new Error('D1_ERROR: Exceeded daily limit') }
+      return {
+        bind() { return { run: fail, first: fail, all: fail } },
+        run: fail,
+        first: fail,
+        all: fail,
+      }
+    },
+  }
+  const env = { ...baseEnv, DB: brokenDb }
+  const origError = console.error
+  console.error = () => {}
+
+  try {
+    // 1. Browser OAuth start with Accept: text/html (zh-CN) returns localized 503 HTML page
+    const startUrl = `${ISSUER}/v1/oauth/github/start?client_type=desktop&redirect_uri=${encodeURIComponent('http://127.0.0.1:45200/callback')}&code_challenge=${challenge}&code_challenge_method=S256`
+    const zhRes = await handleRequest(new Request(startUrl, {
+      headers: { accept: 'text/html,application/xhtml+xml', 'accept-language': 'zh-CN,zh;q=0.9' },
+    }), env, { nowMs: now })
+    assert.equal(zhRes.status, 503)
+    assert.equal(zhRes.headers.get('retry-after'), '60')
+    assert.equal(zhRes.headers.get('x-frame-options'), 'DENY')
+    assert.equal(zhRes.headers.get('cache-control'), 'no-store')
+    assert.match(zhRes.headers.get('content-type') ?? '', /^text\/html/i)
+    const zhHtml = await zhRes.text()
+    assert.match(zhHtml, /登录服务暂时不可用/)
+    assert.match(zhHtml, /temporarily_unavailable/)
+    assert.doesNotMatch(zhHtml, /<script\b/i)
+
+    // 2. Browser OAuth start with Accept: text/html (en-US) returns English 503 HTML page
+    const enRes = await handleRequest(new Request(startUrl, {
+      headers: { accept: 'text/html', 'accept-language': 'en-US,en;q=0.9' },
+    }), env, { nowMs: now + 1_000 })
+    assert.equal(enRes.status, 503)
+    assert.match(await enRes.text(), /Sign-in temporarily unavailable/)
+
+    // 3. Browser OAuth start without Accept: text/html returns 503 JSON
+    const jsonStart = await handleRequest(new Request(startUrl, {
+      headers: { accept: 'application/json' },
+    }), env, { nowMs: now + 2_000 })
+    assert.equal(jsonStart.status, 503)
+    assert.equal(jsonStart.headers.get('retry-after'), '60')
+    assert.deepEqual(await jsonStart.json(), { error: 'temporarily_unavailable' })
+
+    // 4. API token refresh always returns 503 JSON with CORS + Retry-After (even if Accept includes text/html)
+    const tokenRes = await handleRequest(new Request(`${ISSUER}/v1/token`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'text/html,application/json',
+        origin: 'https://relay.dsbot.app',
+      },
+      body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: 'dsbr_dummy' }),
+    }), env, { nowMs: now + 3_000 })
+    assert.equal(tokenRes.status, 503)
+    assert.equal(tokenRes.headers.get('retry-after'), '60')
+    assert.equal(tokenRes.headers.get('access-control-allow-origin'), 'https://relay.dsbot.app')
+    assert.deepEqual(await tokenRes.json(), { error: 'temporarily_unavailable' })
+
+    // 5. refresh_tokens omits unused expires_at index to avoid extra D1 row writes per rotation
+    const idx = await baseEnv.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_refresh_tokens_expires'",
+    ).bind().first()
+    assert.equal(idx, null)
+  } finally {
+    console.error = origError
+    resetRateLimits()
+    baseEnv.DB.close()
   }
 })

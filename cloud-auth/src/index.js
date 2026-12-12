@@ -41,7 +41,7 @@ import { getProvider, listConfiguredProviders } from './providers.js'
 const MAX_BODY_BYTES = 16 * 1024
 const AUTH_REQUEST_TTL_MS = 10 * 60_000
 const AUTH_CODE_TTL_MS = 2 * 60_000
-const ACCESS_TOKEN_TTL_SEC = 15 * 60
+const ACCESS_TOKEN_TTL_SEC = 60 * 60
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const DEFAULT_AUDIENCE = 'dsbot-cloud'
 const DEFAULT_MOBILE_REDIRECTS = ['dsbot://auth/callback']
@@ -834,8 +834,41 @@ async function handleLogout(request, env, nowMs) {
   return jsonResponse({ ok: true }, { status: 200, request, env })
 }
 
-export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn = fetch } = {}) {
-  const url = new URL(request.url)
+function isBrowserRoute(pathname) {
+  return pathname === '/oauth2/authorize'
+    || pathname === '/v1/device/verify'
+    || /^\/v1\/oauth\/[a-z0-9_-]+\/start$/.test(pathname)
+    || /^\/oauth\/[a-z0-9_-]+\/callback$/.test(pathname)
+    || /^\/oauth2\/login\/[a-z0-9_-]+$/.test(pathname)
+}
+
+function serviceUnavailableResponse(request, env, pathname) {
+  if (isBrowserRoute(pathname) && wantsHtml(request)) {
+    const lang = preferredLang(request)
+    return htmlResponse(renderErrorPage({
+      title: lang === 'zh' ? '登录服务暂时不可用' : 'Sign-in temporarily unavailable',
+      message: lang === 'zh'
+        ? '账号服务当前繁忙或正在维护，请稍后返回 DS Bot 重试。'
+        : 'The account service is temporarily unavailable. Please wait a moment and try again from DS Bot.',
+      code: 'temporarily_unavailable',
+      lang,
+    }), {
+      status: 503,
+      extraHeaders: {
+        'referrer-policy': 'no-referrer',
+        'retry-after': '60',
+      },
+    })
+  }
+  return jsonResponse({ error: 'temporarily_unavailable' }, {
+    status: 503,
+    request,
+    env,
+    extraHeaders: { 'retry-after': '60' },
+  })
+}
+
+async function routeRequest(request, env, url, { nowMs, fetchFn }) {
 
   if (request.method === 'OPTIONS') {
     const cors = corsHeaders(request, env)
@@ -999,6 +1032,21 @@ export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn 
   }
 
   return jsonResponse({ error: 'not_found' }, { status: 404, request, env })
+}
+
+export async function handleRequest(request, env, { nowMs = Date.now(), fetchFn = fetch } = {}) {
+  let url
+  try {
+    url = new URL(request.url)
+  } catch {
+    return jsonResponse({ error: 'invalid_request' }, { status: 400, request, env })
+  }
+  try {
+    return await routeRequest(request, env, url, { nowMs, fetchFn })
+  } catch (err) {
+    console.error('cloud-auth unhandled error:', err?.message ?? String(err))
+    return serviceUnavailableResponse(request, env, url.pathname)
+  }
 }
 
 export default {
