@@ -151,6 +151,42 @@ test('team-core pull serializes out-of-order replies, short-circuits unchanged l
   })
 })
 
+test('a permission catalog that arrives after the first poll replaces the start-up null', async () => {
+  // The host's preset service activates asynchronously, so the first answer can carry
+  // `permissions: null` while the service is fine. If that null could not be replaced,
+  // the drawer would keep claiming the profile has no presets.
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  const catalog = { presets: [{ id: 'read-only' }, { id: 'workspace-write' }], default: 'workspace-write' }
+  const responses = [
+    {
+      revision: 1,
+      modelsKey: 'm1',
+      liveKey: 'lk-null',
+      bots: [{ id: 'bot-a', sessionId: 'bot-a', parts: ['bot-a'] }],
+      rooms: [],
+      agents: [],
+      sections: [],
+      permissions: null,
+    },
+    {
+      revision: 1,
+      unchanged: true,
+      liveKey: 'lk-catalog',
+      permissions: catalog,
+    },
+  ]
+  const { pull } = createTeamPull({ call: async () => responses.shift(), store, storage })
+  assert.equal(await pull(), true)
+  assert.equal(store.roster.getSnapshot().permissions, null)
+  assert.equal(await pull(), true)
+  assert.deepEqual(store.roster.getSnapshot().permissions, catalog)
+
+  // The reverse transition counts too: a service that goes away must be visible.
+  const back = diffLiveRosterFields({ permissions: null }, { permissions: catalog })
+  assert.deepEqual(back, { permissions: null })
+})
+
 test('team-core pull propagates cloudAuth sign-in and sign-out across unchanged-revision live pulls', async () => {
   const storage = makeStorage()
   const store = createTeamStore({ storage })

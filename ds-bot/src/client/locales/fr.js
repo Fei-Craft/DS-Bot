@@ -2340,6 +2340,7 @@ export const FR = {
   "Failed": "Échec",
   "Request failed": "Échec de la requête",
   "Permissions are not available in this DeepSeek Harness": "Les autorisations ne sont pas disponibles dans ce DeepSeek Harness",
+  "Permission presets are unavailable in this profile.": "Les préréglages de permissions ne sont pas disponibles dans ce profil.",
   "Avatar image is too large": "L’image d’avatar est trop volumineuse",
   "A Bot needs a name": "Un Bot doit avoir un nom",
   "A Bot name cannot contain @, ` or a line break": "Le nom d’un Bot ne peut pas contenir @, ` ni de saut de ligne",

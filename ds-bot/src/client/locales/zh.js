@@ -3979,5 +3979,6 @@ const HOST_ZH = {
   'Remote port': '远端端口',
   'SSH port': 'SSH 端口',
   'Identity file': '私钥路径',
+  'Permission presets are unavailable in this profile.': '当前配置中没有可用的权限预设。',
 }
 Object.assign(ZH, HOST_ZH)

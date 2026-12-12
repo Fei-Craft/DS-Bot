@@ -258,10 +258,12 @@ export function BotDetails({ route, navigation }: any) {
         {error ? <Text style={[typeScale.small, { color: p.danger, marginTop: 10 }]}>{error}</Text> : null}
         <DetailTitle text={t('Model')} />
         <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
-        {permissions?.options && permissions.options.length > 0 ? (
+        {team !== null ? (
           <>
             <DetailTitle text={t('Permissions')} />
-            <PermissionPicker options={permissions.options} saved={bot.permission ?? permissions.defaultPreset} onPick={permission => void run('update-bot', { id: bot.id, permission })} />
+            {permissions?.options && permissions.options.length > 0
+              ? <PermissionPicker options={permissions.options} saved={bot.permission ?? permissions.defaultPreset} onPick={permission => void run('update-bot', { id: bot.id, permission })} />
+              : <Text style={[typeScale.small, { color: p.ink3 }]}>{t('Permission presets are unavailable in this profile.')}</Text>}
           </>
         ) : null}
         <DetailTitle text={t('Working folder')} />

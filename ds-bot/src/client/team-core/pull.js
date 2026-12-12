@@ -33,6 +33,9 @@ export const LIVE_ROSTER_FIELDS = [
   { key: 'speech', mode: 'boolean', fallback: false },
   { key: 'telemetryPrompt', mode: 'boolean', fallback: false },
   { key: 'releaseNotes', mode: 'json', fallback: null },
+  // The permission presets: absent until the host's preset service activates, so a
+  // start-up null must be replaceable by a later poll.
+  { key: 'permissions', mode: 'json', fallback: null },
 ]
 
 export function diffLiveRosterFields(value, base) {

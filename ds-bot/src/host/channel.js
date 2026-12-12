@@ -721,6 +721,10 @@ export function install(rt) {
       plugins: rt.pluginsSummary?.() ?? null,
       // Whether DSH's speech-to-text controller (Voice Input plugin) is active on this host.
       speech: Boolean(ctx.get?.('speechController')),
+      // The permission presets the drawer offers. Absent until the providing fiber finishes
+      // activating, and it can be absent on the first poll of a host that has them, so it
+      // rides on live(): a null latched at start-up would otherwise outlive the service.
+      permissions: rt.permissionCatalog?.() ?? null,
       // Pending DSH user-questions & plan-review requests (Classic sessions & own-window fallback).
       userQuestions: rt.userQuestionsView?.() ?? [],
       // User-authored queued messages per active Session (`next-turn` inbox).
