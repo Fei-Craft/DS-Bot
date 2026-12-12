@@ -2924,10 +2924,12 @@ test('restoring a previously deleted part session clears permanent hold on next 
     const book = `group-${room.id}`
     const img1 = { attachmentId: 'att-same-1', mimeType: 'image/png', name: 'image.png' }
     const img2 = { attachmentId: 'att-same-2', mimeType: 'image/png', name: 'image.png' }
+    // Reverse order: ONLY the SECOND same-named image's OCR was previously persisted.
+    // Must still enrich the FIRST image without duplicating the second image's reading.
     rt.ledger.append(book, {
       seq: 1,
       who: 'User',
-      text: '[Image "image.png", read by vision-mock:]\nOCR body for att-same-1\n[End of image "image.png"]',
+      text: '[Image "image.png", read by vision-mock:]\nOCR body for att-same-2\n[End of image "image.png"]',
       images: [img1, img2],
       rpcId: 'rpc-25-same-img',
       messageId: 'msg-25-same-img',
@@ -2941,9 +2943,13 @@ test('restoring a previously deleted part session clears permanent hold on next 
     await waitFor(() => delivered.length >= 1, 3000, 'delivery of duplicate-named images post')
     await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
 
-    assert.deepEqual(requestedIds, ['att-same-2'], 'second same-named image must still be sent to rt.imagesForGroup')
-    assert.ok(delivered[0].text.includes('OCR body for att-same-1'))
-    assert.ok(delivered[0].text.includes('OCR body for att-same-2'))
+    assert.ok(requestedIds.includes('att-same-1'), 'missing first same-named image must be sent to rt.imagesForGroup')
+    assert.ok(delivered[0].text.includes('OCR body for att-same-1'), 'missing first image OCR must be delivered')
+    assert.equal(
+      delivered[0].text.split('OCR body for att-same-2').length - 1,
+      1,
+      'already-present second image OCR must appear exactly once without duplication',
+    )
     await ctx.dispose()
   }
 })
