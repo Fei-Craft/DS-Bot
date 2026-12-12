@@ -3905,6 +3905,113 @@ test('legacy ACP agents switch models via session/set_model and fail on unknown 
   )
 })
 
+function catalogRetryEngine(t, { reply = { configOptions: [], models: { availableModels: [] } }, switchError, retryDelay } = {}) {
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', sessionPerProcess: true }, { catalogRetryDelayMs: retryDelay ?? 0 })
+  const workers = []
+  const spawnWorker = engine.spawnWorker.bind(engine)
+  t.mock.method(engine, 'spawnWorker', (...args) => {
+    const worker = spawnWorker(...args)
+    const requests = []
+    const peer = new JsonRpcPeer(request => {
+      requests.push(request)
+      const { id, method, params } = request
+      let response
+      if (method === 'session/new') response = { result: { ...reply, sessionId: 'fresh' } }
+      else if (method === 'session/load') response = { result: { ...reply, sessionId: params.sessionId } }
+      else if (method === 'session/set_config_option' || method === 'session/set_model') {
+        response = switchError === undefined ? { result: {} } : { error: switchError }
+      } else throw new Error(`Unexpected ACP request: ${method}`)
+      peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id, ...response }))
+    })
+    worker.caps.mcpMode = 'http'
+    worker.peer = peer
+    worker.ensure = async () => peer
+    workers.push({ requests, peer })
+    return worker
+  })
+  t.after(() => engine.close())
+  return { engine, workers }
+}
+
+const unknownCatalogModel = { code: -32602, message: 'Unknown model ID: alpha' }
+
+test('ACP empty catalog recovery respects peer and retained-entry pins', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, { switchError: unknownCatalogModel })
+  await engine.open('session', { cwd: tmpdir() })
+
+  for (const pin of [{ expectedPeer: workers[0].peer }, { expectedRetainedEntry: {} }]) {
+    await assert.rejects(engine.open('session', { cwd: tmpdir(), model: 'alpha', ...pin }), { code: 'LOCAL_AGENT_PEER_MISMATCH' })
+  }
+  assert.equal(workers.length, 1)
+  assert.equal(workers[0].peer.closeError, undefined)
+})
+
+for (const action of ['abort', 'forget', 'close']) {
+  test(`ACP empty catalog backoff is cancelled by ${action}`, { timeout: 5_000 }, async (t) => {
+    const { engine, workers } = catalogRetryEngine(t, { switchError: unknownCatalogModel, retryDelay: 30_000 })
+    const controller = new AbortController()
+    const cancelled = new Error('Opening cancelled')
+    const { promise: detached, resolve: markDetached } = Promise.withResolvers()
+    const opening = engine.open('session', {
+      cwd: tmpdir(), model: 'alpha', signal: controller.signal,
+      mcp: { url: 'http://127.0.0.1:1/mcp', token: 'fixture' },
+      onAttach: meta => { if (meta === undefined) markDetached() },
+    })
+    const rejected = assert.rejects(opening, action === 'abort' ? cancelled : { code: 'LOCAL_AGENT_EXIT' })
+    await Promise.race([detached, opening])
+    assert.ok(workers[0].peer.closeError, 'the rejected worker is closed before backoff')
+    if (action === 'abort') controller.abort(cancelled)
+    if (action === 'forget') engine.forget('session')
+    if (action === 'close') await engine.close()
+    await rejected
+    assert.equal(workers.length, 1)
+  })
+}
+
+test('ACP empty catalog preserves model-switch authentication errors without a legacy fallback', async (t) => {
+  for (const switchError of [
+    { code: -32602, message: 'Login required' },
+    { code: -32602, message: 'Request refused', data: { error: { code: 'auth_failed' } } },
+  ]) {
+    const { engine, workers } = catalogRetryEngine(t, { switchError })
+    await assert.rejects(engine.open('session', { cwd: tmpdir(), model: 'alpha' }), switchError)
+    assert.equal(workers.length, 1)
+    assert.deepEqual(workers[0].requests.map(request => request.method), ['session/new', 'session/set_config_option'])
+  }
+})
+
+test('ACP session/load can omit its catalog and still accept a model switch', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, { reply: {} })
+  const resumed = await engine.open('session', { cwd: tmpdir(), model: 'alpha', resumeId: 'previous', resumeOnly: true })
+  assert.equal(resumed.resumed, true)
+  assert.equal(resumed.acpSessionId, 'previous')
+  assert.equal(workers.length, 1)
+  assert.deepEqual(workers[0].requests.map(({ method, params }) => [method, params.sessionId, params.value]), [
+    ['session/load', 'previous', undefined],
+    ['session/set_config_option', 'previous', 'alpha'],
+  ])
+})
+
+test('ACP advertised model catalog keeps an unknown-model refusal without retry', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, {
+    reply: { models: { availableModels: [{ modelId: 'beta', name: 'Beta' }] } },
+    switchError: unknownCatalogModel,
+  })
+  await assert.rejects(engine.open('session', { cwd: tmpdir(), model: 'alpha' }), { code: 'LOCAL_AGENT_MODEL', message: /pick another model/i })
+  assert.equal(workers.length, 1)
+})
+
+test('ACP worker keeps the model config protocol after a rejected switch with no known variants', async (t) => {
+  const { engine, workers } = catalogRetryEngine(t, {
+    reply: { configOptions: [{ id: 'mode', category: 'mode', currentValue: 'ask' }] },
+    switchError: unknownCatalogModel,
+  })
+  engine.remember({ configOptions: [{ id: 'model', category: 'model', currentValue: 'beta' }] })
+  const session = await engine.open('session', { cwd: tmpdir() })
+  await assert.rejects(engine.workerOf(session).setOption(session, 'model', 'alpha'), unknownCatalogModel)
+  assert.deepEqual(workers[0].requests.map(request => request.method), ['session/new', 'session/set_config_option'])
+})
+
 test('switching ACP models resets effort tracking cleanly and ignores unapplied efforts', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-model-effort-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
