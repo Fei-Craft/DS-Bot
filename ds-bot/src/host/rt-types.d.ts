@@ -550,6 +550,8 @@ export interface HostRuntime {
   feedTap: any
   /** @owner src/host/delivery.js */
   fileText: any
+  /** @owner src/host/groups.js */
+  filterGroupLines: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
