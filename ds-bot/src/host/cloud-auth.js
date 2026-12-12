@@ -11,6 +11,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer } from '../shared/cloud-auth-issuer.js'
+import { preferredCallbackLang, sendOAuthCallbackPage } from './oauth-callback-page.js'
 
 export { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer }
 export const CLOUD_AUTH_PROVIDERS = Object.freeze(['google', 'github', 'zhihu'])
@@ -93,32 +94,26 @@ function parseManualCallbackUrl(rawUrl, expectedRedirectUri) {
   }
 }
 
-function callbackHtml({ ok, title, body }) {
-  const accent = ok ? '#00c972' : '#e02135'
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #fcfcfc; color: #141414; }
-  @media (prefers-color-scheme: dark) { body { background: #141414; color: #f2f2f2; } .card { background: #1d1d1d; border-color: rgba(255,255,255,.1); } .sub { color: rgba(242,242,242,.64); } }
-  .card { max-width: 380px; margin: 24px; padding: 24px; border-radius: 14px; border: 1px solid rgba(20,20,20,.1); background: #fff; text-align: center; }
-  .dot { width: 12px; height: 12px; border-radius: 50%; background: ${accent}; margin: 0 auto 14px; }
-  h1 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
-  .sub { margin: 0; font-size: 13px; line-height: 1.5; color: rgba(20,20,20,.64); }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="dot"></div>
-    <h1>${title}</h1>
-    <p class="sub">${body}</p>
-  </div>
-</body>
-</html>`
+function localizeCallbackOutcome({ ok, title, body }, lang) {
+  if (lang !== 'zh') return { ok, title, body }
+  if (ok) {
+    return { ok: true, title: '已登录 DS Bot', body: '你可以关闭此标签页并返回 DS Bot。' }
+  }
+  if (title === 'Sign-in could not be verified') {
+    return { ok: false, title: '无法验证本次登录', body: '请返回 DS Bot 重新发起登录。' }
+  }
+  if (title === 'Sign-in not completed') {
+    return {
+      ok: false,
+      title: '未完成登录',
+      body: body === 'This sign-in attempt was cancelled.' ? '本次登录已取消，可返回 DS Bot 重试。' : '你可以关闭此标签页并返回 DS Bot。',
+    }
+  }
+  return {
+    ok: false,
+    title: '登录失败',
+    body: body === 'You can close this tab and return to DS Bot.' ? '你可以关闭此标签页并返回 DS Bot。' : '请返回 DS Bot 重试。',
+  }
 }
 
 export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs } = {}) {
@@ -532,8 +527,16 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
           returnedError: parsed.searchParams.get('error'),
           returnedCode: parsed.searchParams.get('code') ?? '',
         })
-        res.writeHead(outcome.status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-          .end(callbackHtml({ ok: outcome.ok, title: outcome.title, body: outcome.body }))
+        const lang = preferredCallbackLang(req.headers['accept-language'])
+        const localized = localizeCallbackOutcome(outcome, lang)
+        sendOAuthCallbackPage(res, {
+          status: outcome.status,
+          ok: localized.ok,
+          title: localized.title,
+          body: localized.body,
+          lang,
+          closeConnection: true,
+        })
       })()
     })
 

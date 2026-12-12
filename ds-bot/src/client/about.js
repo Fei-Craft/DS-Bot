@@ -132,14 +132,14 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
       h('span', { className: 'bt-star-main' }, h('span', { className: 'bt-star-icon' }, h(StarLineIcon)), 'Star'),
       stars === null ? null : h('span', { className: 'bt-star-count' }, starCount(stars))) : null),
     repo ? h('p', { key: 'ask', className: 'bt-about-ask' }, t('If DS Bot helps you, a star on GitHub helps more people find it.')) : null,
-    h(Section, { key: 'updates', title: t('Updates') },
+    h(Section, { key: 'updates', title: t('Updates'), settingId: 'about-updates' },
       h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch && typeof update.ownApp?.autoUpdate === 'boolean'
-        ? h(Row, { label: t('Automatic updates') },
+        ? h(Row, { label: t('Automatic updates'), settingId: 'auto-update' },
             h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, onChange: on => run(actions.setOwnAppAutoUpdate(on)) }))
         : null,
       ownRow !== null && typeof update.ownApp?.channel === 'string' && typeof actions.setOwnAppUpdateChannel === 'function'
-        ? h(Row, { label: t('Update channel') },
+        ? h(Row, { label: t('Update channel'), settingId: 'update-channel' },
             h(SelectMenu, {
               'aria-label': t('Update channel'),
               value: update.ownApp.channel === 'alpha' ? 'alpha' : 'stable',
@@ -155,11 +155,11 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
         : null,
       dsh?.current ? h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown) }, dshControl) : null),
     h(Section, { key: 'links', title: t('Links') },
-      onStartTour ? h(Row, { label: t('Settings guide') }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: onStartTour }, h(CompassIcon), t('Start'))) : null,
+      onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: onStartTour }, h(CompassIcon), t('Start'))) : null,
       repo ? h(Row, { label: t('Source code'), hint: repo.replace(/^https:\/\//, '') }, h('a', linkProps(repo), h(GitHubMark), t('Open'))) : null,
       typeof actions.openReleaseNotes === 'function'
-        ? h(Row, { label: t('Release notes') }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
-        : update.notesUrl ? h(Row, { label: t('Release notes') }, h('a', linkProps(update.notesUrl), t('Open'))) : null,
+        ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
+        : update.notesUrl ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('a', linkProps(update.notesUrl), t('Open'))) : null,
       inlineFeedback ? null : h(Row, { label: t('Report a problem') }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('feedback') }, t('Open')))),
   ]
 }

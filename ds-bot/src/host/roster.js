@@ -560,6 +560,7 @@ export function install(rt) {
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
   const deletingRooms = new Set()
   const botDeleteHooks = []
+  const roomDeleteHooks = []
   const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
@@ -1813,6 +1814,7 @@ export function install(rt) {
       state.switching,
       state.questions,
       state.views,
+      state.resolvedViews,
       state.closedCards,
       state.closedCardSeqs,
       state.exchangeTurns,
@@ -1961,7 +1963,7 @@ export function install(rt) {
       }
       rt.roomInbox.delete(room.id)
       rt.dropGroupLines(room.id)
-      noteCleanups.push(rt.chatMapDropScope?.(room.id))
+      for (const entry of [...roomDeleteHooks]) noteCleanups.push(Promise.resolve().then(() => entry.hook(room.id)))
       await Promise.allSettled(noteCleanups)
       await rt.retirePartSwitchOrphans?.(allSessionIds)
         .catch(error => rt.warn('ds-bot: cleaning up fresh parts of deleted group %s failed: %s', room.name, error))
@@ -2100,7 +2102,7 @@ export function install(rt) {
     try {
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
-      for (const hook of botDeleteHooks) await hook(id)
+      for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
       await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot' })
@@ -2142,6 +2144,7 @@ export function install(rt) {
         for (const part of parts) {
           delete state.questions[part]
           if (state.views !== undefined) delete state.views[part]
+          if (state.resolvedViews !== undefined) delete state.resolvedViews[part]
           if (state.closedCards !== undefined) delete state.closedCards[part]
           if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[part]
           delete state.exchangeTurns[part]
@@ -2257,7 +2260,28 @@ export function install(rt) {
     agentPresetCatalog,
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
-    onBotDelete: hook => { botDeleteHooks.unshift(hook) },
+    onBotDelete: (hook) => {
+      const entry = { hook }
+      botDeleteHooks.unshift(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botDeleteHooks.indexOf(entry)
+        if (idx >= 0) botDeleteHooks.splice(idx, 1)
+      }
+    },
+    onRoomDelete: (hook) => {
+      const entry = { hook }
+      roomDeleteHooks.unshift(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = roomDeleteHooks.indexOf(entry)
+        if (idx >= 0) roomDeleteHooks.splice(idx, 1)
+      }
+    },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection,

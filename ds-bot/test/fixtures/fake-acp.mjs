@@ -498,12 +498,18 @@ async function runPrompt(session, prompt, requestId) {
   }
   if (text.includes('call-tool') || text.includes('two-calls')) {
     const server = session.mcp
+    session.pendingPrompt = requestId
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'mcp dsbot message_bot', kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } })
     try {
       const calls = text.includes('two-calls') ? 2 : 1
       const results = await Promise.all([...Array(calls)].map((_, i) => mcpCall(server, 'message_bot', { to: 'Chief', message: `hi ${i}` })))
+      if (text.includes('call-tool-stall')) {
+        return
+      }
+      if (session.pendingPrompt === requestId) delete session.pendingPrompt
       finish(`tool said: ${results.map(result => (result.content ?? []).map(block => block.text).join('')).join(' | ')}`)
     } catch (error) {
+      if (session.pendingPrompt === requestId) delete session.pendingPrompt
       finish(`tool failed: ${error.message}`)
     }
     return

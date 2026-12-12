@@ -1086,6 +1086,7 @@ test('PR #3128 R3 P2-2: classic-lazy ClassicPromptTrace keeps mounted after firs
     bundle: true,
     format: 'cjs',
     platform: 'browser',
+    nodePaths: [`${appDir}/node_modules`],
     write: false,
     logLevel: 'silent',
     external: ['react', 'react-dom'],
@@ -1094,9 +1095,6 @@ test('PR #3128 R3 P2-2: classic-lazy ClassicPromptTrace keeps mounted after firs
       setup(bundler) {
         bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({
           path: fileURLToPath(new URL('../ui/src/primitives.js', import.meta.url)),
-        }))
-        bundler.onResolve({ filter: /^deep-view\/(react|core)$/ }, (args) => ({
-          path: fileURLToPath(import.meta.resolve(args.path)),
         }))
         bundler.onLoad({ filter: /classic-lazy\.js$/ }, (args) => {
           const src = readFileSync(args.path, 'utf8')

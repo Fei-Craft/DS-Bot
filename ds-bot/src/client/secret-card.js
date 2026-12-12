@@ -479,7 +479,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
       : reason === 'wrong-passphrase'
         ? t('The passphrase in the environment or the passphrase file did not unlock the secrets.')
         : t('No passphrase was found at startup. Enter it here, or set DS_BOT_SECRETS_PASSPHRASE_FILE for unattended starts.')
-    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
       h('div', { className: 'bt-set-row bt-bs-stack' },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, t('Secrets are locked')),
@@ -489,7 +489,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
   }
   if (mode === 'encrypted') {
     const desc = t('Keys are stored encrypted. They stay decrypted in memory while DS Bot runs.')
-    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
       form === 'decrypt' && !readOnly
         ? [
             h('div', { key: 'hint', className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, desc)),
@@ -506,7 +506,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
             h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) { setForm('decrypt'); setPassphrase('') } } }, t('Turn off encryption')))))
   }
   const desc = t('Keys are stored in a file only this user can read, but the values are not encrypted.')
-  return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+  return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
     form === 'encrypt' && !readOnly
       ? [
           h('div', { key: 'hint', className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, desc)),
@@ -546,7 +546,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
     setRefreshed(false)
     void run(actions.secretRefreshExternal()).then(ok => { if (ok) setRefreshed(true) })
   }
-  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers' },
+  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers', settingId: 'secret-providers' },
     h('div', { className: 'bt-set-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Shell exposure'))),
       h('span', { className: 'bt-set-control' },
