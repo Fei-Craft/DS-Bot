@@ -575,3 +575,541 @@ test('cross-part eventSeq collision after /new-part never lets a sessionless leg
   const settledLegacyReconstructed = records.find(r => r.dispatch === 'pending' && r.rpcId === 'rpc-p2-settled-legacy')
   assert.equal(settledLegacyReconstructed, undefined, 'same-session legacy row with matching eventSession must remain covered')
 })
+
+test('persisted v0.4.10 cold-reconstructed pending rows (vault-redacted/sessionless legacy, interrupted pre-relay legacy, and #3742 room.log re-import with only cleanFloor) are pruned while modern post-floor crashes still recover (#3719)', async (t) => {
+  // Part A: upgraded v0.4.10 ledger already has persisted originTime pending rows for
+  // (1) vault-redacted eventSeq:undefined legacy round, (2) pre-relay interrupted v0.4.9 turn,
+  // and (3) sessionless legacy round — plus (4) a genuinely unsettled modern post-floor crash.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    t.after(() => ctx.dispose())
+    await rt.load()
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s7a'
+    const room = {
+      id: 'r7a',
+      name: 'PersistedDirty0410Room',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-7a' },
+      seen: { [admin.id]: 4 },
+      seq: 53,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    const t1 = 1_732_357_200_000
+    const t2 = 1_732_500_000_000
+    const t3 = 1_732_957_200_000
+    const t4 = 1_733_950_000_000
+
+    // Legacy v0.4.9 rounds: Round 1 has vault-redacted session line (no eventSeq/eventSession);
+    // Round 2 has sessionless session line (no eventSession).
+    rt.ledger.append(book, { event: 'anchor', id: 'anc-vault', from: 1, time: t1 + 10 })
+    rt.ledger.append(book, { seq: 1, who: 'User', text: 'Vault redacted prompt', session: true, time: t1 + 20 })
+    rt.ledger.append(book, { seq: 2, who: 'Chief', botId: admin.id, text: 'Vault reply', time: t1 + 200 })
+    rt.ledger.append(book, { event: 'round', from: 1, to: 2, passed: [], failed: [], time: t1 + 300 })
+
+    rt.ledger.append(book, { event: 'anchor', id: 'anc-no-sid', from: 3, time: t3 + 10 })
+    rt.ledger.append(book, { seq: 3, who: 'User', text: 'Early sessionless prompt', eventSeq: 9, session: true, time: t3 + 20 })
+    rt.ledger.append(book, { seq: 4, who: 'Chief', botId: admin.id, text: 'Early reply', time: t3 + 200 })
+    rt.ledger.append(book, { event: 'round', from: 3, to: 4, passed: [], failed: [], time: t3 + 300 })
+
+    // Persisted v0.4.10 cold-reconstructed dirty pending rows (all carrying originTime)
+    rt.ledger.append(book, {
+      seq: 50,
+      who: 'User',
+      text: 'Vault redacted prompt',
+      rpcId: 'rpc-vault',
+      messageId: 'msg-vault',
+      eventSeq: 1,
+      eventSession: roomSid,
+      originTime: t1,
+      dispatch: 'pending',
+      time: t4 - 300,
+    })
+    rt.ledger.append(book, {
+      seq: 51,
+      who: 'User',
+      text: 'Interrupted pre-relay legacy prompt',
+      rpcId: 'rpc-hist-abort',
+      messageId: 'msg-hist-abort',
+      eventSeq: 5,
+      eventSession: roomSid,
+      originTime: t2,
+      dispatch: 'pending',
+      time: t4 - 200,
+    })
+    rt.ledger.append(book, {
+      seq: 52,
+      who: 'User',
+      text: 'Early sessionless prompt',
+      rpcId: 'rpc-no-sid',
+      messageId: 'msg-no-sid',
+      eventSeq: 9,
+      eventSession: roomSid,
+      originTime: t3,
+      dispatch: 'pending',
+      time: t4 - 100,
+    })
+    // Legitimate modern post-floor crash (strictly after legacyFloor ev.seq=9)
+    rt.ledger.append(book, {
+      seq: 53,
+      who: 'User',
+      text: 'Modern unsettled crash after floor',
+      rpcId: 'rpc-modern-crash',
+      messageId: 'msg-modern-crash',
+      eventSeq: 15,
+      eventSession: roomSid,
+      originTime: t4,
+      dispatch: 'pending',
+      time: t4 + 10,
+    })
+    await rt.ledger.written(book)
+
+    const roomEvents = [
+      ...legacyRelayTurnEvents({ seqBase: 1, rpcId: 'rpc-vault', inboxId: 'msg-vault', text: 'Vault redacted prompt', from: 1, anchor: 'anc-vault', time: t1 }),
+      { seq: 5, type: 'user/message', time: t2, data: { id: 'msg-hist-abort', content: [{ type: 'text', text: 'Interrupted pre-relay legacy prompt' }], source: { kind: 'user', rpcId: 'rpc-hist-abort' } } },
+      { seq: 6, type: 'turn/end', time: t2 + 50, data: { reason: { kind: 'interrupted' } } },
+      ...legacyRelayTurnEvents({ seqBase: 9, rpcId: 'rpc-no-sid', inboxId: 'msg-no-sid', text: 'Early sessionless prompt', from: 3, anchor: 'anc-no-sid', time: t3 }),
+      { seq: 15, type: 'user/message', time: t4, data: { id: 'msg-modern-crash', content: [{ type: 'text', text: 'Modern unsettled crash after floor' }], source: { kind: 'user', rpcId: 'rpc-modern-crash' } } },
+    ]
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === roomSid) return { status: 'ok', persisted: true, events: roomEvents }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'only the modern post-floor crash should open a recovery round')
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery of modern post-floor crash')
+    await delay(50)
+
+    assert.equal(delivered.length, 1, 'none of the three persisted legacy dirty rows may be replayed')
+    assert.ok(delivered[0].text.includes('Modern unsettled crash after floor'))
+    const records = rt.ledger.records(book)
+    for (const seq of [50, 51, 52]) {
+      const skipped = records.find(r => r.event === 'dispatched' && r.targetSeq === seq && r.all === true && r.skipped === 'legacy-round-completed')
+      assert.ok(skipped, `persisted legacy dirty row seq ${seq} must be marked skipped: legacy-round-completed`)
+    }
+    const falselySkippedModern = records.find(r => r.event === 'dispatched' && r.targetSeq === 53 && r.skipped === 'legacy-round-completed')
+    assert.equal(falselySkippedModern, undefined, 'modern post-floor crash must not be skipped')
+  }
+
+  // Part B: #3742 room.log re-import with NO event:round, room.seen cleared (retireGroupSession),
+  // only room.cleanFloor preserved, and persisted v0.4.10 dirty pending + supersede rows already on disk.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    t.after(() => ctx.dispose())
+    await rt.load()
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s7b'
+    const tOld = 1_732_357_200_000
+    const tTail = 1_733_800_000_000
+    const room = {
+      id: 'r7b',
+      name: 'CleanFloorReimportedRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-7b' },
+      // Simulates retireGroupSession clearing room.seen while retaining room.cleanFloor.
+      seen: {},
+      cleanFloor: { [admin.id]: 196 },
+      seq: 199,
+      log: [
+        { seq: 195, who: 'User', text: 'Tail answered prompt', eventSeq: 9, eventSession: roomSid, session: true, time: tTail },
+      ],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    rt.ledger.append(book, { seq: 195, who: 'User', text: 'Tail answered prompt', eventSeq: 9, eventSession: roomSid, session: true, time: tTail })
+    // Buggy v0.4.10 already persisted dirty cold-reconstructed rows + session-claimed supersedes.
+    for (const [seq, rpcId, messageId, eventSeq, text, originTime] of [
+      [197, 'rpc-cf-ancient', 'msg-cf-ancient', 1, 'Ancient prompt before minSeq', tOld],
+      [198, 'rpc-cf-error', 'msg-cf-error', 5, 'Errored pre-relay prompt', tOld + 1000],
+      [199, 'rpc-cf-tail', 'msg-cf-tail', 9, 'Tail answered prompt', tTail],
+    ]) {
+      rt.ledger.append(book, {
+        seq,
+        who: 'User',
+        text,
+        rpcId,
+        messageId,
+        eventSeq,
+        eventSession: roomSid,
+        originTime,
+        dispatch: 'pending',
+        time: tTail + 5000 + seq,
+      })
+      rt.ledger.append(book, { event: 'supersede', targetSeq: seq, reason: 'session-claimed', time: tTail + 5100 + seq })
+    }
+    await rt.ledger.written(book)
+
+    const roomEvents = [
+      ...legacyRelayTurnEvents({ seqBase: 1, rpcId: 'rpc-cf-ancient', inboxId: 'msg-cf-ancient', text: 'Ancient prompt before minSeq', from: 10, anchor: 'anc-cf-10', time: tOld }),
+      { seq: 5, type: 'user/message', time: tOld + 1000, data: { id: 'msg-cf-error', content: [{ type: 'text', text: 'Errored pre-relay prompt' }], source: { kind: 'user', rpcId: 'rpc-cf-error' } } },
+      { seq: 6, type: 'turn/end', time: tOld + 1100, data: { reason: { kind: 'error' } } },
+      ...legacyRelayTurnEvents({ seqBase: 9, rpcId: 'rpc-cf-tail', inboxId: 'msg-cf-tail', text: 'Tail answered prompt', from: 195, anchor: 'anc-cf-195', time: tTail }),
+    ]
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === roomSid) return { status: 'ok', persisted: true, events: roomEvents }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    await delay(60)
+
+    assert.equal(opened, 0, 'cleanFloor-settled truncated ledger dirty rows must not open any recovery round')
+    assert.equal(delivered.length, 0, 'cleanFloor-settled truncated ledger dirty rows must not replay')
+    const records = rt.ledger.records(book)
+    for (const seq of [197, 198, 199]) {
+      const skipped = records.find(r => r.event === 'dispatched' && r.targetSeq === seq && r.all === true && r.skipped === 'legacy-round-completed')
+      assert.ok(skipped, `cleanFloor truncated dirty row seq ${seq} must be marked skipped: legacy-round-completed`)
+    }
+  }
+})
+
+function attachDurableMemberDelivery(ctx, rt, delivered, { onDeliver } = {}) {
+  const memberEvents = new Map()
+  ctx.sessionPersistence = {
+    open: async sid => ({
+      read: async () => ({ events: [...(memberEvents.get(sid) ?? [])] }),
+      close: async () => {},
+    }),
+  }
+  rt.readSessionEvidence = async sid => ({ status: 'ok', persisted: true, events: [...(memberEvents.get(sid) ?? [])] })
+  rt.deliver = async (args) => {
+    delivered.push(args)
+    const list = memberEvents.get(args.sessionId) ?? []
+    const ev = {
+      seq: list.length + 1,
+      type: 'user/message',
+      time: Date.now(),
+      data: {
+        content: [{ type: 'text', text: args.text }],
+        source: {
+          kind: 'bot',
+          role: 'room',
+          roomId: args.roomId,
+          ledgerDispatchSeqs: args.ledgerDispatchSeqs,
+          roomMessageIdentities: args.roomMessageIdentities,
+        },
+      },
+    }
+    list.push(ev)
+    memberEvents.set(args.sessionId, list)
+    const live = ctx.agents.get(args.sessionId)
+    if (live?._events) live._events.push(ev)
+    if (typeof onDeliver === 'function') await onDeliver(args)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+  return memberEvents
+}
+
+test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isolation against running image rounds, and idle batch splitting (#3719)', async (t) => {
+  // Part A: [imageA, plainB] without originTime:
+  // 1) while a plain round is running, plainB must NOT jump ahead of head imageA;
+  // 2) once idle, imageA starts in its own isolated round (not merged with plainB);
+  // 3) while the imageA round is running, plainB cannot join it and neither leaks imageA to plainB.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    t.after(() => ctx.dispose())
+    await rt.load()
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s8a'
+    const room = {
+      id: 'r8a',
+      name: 'ImageFifoIsolationRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-8a', [worker.id]: 'm-b2-8a' },
+      seen: {},
+      seq: 2,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    const imgA = { attachmentId: 'att-img-fifo-a', mimeType: 'image/png', name: 'secret-a.png' }
+    const now = Date.now()
+    // Neither record has originTime (e.g. written by reconstructOrphanedLedgerDispatch).
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: '@Chief inspect secret image A',
+      images: [imgA],
+      rpcId: 'rpc-img-a',
+      messageId: 'msg-img-a',
+      dispatch: 'pending',
+      time: now,
+    })
+    rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '@Writer plain follow-up B',
+      rpcId: 'rpc-plain-b',
+      messageId: 'msg-plain-b',
+      dispatch: 'pending',
+      time: now + 10,
+    })
+    await rt.ledger.written(book)
+
+    let releaseImageDelivery
+    let signalImageDeliveryStarted
+    const imageDeliveryStarted = new Promise((resolve) => { signalImageDeliveryStarted = resolve })
+    attachDurableMemberDelivery(ctx, rt, delivered, {
+      onDeliver: async () => {
+        if (delivered.length === 1) {
+          signalImageDeliveryStarted()
+          await new Promise((res) => { releaseImageDelivery = res })
+        }
+      },
+    })
+
+    // 1. Plain running round: head imageA must block plainB from overtaking it.
+    const plainRoundKey = `plain-${randomUUID()}`
+    const fakePlainRound = {
+      roomId: room.id,
+      starting: false,
+      closed: false,
+      slots: [],
+      started: [],
+      abort: new AbortController(),
+      nudge: () => {},
+    }
+    rt.roomProgress.set(plainRoundKey, fakePlainRound)
+
+    const joinedWhilePlainRunning = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(joinedWhilePlainRunning, 0, 'plainB behind head imageA must not overtake imageA into running plain round')
+    assert.equal(fakePlainRound.slots.length, 0, 'running plain round must stay untouched')
+    rt.roomProgress.delete(plainRoundKey)
+
+    // 2. Idle room: start imageA alone and pause delivery inside the running image round.
+    const openedFirst = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(openedFirst, 1, 'idle [imageA, plainB] must split so only imageA starts first')
+    await imageDeliveryStarted
+
+    // 3. While imageA round is active, plainB must not join it via recovery (reverse isolation).
+    const activeRound = [...rt.roomProgress.values()].find(r => r.roomId === room.id)
+    assert.equal(activeRound?.hasImages, true, 'running image round must record hasImages: true')
+    const joinedIntoImageRound = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(joinedIntoImageRound, 0, 'plainB must not join a running image-bearing round')
+    assert.equal(delivered.length, 1, 'plainB must not be delivered while imageA round is active')
+    assert.deepEqual(delivered[0].images, [imgA])
+
+    // Release imageA round, wait for seq 1 dispatch seal & round cleanup, then verify plainB runs cleanly without leaking imgA.
+    releaseImageDelivery()
+    await waitFor(
+      () => ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 1),
+      3000,
+      'imageA round completion and dispatch seal',
+    )
+    await delay(30)
+    if (delivered.length < 2) {
+      const openedSecond = await rt.recoverPendingRoomLedgerDispatches(room.id)
+      assert.equal(openedSecond, 1, 'plainB should open its own round once imageA round finishes')
+    }
+    await waitFor(() => delivered.length >= 2, 3000, 'delivery of plainB in separate round')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'plainB round completion')
+    assert.equal(delivered[1].toId, worker.id)
+    const thisRoundIdx = delivered[1].text.indexOf('This round so far')
+    assert.notEqual(thisRoundIdx, -1, 'plainB prompt should include current-round section')
+    const currentRoundSlice = delivered[1].text.slice(thisRoundIdx)
+    assert.ok(currentRoundSlice.includes('plain follow-up B'), 'plainB must run in its own round')
+    assert.equal(currentRoundSlice.includes('inspect secret image A'), false, 'imageA must not be in plainB current round')
+    await ctx.dispose()
+  }
+
+  // Part B: Idle [plainA, imageB] without originTime must also split into separate rounds.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s8b'
+    const room = {
+      id: 'r8b',
+      name: 'IdlePlainThenImageRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-8b', [worker.id]: 'm-b2-8b' },
+      seen: {},
+      seq: 2,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    const imgB = { attachmentId: 'att-img-idle-b', mimeType: 'image/png', name: 'chart-b.png' }
+    const now = Date.now()
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: '@Writer plain first A',
+      rpcId: 'rpc-plain-first',
+      messageId: 'msg-plain-first',
+      dispatch: 'pending',
+      time: now,
+    })
+    rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '@Chief image second B',
+      images: [imgB],
+      rpcId: 'rpc-img-second',
+      messageId: 'msg-img-second',
+      dispatch: 'pending',
+      time: now + 10,
+    })
+    await rt.ledger.written(book)
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'idle [plainA, imageB] must split so plainA runs without imageB')
+    await waitFor(
+      () => delivered.length >= 1
+        && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 1),
+      3000,
+      'plainA delivery and finish',
+    )
+    assert.ok(delivered[0].text.includes('plain first A'))
+    assert.deepEqual(delivered[0].images ?? [], [], 'plainA round must not include imageB')
+
+    await delay(30)
+    if (delivered.length < 2) {
+      const openedSecond = await rt.recoverPendingRoomLedgerDispatches(room.id)
+      assert.equal(openedSecond, 1, 'imageB should open in its own follow-up round')
+    }
+    await waitFor(() => delivered.length >= 2, 3000, 'delivery of imageB')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'imageB round finish')
+    assert.deepEqual(delivered[1].images, [imgB])
+    await ctx.dispose()
+  }
+})
+
+test('recovered logged image-only and file-bearing posts enrich room.log and member prompts with rt.imagesForGroup readings and fileLine summaries without duplicating existing text (#3719)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+
+  const roomSid = 'room-s9'
+  const room = {
+    id: 'r9',
+    name: 'EnrichRecoveredMediaRoom',
+    sessionId: roomSid,
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id],
+    sessions: { [admin.id]: 'm-b1-9' },
+    seen: {},
+    seq: 2,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+
+  let imagesForGroupCalls = 0
+  rt.imagesForGroup = async (attachments) => {
+    imagesForGroupCalls += 1
+    return attachments.map(att => `[Image ${att.name}, read by vision-mock:]\nScreenshot text for ${att.name}\n[End of image ${att.name}]`)
+  }
+
+  const book = `group-${room.id}`
+  const img1 = { attachmentId: 'att-img-only-1', mimeType: 'image/png', name: 'error-dialog.png' }
+  const file1 = { attachmentId: 'att-file-only-1', mimeType: 'application/pdf', name: 'report.pdf', bytes: 2048 }
+  // 1. Image-only + file-bearing recovered post with empty raw text (must be enriched).
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: '',
+    images: [img1],
+    files: [file1],
+    rpcId: 'rpc-empty-media',
+    messageId: 'msg-empty-media',
+    dispatch: 'pending',
+    time: Date.now(),
+  })
+  await rt.ledger.written(book)
+
+  const opened1 = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened1, 1)
+  await waitFor(
+    () => delivered.length >= 1
+      && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+      && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 1),
+    3000,
+    'delivery and seal of enriched image-only/file post',
+  )
+
+  assert.equal(imagesForGroupCalls, 1, 'rt.imagesForGroup must run once for recovered image-only post')
+  assert.ok(delivered[0].text.includes('Screenshot text for error-dialog.png'), 'member prompt must receive image reading')
+  assert.ok(delivered[0].text.includes('[File "report.pdf" (2048 bytes) attached]'), 'member prompt must receive fileLine summary')
+  const logLine1 = room.log.find(line => line.seq === 1)
+  assert.ok(logLine1?.text.includes('Screenshot text for error-dialog.png'), 'in-memory room.log must be updated with image reading')
+  assert.ok(logLine1?.text.includes('[File "report.pdf" (2048 bytes) attached]'), 'in-memory room.log must be updated with fileLine summary')
+
+  // 2. Post whose logged text already carries image reading and fileLine summary must NOT duplicate or re-call imagesForGroup.
+  const img2 = { attachmentId: 'att-img-dup-2', mimeType: 'image/png', name: 'already.png' }
+  const file2 = { attachmentId: 'att-file-dup-2', mimeType: 'text/plain', name: 'already.txt', bytes: 128 }
+  const alreadyText = 'Check this\n[Image already.png attached]\n[File "already.txt" (128 bytes) attached]'
+  rt.ledger.append(book, {
+    seq: 2,
+    who: 'User',
+    text: alreadyText,
+    images: [img2],
+    files: [file2],
+    rpcId: 'rpc-already-enriched',
+    messageId: 'msg-already-enriched',
+    dispatch: 'pending',
+    time: Date.now() + 100,
+  })
+  await rt.ledger.written(book)
+  await delay(30)
+
+  const opened2 = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened2, 1)
+  await waitFor(() => delivered.length >= 2, 3000, 'delivery of already-enriched post')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round 2 finish')
+
+  assert.equal(imagesForGroupCalls, 1, 'already-enriched logged post must not re-invoke rt.imagesForGroup')
+  const logLine2 = room.log.find(line => line.seq === 2)
+  assert.equal(logLine2?.text, alreadyText, 'already-enriched room.log text must not duplicate summaries')
+  await ctx.dispose()
+})
