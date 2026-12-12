@@ -18,9 +18,15 @@ async function waitFor(predicate, timeoutMs = 4000, label = 'condition') {
   assert.fail(`timed out waiting for ${label}`)
 }
 
+const homeDisposers = new Map()
+
 function makeHarness(t, { home: existingHome } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-3719-'))
-  if (!existingHome) t.after(() => rmSync(home, { recursive: true, force: true }))
+  let disposers = homeDisposers.get(home)
+  if (!existingHome) {
+    disposers = new Set()
+    homeDisposers.set(home, disposers)
+  }
 
   const ctx = fakeContext()
   const workspaces = new Map()
@@ -86,7 +92,17 @@ function makeHarness(t, { home: existingHome } = {}) {
     delivered.push(args)
     return { ok: true }
   }
-  t.after(() => ctx.stop?.())
+  const disposeCtx = () => ctx.dispose()
+  if (disposers) disposers.add(disposeCtx)
+  else t.after(disposeCtx)
+  if (!existingHome) {
+    t.after(async () => {
+      const fns = [...(homeDisposers.get(home) ?? [])]
+      homeDisposers.delete(home)
+      await Promise.allSettled(fns.map(fn => fn()))
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    })
+  }
 
   return { home, ctx, rt, agents, sessions, delivered }
 }
@@ -581,8 +597,7 @@ test('persisted v0.4.10 cold-reconstructed pending rows (vault-redacted/sessionl
   // (1) vault-redacted eventSeq:undefined legacy round, (2) pre-relay interrupted v0.4.9 turn,
   // and (3) sessionless legacy round — plus (4) a genuinely unsettled modern post-floor crash.
   {
-    const { ctx, rt, delivered } = makeHarness(t)
-    t.after(() => ctx.dispose())
+    const { rt, delivered } = makeHarness(t)
     await rt.load()
 
     const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
@@ -706,8 +721,7 @@ test('persisted v0.4.10 cold-reconstructed pending rows (vault-redacted/sessionl
   // Part B: #3742 room.log re-import with NO event:round, room.seen cleared (retireGroupSession),
   // only room.cleanFloor preserved, and persisted v0.4.10 dirty pending + supersede rows already on disk.
   {
-    const { ctx, rt, delivered } = makeHarness(t)
-    t.after(() => ctx.dispose())
+    const { rt, delivered } = makeHarness(t)
     await rt.load()
 
     const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
@@ -829,7 +843,6 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
   // 3) while the imageA round is running, plainB cannot join it and neither leaks imageA to plainB.
   {
     const { ctx, rt, delivered } = makeHarness(t)
-    t.after(() => ctx.dispose())
     await rt.load()
 
     const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
@@ -2953,6 +2966,61 @@ test('restoring a previously deleted part session clears permanent hold on next 
       1,
       'already-present second image OCR must appear exactly once without duplication',
     )
+    await ctx.dispose()
+  }
+
+  // Subcase C: OCR/filename containing `@Writer` must NEVER redirect a recovered post away from Admin.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s25c'
+    const room = {
+      id: 'r25c',
+      name: 'OcrMentionIsolationRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-25c', [worker.id]: 'm-b2-25c' },
+      seen: {},
+      seq: 1,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    rt.imagesForGroup = async attachments => attachments.map(
+      att => `[Image "${att.name}", read by vision-mock:]\nScreenshot mentions @Writer inside image\n[End of image "${att.name}"]`,
+    )
+
+    const book = `group-${room.id}`
+    const img = { attachmentId: 'att-ocr-mention-1', mimeType: 'image/png', name: 'screenshot.png' }
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: 'Please summarize this screenshot',
+      images: [img],
+      rpcId: 'rpc-25c-ocr',
+      messageId: 'msg-25c-ocr',
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await rt.ledger.written(book)
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1)
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery to Admin despite @Writer in OCR')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+
+    assert.deepEqual(delivered.map(d => d.toId), [admin.id], 'OCR @Writer must not redirect recovered post away from Admin')
+    assert.ok(delivered[0].text.includes('Screenshot mentions @Writer inside image'), 'Admin still receives full OCR text')
     await ctx.dispose()
   }
 })
