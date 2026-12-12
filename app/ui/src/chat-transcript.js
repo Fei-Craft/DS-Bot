@@ -1384,6 +1384,12 @@ export const Transcript = memo(function Transcript({
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
   }, [scrollerRef, messageJump, pinTail])
+  const onProgrammaticScroll = useCallback((delta) => {
+    const node = scrollerRef.current
+    if (!node || !Number.isFinite(delta) || delta === 0) return
+    lastScrollTopRef.current += delta
+    lastScrollEndRef.current = scrollEnd(node)
+  }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false) => {
     deferHeadRef.current = deferring
     dmVisibleRef.current = { count: visibleCount, hasEarlierBridge }
@@ -1617,6 +1623,7 @@ export const Transcript = memo(function Transcript({
               following,
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
+              onProgrammaticScroll,
               registry,
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,

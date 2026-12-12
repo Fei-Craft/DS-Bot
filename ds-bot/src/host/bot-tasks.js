@@ -1424,7 +1424,7 @@ export function install(rt) {
     return room?.members?.includes(botId) ? room.sessions?.[botId] : undefined
   }
   const cleanPrunedSession = (id) => {
-    for (const entries of [state.closedCards, state.closedCardSeqs, state.exchangeTurns, state.questions, state.views, state.switching]) {
+    for (const entries of [state.closedCards, state.closedCardSeqs, state.exchangeTurns, state.questions, state.views, state.resolvedViews, state.switching]) {
       if (entries !== undefined) delete entries[id]
     }
     admittedRpcIds.delete(id)
