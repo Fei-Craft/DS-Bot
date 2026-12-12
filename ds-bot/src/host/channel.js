@@ -211,6 +211,7 @@ const LANGUAGES = {
   es: 'Spanish (Español)',
   fr: 'French (Français)',
   de: 'German (Deutsch)',
+  ru: 'Russian (Русский)',
 }
 const RUN_STATS = ['sessionStats', 'tokenUsage', 'contextPressure']
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)

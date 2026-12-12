@@ -2,7 +2,7 @@
 // and the desktop renderer (app/ui/src/locale.js). Lives under app/src/ so electron-builder
 // ships it inside packaged desktop builds.
 
-const SUPPORTED = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
+const SUPPORTED = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru'])
 
 export function matchSupportedLocale(tag) {
   const lower = String(tag ?? '').trim().toLowerCase()

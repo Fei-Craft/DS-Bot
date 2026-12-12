@@ -63,6 +63,12 @@ class DsBotNotificationsModule(reactContext: ReactApplicationContext) : ReactCon
   }
 
   @ReactMethod
+  fun setUiLanguage(lang: String, promise: Promise) {
+    DsBotNotifyHelper.setUiLanguage(reactApplicationContext, lang)
+    promise.resolve(true)
+  }
+
+  @ReactMethod
   fun areNotificationsEnabled(promise: Promise) {
     promise.resolve(NotificationManagerCompat.from(reactApplicationContext).areNotificationsEnabled())
   }
