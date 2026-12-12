@@ -2610,18 +2610,37 @@ export function install(rt) {
     const list = Array.isArray(records) ? records : []
     const fallbackLines = list.length === 0 && Array.isArray(room?.log) ? room.log : []
     const lines = list.length > 0 ? list : fallbackLines
+    const coldReconstructedSeqs = new Set()
+    for (const rec of list) {
+      if (
+        rec !== null
+        && typeof rec === 'object'
+        && rec.event === undefined
+        && rec.dispatch === 'pending'
+        && Number.isFinite(rec.originTime)
+        && Number.isInteger(rec.seq)
+      ) {
+        coldReconstructedSeqs.add(rec.seq)
+      }
+    }
     let minSeq
     let maxBotReplySeq
     let hasLifecycleEvents = false
     let hasLegacyRound = false
     for (const rec of list) {
       if (rec === null || typeof rec !== 'object') continue
+      const isColdOnlyLifecycle = (
+        (rec.dispatch === 'pending' && Number.isFinite(rec.originTime))
+        || (rec.event === 'supersede' && coldReconstructedSeqs.has(rec.targetSeq))
+        || (rec.event === 'dispatched' && (rec.skipped === 'legacy-round-completed' || coldReconstructedSeqs.has(rec.targetSeq)))
+      )
       if (
-        rec.event === 'round'
-        || rec.event === 'anchor'
-        || rec.event === 'dispatched'
-        || rec.event === 'supersede'
-        || rec.dispatch === 'pending'
+        !isColdOnlyLifecycle
+        && (rec.event === 'round'
+          || rec.event === 'anchor'
+          || rec.event === 'dispatched'
+          || rec.event === 'supersede'
+          || rec.dispatch === 'pending')
       ) {
         hasLifecycleEvents = true
       }
@@ -2637,6 +2656,7 @@ export function install(rt) {
     }
     for (const rec of lines) {
       if (rec === null || typeof rec !== 'object' || rec.event !== undefined) continue
+      if (Number.isInteger(rec.seq) && coldReconstructedSeqs.has(rec.seq)) continue
       if (Number.isInteger(rec.seq)) {
         if (minSeq === undefined || rec.seq < minSeq) minSeq = rec.seq
         if (typeof rec.botId === 'string' && rec.botId !== '' && (maxBotReplySeq === undefined || rec.seq > maxBotReplySeq)) {
@@ -2656,6 +2676,7 @@ export function install(rt) {
         rec !== null
         && typeof rec === 'object'
         && rec.event === undefined
+        && !(rec.dispatch === 'pending' && Number.isFinite(rec.originTime))
         && ((normRpc !== '' && typeof rec.rpcId === 'string' && rec.rpcId.trim() === normRpc)
           || (normInbox !== '' && typeof rec.messageId === 'string' && rec.messageId.trim() === normInbox)
           || (Number.isInteger(eventSeq) && rec.eventSeq === eventSeq && typeof eventSession === 'string' && eventSession !== '' && rec.eventSession === eventSession))
@@ -2664,7 +2685,9 @@ export function install(rt) {
     }
     if (!hasLifecycleEvents && Number.isInteger(room?.seq) && room.seq >= relayFrom) {
       const seenValues = Object.values(room?.seen ?? {})
+      const floorValues = Object.values(room?.cleanFloor ?? {})
       const anyMemberSeenPast = seenValues.some(seq => Number.isInteger(seq) && seq >= relayFrom)
+        || floorValues.some(seq => Number.isInteger(seq) && seq >= relayFrom)
       const hasBotReplyPast = maxBotReplySeq !== undefined && maxBotReplySeq > relayFrom
       if (anyMemberSeenPast || hasBotReplyPast) return true
     }
@@ -2704,6 +2727,119 @@ export function install(rt) {
       return turn.ev.seq < floor.maxSettledSeq
     }
     return floor.maxSettledIndex >= 0 && index < floor.maxSettledIndex
+  }
+  const pruneSettledLegacyColdPendingDispatches = (room, eventsBySession) => {
+    if (
+      room === undefined
+      || disposed
+      || rt.deletingRooms?.has(room.id)
+      || rt.readOnly?.() !== undefined
+      || !(eventsBySession instanceof Map)
+      || eventsBySession.size === 0
+    ) return 0
+    const book = bookOf(room.id)
+    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return 0
+    const records = rt.ledger?.records?.(book) ?? []
+    if (records.length === 0) return 0
+    const { dispatchedAll } = dispatchedStateOf(records)
+    const coldPending = records.filter(record => (
+      record !== null
+      && typeof record === 'object'
+      && record.kind === undefined
+      && record.botId === undefined
+      && record.session !== true
+      && record.event === undefined
+      && record.dispatch === 'pending'
+      && Number.isInteger(record.seq)
+      && Number.isFinite(record.originTime)
+      && dispatchedAll?.has(record.seq) !== true
+      && !isRoomIdentityCancelled(room, { inboxId: record.messageId, rpcId: record.rpcId })
+      && (typeof rt.ledger.isPersisted !== 'function' || rt.ledger.isPersisted(book, record) === true)
+      && !hasInFlightRoomDrainSeq(room.id, record.seq)
+    ))
+    if (coldPending.length === 0) return 0
+    const historySummary = summarizeRoomLedgerHistory(room, records)
+    const sessionAnalyses = new Map()
+    const analyzeSession = (sid) => {
+      if (sessionAnalyses.has(sid)) return sessionAnalyses.get(sid)
+      const events = eventsBySession.get(sid)
+      if (!Array.isArray(events) || events.length === 0) {
+        sessionAnalyses.set(sid, undefined)
+        return undefined
+      }
+      const turns = collectUnhandledNativeRoomTurns(events, { includeOpenTurn: true, includeAsyncRelayed: true })
+      const legacyFloor = computeLegacySettledEventFloor(turns, room, records, historySummary, sid)
+      const byRpc = new Map()
+      const byInbox = new Map()
+      const bySeq = new Map()
+      for (let index = 0; index < turns.length; index += 1) {
+        const turn = turns[index]
+        const entry = { turn, index }
+        if (typeof turn.rpcId === 'string' && turn.rpcId !== '' && !byRpc.has(turn.rpcId)) byRpc.set(turn.rpcId, entry)
+        if (typeof turn.inboxId === 'string' && turn.inboxId !== '' && !byInbox.has(turn.inboxId)) byInbox.set(turn.inboxId, entry)
+        if (Number.isInteger(turn.ev?.seq) && !bySeq.has(turn.ev.seq)) bySeq.set(turn.ev.seq, entry)
+      }
+      const analysis = { sid, legacyFloor, byRpc, byInbox, bySeq }
+      sessionAnalyses.set(sid, analysis)
+      return analysis
+    }
+    const currentRoomSid = rt.sessionOfRoom(room)
+    const fallbackSids = []
+    if (typeof currentRoomSid === 'string' && currentRoomSid !== '') fallbackSids.push(currentRoomSid)
+    for (let i = (room.parts?.length ?? 0) - 1; i >= 0; i -= 1) {
+      const partSid = room.parts[i]?.sessionId
+      if (typeof partSid === 'string' && partSid !== '' && !fallbackSids.includes(partSid)) fallbackSids.push(partSid)
+    }
+    let pruned = 0
+    for (const record of coldPending) {
+      const normRpc = typeof record.rpcId === 'string' ? record.rpcId.trim() : ''
+      const normInbox = typeof record.messageId === 'string' ? record.messageId.trim() : ''
+      const hasEventSession = typeof record.eventSession === 'string' && record.eventSession !== ''
+      const candidateSids = hasEventSession ? [record.eventSession] : fallbackSids
+      let settled = false
+      for (const sid of candidateSids) {
+        const analysis = analyzeSession(sid)
+        if (analysis === undefined) continue
+        let matched = (normRpc !== '' ? analysis.byRpc.get(normRpc) : undefined)
+          ?? (normInbox !== '' ? analysis.byInbox.get(normInbox) : undefined)
+        if (matched === undefined && hasEventSession && Number.isInteger(record.eventSeq)) {
+          const seqCandidate = analysis.bySeq.get(record.eventSeq)
+          if (
+            seqCandidate !== undefined
+            && (normRpc === '' || seqCandidate.turn.rpcId === '' || seqCandidate.turn.rpcId === normRpc)
+            && (normInbox === '' || seqCandidate.turn.inboxId === '' || seqCandidate.turn.inboxId === normInbox)
+          ) {
+            matched = seqCandidate
+          }
+        }
+        if (matched === undefined) continue
+        const { turn, index } = matched
+        if (turn.asyncRelay === true) {
+          const query = {
+            rpcId: normRpc || turn.rpcId,
+            inboxId: normInbox || turn.inboxId,
+            relayAnchor: turn.relayAnchor,
+            relayFrom: turn.relayFrom,
+            eventSeq: Number.isInteger(record.eventSeq) ? record.eventSeq : turn.ev?.seq,
+            eventSession: sid,
+          }
+          if (
+            isAsyncRelayCoveredByCompletedRound(records, { ...query, legacyOnly: true })
+            || isHistoricalAsyncRelaySettledInTruncatedLedger(room, records, historySummary, query)
+          ) {
+            settled = true
+          }
+        } else if (isBeforeLegacySettledFloor(turn, index, analysis.legacyFloor)) {
+          settled = true
+        }
+        break
+      }
+      if (settled) {
+        markRoomLedgerDispatched(room, record.seq, { all: true, skipped: 'legacy-round-completed' })
+        pruned += 1
+      }
+    }
+    return pruned
   }
   // Reconstructs durable `dispatch: 'pending'` ledger handovers from persisted room session
   // events when a native room turn lacks a non-session ledger dispatch row — whether the turn
@@ -5536,8 +5672,8 @@ export function install(rt) {
       ))
       const missing = []
       for (const seq of [...slot.ledgerDispatchSeqs].filter(Number.isInteger).sort((a, b) => a - b)) {
-        const rec = rt.ledger?.record?.(book, seq)
-          ?? (room.log ?? []).find(line => line.seq === seq)
+        const rec = (room.log ?? []).find(line => line.seq === seq)
+          ?? rt.ledger?.record?.(book, seq)
         if (rec === undefined || rec.event !== undefined || hasLineFor(rec)) continue
         const line = cutLine(rec)
         missing.push(line)
@@ -6512,14 +6648,17 @@ export function install(rt) {
   }
 
   const postHasReferences = post => (post?.references?.length ?? 0) > 0
+  const postHasImages = post => (post?.images?.length ?? 0) > 0 || (post?.record?.images?.length ?? 0) > 0
+  const postRequiresIsolatedRound = post => postHasReferences(post) || postHasImages(post)
   const roundHasReferences = round => (round?.references?.length ?? 0) > 0 || round?.hasReferences === true
-  const canRoundAdmitNewUserLine = round => !round?.kickoff && !roundHasReferences(round)
+  const roundHasImages = round => round?.hasImages === true
+  const canRoundAdmitNewUserLine = round => !round?.kickoff && !roundHasReferences(round) && !roundHasImages(round)
   const splitRoundBatch = (queued) => {
     const list = Array.isArray(queued) ? queued : []
-    if (list.length <= 1 || !list.some(postHasReferences)) return { batch: list, rest: [] }
-    const firstRefAt = list.findIndex(postHasReferences)
-    if (firstRefAt === 0) return { batch: [list[0]], rest: list.slice(1) }
-    return { batch: list.slice(0, firstRefAt), rest: list.slice(firstRefAt) }
+    if (list.length <= 1 || !list.some(postRequiresIsolatedRound)) return { batch: list, rest: [] }
+    const firstIsolatedAt = list.findIndex(postRequiresIsolatedRound)
+    if (firstIsolatedAt === 0) return { batch: [list[0]], rest: list.slice(1) }
+    return { batch: list.slice(0, firstIsolatedAt), rest: list.slice(firstIsolatedAt) }
   }
 
   async function drainRoomInbox(room, round, agent, signal) {
@@ -7554,6 +7693,7 @@ export function install(rt) {
       starting: true,
       startedAt: Date.now(),
       hasReferences: batch.some(postHasReferences),
+      hasImages: batch.some(postHasImages),
       abort: controller,
       userIdentities: new Set(
         batch
@@ -7738,6 +7878,31 @@ export function install(rt) {
       }, post.references, { externalPost: post.externalPost === true })
       post._afterSeq = room.seq + 1
     }
+    const hasImageReading = text => /\[(?:Image\s|image:\s)/i.test(text)
+    for (const post of posts.filter(item => !item.kickoff && !event(item) && Number.isInteger(item.logged) && (postHasImages(item) || (item.files?.length ?? 0) > 0))) {
+      const logIndex = room.log.findIndex(line => line.seq === post.logged)
+      const logLine = logIndex === -1 ? undefined : room.log[logIndex]
+      const baseText = logLine?.text ?? post.text ?? ''
+      const needsImageReadings = Array.isArray(post.images) && post.images.length > 0 && typeof rt.imagesForGroup === 'function' && !hasImageReading(baseText)
+      const readings = needsImageReadings ? await rt.imagesForGroup(post.images, rt.sessionOfRoom(room)) : []
+      if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        for (const item of posts) {
+          const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
+          if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+        }
+        return
+      }
+      const missingReadings = (Array.isArray(readings) ? readings : []).filter(r => typeof r === 'string' && r !== '' && !baseText.includes(r))
+      const missingFiles = (Array.isArray(post.files) ? post.files : []).map(fileLine).filter(summary => !baseText.includes(summary))
+      if (missingReadings.length === 0 && missingFiles.length === 0) continue
+      const enrichedText = [baseText, ...missingReadings, ...missingFiles].filter(Boolean).join('\n')
+      post.text = enrichedText
+      if (logIndex !== -1) {
+        const updatedLine = { ...room.log[logIndex], text: enrichedText }
+        delete updatedLine.length
+        room.log[logIndex] = cutLine(updatedLine, enrichedText)
+      }
+    }
     await rt.save()
     if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
       for (const item of posts) {
@@ -7776,6 +7941,7 @@ export function install(rt) {
       ...(goalResume ? { goalResume: true } : {}),
       ...(stoppedOnly ? { stoppedOnly: true } : {}),
       ...(references.length > 0 ? { references, shown: [] } : {}),
+      ...(posts.some(postHasImages) ? { hasImages: true } : {}),
       slots: [],
       batches: 0,
       from: startSeq,
@@ -10891,9 +11057,13 @@ export function install(rt) {
     const currentRoomSid = rt.sessionOfRoom(room)
     const liveRoomSession = agent?.session ?? liveSessionOf(currentRoomSid)
     const refsBySession = new Map()
+    const eventsBySession = new Map()
     const recordSessionRefs = (sid, events, readable) => {
       if (typeof sid !== 'string' || sid === '') return
-      if (Array.isArray(events) && readable) refsBySession.set(sid, collectRoomSessionReferences(events))
+      if (Array.isArray(events) && readable) {
+        refsBySession.set(sid, collectRoomSessionReferences(events))
+        eventsBySession.set(sid, events)
+      }
     }
     if (typeof liveRoomSession?.snapshotEvents === 'function') {
       const roomSessionEvents = liveRoomSession.snapshotEvents()
@@ -10928,7 +11098,7 @@ export function install(rt) {
                 onBlockedOriginTime: noteBlockedNativeOrigin,
               })
             }
-            recordSessionRefs(currentRoomSid, evidence.events, evidence.persisted === true)
+            recordSessionRefs(currentRoomSid, evidence.events, evidence.persisted === true || !hasDurableSessionReader)
             await reconcileRoomLedgerWithSessionEvents(
               room,
               evidence.events,
@@ -10960,7 +11130,7 @@ export function install(rt) {
       const srcSid = item.record?.eventSession
       if (typeof srcSid === 'string' && srcSid !== '' && srcSid !== currentRoomSid) {
         extraRefSessions.add(srcSid)
-      } else if (item.record?.hasReferences === true && !(typeof srcSid === 'string' && srcSid !== '')) {
+      } else if ((item.record?.hasReferences === true || Number.isFinite(item.record?.originTime)) && !(typeof srcSid === 'string' && srcSid !== '')) {
         needsPartFallback = true
       }
     }
@@ -10999,6 +11169,14 @@ export function install(rt) {
     if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
+    }
+    const prunedLegacy = pruneSettledLegacyColdPendingDispatches(room, eventsBySession)
+    if (prunedLegacy > 0) {
+      try { await rt.ledger.written?.(bookOf(room.id)) } catch {}
+      if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+        clearPendingRoomLedgerRetry(room.id)
+        return 0
+      }
     }
     const resolveReferences = (record) => {
       const identity = { inboxId: record?.messageId, rpcId: record?.rpcId }
@@ -11149,15 +11327,17 @@ export function install(rt) {
     }
     ensureRoomLog(room)
     const running = runningRound(room.id)
-    const runningHasReferences = roundHasReferences(running)
+    const runningHasIsolated = roundHasReferences(running) || roundHasImages(running)
     const canJoinRunning = running !== undefined && !running.starting && !running.closed && !running.abort?.signal.aborted
     let batch
     if (canJoinRunning) {
-      // Messages carrying session references require their own isolated round — and a running
-      // round that already carries session references must never admit unrelated messages, or
-      // their speakers would receive the first message's exclusive reference snapshot.
+      // Messages carrying session references or images require their own isolated round — and a
+      // running round that already carries them must never admit unrelated messages, or their
+      // speakers would receive the first message's exclusive reference snapshot or images.
+      // Preserve FIFO order by truncating before the first isolated item instead of filtering past it.
+      const firstIsolatedAt = pending.findIndex(postRequiresIsolatedRound)
       batch = canRoundAdmitNewUserLine(running)
-        ? pending.filter(item => !postHasReferences(item) && !(Array.isArray(item.record?.images) && item.record.images.length > 0))
+        ? (firstIsolatedAt === -1 ? pending : pending.slice(0, firstIsolatedAt))
         : []
       if (batch.length > 1 && Number.isFinite(batch[0]?.record?.originTime)) {
         batch = [batch[0]]
@@ -11375,8 +11555,8 @@ export function install(rt) {
       }
       if (finalizing.has(room.id) || running !== undefined) {
         const existingLater = laterPosts.get(room.id) ?? []
-        const hasAnyRefs = runningHasReferences || recoveredPosts.some(post => post.references !== undefined) || existingLater.some(post => (post?.references?.length ?? 0) > 0)
-        if (hasAnyRefs && (runningHasReferences || existingLater.length > 0 || recoveredPosts.length > 1)) {
+        const hasAnyIsolated = runningHasIsolated || recoveredPosts.some(postRequiresIsolatedRound) || existingLater.some(postRequiresIsolatedRound)
+        if (hasAnyIsolated && (runningHasIsolated || existingLater.length > 0 || recoveredPosts.length > 1)) {
           schedulePendingRoomLedgerRetry(room.id)
           return 0
         }
