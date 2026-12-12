@@ -70,6 +70,7 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280 } = {}
   if (/<[a-z][\s\S]*>/iu.test(protectedText)) {
     text = protectedText
       .replace(/<\s*table\b[^>]*>[\s\S]*?<\s*\/\s*table\s*>/giu, '\n')
+      .replace(/<\s*details\b[^>]*>[\s\S]*?<\s*\/\s*details\s*>/giu, '\n')
       .replace(/<\s*h([1-6])\b[^>]*>/giu, (_, level) => `\n${'#'.repeat(Number(level))} `)
       .replace(/<\s*br\s*\/?>/giu, '\n')
       .replace(/<\s*\/(?:li|p|div|h[1-6]|tr)\s*>/giu, '\n')
@@ -147,34 +148,21 @@ export function defaultUpdateChannel(current) {
   return parsed !== null && parsed.pre !== null ? 'alpha' : 'stable'
 }
 
-function compareCore(left, right) {
-  for (let index = 0; index < 3; index += 1) {
-    if (left[index] !== right[index]) return left[index] > right[index] ? 1 : -1
-  }
-  return 0
-}
-
 /**
  * Decide whether `candidate` is a safe, monotonic update from `current` on `channel`.
- * - Stable channel never installs prereleases; when switching back from an Alpha build
- *   (e.g. `0.4.7-alpha.3`), it waits for a strictly higher core version (`0.4.8+`) so the
- *   user never rolls back to an earlier baked commit promoted as `0.4.7`.
- * - Alpha channel installs newer prereleases monotonically and likewise skips same-core
- *   stable releases when already on a prerelease of that core.
+ * Follows standard SemVer ordering (`0.4.10-alpha.5 < 0.4.10`):
+ * - Stable channel never installs prereleases. Switching back from an Alpha build
+ *   (e.g. `0.4.10-alpha.5`) may land on the same-core stable release (`0.4.10`) or any
+ *   higher stable release, but never on a lower one.
+ * - Alpha channel installs any strictly newer SemVer version, including newer
+ *   prereleases and the same-core stable promotion.
  */
 export function isEligibleUpdate(candidate, current, channel) {
   const cand = parseVersion(candidate)
   const cur = parseVersion(current)
   if (cand === null || cur === null) return false
   const resolved = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
-  if (resolved === 'stable') {
-    if (cand.pre !== null) return false
-    if (cur.pre !== null) return compareCore(cand.core, cur.core) > 0
-    return isNewer(candidate, current)
-  }
-  if (cur.pre !== null && cand.pre === null) {
-    return compareCore(cand.core, cur.core) > 0
-  }
+  if (resolved === 'stable' && cand.pre !== null) return false
   return isNewer(candidate, current)
 }
 
@@ -446,7 +434,7 @@ export function watchUpdates({ updater, current, beforeInstall, ask, feed, log =
       updater.channel = target === 'alpha' ? 'alpha' : 'latest'
     }
     // electron-updater's `channel` setter enables allowDowngrade as a side effect;
-    // keep downgrades strictly disabled so switching back to stable waits for a higher core.
+    // keep downgrades strictly disabled (SemVer `isNewer` still allows same-core stable promotion).
     updater.allowDowngrade = false
   }
   if (typeof updater.isUpdateAvailable === 'function' && currentVersion !== '' && !updater.__dsbEligibilityWrapped) {

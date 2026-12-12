@@ -6,7 +6,20 @@ import { build } from 'esbuild'
 
 const stubs = {
   'cells.js': 'export const workPhrase = () => ""\n',
-  'api.js': 'export const call = (...args) => globalThis.__testCall(...args)\n',
+  'api.js': `export const call = (...args) => globalThis.__testCall(...args)
+export const callKeepalive = (endpoint, payload) => {
+  try {
+    if (typeof fetch !== 'function') return
+    void fetch('api/bot', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+      keepalive: true,
+    })?.catch?.(() => {})
+  } catch {}
+}
+`,
   'primitives.js': `
     export const MarkdownText = ({ text, onOpenFile, onRevealFolder }) => ({ type: 'markdown', props: { text, onOpenFile, onRevealFolder, children: [text] } })
     export const writeClipboard = async (value) => { globalThis.__copied.push(value); return true }
@@ -5152,5 +5165,85 @@ test('FilePreview More popover keeps HTML Open in browser alongside openApps, bl
     assert.match(lastSelector, /button\[role="switch"\]/)
   } finally {
     sandbox.document.activeElement = prevActive
+  }
+})
+
+test('RIGHT_PANE_TAB_SLOT respects optional teamOnly filter and passes visible/active to mounted plugins', () => {
+  const seenProps = []
+  const entries = [
+    {
+      id: 'global-tool',
+      meta: { label: 'Global Tool' },
+      component: (props) => {
+        seenProps.push({ id: 'global-tool', visible: props.visible, active: props.active, sessionId: props.sessionId })
+        return { type: 'div', props: { children: ['global'] } }
+      },
+    },
+    {
+      id: 'team-tool',
+      meta: { label: 'Team Tool', teamOnly: true },
+      component: (props) => {
+        seenProps.push({ id: 'team-tool', visible: props.visible, active: props.active, sessionId: props.sessionId })
+        return { type: 'div', props: { children: ['team'] } }
+      },
+    },
+  ]
+  const teamItems = buildWorkspacePluginMenuItems(entries, () => {}, { hasSubjectDetails: true })
+  assert.deepEqual(teamItems.map(item => item.key), ['plugin:global-tool', 'plugin:team-tool'])
+  const classicItems = buildWorkspacePluginMenuItems(entries, () => {}, { hasSubjectDetails: false })
+  assert.deepEqual(classicItems.map(item => item.key), ['plugin:global-tool'])
+  assert.deepEqual(
+    Array.from(buildWorkspaceTabs({ tabs: ['plugin:global-tool', 'plugin:team-tool'], tab: 'plugin:team-tool' }, entries, { hasSubjectDetails: true }), tab => tab.id),
+    ['plugin:global-tool', 'plugin:team-tool'],
+  )
+  assert.deepEqual(
+    Array.from(buildWorkspaceTabs({ tabs: ['plugin:global-tool', 'plugin:team-tool'], tab: 'plugin:team-tool' }, entries, { hasSubjectDetails: false }), tab => tab.id),
+    ['plugin:global-tool'],
+  )
+
+  const registry = createSlotRegistry()
+  const disposers = entries.map(entry => registry.register({
+    name: RIGHT_PANE_TAB_SLOT,
+    id: entry.id,
+    meta: entry.meta,
+  }, entry.component))
+  const team = {
+    actions: { openFile() {}, revealFolder() {}, reportError() {} },
+    chat: { on: () => () => {} },
+    useRoster: sel => sel({ byId: { b1: { id: 'b1' } }, roomsById: {} }),
+  }
+  const view = mount(WorkspacePaneBody)
+  try {
+    const activeTree = view.render({
+      sessionId: 'b1',
+      panel: { tabs: ['plugin:team-tool'], tab: 'plugin:team-tool' },
+      team,
+      registry,
+      visible: true,
+    })
+    assert.ok(all(activeTree, n => n.props?.['data-plugin-tab'] === 'plugin:team-tool' && n.props?.hidden === false).length === 1)
+    const hiddenTree = view.render({
+      sessionId: 'b1',
+      panel: { tabs: ['plugin:team-tool', 'files'], tab: 'files' },
+      team,
+      registry,
+      visible: true,
+    })
+    assert.ok(all(hiddenTree, n => n.props?.['data-plugin-tab'] === 'plugin:team-tool' && n.props?.hidden === true).length === 1)
+    assert.deepEqual(seenProps.at(0), { id: 'team-tool', visible: true, active: true, sessionId: 'b1' })
+    assert.deepEqual(seenProps.at(-1), { id: 'team-tool', visible: false, active: false, sessionId: 'b1' })
+    const classicTree = view.render({
+      sessionId: 'b1',
+      panel: { tabs: ['plugin:team-tool', 'plugin:global-tool'], tab: 'plugin:team-tool' },
+      team,
+      registry,
+      visible: true,
+      hasSubjectDetails: false,
+    })
+    assert.equal(all(classicTree, n => n.props?.['data-plugin-tab'] === 'plugin:team-tool').length, 0)
+    assert.equal(all(classicTree, n => n.props?.['data-plugin-tab'] === 'plugin:global-tool' && n.props?.hidden === false).length, 1)
+  } finally {
+    view.unmount()
+    for (const dispose of disposers) dispose()
   }
 })

@@ -1,15 +1,18 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { currentPart } from './text.js'
-import { CheckIcon, SlidersIcon } from './icons.js'
+import { CheckIcon, SlidersIcon, TerminalIcon } from './icons.js'
 import { BotMark } from './mark.js'
-import { KeyIcon, MaskedInput } from './secret-card.js'
-import { SPRING_POP, SPRING_SHAPE, SPRING_TAP, spring, stepMenuFocus, useLinger } from './motion.js'
-import { hostText, t } from './i18n.js'
-import { isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
+import { KeyIcon } from './secret-card.js'
+import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, Segmented, spring, stepMenuFocus, useLinger } from './motion.js'
+import { t } from './i18n.js'
+import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
+import { engineSwitchPatch } from './bot-draft.js'
+import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
 import { Slider } from './ui/slider.js'
-import { ViewCard } from './ui/card.js'
+import { DeepView } from './ui/deep-view.js'
+import { DeepViewActions, DeepViewFields, DeepViewOptions, useCardAction } from './ui/deep-view-blocks.js'
 import { Collapse, useAnchoredMenu, useInlineMenu } from './ui/popover.js'
 
 export { Collapse, useAnchoredMenu, useInlineMenu }
@@ -56,15 +59,19 @@ export const effortCache = new Map()
 function useEfforts(served, ref, actions, version = 0) {
   const [fetched, setFetched] = useState(undefined)
   useEffect(() => {
-    setFetched(undefined)
-    if (ref === undefined || served?.reasoning !== undefined || actions?.efforts === undefined) return undefined
+    if (ref === undefined || served?.reasoning !== undefined || actions?.efforts === undefined) {
+      setFetched(undefined)
+      return undefined
+    }
     let live = true
     if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
     else void Promise.resolve(actions.efforts(ref)).then((value) => {
       const reasoning = value?.efforts ? value : null
       lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
       if (live) setFetched(reasoning)
-    }).catch(() => {})
+    }).catch(() => {
+      if (live) setFetched(null)
+    })
     return () => { live = false }
   }, [ref, served?.reasoning !== undefined, actions, version])
   return served?.reasoning ?? fetched
@@ -284,25 +291,33 @@ export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, he
 // A local agent's list comes from its CLI, which only its own menu asks: the menu opens
 // at once and fills in when the CLI has answered.
 export function useAgentModels(actions) {
-  const [reading, setReading] = useState(false)
+  const [readingRoute, setReadingRoute] = useState('')
+  const reading = readingRoute !== ''
   const read = (route) => {
-    if (actions?.agentModels === undefined) return
-    setReading(true)
-    void Promise.resolve(actions.agentModels(route)).finally(() => setReading(false))
+    if (!route || actions?.agentModels === undefined) return
+    setReadingRoute(route)
+    void Promise.resolve(actions.agentModels(route)).finally(() => {
+      setReadingRoute(current => (current === route ? '' : current))
+    })
   }
-  return [reading, read]
+  return [reading, read, readingRoute]
 }
 
+export { engineSwitchPatch }
+
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel }) {
-  const [reading, readModels] = useAgentModels(actions)
+function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
+  const [reading, readModels, readingRoute] = useAgentModels(actions)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const shown = modelOf({ ...bot, model: current }, roster)
+  const currentEngine = botEngineOf(bot)
   const local = isLocalRoute(current)
   const served = servedOf(roster, current)
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
+  const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
+  const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
   const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, opening)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
@@ -310,13 +325,31 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const effortLabel = currentEffort === undefined
     ? (reasoning?.efforts?.length > 0 ? t('Default') : undefined)
     : reasoning.efforts.find(effort => effort.id === currentEffort)?.name ?? currentEffort
-  const models = modelsFor(roster.models, current)
+  const models = allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current)
+  const activeTab = allowEngineSwitch ? tab : (local ? 'local' : 'model')
+  const manageLocal = actions?.openSettings ? () => actions.openSettings('local-agents') : undefined
   return {
-    bot, roster, shown, current, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery, reading, withEfforts,
-    manage: local ? undefined : manageModels(actions),
+    bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery,
+    reading, readingRoute, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
+    manage: allowEngineSwitch
+      ? (activeTab === 'local' ? manageLocal : manageModels(actions))
+      : (local ? undefined : manageModels(actions)),
     hasEfforts: withEfforts && effortStops(reasoning).length > 0,
+    switchTab: (next) => {
+      if (next === tab) return
+      setTab(next)
+      setQuery('')
+      if (next === 'local') {
+        if (currentEngine) readModels(currentEngine)
+      } else {
+        effortCache.clear()
+        void actions?.refreshModels?.()
+      }
+    },
     // DSH settings can change the list at any time, so opening asks again.
     opened: () => {
+      const startTab = local ? 'local' : 'model'
+      if (allowEngineSwitch) setTab(startTab)
       if (local) readModels(routeOf(current))
       else {
         effortCache.clear()
@@ -335,7 +368,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
 }
 
 const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel }) => {
-  const { shown, models, withEfforts, effortLabel, inherited } = picker
+  const { shown, models, withEfforts, effortLabel, inherited, local, current } = picker
   const emptyLabel = unsetLabel ?? t('Choose a model')
   const accessibleName = unsetLabel !== undefined ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t('Model: {model}', { model: shown?.name ?? t('none') })
   if (compact) {
@@ -354,21 +387,31 @@ const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick
     sub ? h('span', { className: 'bt-model-compact-effort' }, sub) : null,
     h(Caret))
   }
+  const hasCatalog = local ? modelsFor(picker.roster?.models, current).length > 0 : models.length > 0
   return h('button', {
     ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': wide || undefined,
     disabled,
     'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': accessibleName,
-    'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined, onClick,
+    'data-missing': shown !== undefined && !shown.served && hasCatalog ? '' : undefined, onClick,
     'data-empty': !shown || undefined,
   },
+  local ? h(AgentLogo, { route: routeOf(current), name: shown?.provider ?? '', size: 16, className: 'bt-model-cli-logo' }) : null,
   h('span', { className: 'bt-model-copy' },
     h(wide ? 'span' : Fragment, wide ? { className: 'bt-model-label' } : null,
     h('span', { className: 'bt-model-name' }, shown?.name ?? emptyLabel),
-    shown ? h('span', { className: 'bt-model-provider' }, shown.served || models.length === 0
+    shown ? h('span', { className: 'bt-model-provider' }, shown.served || !hasCatalog
       ? (!withEfforts || effortLabel === undefined ? shown.provider : `${shown.provider} · ${effortLabel}`)
       : t('{provider} · not available', { provider: shown.provider })) : null),
     inherited ? h('span', { className: 'bt-model-default' }, t('Default')) : null),
   h(Caret))
+}
+
+const modelEngineTabs = (picker) => {
+  if (!picker.allowEngineSwitch) return null
+  return h('div', { className: 'bt-model-tabs', role: 'presentation' },
+    h(Segmented, { label: t('Engine'), value: picker.tab },
+      h('button', { type: 'button', 'aria-pressed': picker.tab === 'model', onClick: () => picker.switchTab('model') }, t('Models')),
+      h('button', { type: 'button', 'aria-pressed': picker.tab === 'local', onClick: () => picker.switchTab('local') }, t('Local agents'))))
 }
 
 // The query box sits inside the menu and takes focus on open, so the arrow keys are
@@ -376,11 +419,16 @@ const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick
 // the input the step starts from before the first row and lands on the first (or, going
 // up, the last) menuitemradio, matching how the trigger behaves. Escape is left to
 // bubble so the menu's window handler closes it from the input too.
-const modelSearch = ({ models, query, setQuery }, menu) => {
-  return models.length > 0 ? h('div', { className: 'bt-model-search', role: 'presentation' },
+const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
+  const inLocal = allowEngineSwitch && tab === 'local'
+  const show = inLocal
+    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
+    : models.length > 0
+  return show ? h('div', { className: 'bt-model-search', role: 'presentation' },
     h('input', {
       type: 'search', className: 'bt-input bt-model-search-input',
-      placeholder: t('Search models…'), 'aria-label': t('Search models'),
+      placeholder: inLocal ? t('Search local agents…') : t('Search models…'),
+      'aria-label': inLocal ? t('Search local agents') : t('Search models'),
       value: query, autoFocus: true, autoComplete: 'off', spellCheck: false,
       onChange: event => setQuery(event.target.value),
       onKeyDown: event => {
@@ -389,16 +437,36 @@ const modelSearch = ({ models, query, setQuery }, menu) => {
     })) : null
 }
 
-const modelScroll = ({ roster, models, current, local, reading, opening, query }, pick, unsetLabel) => h('div', { className: 'bt-model-scroll' },
-  unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
-    h('span', { className: 'bt-menu-label' }, unsetLabel),
-    h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
-  models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
-    : local ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
-  reading ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
+const modelScroll = (picker, pick, unsetLabel, close) => {
+  const { roster, models, current, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
+  if (allowEngineSwitch && tab === 'local') {
+    return h('div', { className: 'bt-model-scroll' },
+      h(LocalAgentMenuList, {
+        ...localAgents,
+        rosterModels: roster.models,
+        current,
+        currentEngine,
+        query,
+        opening,
+        readingRoute,
+        onExpand: route => readModels(route),
+        onPick: pick,
+        actions,
+        onClose: close,
+      }))
+  }
+  return h('div', { className: 'bt-model-scroll' },
+    unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
+      h('span', { className: 'bt-menu-label' }, unsetLabel),
+      h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
+    models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
+      : local && !allowEngineSwitch ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
+    reading && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
+}
 
-const manageButton = (manage, close) => h('button', { type: 'button', role: 'menuitem', onClick: () => { close(); manage() } },
-  h(SlidersIcon), h('span', { className: 'bt-menu-label' }, t('Models and providers…')))
+const manageButton = (manage, close, isLocalTab = false) => h('button', { type: 'button', role: 'menuitem', onClick: () => { close(); manage() } },
+  isLocalTab ? h(TerminalIcon) : h(SlidersIcon),
+  h('span', { className: 'bt-menu-label' }, isLocalTab ? t('Local agents…') : t('Models and providers…')))
 
 const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
 
@@ -406,14 +474,16 @@ const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
 // instead and keeps the Thinking slider under it, for a place with room for both.
 // `onPick`/`onPickEffort` replace saving to the Bot, for a Bot that does not exist yet.
 // `withEfforts: false` keeps the Thinking level out, for a pick that has no level of its own.
+// `allowEngineSwitch: true` unifies built-in models and local CLIs in one picker with an
+// inline confirmation whenever a pick crosses engines.
 export function ModelMenu(props) {
   return props.inline ? h(InlineModelMenu, props) : h(PopupModelMenu, props)
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240, align)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel })
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
   useEffect(() => {
@@ -444,53 +514,104 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     picker.opened()
     open()
   }
-  const pick = (ref) => {
+  const pick = (ref, meta) => {
     close()
-    if (!disabled) picker.choose(ref)
+    if (disabled) return
+    if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
+      onStageEngineSwitch?.({ target: ref, agent: meta?.agent })
+      return
+    }
+    if (allowEngineSwitch) onStageEngineSwitch?.(null)
+    picker.choose(ref)
   }
+  const isLocalTab = allowEngineSwitch && picker.tab === 'local'
   return h(Fragment, null,
     modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle, unsetLabel }),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
+      modelEngineTabs(picker),
       modelSearch(picker, menu),
-      modelScroll(picker, pick, unsetLabel),
+      modelScroll(picker, pick, unsetLabel, close),
       hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
         hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
         hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
-        manage ? manageButton(manage, close) : null) : null), portalRef?.current ?? document.body) : null)
+        manage ? manageButton(manage, close, isLocalTab) : null) : null), portalRef?.current ?? document.body) : null)
 }
 
 // The list opens under the trigger and pushes what follows it down; the Thinking slider
 // stays under the trigger, or under the list while it is open.
-function InlineModelMenu({ bot, roster, actions, run, wide = false, onPick, onPickEffort, withEfforts = true }) {
+function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu()
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen })
   const { manage, hasEfforts } = picker
+  const [pending, setPending] = useState(null)
+  const [confirming, setConfirming] = useState(false)
+  const confirmGenRef = useRef(0)
+  // Drop any staged engine switch if the drawer switches Bots or the Bot's engine changes elsewhere.
+  useEffect(() => {
+    confirmGenRef.current += 1
+    setPending(null)
+    setConfirming(false)
+    return () => { confirmGenRef.current += 1 }
+  }, [bot.id, picker.currentEngine])
   const toggle = () => {
+    if (disabled || confirming) return
     if (isOpen) { close(); return }
     picker.opened()
     open()
   }
-  const pick = (ref) => {
+  const pick = (ref, meta) => {
     close()
     button.current?.focus()
+    if (disabled || confirming) return
+    if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
+      if (onStageEngineSwitch) onStageEngineSwitch({ target: ref, agent: meta?.agent })
+      else setPending({ target: ref, agent: meta?.agent })
+      return
+    }
+    if (allowEngineSwitch) {
+      onStageEngineSwitch?.(null)
+      setPending(null)
+    }
     picker.choose(ref)
   }
+  const confirmPending = () => {
+    if (!pending || confirming || disabled) return
+    const mine = ++confirmGenRef.current
+    setConfirming(true)
+    void Promise.resolve()
+      .then(() => run(actions.updateBot(bot.id, engineSwitchPatch(bot, pending.target))))
+      .catch(() => false)
+      .then((done) => { if (confirmGenRef.current === mine && done !== false) setPending(null) })
+      .finally(() => { if (confirmGenRef.current === mine) setConfirming(false) })
+  }
+  const isLocalTab = allowEngineSwitch && picker.tab === 'local'
+  const showConfirm = allowEngineSwitch && !onStageEngineSwitch && pending !== null
   return h('div', { ref: root, className: 'bt-model-inline' },
-    modelTrigger(picker, { wide, button, isOpen, onClick: toggle }),
+    modelTrigger(picker, { wide, disabled: disabled || confirming, button, isOpen, onClick: toggle }),
     h(Collapse, { open: isOpen },
       h('div', { ref: menu, className: 'bt-menu bt-model-menu bt-model-inline-menu', role: 'menu', 'aria-label': modelMenuLabel(bot) },
+        modelEngineTabs(picker),
         modelSearch(picker, menu),
-        modelScroll(picker, pick),
-        manage ? h('div', { className: 'bt-model-foot' }, manageButton(manage, close)) : null)),
+        modelScroll(picker, pick, undefined, close),
+        manage ? h('div', { className: 'bt-model-foot' }, manageButton(manage, close, isLocalTab)) : null)),
+    ...(allowEngineSwitch && !onStageEngineSwitch
+      ? [h(Collapse, { open: showConfirm },
+          showConfirm ? h('div', { className: 'bt-model-confirm' },
+            h(EngineSwitchConfirm, {
+              bot, roster, target: pending.target, agent: pending.agent, busy: confirming,
+              onConfirm: confirmPending, onCancel: () => setPending(null),
+            })) : null)]
+      : []),
     h(Collapse, { open: hasEfforts },
       hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
 }
 
 // The card a Bot's chat opens on while the Bot has no model, or has one that is no
 // longer served. The first Main Bot greets the user only after a pick.
-export function ModelChoiceDock({ sessionId, useRoster, actions }) {
-  const roster = useRoster(value => value)
-  const bot = roster.byId[sessionId]
+export function ModelChoiceTail({ ctx }) {
+  const { sessionId, actions, use } = ctx
+  const roster = use.roster(value => value)
+  const bot = roster.byId?.[sessionId]
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const shown = Boolean(bot) && currentPart(bot) === sessionId && roster.ready
@@ -514,7 +635,6 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
       .catch((failure) => { setError(failure?.message ?? String(failure)); void actions.refreshModels?.() })
       .finally(() => setBusy(''))
   }
-  // The pick reads as the Bot's own first message, with the choices as replies under it.
   const text = lost
     ? t('{model} is not available anymore. Pick another model for me.', { model: bot.model.split('/').slice(1).join('/') })
     : keyFor
@@ -522,63 +642,110 @@ export function ModelChoiceDock({ sessionId, useRoster, actions }) {
       : usable.length === 0
         ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name })
         : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name })
-  const choices = usable.length === 0
-    ? setupChoices(actions).map(([label, run]) => h('button', { key: label, type: 'button', className: 'bt-model-chip', onClick: run }, label))
-    : [
-        ...groupModels(usable).map(([provider, list]) => h('div', { key: list[0].provider ?? provider, className: 'bt-model-choice-group', role: 'group', 'aria-label': provider },
-          h('div', { className: 'bt-model-choice-provider', 'aria-hidden': true }, provider),
-          h('div', { className: 'bt-model-choice-chips' }, list.map(model => h('button', {
-            key: model.ref, type: 'button', className: 'bt-model-chip', disabled: busy !== '', 'aria-busy': busy === model.ref || undefined,
-            'aria-label': `${model.name} · ${provider}`,
-            title: model.ref === roster.defaultModel ? `${model.ref} · ${t('Harness default')}` : model.ref,
-            onClick: () => pick(model.ref),
-          }, model.name, busy === model.ref ? h('span', { className: 'bt-model-spin', 'aria-label': t('Saving…') }) : null))))),
-        manage ? h('button', { key: 'manage', type: 'button', className: 'bt-model-chip bt-model-chip-quiet', onClick: manage }, h(SlidersIcon), t('Manage models')) : null,
-      ]
-  return h('div', { className: 'bt-model-dock' },
-    h('div', { className: 'bt-astack', 'data-lead': '' },
-      h('div', { className: 'bt-msg' },
-        h('div', { className: 'bt-msg-line' },
-          h(BotMark, { bot, size: 22 }),
-          h('div', { className: 'bt-bubble' }, text)))),
-    keyFor
-      ? h(ModelKeyCard, { key: keyFor.provider, model: keyFor, actions })
-      : h('div', { className: 'bt-model-chips', role: 'group', 'aria-label': t('Choose a model') }, choices),
-    error ? h('div', { className: 'bt-secret-error bt-model-error', role: 'alert' }, error) : null)
+
+  if (keyFor) {
+    return h('div', { className: 'bt-q-inline' },
+      h(ModelKeyCard, {
+        key: keyFor.provider,
+        model: keyFor,
+        actions,
+        icon: h(BotMark, { bot, size: 22 }),
+        detail: text,
+      }))
+  }
+
+  const body = usable.length === 0
+    ? h(DeepViewOptions, {
+        keys: false,
+        ariaLabel: t('Choose a model'),
+        options: setupChoices(actions).map(([label, run]) => ({ key: label, label, run })),
+        onPick: (_val, option) => option.run?.(),
+      })
+    : h('div', { className: 'bt-model-choice-groups' },
+        h(DeepViewOptions, {
+          keys: false,
+          ariaLabel: t('Choose a model'),
+          groups: groupModels(usable).map(([provider, list]) => ({
+            key: list[0].provider ?? provider,
+            label: provider,
+            options: list.map(model => ({
+              key: model.ref,
+              value: model.ref,
+              label: model.name,
+              ariaLabel: `${model.name} · ${provider}`,
+              title: model.ref === roster.defaultModel ? `${model.ref} · ${t('Harness default')}` : model.ref,
+              disabled: busy !== '',
+              busy: busy === model.ref,
+              trailing: busy === model.ref
+                ? h('span', { className: 'bt-model-spin', 'aria-label': t('Saving…') })
+                : model.ref === roster.defaultModel
+                  ? h('span', { className: 'bt-q-badge' }, t('Default'))
+                  : null,
+            })),
+          })),
+          onPick: ref => pick(ref),
+          trailingRow: manage
+            ? h('button', { type: 'button', className: 'bt-q-opt bt-model-manage-opt', onClick: manage },
+                h('span', { className: 'bt-q-opt-ico', 'aria-hidden': true }, h(SlidersIcon)),
+                h('span', { className: 'bt-q-body' }, h('span', { className: 'bt-q-label' }, t('Manage models'))))
+            : null,
+        }))
+
+  return h('div', { className: 'bt-q-inline' },
+    h(DeepView, {
+      wide: true,
+      className: 'bt-model-choice',
+      icon: h(BotMark, { bot, size: 22 }),
+      title: text,
+      busy: busy !== '',
+      error,
+    }, body))
 }
 
 const DEEPSEEK_KEYS_URL = 'https://platform.deepseek.com/api_keys'
 
 // The provider's API key, saved through the host; once it is set, the provider's
 // models become the choices. `onSaved` runs once the host took the key.
-export function ModelKeyCard({ model, actions, onSaved }) {
+export function ModelKeyCard({ model, actions, onSaved, icon = null, detail = null }) {
   const [value, setValue] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
   const label = t('{provider} API key', { provider: model.providerName ?? model.provider })
+  const { busy, error, run } = useCardAction(
+    () => actions.setProviderKey(model.provider, value),
+    { onSuccess: () => { setValue(''); onSaved?.() } },
+  )
   const ready = value.trim() !== '' && !busy
-  const save = () => {
-    if (!ready) return
-    setBusy(true)
-    setError('')
-    void Promise.resolve(actions.setProviderKey(model.provider, value))
-      .then(() => { setValue(''); onSaved?.() }, failure => setError(hostText(failure?.message ?? String(failure))))
-      .finally(() => setBusy(false))
-  }
+  const save = () => { if (ready) void run() }
   const official = model.provider === 'deepseek-official'
-  return h(ViewCard, {
-    wrap: false,
+  return h(DeepView, {
     className: 'bt-model-key',
     ariaLabel: label,
     busy,
-    icon: h(KeyIcon),
+    icon: icon ?? h(KeyIcon),
     title: label,
+    detail,
     error,
-    footer: h('div', { className: 'bt-q-foot' },
-      actions.openModels ? h('button', { type: 'button', className: 'bt-q-btn bt-model-key-other', onClick: actions.openModels }, t('Another provider')) : null,
-      h('button', { type: 'button', className: 'bt-q-submit', disabled: !ready, onClick: save }, busy ? t('Saving…') : t('Save'))),
+    footer: h(DeepViewActions, {
+      start: actions.openModels
+        ? h('button', { type: 'button', className: 'bt-q-btn', onClick: actions.openModels }, t('Another provider'))
+        : null,
+      actions: [
+        { key: 'save', label: busy ? t('Saving…') : t('Save'), variant: 'primary', disabled: !ready, onClick: save },
+      ],
+    }),
   },
-  h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value, onChange: setValue, onEnter: save, label, autoFocus: true })),
+  h(DeepViewFields, {
+    busy,
+    onSubmit: save,
+    fields: [{
+      id: 'api-key',
+      kind: 'secret',
+      ariaLabel: label,
+      placeholder: label,
+      value,
+      autoFocus: true,
+      onChange: setValue,
+    }],
+  }),
   official ? h('div', { className: 'bt-model-key-help' },
     h('a', { className: 'bt-model-key-link', href: DEEPSEEK_KEYS_URL, target: '_blank', rel: 'noopener noreferrer' }, t('Create a key on the DeepSeek platform ↗')),
     h('span', { className: 'bt-model-key-note' }, t('The API is billed by usage; the account needs a balance first.'))) : null)
@@ -655,14 +822,18 @@ export const MODEL_CSS = `
 .bt-model-trigger[data-wide] .bt-model-caret path{display:none}
 .bt-model-default,.bt-model-menu[data-wide] .bt-menu-hint{flex:none;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:10.5px;line-height:14px;border-radius:4px;padding:1px 5px}
 .bt-model-menu[data-wide] .bt-model-search-input:focus-visible{outline:none;border-color:transparent;box-shadow:0 0 0 1px color-mix(in srgb,var(--bt-accent) 40%,transparent)}
-.bt-model-copy{display:flex;flex-direction:column;min-width:0}
+.bt-model-copy{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
 .bt-model-name{font-size:13px;line-height:18px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-model-provider{font-size:11px;line-height:14px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-model-caret{flex:none;color:var(--bt-ink-3);transition:${spring(SPRING_SHAPE, 'transform')}}
 .bt-model-trigger[aria-expanded=true] .bt-model-caret{transform:rotate(180deg)}
 .bt-model-menu{overflow-y:auto;scrollbar-width:thin}
 .bt-model-menu:not(.bt-folder-menu){padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0}
-.bt-model-search{flex:none;display:flex;padding:6px 6px 4px;border-bottom:.5px solid var(--bt-line-2)}
+.bt-model-cli-logo{flex:none;width:16px;height:16px;border-radius:4px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover;font-size:8px}
+.bt-model-tabs{flex:none;padding:6px 6px 0}
+.bt-model-tabs .bt-seg{width:100%}
+.bt-model-tabs .bt-seg button{height:28px;font-size:12px;padding:0 8px}
+.bt-model-search{flex:none;display:flex;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
 .bt-model-search-input{flex:1 1 auto;width:100%;box-sizing:border-box;height:28px;padding:4px 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:18px;outline:0}
 .bt-model-search-input:focus-visible{box-shadow:inset 0 0 0 1px var(--bt-accent)}
 .bt-model-search-input::placeholder{color:var(--bt-ink-3)}
@@ -673,7 +844,8 @@ export const MODEL_CSS = `
 /* The inline list is a menu in the flow: the popup's float, glass and entrance give way to a card the width of its trigger. */
 .bt-menu.bt-model-inline-menu{position:static;z-index:auto;min-width:0;margin-top:4px;background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:inset 0 0 0 1px var(--bt-line);animation:none}
 .bt-model-inline-menu .bt-model-scroll{max-height:min(280px,45vh)}
-.bt-collapse{display:grid;grid-template-rows:0fr;transition:${spring(SPRING_SHAPE, 'grid-template-rows')}}
+.bt-model-confirm{padding-top:8px}
+.bt-collapse{display:grid;grid-template-rows:0fr;transition:${spring(SPRING_SLIDE, 'grid-template-rows')}}
 .bt-collapse[data-open]{grid-template-rows:1fr}
 .bt-collapse:not([data-open]){pointer-events:none}
 .bt-collapse-in{min-height:0;overflow:hidden}
@@ -715,31 +887,16 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-model-tick{flex:none;width:16px;height:16px;display:inline-flex;color:var(--bt-ink-2)}
 .bt-model-tick svg{animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} 60ms backwards}
 .bt-model-none{padding:8px;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
-/* DSH centers the message column inside its scroll padding, which can sit a few px off this dock's center; the side shadows keep the band over the column's edges. */
-.bt-model-dock{width:100%;max-width:var(--bt-chat-w,748px);margin:0 auto;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:0 0 10px;box-sizing:border-box;background:var(--bt-main);box-shadow:-12px 0 0 var(--bt-main),12px 0 0 var(--bt-main);animation:bt-model-in ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-/* The scroll box clips at its padding edge, so 3px of padding keeps the chips' focus rings visible; the negative margins cancel it so the chips stay in place. */
-.bt-model-chips{display:flex;flex-wrap:wrap;gap:6px;box-sizing:border-box;padding:3px;margin:-3px 0 -3px 27px;max-width:min(566px,calc(100% - 27px));max-height:min(246px,calc(36vh + 6px));max-height:min(246px,calc(36dvh + 6px));overflow-y:auto;scrollbar-width:thin}
-.bt-model-choice-group{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0}
-.bt-model-choice-provider{padding-top:4px;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2);overflow-wrap:anywhere}
-.bt-model-choice-chips{display:flex;flex-wrap:wrap;gap:6px}
-.bt-model-chip{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:5px 12px;border:.5px solid var(--bt-line-2);border-radius:999px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,border-color .12s ease}
-.bt-model-chip:hover:not(:disabled){background:var(--bt-hover)}
-.bt-model-chip:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-model-chip-quiet{color:var(--bt-ink-2)}
-.bt-model-chip svg{width:14px;height:14px}
-.bt-model-chip:disabled{cursor:default}
-.bt-model-chip:disabled:not([aria-busy]){opacity:.5}
-.bt-model-error{margin-left:30px}
-.bt-q.bt-model-key{margin:0 0 0 30px;width:min(480px,calc(100% - 30px));gap:10px}
+.bt-model-choice-groups{max-height:min(280px,38dvh);overflow-y:auto;scrollbar-width:thin;padding:0 8px;margin:0 -8px}
+.bt-model-manage-opt .bt-q-label{color:var(--bt-ink-2)}
+.bt-q.bt-model-key{gap:10px}
 .bt-model-key .bt-card-icon svg{width:16px;height:16px}
 .bt-model-key .bt-q-foot{margin-top:2px}
 .bt-model-key-help{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-model-key-link{align-self:flex-start;color:var(--bt-ink);text-decoration:underline;text-decoration-color:var(--bt-line-2);text-underline-offset:2px}
 .bt-model-key-link:hover{text-decoration-color:currentColor}
 .bt-model-key-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px;border-radius:4px}
-.bt-model-key-other{margin-right:auto}
-@keyframes bt-model-in{from{opacity:0;transform:translateY(6px)}}
 .bt-model-spin{flex:none;width:14px;height:14px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-2);animation:bt-model-spin .7s linear infinite}
 @keyframes bt-model-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}.bt-model-dock{animation:none}.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
 `

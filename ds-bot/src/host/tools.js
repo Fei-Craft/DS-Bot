@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
-import { carryPrefixReusableCompaction } from './cache-prefix.js'
+import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -29,7 +29,7 @@ import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { checkShownView, showViewDescription, showViewParameters, viewCardText } from 'deep-view/core'
+import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -193,7 +193,7 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', ...SCHEDULE_TARGET_TOOLS]
+const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -626,7 +626,7 @@ export function install(rt) {
             ...(follows ? { follows } : {}),
           },
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           ...(follows ? { follows } : {}),
           exchangeId,
           pairExchange: { id: exchangeId, from: sender.id, to: target.id },
@@ -695,6 +695,7 @@ export function install(rt) {
           sessionId: rt.chatOf(target.id),
           follows,
           length: long.length,
+          ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
           files: long.files,
           audience: 'user',
           delivered: typeof rt.markPairExchangeDelivered !== 'function' || userDeliveredNow,
@@ -745,7 +746,7 @@ export function install(rt) {
                 ...(follows ? { follows } : {}),
               },
               ...(long.files?.length ? { files: long.files } : {}),
-              ...(long.length !== undefined ? { length: long.length } : {}),
+              ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
               ...(follows ? { follows } : {}),
               when,
               exchangeId,
@@ -779,6 +780,7 @@ export function install(rt) {
           workRef: created.workRef,
           follows,
           length: long.length,
+          ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
           files: long.files,
           work: created.workId,
           delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -828,24 +830,9 @@ export function install(rt) {
           ? 'queued'
           : 'running'
       const retryReason = dispatchError?.code === 'coordination/dispatch-timeout' || dispatchError?.code === 'session/activation-timeout' ? 'delivery timed out before it reached the session' : 'a transient I/O error'
-      // A work queued behind another's write lock is not "busy": name the lock instead of the
-      // target, and resolve the holder to a display name — a Bot id stays on the host.
-      const workspaceHolder = finalStatus === 'queued' && !transientIo && finalWork?.workspaceMode === 'write'
-        ? rt.coordDb?.workspaceWriteHolder?.(finalWork?.workspaceDir, created.workId)
-        : undefined
-      const holderName = workspaceHolder === undefined
-        ? undefined
-        : rt.botOf?.(workspaceHolder.bot_id)?.name ?? 'another Bot'
-      // Only a lock held by someone else, while the target itself is free, makes the folder the
-      // reason. A busy target — or its own earlier work holding the folder — is just busy.
-      const holderIsTarget = workspaceHolder !== undefined
-        && (workspaceHolder.bot_id === target.id || workspaceHolder.bot_id === rt.chatOf?.(target.id))
-      const waitingOnOther = holderName !== undefined && !holderIsTarget && status === 'idle'
       const queuedReason = transientIo
         ? `queued for retry after ${retryReason}; not delivered yet`
-        : waitingOnOther
-          ? `queued for the write lock on ${finalWork?.workspaceDir}, held by ${holderName}`
-          : `queued while ${target.name} is busy`
+        : `queued while ${target.name} is busy`
       const ioLabel = dispatchError?.code === 'EIO' ? 'an I/O error' : 'a delivery error'
       const receipts = {
         needs_verification: `Delivery of${workNoun} to ${target.name} hit ${ioLabel} and could not be verified, so${theWork} is paused waiting for verification (the user can continue or cancel it from the paused work card once storage recovers). Do not re-send it (to avoid duplicate execution) and do not wait or poll.`,
@@ -858,10 +845,7 @@ export function install(rt) {
           ? `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`
           : `Delegated${label} to ${target.name}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`,
       }
-      // The lock is already named in the receipt; only say what happens next.
-      const sent = holderName === undefined
-        ? receipts[receiptState]
-        : `${receipts[receiptState]} It starts on its own once that work finishes.`
+      const sent = receipts[receiptState]
       const notes = [
         status === 'idle' ? '' : `${target.name} now: ${status}.`,
         asker ? `When you have handed on everything, end your turn: each completed sub-work brings you back, and your answer goes to ${asker} once all of it is back.` : '',
@@ -884,6 +868,7 @@ export function install(rt) {
       text: long.text,
       files: long.files,
       length: long.length,
+      ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       role: 'request',
       ...(follows ? { follows } : {}),
       steer: when !== 'queue' && !toUser,
@@ -1118,7 +1103,7 @@ export function install(rt) {
           toId: caller.id,
           text: long.text,
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           exchangeId: askExchangeId,
           pairExchange: { id: askExchangeId, from: sender.id, to: caller.id, work: resolved.id },
         },
@@ -1138,6 +1123,7 @@ export function install(rt) {
         text: long.text,
         workRef: resolved.work.ref,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
         files: long.files,
         work: resolved.id,
         delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -1205,7 +1191,7 @@ export function install(rt) {
           toId: worker.id,
           text: long.text,
           ...(long.files?.length ? { files: long.files } : {}),
-          ...(long.length !== undefined ? { length: long.length } : {}),
+          ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
           exchangeId: answerExchangeId,
           pairExchange: { id: answerExchangeId, from: sender.id, to: worker.id, work: resolved.id },
         },
@@ -1220,6 +1206,7 @@ export function install(rt) {
         sessionId: resolved.work.toSession,
         workRef: resolved.work.ref,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
         files: long.files,
         work: resolved.id,
         delivered: typeof rt.markPairExchangeDelivered !== 'function',
@@ -1252,7 +1239,7 @@ export function install(rt) {
           if (dispatchError !== undefined) {
             refuse(`Recorded your answer for ${worker.name} on work ${ref}, but the work paused (${detail}).`)
           }
-          return `Answered ${worker.name} on work ${ref}, but the work is paused (${detail}) and waiting for the user to continue or cancel.`
+          return `Answered ${worker.name} on work ${ref}, but the work is paused (${detail}); use cancel_work to drop it if no longer needed.`
         }
         if (latest?.status === 'queued') {
           if (dispatchError !== undefined) {
@@ -1362,6 +1349,7 @@ export function install(rt) {
         text: long.text,
         files: long.files,
         length: long.length,
+        ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       })
       return `Left a silent note for ${target.name}. It was not woken and will not reply; it will read this note next time it works.`
     },
@@ -1959,7 +1947,7 @@ export function install(rt) {
           } : {}),
           ...(member ? { member: true } : {}),
           ...(sub ? { sub } : {}),
-          ...(long.length ? { length: long.length, fullText: publicText } : {}),
+          ...(long.length ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}), fullText: publicText } : {}),
           ...(postMentionRefs === undefined ? {} : { postMentionRefs }),
           ...(wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs }),
         }, long.files)
@@ -2080,6 +2068,19 @@ export function install(rt) {
     },
   }))
 
+  const latestViews = new Map()
+  const MAX_LATEST_VIEWS = 256
+  const rememberViewSnapshot = (sessionId, viewId, snapshot) => {
+    const key = `${sessionId}\0${viewId}`
+    latestViews.delete(key)
+    latestViews.set(key, snapshot)
+    while (latestViews.size > MAX_LATEST_VIEWS) {
+      const oldest = latestViews.keys().next().value
+      if (oldest === undefined) break
+      latestViews.delete(oldest)
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'show_view',
     description: `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`,
@@ -2096,8 +2097,19 @@ export function install(rt) {
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'View cards only work in your own chat. In a group, ask in your message instead.'
       if (owner === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use show_view. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
       args = rt.redactGroupVault?.(id, args) ?? args
-      const checked = checkShownView(args.title, args.view)
-      if (checked.error !== undefined) return checked.error
+      const viewId = typeof args.view_id === 'string' && args.view_id.trim() !== '' ? args.view_id.trim() : undefined
+      const baseRevision = args.base_revision
+      if (baseRevision !== undefined && viewId === undefined) {
+        return 'base_revision requires view_id.'
+      }
+      const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
+      if (baseRevision !== undefined) {
+        if (existing === undefined) return `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
+        if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
+      }
+      const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
+      if (resolved.error !== undefined) return resolved.error
+      const checked = resolved.shown
       const title = checked.title
       const view = checked.view
       if (owner !== undefined && args.report_issue !== undefined) return 'Issue reports only work in your own chat.'
@@ -2105,13 +2117,36 @@ export function install(rt) {
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
       const issueDraft = args.report_issue === undefined ? undefined : rt.claimIssueDraft?.(id, args.report_issue, checked)
       if (args.report_issue !== undefined && issueDraft === undefined) return 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.'
+      const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
+      if (viewId !== undefined) {
+        rememberViewSnapshot(id, viewId, {
+          id: viewId,
+          title,
+          view,
+          interactive: checked.interactive,
+          revision,
+          ...(resolved.source !== undefined ? { source: resolved.source } : {}),
+        })
+      }
+      let recordedPatch = false
+      if (baseRevision !== undefined && exec.callId) {
+        if (state.resolvedViews === undefined) state.resolvedViews = {}
+        const nextBucket = { ...rt.own(state.resolvedViews, id), [exec.callId]: { title, view, interactive: checked.interactive } }
+        const keys = Object.keys(nextBucket)
+        while (keys.length > 64) delete nextBucket[keys.shift()]
+        state.resolvedViews[id] = nextBucket
+        recordedPatch = true
+      }
+      const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
           rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, text: viewCardText({ title, view }) || title })
           await rt.save()
+        } else if (recordedPatch) {
+          await rt.save()
         }
-        return 'The view is on screen.'
+        return `The view is on screen.${revisionNote}`
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
@@ -2184,7 +2219,8 @@ export function install(rt) {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}`
+    const canScriptSchedule = rt.canScriptSchedule?.(id)
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2194,6 +2230,7 @@ export function install(rt) {
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
+    if (!rt.canScriptSchedule?.(id)) hidden.add('schedule_script')
     if (!groupVaultShell(id)) hidden.add(VAULT_SHELL_TOOL)
     if (!s.main) {
       for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
@@ -2543,10 +2580,14 @@ export function install(rt) {
       }
     })
   }
+  const systemPromptPinner = createSystemPromptPinner({
+    getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
+  })
   ctx.effect(() => () => {
     disposed = true
     reapplyScheduled = false
     externalToolsChanged = false
+    systemPromptPinner.clear()
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) unscope(id)
     }, { notify: false })
@@ -3310,7 +3351,8 @@ export function install(rt) {
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
-      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
+      if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
+      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))
@@ -3447,7 +3489,9 @@ export function install(rt) {
         }
       }
     }
-    return filterAssembled(agent, id, assembled)
+    const filtered = filterAssembled(agent, id, assembled)
+    if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
+    return systemPromptPinner.stabilize(agent, id, filtered)
   })
 
   const plainSchemas = new WeakMap()
@@ -3526,6 +3570,9 @@ export function install(rt) {
   })
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id ?? agent?.session?.id
+    const sessionId = agent?.session?.id
+    if (typeof sessionId === 'string') systemPromptPinner.forget(sessionId)
+    if (typeof id === 'string' && id !== sessionId) systemPromptPinner.forget(id)
     if (id === undefined) return
     liveRoomPartTurns.delete(id)
     if (scoped.get(id)?.agent === agent) unscope(id)
@@ -3533,6 +3580,7 @@ export function install(rt) {
     keptUp.delete(id)
   })
   rt.onSessionReleased?.((id) => {
+    if (typeof id === 'string') systemPromptPinner.forget(id)
     liveRoomPartTurns.delete(id)
     unscope(id)
     calledInPosts.delete(id)

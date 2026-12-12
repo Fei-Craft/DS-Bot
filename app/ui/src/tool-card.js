@@ -2,20 +2,24 @@
 // dispatches every atomic call (and nested PTC sub-call) through the DSH-compatible
 // `tool.call.toolview` slot keyed by wire tool name, falling back to `GenericToolCard`
 // (name, summary, status, arguments, and foldable result).
-import { createElement as h, useCallback, useEffect, useMemo, useState } from 'react'
+import { createElement as h, useCallback, useMemo, useState } from 'react'
+import { InlineToolApprovals } from '../../../ds-bot/src/client/approval-card.js'
+import { matchCallApprovals } from '../../../ds-bot/src/client/approval-match.js'
 import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
-import { CheckIcon, ChevronRightIcon, CopyIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { elapsedLabel, toolName as nameOfTool } from '../../../ds-bot/src/client/text.js'
+import { elapsedLabel } from '../../../ds-bot/src/client/text.js'
+import { DeepViewCode, DeepViewRow, clipLongText } from '../../../ds-bot/src/client/ui/deep-view.js'
 import { clipAnsiSpans, hasAnsiSequence, parseAnsiSpans, renderAnsiSpans } from './ansi.js'
 import { CardErrorBoundary } from './error-boundary.js'
+import { McpToolWait, isMcpToolCall, phaseOf } from './mcp-tool-wait.js'
 import { SlotOutlet, TOOL_VIEW_SLOT, slots as defaultSlots } from './slots.js'
+
+export { clipLongText }
 
 const SUMMARY_KEYS = ['description', 'file_path', 'path', 'command', 'cmd', 'query', 'pattern', 'url', 'to', 'bot', 'group', 'name', 'title']
 const SUMMARY_MAX = 96
 const FOLD_LINES = 12
 const FOLD_CHARS = 1200
-const MCP_WAIT_MS = 120_000
 
 const NOOP_OPEN_FILE = Object.assign(() => {}, { noop: true })
 const NOOP_LOAD_IMAGE = () => Promise.resolve(undefined)
@@ -71,54 +75,29 @@ export function formatResult(block) {
   return parts.join('\n')
 }
 
-export function clipLongText(text) {
-  if (typeof text !== 'string' || text === '') return { shown: '', folded: false, lines: 0 }
-  const split = text.split('\n')
-  const tooLong = split.length > FOLD_LINES || text.length > FOLD_CHARS
-  if (!tooLong) return { shown: text, folded: false, lines: split.length }
-  let head = split.slice(0, FOLD_LINES).join('\n')
-  if (head.length > FOLD_CHARS) head = head.slice(0, FOLD_CHARS)
-  return { shown: `${head}\n…`, folded: true, lines: split.length }
+function renderAnsiCode(text, { expanded, foldLines, foldChars }) {
+  if (!hasAnsiSequence(text)) return null
+  const parsed = parseAnsiSpans(text)
+  const clipped = clipAnsiSpans(parsed, foldLines, foldChars)
+  return {
+    folded: clipped.folded,
+    lines: clipped.lines,
+    plain: clipped.plain,
+    content: renderAnsiSpans(expanded || !clipped.folded ? parsed : clipped.shown),
+  }
 }
 
 export function CodeSection({ label, text, error = false, ansi = false }) {
-  const [expanded, setExpanded] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const ansiData = useMemo(() => {
-    if (!ansi || !hasAnsiSequence(text)) return null
-    const parsed = parseAnsiSpans(text)
-    const clipped = clipAnsiSpans(parsed, FOLD_LINES, FOLD_CHARS)
-    return { parsed, clipped }
-  }, [ansi, text])
-  const clipped = useMemo(() => (ansiData ? ansiData.clipped : clipLongText(text)), [ansiData, text])
-  const copyText = ansiData ? ansiData.clipped.plain : text
-  const content = ansiData
-    ? renderAnsiSpans(expanded || !ansiData.clipped.folded ? ansiData.parsed : ansiData.clipped.shown)
-    : (expanded || !clipped.folded ? text : clipped.shown)
-  const copy = () => {
-    void writeClipboard(copyText).then((ok) => {
-      if (!ok) return
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1000)
-    })
-  }
-  return h('div', { className: 'dsb-tool-sec', 'data-error': error || undefined },
-    h('div', { className: 'dsb-tool-sec-head' },
-      h('span', { className: 'dsb-tool-sec-label' }, label),
-      h('button', {
-        type: 'button',
-        className: 'bt-mini dsb-tool-copy',
-        'aria-label': copied ? t('Copied') : t('Copy'),
-        title: copied ? t('Copied') : t('Copy'),
-        onClick: copy,
-      }, copied ? h(CheckIcon) : h(CopyIcon))),
-    h('pre', { className: 'dsb-tool-pre' }, h('code', null, content)),
-    clipped.folded ? h('button', {
-      type: 'button',
-      className: 'dsb-tool-fold',
-      'aria-expanded': expanded,
-      onClick: () => setExpanded(value => !value),
-    }, expanded ? t('Show less') : t('Show all ({count} lines)', { count: clipped.lines })) : null)
+  return h(DeepViewCode, {
+    label,
+    text,
+    error,
+    ansi,
+    foldLines: FOLD_LINES,
+    foldChars: FOLD_CHARS,
+    onCopy: writeClipboard,
+    renderAnsi: ansi ? renderAnsiCode : null,
+  })
 }
 
 export function formatToolDuration(block, phase) {
@@ -137,7 +116,6 @@ function useToolDisclosure(initial = false) {
 
 export function GenericToolCard({ callId, toolName, phase, block, useDisclosure }) {
   const disclosure = useDisclosure()
-  const running = phase === 'preparing' || phase === 'start'
   const isError = phase === 'result' && block?.isError === true
   const summary = useMemo(() => argSummary(block?.args), [block?.args])
   const argsText = useMemo(() => formatArgs(block), [block])
@@ -151,80 +129,19 @@ export function GenericToolCard({ callId, toolName, phase, block, useDisclosure 
   const title = toolName || (callId ? `${t('Tool call')} · ${callId}` : t('Tool call'))
   const duration = formatToolDuration(block, phase)
 
-  return h('div', {
-    className: 'dsb-tool',
-    'data-phase': phase,
-    'data-error': isError || undefined,
-    'data-open': disclosure.expanded || undefined,
+  return h(DeepViewRow, {
+    label: title,
+    summary: summary || null,
+    phase,
+    isError,
+    duration: duration || null,
+    hasBody,
+    expanded: disclosure.expanded,
+    onToggle: hasBody ? disclosure.toggle : null,
   },
-  h('button', {
-    type: 'button',
-    className: 'dsb-tool-head',
-    disabled: !hasBody,
-    'aria-expanded': hasBody ? disclosure.expanded : undefined,
-    onClick: hasBody ? disclosure.toggle : undefined,
-  },
-  h('span', { className: 'dsb-tool-dot', 'aria-hidden': true }),
-  h('span', { className: 'dsb-tool-name' }, title),
-  summary ? h('span', { className: 'dsb-tool-summary', title: summary }, summary) : null,
-  running ? h('span', { className: 'dsb-tool-state' }, t('Running'))
-    : isError ? h('span', { className: 'dsb-tool-state' }, t('Error'))
-      : duration ? h('span', { className: 'dsb-tool-time' }, duration) : null,
-  hasBody ? h('span', { className: 'dsb-tool-chev', 'aria-hidden': true }, h(ChevronRightIcon)) : null),
-  disclosure.expanded && hasBody ? h('div', { className: 'dsb-tool-body' },
-    argsText !== '' ? h(CodeSection, { label: t('Arguments'), text: argsText }) : null,
-    errorLine !== '' ? h('div', { className: 'dsb-tool-errline', role: 'status' }, errorLine) : null,
-    resultText !== '' ? h(CodeSection, { label: isError ? t('Error') : t('Result'), text: resultText, error: isError }) : null) : null)
-}
-
-function phaseOf(block, fallback) {
-  if (block?.kind === 'tool-result') return 'result'
-  if (block?.phase === 'preparing' || block?.phase === 'start' || block?.phase === 'result') return block.phase
-  return fallback ?? 'start'
-}
-
-export const isMcpToolCall = block => nameOfTool(block)?.startsWith('mcp__') === true
-
-export const isInterruptedMcpCall = block => isMcpToolCall(block) && phaseOf(block) === 'result'
-  && ['interrupted', 'ABORTED'].includes(block.error?.code)
-
-const NO_WORK = select => select({ approvals: [] })
-
-export function McpToolWait({ block, sessionId, useWork = NO_WORK }) {
-  const name = nameOfTool(block)
-  const interrupted = isInterruptedMcpCall(block)
-  // The engine records tool/call before the approval gate, so the call is not with the
-  // service while the user decides. The clock starts when the approval clears.
-  const held = useWork(work => (work.approvals ?? []).some(entry => entry.sessionId === sessionId && entry.tool === name))
-  const [resumedAt, setResumedAt] = useState(0)
-  const [wasHeld, setWasHeld] = useState(held)
-  if (held !== wasHeld) {
-    setWasHeld(held)
-    if (!held) setResumedAt(Date.now())
-  }
-  const pending = phaseOf(block) === 'start' && Number.isFinite(block.time)
-  const start = pending ? Math.max(block.time, resumedAt) : null
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    if (start === null || held) return undefined
-    // Nothing shows before the threshold, so the per-second refresh starts there.
-    let tick
-    const timer = setTimeout(() => {
-      setNow(Date.now())
-      tick = setInterval(() => setNow(Date.now()), 1000)
-    }, Math.max(0, start + MCP_WAIT_MS - Date.now()))
-    return () => {
-      clearTimeout(timer)
-      clearInterval(tick)
-    }
-  }, [start, held])
-  const elapsed = start === null || held ? 0 : now - start
-  if (!interrupted && elapsed < MCP_WAIT_MS) return null
-  return h('div', { className: 'bt-event' },
-    h('span', null, interrupted ? name : `${name} · ${elapsedLabel(elapsed)}`),
-    h('span', { role: 'status' }, interrupted
-      ? t('The outcome is unknown. Check the external service before retrying any write.')
-      : t('Still waiting for a result. Check the external service before retrying any write.')))
+  argsText !== '' ? h(CodeSection, { label: t('Arguments'), text: argsText }) : null,
+  errorLine !== '' ? h('div', { className: 'dsb-tool-errline', role: 'status' }, errorLine) : null,
+  resultText !== '' ? h(CodeSection, { label: isError ? t('Error') : t('Result'), text: resultText, error: isError }) : null)
 }
 
 function ToolCardFallbackView({ render }) {
@@ -265,38 +182,38 @@ export function AutoReviewDeniedCard({ callId, toolName, phase, block, useDisclo
   const duration = formatToolDuration(block, phase)
   const hasBody = reason !== ''
 
-  return h('div', {
-    className: 'dsb-tool',
-    'data-phase': phase,
-    'data-error': true,
-    'data-auto-review-denied': '',
-    'data-open': disclosure.expanded || undefined,
+  return h(DeepViewRow, {
+    label: title,
+    summary: summary || null,
+    phase,
+    isError: true,
+    duration: duration || null,
+    badges: h('span', { className: 'dsb-tool-pill', 'data-tone': 'danger' }, t('Auto review rejected')),
+    hasBody,
+    expanded: disclosure.expanded,
+    onToggle: hasBody ? disclosure.toggle : null,
+    dataAttrs: { 'data-auto-review-denied': '' },
   },
-  h('button', {
-    type: 'button',
-    className: 'dsb-tool-head',
-    disabled: !hasBody,
-    'aria-expanded': hasBody ? disclosure.expanded : undefined,
-    onClick: hasBody ? disclosure.toggle : undefined,
-  },
-  h('span', { className: 'dsb-tool-dot', 'aria-hidden': true }),
-  h('span', { className: 'dsb-tool-name' }, title),
-  summary ? h('span', { className: 'dsb-tool-summary', title: summary }, summary) : null,
-  h('span', { className: 'dsb-tool-meta' },
-    h('span', { className: 'dsb-tool-pill', 'data-tone': 'danger' }, t('Auto review rejected')),
-    duration ? h('span', { className: 'dsb-tool-time' }, duration) : null,
-    hasBody ? h('span', { className: 'dsb-tool-chev', 'aria-hidden': true }, h(ChevronRightIcon)) : null)),
-  disclosure.expanded && hasBody ? h('div', { className: 'dsb-tool-body' },
-    h('div', { className: 'dsb-tool-errline', role: 'status' }, reason)) : null)
+  h('div', { className: 'dsb-tool-errline', role: 'status' }, reason))
 }
 
 function ToolCallBranch({
-  block, cwd, openFile, loadImage, registry, fallback,
+  block, turn, cwd, openFile, loadImage, registry, fallback,
   sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
 }) {
   const callId = block?.callId ?? ''
   const toolName = block?.name || block?.call?.name || ''
   const phase = phaseOf(block)
+  const effectiveTurn = typeof block?.turn === 'number' ? block.turn : turn
+  const matchedApprovalsKey = hooks?.useWork?.((work) => {
+    if (phase === 'result') return ''
+    const matched = matchCallApprovals(work?.approvals, { sessionId, botId, callId, turn: effectiveTurn })
+    return matched.length > 0 ? JSON.stringify(matched) : ''
+  }) ?? ''
+  const matchedApprovals = useMemo(
+    () => (matchedApprovalsKey ? JSON.parse(matchedApprovalsKey) : []),
+    [matchedApprovalsKey],
+  )
   const ownerProps = {
     useDisclosure: useToolDisclosure,
     callId,
@@ -343,20 +260,35 @@ function ToolCallBranch({
       props: ownerProps,
       fallback: renderFallback,
     })
+  const inlineApprovalNode = matchedApprovals.length > 0
+    ? h(CardErrorBoundary, {
+      name: 'tool-approval-inline',
+      resetKey: `${sessionId ?? ''}:${callId}:${matchedApprovals.map(entry => entry.id).join(',')}`,
+      actions,
+    }, h(InlineToolApprovals, {
+      approvals: matchedApprovals,
+      sessionId,
+      botName: botId ? (roster?.byId?.[botId]?.name ?? roster?.byId?.[sessionId]?.name ?? '') : '',
+      actions,
+      readOnly: Boolean(readOnly),
+    }))
+    : null
   const anchor = {
     className: subCalls.length > 0 ? 'dsb-tool-tree' : 'dsb-tool-wrap',
     'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
     'data-bt-call-id': callId || undefined,
   }
   const notice = isMcpToolCall(block) ? h(McpToolWait, { block, sessionId, useWork }) : null
-  if (subCalls.length === 0) return h('div', anchor, card, notice)
+  if (subCalls.length === 0) return h('div', anchor, card, inlineApprovalNode, notice)
   return h('div', anchor,
     card,
+    inlineApprovalNode,
     notice,
     h('div', { className: 'dsb-tool-children' },
       subCalls.map((child, index) => h(ToolCallBranch, {
         key: child?.callId ? `call:${child.callId}` : `sub:${index}`,
         block: child,
+        turn: effectiveTurn,
         cwd,
         openFile,
         loadImage,
@@ -380,13 +312,13 @@ function ToolCallBranch({
  * dispatching each atomic call through `tool.call.toolview` before falling back to `GenericToolCard`.
  */
 export function ToolCallCard({
-  entry, block, cwd, openFile, loadImage, registry = defaultSlots, fallback,
+  entry, block, turn, cwd, openFile, loadImage, registry = defaultSlots, fallback,
   sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
 }) {
   const target = block ?? entry?.block
   if (!target) return null
   return h(ToolCallBranch, {
-    block: target, cwd, openFile, loadImage, registry, fallback,
+    block: target, turn: turn ?? entry?.turn, cwd, openFile, loadImage, registry, fallback,
     sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
   })
 }

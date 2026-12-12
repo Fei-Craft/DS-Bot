@@ -1092,6 +1092,75 @@ test('G-05: group own Session preserves configured room.workDir and only falls b
 })
 
 // -----------------------------------------------------------------------------
+// G-06 (#2150): a group that gets a folder later moves its own Session there, so the
+// right column's file tree and terminal root at the group's folder, not the team one.
+// -----------------------------------------------------------------------------
+test('G-06: group own Session moves to a room.workDir configured after the Session started', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-g06-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const team = join(root, 'team')
+  const project = join(root, 'group-project')
+  mkdirSync(team, { recursive: true })
+  mkdirSync(project, { recursive: true })
+
+  const sets = []
+  const workingDirectory = {
+    get: session => session.header.cwd,
+    set: async (agent, dir) => {
+      sets.push([agent.id, dir])
+      agent.session.header.cwd = dir
+    },
+  }
+  const ctx = fakeContext({ services: { workingDirectory } })
+  const room = { id: 'r1', name: 'Ops', members: ['a'], workDir: project }
+  // The group was made before it had a folder, so its own Session still runs in the team folder.
+  const roomAgent = { id: 'r1', session: { id: 'r1', header: { cwd: team } } }
+  const rt = {
+    ctx,
+    home: root,
+    config: {},
+    state: { bots: {}, rooms: { r1: room }, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+    live: new Map(),
+    liveOf: () => ({}),
+    load: async () => {},
+    save: async () => {},
+    warn: () => {},
+    readOnly: () => undefined,
+    botOf: () => undefined,
+    roomOf: id => (id === 'r1' ? room : undefined),
+    selfOf: () => undefined,
+    chatOf: () => undefined,
+    sessionOfRoom: () => 'r1',
+    isBotSession: () => false,
+    chatOwners: new Map(),
+    groupOwners: new Map(),
+    pastOwners: new Map(),
+    roomOwners: new Map([['r1', 'r1']]),
+    teamTools: [],
+    workDirOf: place => (place?.roomId === 'r1' ? room.workDir : undefined),
+    teamFolder: () => team,
+    keepTeamFolder: async () => { mkdirSync(team, { recursive: true }); return team },
+    isFolder: async dir => {
+      try {
+        const { statSync } = await import('node:fs')
+        return statSync(dir).isDirectory()
+      } catch {
+        return false
+      }
+    },
+    roomFolderNotice: async () => {},
+  }
+  installParts(rt)
+  const assemble = ctx.listeners.get('system-prompt/assemble').at(-1)
+
+  let nextCalled = false
+  await assemble({ contexts: [] }, { agent: roomAgent, signal: AbortSignal.timeout(5_000) }, async () => { nextCalled = true })
+  assert.equal(nextCalled, true)
+  assert.deepEqual(sets, [['r1', project]], 'the group Session must move to its configured folder')
+  assert.equal(roomAgent.session.header.cwd, project)
+})
+
+// -----------------------------------------------------------------------------
 // F7: Unified isWakingSource in HANDOFF_ACK & forward(), plus schedulesPending()
 // -----------------------------------------------------------------------------
 test('F7: bare HANDOFF_ACK never swallows REPLY_KIND, schedule, tool-jobs, subagent-settled, or agent-message, handles null source, and forward() wakes them', async (t) => {
@@ -1687,12 +1756,12 @@ test('startSwitch .finally kicks heldBack when schedule attaches right after sch
 
 test('real DSH runtime: idle compactNow overflow wraps cause in ManualCompactionError, isSizeError unwraps it and switches with 0 writeNote calls', async (t) => {
   const { rt, agent, calls, archived, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 30_000,
+    contextWindow: 64_000,
     defaultMaxTokens: 2_000,
-    checkRatio: 0.5,
+    checkRatio: 0.45,
     withPruner: false,
     onTurn: async (step) => {
-      if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 16_000, outputTokens: 200 } }
+      if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 34_000, outputTokens: 200 } }
       return { text: 'Continued on fresh part.', usage: { inputTokens: 1_500, outputTokens: 100 } }
     },
     onSteward: async () => ({ text: JSON.stringify({ action: 'compact', reason: 'condense' }) }),
@@ -1711,6 +1780,37 @@ test('real DSH runtime: idle compactNow overflow wraps cause in ManualCompaction
   assert.ok(segment, 'part 1 must be archived in segments')
   assert.equal(segment.fallback, 'overflow', 'isSizeError must unwrap ManualCompactionError.cause and mark fallback as overflow')
   assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switch must NOT invoke redundant writeNote LLM call')
+})
+
+test('real DSH runtime: consecutive idle overflow switches without user input are capped at AUTO_SWITCH_RESUME_LIMIT', async (t) => {
+  const warnings = []
+  const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 30_000,
+    defaultMaxTokens: 2_000,
+    checkRatio: 0.5,
+    withPruner: false,
+    onTurn: async (step) => {
+      // Every fresh part reports high usage right inside [hard, usable] so canMakeRoom stays true
+      // and learnWindowCeiling does not tighten past usable, verifying the autoSwitchChains cap stops the loop.
+      if (step === 1) return { text: 'Initial answer.', usage: { inputTokens: 27_000, outputTokens: 200 } }
+      return { text: 'Continued on fresh part.', usage: { inputTokens: 27_000, outputTokens: 200 } }
+    },
+    onSteward: async () => ({ text: JSON.stringify({ action: 'compact', reason: 'condense' }) }),
+    onCheckpoint: async () => ({ error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long for the model' } }),
+  })
+  const origWarn = rt.warn
+  rt.warn = (...args) => { warnings.push(args.map(String).join(' ')); return origWarn?.(...args) }
+
+  await runTurn('Trigger repeated idle overflow.', agent)
+  assert.equal(
+    await waitFor(() => warnings.some(w => w.includes('pausing idle overflow auto-switches')), 10_000),
+    true,
+    'repeated idle overflow switches must hit AUTO_SWITCH_RESUME_LIMIT and pause instead of looping infinitely',
+  )
+  const settledPart = rt.chatOf('m1')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(rt.chatOf('m1'), settledPart, 'no further parts should be created after idle overflow cap triggers')
+  assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switches must not invoke writeNote')
 })
 
 test('real DSH runtime: pruneToolResults returns busy quietly without steward call when ReactLoopAgent is in maintenance', async (t) => {

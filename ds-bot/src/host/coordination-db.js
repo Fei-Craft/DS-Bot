@@ -119,7 +119,7 @@ const oneOf = (value, allowed, field) => {
 const rankOf = priority => PRIORITY_RANK[oneOf(priority, PRIORITIES, 'priority')]
 
 // Canonicalizes a workspace path so equivalent paths (relative segments, trailing slashes,
-// symlinks like `/var` vs `/private/var` on macOS) serialize on the same write lock key.
+// symlinks like `/var` vs `/private/var` on macOS) store and compare identically.
 export function canonicalizeWorkspaceDir(dir) {
   if (typeof dir !== 'string') return null
   const trimmed = dir.trim()
@@ -952,9 +952,6 @@ export function openCoordinationDb({
       )
   `)
 
-  // Works that were already told they are waiting on a folder's write lock: one line each, not
-  // one per scheduler pass.
-  const workspaceWaitNoted = new Set()
   const stmt = {
     getWork: db.prepare('SELECT * FROM works WHERE work_id = ?'),
     getWorkByRef: db.prepare('SELECT * FROM works WHERE work_ref = ?'),
@@ -1062,15 +1059,6 @@ export function openCoordinationDb({
     listReadyBot: db.prepare('SELECT * FROM ready WHERE bot_id = ? ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC LIMIT ?'),
     listReadyAllUnbounded: db.prepare('SELECT * FROM ready ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC'),
     listReadyBotUnbounded: db.prepare('SELECT * FROM ready WHERE bot_id = ? ORDER BY priority_rank ASC, enqueued_at ASC, work_id ASC'),
-    hasWorkspaceWriteConflict: db.prepare(`
-      SELECT work_id, bot_id FROM works
-      WHERE status = 'running'
-        AND kind <> 'foreground'
-        AND workspace_mode = 'write'
-        AND workspace_dir = ?
-        AND work_id <> ?
-      LIMIT 1
-    `),
     countOpenRequiredWaits: db.prepare("SELECT COUNT(*) AS n FROM waits WHERE work_id = ? AND status = 'open' AND required = 1"),
     // Counts only required waits whose target can still progress on its own:
     // dead/missing targets and held (`paused`/`needs_verification`/`stopping`) call children
@@ -1321,6 +1309,76 @@ export function openCoordinationDb({
     }
     if (workRow.status === 'running') return 'running'
     return undefined
+  }
+
+  // #1656: when a delegated work is interrupted mid-turn (transport-class failure) after
+  // tool execution, it is held in `needs_verification` so side effects are never duplicated
+  // — but without a notice nobody ever learns the work stopped progressing: the caller waits
+  // forever and reports the Bot as still working. Notify each live caller exactly once
+  // (dedup key per call) with the work ref, a summary of what ran, and the actionable path
+  // (`cancel_work` + `delegate_work` afresh). Fail-closed semantics stay untouched: nothing
+  // is auto-settled, auto-resumed, or re-run here.
+  const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted'])
+  function notifyInterruptionInternal(workRow, { ts, toolNames, toolCalls, failure } = {}) {
+    if (!workRow || workRow.status !== 'needs_verification') return
+    if (!INTERRUPTION_NOTICE_REASONS.has(workRow.pause_reason)) return
+    // Foreground work belongs to the user, and room fan-out relay works (chain/caller/call
+    // rows, marked `meta.kind: room_*`) already surface interruptions through the group's own
+    // channel — only genuine bot-to-bot delegations need this notice, including delegations
+    // a member makes inside a group from its own non-relay work.
+    if (workRow.kind === 'foreground') return
+    const childMeta = fromJson(workRow.meta_json)
+    if (typeof childMeta?.kind === 'string' && childMeta.kind.startsWith('room_')) return
+    const toolList = Array.isArray(toolNames) ? toolNames.filter(Boolean).slice(0, 8) : []
+    const ranSummary = toolList.length > 0
+      ? `it had already run: ${toolList.join(', ')}`
+      : (Number.isFinite(toolCalls) && toolCalls > 0 ? `it had already run ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : 'it may have partially executed tools')
+    const ref = workRow.work_ref ?? workRow.work_id
+    const failureLine = failure?.code ? ` (${failure.code}${failure.status ? ` ${failure.status}` : ''})` : ''
+    for (const call of stmt.openCallsForChild.all(workRow.work_id)) {
+      const parent = stmt.getWork.get(call.parent_work_id)
+      if (!parent || TERMINAL_WORK_STATUSES.has(parent.status)) continue
+      const dedupKey = `call:${call.call_id}:interrupted`
+      if (stmt.getInboxByDedup.get(parent.work_id, dedupKey)) continue
+      const renderedText = `[Work #${ref} interrupted${failureLine}] The delegated work is paused awaiting verification: the turn carrying it was interrupted after tool execution, so it is held to avoid duplicating side effects — ${ranSummary}. It will not make further progress or report back on its own. Decide what to do: use cancel_work on #${ref} to close it, then delegate_work again if the task is still needed (the session history keeps its completed tool results, so a fresh delegation can pick up where it stopped).`
+      const seq = stmt.nextInboxSeq.get(parent.work_id).next_seq
+      stmt.insertInbox.run(
+        parent.work_id,
+        seq,
+        dedupKey,
+        'result',
+        workRow.logical_address,
+        workRow.bot_id,
+        call.call_id,
+        null,
+        null,
+        null,
+        renderedText.slice(0, 400),
+        toJson({
+          role: 'reply',
+          replyTo: workRow.work_id,
+          ...(workRow.work_ref ? { workRef: workRow.work_ref } : {}),
+          interrupted: true,
+          held: true,
+          renderedText,
+          ...(toolList.length > 0 ? { toolNames: toolList } : {}),
+          ...(failure !== undefined ? { error: failure } : {}),
+          source: { replyTo: workRow.work_id, ...(workRow.work_ref ? { workRef: workRow.work_ref } : {}) },
+        }),
+        null,
+        0,
+        null,
+        ts,
+      )
+      const latestParent = stmt.getWork.get(parent.work_id)
+      if (latestParent && (latestParent.kind === 'foreground' || blockingRequiredWaitsFor(latestParent) === 0)) {
+        wakeWorkIfSchedulable(latestParent, {
+          priority: latestParent.kind === 'foreground' ? 'foreground' : latestParent.priority,
+          reason: 'interrupted_child_notice',
+          ts,
+        })
+      }
+    }
   }
 
   // Pausing or holding (`paused` / `needs_verification`) the last live child of a non-group
@@ -1809,6 +1867,18 @@ export function openCoordinationDb({
       if (TERMINAL_WORK_STATUSES.has(work.status)) {
         throw new CoordinationError('coordination/work_terminal', `Cannot add wait to terminal work ${workId}`)
       }
+      if (waitId !== undefined) {
+        const existingById = stmt.getWait.get(waitId)
+        if (existingById) {
+          if (existingById.work_id === workId && existingById.kind === kind && existingById.target_id === targetId) {
+            return { wait: mapWait(existingById), created: false }
+          }
+          throw new CoordinationError(
+            'coordination/conflict',
+            `Wait ${waitId} already exists for ${existingById.work_id} (${existingById.kind}:${existingById.target_id})`,
+          )
+        }
+      }
       const existing = stmt.getOpenWaitByTarget.get(workId, kind, targetId)
       if (existing) return { wait: mapWait(existing), created: false }
 
@@ -2181,7 +2251,6 @@ export function openCoordinationDb({
     botId,
     workId,
     owner,
-    respectWorkspaceLock = false,
     excludeWorkIds,
     excludeSessionIds,
     candidateFilter,
@@ -2208,32 +2277,12 @@ export function openCoordinationDb({
         }
         if (excludedSessions && work.kind !== 'foreground' && work.session_id && excludedSessions.has(work.session_id)) continue
         if (typeof candidateFilter === 'function' && candidateFilter(mapWork(work)) !== true) continue
-        // Foreground chat is never blocked by background writable tasks on the same folder.
-        if (respectWorkspaceLock && work.kind !== 'foreground' && work.workspace_mode === 'write' && work.workspace_dir) {
-          const conflict = stmt.hasWorkspaceWriteConflict.get(work.workspace_dir, work.work_id)
-          if (conflict) {
-            // Waiting on a folder used to be silent, which reads as "never dispatched" to whoever
-            // delegated. One line per work says which folder and who holds it.
-            if (!workspaceWaitNoted.has(work.work_id)) {
-              workspaceWaitNoted.add(work.work_id)
-              onWarn?.(
-                'ds-bot: work %s is waiting for the write lock on %s, held by %s',
-                work.work_id,
-                work.workspace_dir,
-                conflict.bot_id ?? conflict.work_id,
-              )
-            }
-            continue
-          }
-        }
 
         const ts = now()
         const claimToken = `clm_${idGenerator()}`
         const maxSeq = stmt.maxInboxSeq.get(work.work_id).max_seq
         const unreadRows = stmt.unreadInbox.all(work.work_id)
 
-        // Claimed: whatever it waited for is settled, so a later wait may report again.
-        workspaceWaitNoted.delete(work.work_id)
         stmt.deleteReady.run(work.work_id)
         // `claimed_from_seq` freezes the contiguous consumed watermark at claim time:
         // it partitions the inbox EXACTLY — every request/revise row with `seq <=` it was
@@ -3142,6 +3191,15 @@ export function openCoordinationDb({
       const wokenParents = (targetStatus === 'paused' || targetStatus === 'needs_verification')
         ? unblockParentsOfHeldWorksInternal([workId], ts, 'sibling_paused_unblock')
         : []
+      if (targetStatus === 'needs_verification') {
+        const detail = pauseDetail && typeof pauseDetail === 'object' ? pauseDetail : {}
+        notifyInterruptionInternal(stmt.getWork.get(workId), {
+          ts,
+          toolNames: detail.toolNames,
+          toolCalls: detail.toolCalls,
+          failure: detail.failure,
+        })
+      }
 
       return {
         yielded: true,
@@ -3181,8 +3239,6 @@ export function openCoordinationDb({
     return transaction(() => {
       const work = stmt.getWork.get(workId)
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
-      // A settled work is not waiting on a folder any more; the set only tracks live waits.
-      workspaceWaitNoted.delete(workId)
 
       const ts = now()
 
@@ -3622,6 +3678,17 @@ export function openCoordinationDb({
       // results (e.g. from finished siblings) unblocks that parent immediately instead of
       // stranding those results behind a paused child awaiting manual action.
       const wokenParents = unblockParentsOfHeldWorksInternal(pausedWorkIds, ts, 'sibling_paused_unblock')
+      if (status === 'needs_verification') {
+        const detailInfo = detail && typeof detail === 'object' ? detail : {}
+        for (const targetId of pausedWorkIds) {
+          notifyInterruptionInternal(stmt.getWork.get(targetId), {
+            ts,
+            toolNames: detailInfo.toolNames,
+            toolCalls: detailInfo.toolCalls,
+            failure: detailInfo.failure,
+          })
+        }
+      }
       return {
         paused: true,
         pausedWorkIds,
@@ -3685,7 +3752,7 @@ export function openCoordinationDb({
           queuedWorkIds.push(target.work_id)
         }
       }
-      if (resetProgress) {
+      if (resetProgress && resumeChain) {
         db.prepare('UPDATE works SET stagnation_count = 0, stagnation_key = NULL, progress_signature = NULL, updated_at = ? WHERE root_work_id = ? OR work_id = ?')
           .run(ts, work.root_work_id, work.root_work_id)
       }
@@ -3934,7 +4001,27 @@ export function openCoordinationDb({
   // the repair for every starved waiter it finds instead of trusting that earlier repairs
   // always committed. One transaction covers the whole sweep, so the database is either
   // fully healed or untouched.
+  let hasIdleSweepCandidateStmt
+  function hasRuntimeReconcileCandidates() {
+    if (hasIdleSweepCandidateStmt === undefined) {
+      // Uses indexed status/read_at lookups outside any write transaction; if none of
+      // these 4 predicates match, sweepStarvedWaitingWorks({ includeStrandedIdleChildren: false })
+      // is provably a no-op and avoids acquiring SQLite's BEGIN IMMEDIATE write lock while idle.
+      hasIdleSweepCandidateStmt = db.prepare(`
+        SELECT 1 WHERE
+          EXISTS (SELECT 1 FROM waits WHERE status = 'open')
+          OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
+          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting'))
+          OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
+      `)
+    }
+    return hasIdleSweepCandidateStmt.get() !== undefined
+  }
+
   function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds } = {}) {
+    if (!includeStrandedIdleChildren && !hasRuntimeReconcileCandidates()) {
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
     const busySessions = busySessionIds instanceof Set
       ? busySessionIds
       : (Array.isArray(busySessionIds) && busySessionIds.length > 0 ? new Set(busySessionIds) : undefined)
@@ -4230,15 +4317,20 @@ export function openCoordinationDb({
           taskToWorkId.set(task.id, tWorkId)
           if (tRes.created && mappedStatus === 'queued') imported.ready += 1
           if (task.status === 'waiting_approval' && !TERMINAL_WORK_STATUSES.has(tRes.work.status)) {
-            const wRes = addWait({
-              waitId: `wt_legacy_appr_task_${task.id}`,
-              workId: tWorkId,
-              kind: 'approval',
-              targetId: `legacy_task_approval:${task.id}`,
-              meta: { migratedFrom: 'bot.tasks' },
-            })
-            if (wRes.created) imported.waits += 1
-            else skipped.waits += 1
+            const legacyApprWaitId = `wt_legacy_appr_task_${task.id}`
+            if (stmt.getWait.get(legacyApprWaitId)) {
+              skipped.waits += 1
+            } else {
+              const wRes = addWait({
+                waitId: legacyApprWaitId,
+                workId: tWorkId,
+                kind: 'approval',
+                targetId: `legacy_task_approval:${task.id}`,
+                meta: { migratedFrom: 'bot.tasks' },
+              })
+              if (wRes.created) imported.waits += 1
+              else skipped.waits += 1
+            }
           }
         }
       }
@@ -4360,7 +4452,8 @@ export function openCoordinationDb({
         }
 
         const callId = `call:${id}`
-        if (stmt.getCall.get(callId)) {
+        const legacyCallWaitId = `wt_legacy_call_${id}`
+        if (stmt.getCall.get(callId) || stmt.getWait.get(legacyCallWaitId)) {
           skipped.calls += 1
         } else {
           const check = detectWaitCycle(parentWorkId, childWorkId, { kinds: ['call'] })
@@ -4375,7 +4468,7 @@ export function openCoordinationDb({
               returnAddress: parent.logical_address,
               visibleScope,
               roomId: lw.room ?? lw.fromRoom,
-              waitId: `wt_legacy_call_${id}`,
+              waitId: legacyCallWaitId,
               meta: { migratedFrom: 'state.works' },
             })
             if (callRes.created) {
@@ -4387,16 +4480,21 @@ export function openCoordinationDb({
           }
         }
         if (lw.state === 'need_input') {
-          const askWait = addWait({
-            waitId: `wt_legacy_ask_${id}`,
-            workId: childWorkId,
-            kind: 'ask',
-            targetId: `legacy_ask:${id}`,
-            targetWorkId: parentWorkId,
-            meta: { question: lw.question ?? null, migratedFrom: 'state.works' },
-          })
-          if (askWait.created) imported.waits += 1
-          else skipped.waits += 1
+          const legacyAskWaitId = `wt_legacy_ask_${id}`
+          if (stmt.getWait.get(legacyAskWaitId)) {
+            skipped.waits += 1
+          } else {
+            const askWait = addWait({
+              waitId: legacyAskWaitId,
+              workId: childWorkId,
+              kind: 'ask',
+              targetId: `legacy_ask:${id}`,
+              targetWorkId: parentWorkId,
+              meta: { question: lw.question ?? null, migratedFrom: 'state.works' },
+            })
+            if (askWait.created) imported.waits += 1
+            else skipped.waits += 1
+          }
         }
       }
 
@@ -4489,7 +4587,8 @@ export function openCoordinationDb({
           trackWork(mRes)
           if (mRes.created) imported.ready += 1
           const cId = `call_batch:${key}:${memberBotId}`
-          if (stmt.getCall.get(cId) || TERMINAL_WORK_STATUSES.has(bRes.work.status) || TERMINAL_WORK_STATUSES.has(mRes.work.status)) {
+          const batchWaitId = `wt_batch_${key}_${memberBotId}`
+          if (stmt.getCall.get(cId) || stmt.getWait.get(batchWaitId) || TERMINAL_WORK_STATUSES.has(bRes.work.status) || TERMINAL_WORK_STATUSES.has(mRes.work.status)) {
             skipped.calls += 1
           } else {
             const cRes = createCall({
@@ -4500,7 +4599,7 @@ export function openCoordinationDb({
               calleeBotId: memberBotId,
               visibleScope: bots[memberBotId]?.privacy === true ? 'private' : 'room',
               roomId,
-              waitId: `wt_batch_${key}_${memberBotId}`,
+              waitId: batchWaitId,
               meta: { migratedFrom: 'state.roomBatches' },
             })
             if (cRes.created) {
@@ -4522,8 +4621,40 @@ export function openCoordinationDb({
           skipped.waits += 1
           continue
         }
+        const questionId = typeof q?.id === 'string' && q.id !== '' ? q.id : undefined
+        if (questionId !== undefined) {
+          // Modern ask_user cards carry a UUID `id` and already manage `question:${id}` waits in
+          // coord-db; skip if this card already has any wait (open or closed) and otherwise key by
+          // `questionId` so a later question on the same session never collides on `wt_legacy_q_${sid}`.
+          const existingCardWaits = findUserQuestionWaitsByCard({
+            cardKind: 'question',
+            cardId: questionId,
+            includeClosed: true,
+            exactCardOnly: true,
+          })
+          const legacyQuestionWaitId = `wt_legacy_q_${questionId}`
+          if (existingCardWaits.length > 0 || stmt.getWait.get(legacyQuestionWaitId)) {
+            skipped.waits += 1
+            continue
+          }
+          const wRes = addWait({
+            waitId: legacyQuestionWaitId,
+            workId: wId,
+            kind: 'user_question',
+            targetId: `question:${questionId}`,
+            meta: { migratedFrom: 'state.questions', questionId, question: q ?? null },
+          })
+          if (wRes.created) imported.waits += 1
+          else skipped.waits += 1
+          continue
+        }
+        const legacyQuestionWaitId = `wt_legacy_q_${sid}`
+        if (stmt.getWait.get(legacyQuestionWaitId)) {
+          skipped.waits += 1
+          continue
+        }
         const wRes = addWait({
-          waitId: `wt_legacy_q_${sid}`,
+          waitId: legacyQuestionWaitId,
           workId: wId,
           kind: 'user_question',
           targetId: `question:${sid}`,
@@ -4534,10 +4665,13 @@ export function openCoordinationDb({
       }
 
       const secretReqs = legacyState?.secretRequests && typeof legacyState.secretRequests === 'object' ? legacyState.secretRequests : {}
+      const existingSecretWaitByTargetStmt = db.prepare("SELECT 1 FROM waits WHERE kind = 'secret' AND target_id = ? LIMIT 1")
+      const existingSecretWaitByWorkTargetStmt = db.prepare("SELECT 1 FROM waits WHERE work_id = ? AND kind = 'secret' AND target_id = ? LIMIT 1")
       for (const [botId, list] of Object.entries(secretReqs)) {
         for (const req of Array.isArray(list) ? list : []) {
           if (!req || req.status !== 'pending' || req.roomId !== undefined) continue
-          const reqId = String(req.id ?? req.name ?? '')
+          const hasExplicitReqId = typeof req.id === 'string' && req.id !== ''
+          const reqId = hasExplicitReqId ? req.id : String(req.name ?? '')
           if (!reqId) continue
           const wId = (req.sessionId && (sessionToWorkId.get(req.sessionId) ?? stmt.getWorkBySession.get(req.sessionId)?.work_id))
             ?? ensureForegroundWork({ botId }).work.workId
@@ -4546,11 +4680,20 @@ export function openCoordinationDb({
             skipped.waits += 1
             continue
           }
+          const legacySecretWaitId = `wt_legacy_sec_${botId}_${reqId}`
+          const secretTargetId = `secret:${reqId}`
+          const alreadyTracked = hasExplicitReqId
+            ? existingSecretWaitByTargetStmt.get(secretTargetId)
+            : existingSecretWaitByWorkTargetStmt.get(wId, secretTargetId)
+          if (stmt.getWait.get(legacySecretWaitId) || alreadyTracked) {
+            skipped.waits += 1
+            continue
+          }
           const wRes = addWait({
-            waitId: `wt_legacy_sec_${botId}_${reqId}`,
+            waitId: legacySecretWaitId,
             workId: wId,
             kind: 'secret',
-            targetId: `secret:${reqId}`,
+            targetId: secretTargetId,
             meta: { migratedFrom: 'state.secretRequests', name: req.name ?? null },
           })
           if (wRes.created) imported.waits += 1
@@ -4991,15 +5134,6 @@ export function openCoordinationDb({
     detectWaitCycle,
     peekReady,
     claimReady,
-    // Which work holds the write lock on a folder, if one does: a delegation that lands behind it
-    // can say so instead of only "queued".
-    workspaceWriteHolder: (workspaceDir, workId) => {
-      // Rows store the canonical path, so a caller's own spelling (`/var` vs `/private/var`,
-      // trailing slash, relative segments) has to be normalized before the lookup.
-      const canonical = canonicalizeWorkspaceDir(workspaceDir)
-      if (canonical === null) return undefined
-      return stmt.hasWorkspaceWriteConflict.get(canonical, String(workId ?? ''))
-    },
     claimDirectContinuation,
     beginDeliveryAttempt,
     rotateDeliveryKey,

@@ -80,6 +80,7 @@ export function failureText(code, { name, provider, status }) {
     case 'UNSUPPORTED_REASONING_EFFORT': return t('This model does not support the chosen thinking level.')
     case 'EMPTY_RESPONSE': return t('The model returned an empty reply. Try again.')
     case 'STREAM_CLOSED': return t('The connection closed before the model finished. Try again.')
+    case 'INVALID_TOOL_ARGUMENTS':
     case 'MALFORMED_RESPONSE': return t('The model returned an unreadable reply. Try again.')
     case 'INVALID_CONFIG': return t('The model configuration is invalid. Check model settings or pick another model.')
     case 'CLIENT_UPGRADE_REQUIRED': return t('DS Bot needs to be updated to use this model service.')
@@ -211,12 +212,33 @@ export function TechnicalDetails({ facts }) {
     h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
 }
 
-const FAILURE_ROSTER_FIELDS = ['byId', 'models', 'defaultModel', 'exchangeTurns']
+const FAILURE_ROSTER_FIELDS = ['byId', 'rooms', 'models', 'defaultModel', 'exchangeTurns']
+
+export function blockedForFailure(bot, code, sessionId) {
+  const blocked = bot?.blocked
+  return blocked != null && blocked.code === code && (blocked.sessionId === undefined || blocked.sessionId === sessionId)
+    ? blocked : undefined
+}
+
+export function retryShownForFailure(bot, code, sessionId) {
+  const blocked = CREDENTIAL_CODES.has(code) && bot?.blocked?.code === code ? bot.blocked : blockedForFailure(bot, code, sessionId)
+  return retryShown(code, blocked)
+}
+
+function groupFailureOwner(roster, sessionId) {
+  for (const room of roster.rooms ?? []) {
+    const member = Object.entries(room.memberSessions ?? {}).find(([, current]) => current === sessionId)
+    if (member !== undefined) return { bot: roster.byId?.[member[0]], roomId: room.id }
+  }
+  return undefined
+}
 
 export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const roster = useRosterPick(useRoster, FAILURE_ROSTER_FIELDS)
   const failRow = node?.data ?? {}
-  const bot = roster.byId?.[sessionId]
+  const chatBot = roster.byId?.[sessionId]
+  const groupOwner = chatBot === undefined ? groupFailureOwner(roster, sessionId) : undefined
+  const bot = chatBot ?? groupOwner?.bot
   // The host corrects a failure DSH classified from the status alone (a 403 content
   // audit arrives as AUTH) and keeps the upstream message and request id. Its record
   // for this part and turn wins over the row's for the copy and Technical details.
@@ -233,13 +255,13 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const [error, setError] = useState('')
   // A sign-in started here to leave a failing key route, with the model the Bot was on.
   const [joining, setJoining] = useState(null)
-  const blocked = bot?.blocked?.code === data.code ? bot.blocked : undefined
+  const blocked = blockedForFailure(bot, data.code, sessionId)
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster)
   const status = data.status ?? blocked?.status
   const text = failureText(data.code, { name: bot?.name ?? t('This Bot'), provider: providerName(roster, provider), status })
   const reason = shouldShowProviderReason(data.code, status) ? extractProviderReason(data.message, data.code, status) : ''
   const facts = failureFacts(data, blocked)
-  const current = bot !== undefined && currentPart(bot) === sessionId && !later
+  const current = bot !== undefined && (currentPart(bot) === sessionId || groupOwner !== undefined) && !later
   // The key route never takes the account's credential, so a sign-in alone leaves the Bot
   // failing; it moves onto the account route. With no account model listed yet, the
   // user picks one.
@@ -302,13 +324,13 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   // A turn another Bot asked for answers that Bot, which was already told it failed.
   // Retry would answer the user's last message instead, so it is not offered.
   const asked = isHiddenTurn(roster, sessionId, data.turn)
-  const retrying = !asked && typeof actions.resume === 'function' && retryShown(data.code, blocked)
+  const retrying = !asked && typeof actions.resume === 'function' && retryShownForFailure(bot, data.code, sessionId)
   // Once a credential failure is fixed, going on is the next step.
   const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(data.code))
   const resume = () => {
     setRetry('busy')
     setError('')
-    void Promise.resolve(actions.resume(bot.id))
+    void Promise.resolve(actions.resume(bot.id, { sessionId, roomId: groupOwner?.roomId }))
       .then(() => setRetry('sent'), (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const button = (fix, primary) => {
@@ -372,16 +394,11 @@ export const TURN_ERROR_CSS = `
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
-.bt-event.bt-fail-row{flex-direction:column;align-items:stretch;gap:6px;margin:6px auto;max-width:min(580px,92%);padding:8px 12px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);text-align:left;box-sizing:border-box}
-.bt-event.bt-fail-row .bt-fail-row-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
-.bt-event.bt-fail-row .bt-fail-row-dot{flex:none;width:7px;height:7px;margin-top:5px;border-radius:50%;background:var(--bt-danger)}
-.bt-event.bt-fail-row .bt-fail-row-text{flex:1;min-width:0;font-size:12.5px;line-height:18px;color:var(--bt-ink);overflow-wrap:anywhere}
-.bt-event.bt-fail-row .bt-fail-row-toggle{flex:none;height:22px;padding:0 8px;border-radius:999px;font-size:11.5px;color:var(--bt-ink-2)}
-.bt-event.bt-fail-row .bt-fail-row-reason{margin-left:15px;padding:5px 9px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:16px;overflow-wrap:anywhere;user-select:text}
-.bt-event.bt-fail-row .bt-fail-row-details{margin-left:15px;padding-top:6px;border-top:1px solid var(--bt-line);font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
+.bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
-.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11.5px}
+.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer}
 .bt-event.bt-fail-row .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 `
