@@ -591,6 +591,51 @@ test('a responsive relay cannot keep a silent computer link online indefinitely 
   assert.equal(h.render().online, true)
 })
 
+test('recovering a silent link replaces an interrupted optimistic edit without resending it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
+  const saved = { revision: 1, bots: [{ id: 'b1', name: 'Saved' }] }
+  const reads: (number | undefined)[] = []
+  let writes = 0
+  let rejectEdit: ((error: Error) => void) | undefined
+  const h = mountUseTeamLink({
+    async onStateCall({ since }) {
+      if (h.openArgs.length === 1 && since === saved.revision) {
+        await new Promise(resolve => setTimeout(resolve, 30_000))
+        throw Object.assign(new Error('No reply'), { code: 'RPC_TIMEOUT' })
+      }
+      reads.push(since)
+      return since === saved.revision ? { revision: since, unchanged: true } as TeamState : saved
+    },
+    onCallBotState() {
+      writes += 1
+      return new Promise((_resolve, reject) => { rejectEdit = reject })
+    },
+    onClose() {
+      rejectEdit?.(Object.assign(new Error('Closed'), { code: 'CLIENT_CLOSED' }))
+      h.dropLink()
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await tick(0)
+  await tick(15_000)
+  await tick(30_000)
+  await tick(15_000)
+  await tick(29_000) // The edit starts one second before the second state timeout.
+  const edit = assert.rejects(h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }), { code: 'CLIENT_CLOSED' })
+  await tick(0)
+  assert.equal(h.render().team.bots[0].name, 'Unsaved')
+  await tick(1_000)
+  await edit
+  await tick(0)
+  assert.equal(h.render().team.bots[0].name, 'Saved')
+  await tick(15_000)
+  assert.equal(h.render().team.bots[0].name, 'Saved')
+  assert.deepEqual(reads, [-1, -1, 1], 'reload once, then resume incremental reads')
+  assert.equal(writes, 1)
+})
+
 test('useTeamLink closes socket after grace window in background when keepAliveInBackground is false, and reconnects on return', async (t) => {
   const scheduled: { id: number; ms: number; run: () => void }[] = []
   const origSetTimeout = globalThis.setTimeout

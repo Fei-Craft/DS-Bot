@@ -322,7 +322,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         const timeout = (failure as { code?: unknown })?.code === 'RPC_TIMEOUT'
         const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds()
           ? client.getStats().bytesReceived : undefined
-        if (bytes !== undefined && bytes === timedOutAtBytes) void client.close().catch(() => {})
+        if (bytes !== undefined && bytes === timedOutAtBytes) {
+          // Closing clears the client before rejected edits can roll back. Ask for
+          // the full state on reconnect even if the computer's revision is unchanged.
+          if (writes.current.length > 0) revision.current = -1
+          void client.close().catch(() => {})
+        }
         timedOutAtBytes = bytes
       } finally {
         reading = false
