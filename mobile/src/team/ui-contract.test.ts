@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
+import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledFormFieldValue, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
 import { setLang, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 
@@ -67,6 +67,17 @@ test('settled forms and options replay complete values only on the answered node
   assert.equal(settledViewValues(formReply.answer, form.id)?.fields?.note, note)
   assert.deepEqual(settledViewValues(optionsReply.answer, options.id)?.selected, selected)
   assert.equal(settledViewValues(optionsReply.answer, form.id), undefined)
+})
+
+test('a settled form leaves an unsubmitted field blank even when the blueprint has a default', () => {
+  const view = { type: 'form', id: 'release', fields: [{ id: 'note', value: 'Draft release' }, { id: 'owner', value: 'Team' }] }
+  const [reply] = settledViewReplies({
+    views: [{ id: 'form', title: 'Release', view }],
+    answers: [{ id: 'form', action: view.id, values: { fields: { owner: 'Release manager' } } }],
+  })
+  const fields = settledViewValues(reply.answer, view.id)?.fields
+  assert.ok(fields)
+  assert.deepEqual(view.fields.map(field => settledFormFieldValue(fields, field.id)), ['', 'Release manager'])
 })
 
 test('roomTitle localizes only the host-generated You prefix', () => {

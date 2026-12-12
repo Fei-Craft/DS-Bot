@@ -14,7 +14,7 @@ import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
 import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
-import { settledViewValues, type SettledViewAnswer } from './settled.ts'
+import { settledFormFieldValue, settledViewValues, type SettledViewAnswer } from './settled.ts'
 
 const type = typeScale
 const SERIES = ['accent', 'green', 'magenta', 'violet', 'cyan', 'star']
@@ -538,7 +538,7 @@ function FormNode({ n, val, p, readOnly, answer, submittedFields, draftKey }: { 
         <View key={i} style={{ gap: 4 }}>
         {f?.label !== undefined ? <Text style={[type.caption, { color: p.ink2 }]}>{String(val(f.label) ?? '')}</Text> : null}
         {submittedFields !== undefined
-          ? <Text selectable style={[styles.field, { color: p.ink, backgroundColor: p.hover }]}>{submittedFields[String(f?.id ?? i)] ?? String(val(f?.value) ?? '')}</Text>
+          ? <Text selectable style={[styles.field, { color: p.ink, backgroundColor: p.hover }]}>{settledFormFieldValue(submittedFields, String(f?.id ?? i))}</Text>
           : <TextInput editable={!readOnly} placeholder={f?.placeholder !== undefined ? String(val(f.placeholder) ?? '') : undefined} placeholderTextColor={p.ink3} multiline={f?.kind === 'multiline'}
           value={values[String(f?.id ?? i)] ?? ''} onChangeText={v => setValues(prev => ({ ...prev, [String(f?.id ?? i)]: v }))}
           style={[styles.field, { color: p.ink, backgroundColor: p.hover }]} />}

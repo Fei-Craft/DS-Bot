@@ -63,6 +63,10 @@ export function settledViewValues(answer: SettledViewAnswer | undefined, nodeId:
   return typeof nodeId === 'string' && answer?.action === nodeId ? answer.values : undefined
 }
 
+export function settledFormFieldValue(fields: Record<string, string>, id: string): string {
+  return Object.hasOwn(fields, id) ? fields[id] : ''
+}
+
 export function settledViewReplies(item: Pick<ChatItem, 'views' | 'answers'>) {
   return (item.views ?? []).map((entry, index) => {
     const answer = item.answers?.find(candidate => candidate.id === entry.id) ?? item.answers?.[index]
