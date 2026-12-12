@@ -757,7 +757,10 @@ export function install(rt, {
     localAgentOnly: true,
     async execute(args, exec) {
       const approval = ctx.get?.('approval')
-      if (approval === undefined || exec.agent?.session === undefined) return 'denied: approvals are not available here'
+      // Fail the call rather than answering "denied": the adapter turns a failed
+      // result into "no approval channel answered", and a plain refusal string
+      // would reach the agent as the user having said no (#3700).
+      if (approval === undefined || exec.agent?.session === undefined) throw new Error('approvals are not available here')
       const text = `${args.action}${args.detail ? `\n${args.detail}` : ''}`
       const request = {
         agent: exec.agent,

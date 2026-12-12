@@ -10,6 +10,19 @@ import { lineSplitter } from './lines.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'NotebookRead'])
+// DS Bot's own loopback MCP server, the one `--allowedTools mcp__dsbot` already
+// approves at launch. Its tools reach the user, the team and the Bot's own
+// settings, and several of them write (update_bot, save_capability,
+// schedule_script). They are approved here for the reason codex and ACP give for
+// their own server: toolsFor() and each tool's own role checks already narrowed
+// what this Bot may call, and vault_shell keeps its own refusal for a
+// local-agent session. The names are matched exactly against that narrowed set:
+// a prefix test would also accept a server called `dsbot_` or `dsbot__evil`,
+// whose tools are not DS Bot's to approve (#3700 review).
+const TEAM_SERVER = 'dsbot'
+// What a refusal says when the user really pressed Deny. The other two refusals
+// carry their own words from the adapter (#3700).
+const DENIED_BY_USER = 'The user denied this action.'
 // Stop reasons that end an assistant message without expecting a tool result
 // or automatic continuation (note: `max_tokens` triggers Claude Code's
 // `max_output_tokens_recovery` continuation in the same turn).
@@ -59,13 +72,16 @@ export class ClaudeEngine {
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, teamTools }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
+    // A getter, so a tool granted or revoked between turns is seen by the next
+    // permission request without reopening the CLI (#3700 review).
+    session.teamTools = teamTools
     return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs })
   }
 
@@ -160,6 +176,19 @@ class ClaudeSession {
     this.turnHasAssistantOutput = false
     this.turnUsage = undefined
     this.resultTimer = undefined
+    this.teamTools = undefined
+  }
+
+  // The exact `mcp__dsbot__<tool>` names this Session was granted. Matching the
+  // name itself, not a prefix, is what keeps a server called `dsbot_`
+  // (`mcp__dsbot___run`) or `dsbot__evil` (`mcp__dsbot__evil__run`) out: those
+  // are somebody else's tools, and the CLI still asks before them.
+  grantedTeamTools() {
+    const granted = new Set()
+    for (const tool of this.teamTools?.() ?? []) {
+      if (typeof tool?.name === 'string') granted.add(`mcp__${TEAM_SERVER}__${tool.name}`)
+    }
+    return granted
   }
 
   emit(event) {
@@ -515,13 +544,15 @@ class ClaudeSession {
           const used = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].reduce((sum, key) => sum + (usage[key] ?? 0), 0)
           if (used > 0) this.emit({ type: 'context', used })
         }
+        let teamTools
         for (const block of event.message?.content ?? []) {
           if (block.type === 'text') this.emit({ type: 'text', text: block.text ?? '' })
           else if (block.type === 'thinking') this.emit({ type: 'thought', text: block.thinking ?? '' })
           else if (block.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
             if (!READ_TOOLS.has(block.name)) this.cwd = undefined
-            const team = String(block.name ?? '').startsWith('mcp__dsbot__')
+            teamTools ??= this.grantedTeamTools()
+            const team = teamTools.has(String(block.name ?? ''))
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
             const meta = !team && isMetaToolCall({ name: block.name })
@@ -593,15 +624,31 @@ class ClaudeSession {
             })
             break
           }
+          // DS Bot's own team tools need no approval, the intent `--allowedTools
+          // mcp__dsbot` already declares at launch and what the codex and ACP
+          // drivers do for their own server. Asking here classified ask_user and
+          // show_view as changes, so a read-only Bot refused the only channel it
+          // has to reach the user (#3700).
+          if (this.grantedTeamTools().has(String(tool))) {
+            this.write({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: requestId,
+                response: { behavior: 'allow', updatedInput: request.input ?? {} },
+              },
+            })
+            break
+          }
           if (requestId !== undefined) this.pendingPermissions.add(requestId)
           this.emit({
             type: 'permission', id: requestId, cwd: this.cwd,
-            reply: (optionId) => {
+            reply: (optionId, refusal) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
               if (optionId === 'allow' && !READ_TOOLS.has(tool)) this.cwd = undefined
               this.write({
                 type: 'control_response',
-                response: { subtype: 'success', request_id: requestId, response: optionId === 'allow' ? { behavior: 'allow', updatedInput: request.input ?? {} } : { behavior: 'deny', message: 'The user denied this action.' } },
+                response: { subtype: 'success', request_id: requestId, response: optionId === 'allow' ? { behavior: 'allow', updatedInput: request.input ?? {} } : { behavior: 'deny', message: refusal?.message ?? DENIED_BY_USER } },
               })
             },
             action: `Run ${tool}`,

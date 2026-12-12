@@ -107,6 +107,13 @@ function handle(message) {
       send({ type: 'control_request', request_id: 'cr-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf /tmp/test' } } })
       return
     }
+    // `perm-tool:<name>` asks permission for any tool, so a case can drive the
+    // read-only preset against DS Bot's own MCP tools and ExitPlanMode (#3700).
+    const permTool = /perm-tool:(\S+)/.exec(text)
+    if (permTool !== null) {
+      send({ type: 'control_request', request_id: 'cr-1', request: { subtype: 'can_use_tool', tool_name: permTool[1], input: { prompt: 'which one?' } } })
+      return
+    }
     if (text.includes('hang-tool-use')) {
       send({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-tool-hang', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'sleep 660' } }], stop_reason: 'tool_use' } })
       return

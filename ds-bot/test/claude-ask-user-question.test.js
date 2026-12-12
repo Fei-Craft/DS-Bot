@@ -422,5 +422,8 @@ test('claude: normal tool can_use_tool requests (Bash, Edit) still emit permissi
   assert.equal(editDenied.finish?.kind, 'stop')
   const editResp = JSON.parse(editDenied.text.replace(/^control_response:/, ''))
   assert.equal(editResp.response.behavior, 'deny')
-  assert.equal(editResp.response.message, 'The user denied this action.')
+  // An errored approval tool is not the user refusing: #3700 keeps the two apart
+  // so the agent stops retrying a call nobody decided.
+  assert.match(editResp.response.message, /No approval channel/)
+  assert.notEqual(editResp.response.message, 'The user denied this action.')
 })
