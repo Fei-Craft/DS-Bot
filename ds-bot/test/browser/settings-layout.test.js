@@ -555,6 +555,20 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
         </div>
       </section>
       <section class="bt-set-section">
+        <div class="bt-set-card" data-card="default-model">
+          <div class="bt-set-row bt-set-model">
+            <div class="bt-set-copy"><span>Modèle par défaut</span></div>
+            <div class="bt-set-control">
+              <button type="button" class="bt-model-trigger" data-wide="true">
+                <span class="bt-model-copy"><span class="bt-model-name">Very Long Fixture Model Name</span></span>
+                <span class="bt-model-caret">▾</span>
+              </button>
+              <button type="button" class="bt-soft bt-soft-sm">Réinitialiser</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="bt-set-section">
         <div class="bt-set-card" data-card="privacy-switch">
           <div class="bt-set-row" id="row-privacy-switch">
             <div class="bt-set-copy"><span>Upload Session Log to DeepSeek API</span><span class="bt-set-hint">Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.</span></div>
@@ -668,6 +682,9 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
       const provCtrl = provRow.querySelector('.bt-set-control').getBoundingClientRect()
       const provOverlap = provCopy.right > provCtrl.left + 1 && provCopy.bottom > provCtrl.top + 1 && provCtrl.bottom > provCopy.top + 1
       const providerSummary = { copyW: Math.round(provCopy.width), overlap: provOverlap }
+      const defaultModelCard = scope.querySelector('[data-card="default-model"]')
+      const reset = defaultModelCard.querySelector('.bt-soft')
+      const resetOverhang = reset.getBoundingClientRect().right - defaultModelCard.getBoundingClientRect().right
       const rmCard = scope.querySelector('[data-card="runmode-drawer-confirm"]')
       const rmTrigger = rmCard.querySelector('#row-runmode-drawer .bt-model-trigger')
       const rmCollapse = rmCard.querySelector('.bt-collapse')
@@ -691,7 +708,7 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
         globalPadTop: parseFloat(glCs.paddingTop),
         globalOverflow: glCard.scrollWidth > glCard.clientWidth + 1,
       }
-      return { overflowCards, createCardOverflow, providerSummary, runModeConfirm, rows }
+      return { overflowCards, createCardOverflow, providerSummary, resetOverhang, runModeConfirm, rows }
     }
     return Object.fromEntries([...document.querySelectorAll('.wrap')].map(el => [el.id, inspect(el.id)]))
   }
@@ -711,6 +728,7 @@ test('narrow Bot/group/task/IM settings cards stack inputs and pickers instead o
       const report = await page.evaluate(inspectScript)
 
       for (const scopeName of ['narrow', 'edge440', 'edge441', 'wide']) {
+        assert.ok(report[scopeName].resetOverhang <= 0, `${scopeName} default model Reset extends ${report[scopeName].resetOverhang}px beyond its card`)
         assert.deepEqual(report[scopeName].overflowCards, [], `${scopeName}: ${JSON.stringify(report[scopeName])}`)
         assert.equal(report[scopeName].createCardOverflow, false, `${scopeName} create card overflowed`)
         // Multiline .bt-bs-area must stay full-width at every card width (never capped at 58%).
