@@ -2247,6 +2247,64 @@ test('truncated modern v0.4.10+ ledger never swallows an unsettled modern relay 
     assert.ok(delivered[0].text.includes('Unanswered turn before notice-only minSeq'))
     await ctx.dispose()
   }
+
+  // Subcase C: truncated ledger tail containing ONLY later Bot replies (zero user rows, zero lifecycle
+  // events, seen=52, maxBotReplySeq=52) has no positive legacy boundary and must NOT swallow a modern relay.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s19c'
+    const tNew = 1_733_920_000_000
+    const room = {
+      id: 'r19c',
+      name: 'BotReplyOnlyTailRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-19c' },
+      seen: { [admin.id]: 52 },
+      seq: 52,
+      log: [
+        { seq: 51, who: 'Chief', botId: admin.id, text: 'Bot update 1', time: tNew + 1000 },
+        { seq: 52, who: 'Chief', botId: admin.id, text: 'Bot update 2', time: tNew + 2000 },
+      ],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    rt.ledger.append(book, { seq: 51, who: 'Chief', botId: admin.id, text: 'Bot update 1', time: tNew + 1000 })
+    rt.ledger.append(book, { seq: 52, who: 'Chief', botId: admin.id, text: 'Bot update 2', time: tNew + 2000 })
+    await rt.ledger.written(book)
+
+    const roomEvents = legacyRelayTurnEvents({
+      seqBase: 10,
+      rpcId: 'rpc-botonly-10',
+      inboxId: 'msg-botonly-10',
+      text: 'Modern relay before bot-reply-only tail',
+      from: 10,
+      anchor: 'anc-botonly-10',
+      time: tNew,
+    })
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === roomSid) return { status: 'ok', persisted: true, events: roomEvents }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'bot-reply-only truncated tail without legacy boundary must not swallow earlier relay')
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery of modern relay before bot-only tail')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+    assert.ok(delivered[0].text.includes('Modern relay before bot-reply-only tail'))
+    await ctx.dispose()
+  }
 })
 
 test('deleted part session distinguishes unpersisted not_found (defer fail-closed) from confirmed not_found (hold without replay or FIFO deadlock) (#3760)', async (t) => {
@@ -2593,4 +2651,299 @@ test('per-attachment OCR dedup enriches missing second image and ignores user [I
   assert.ok(delivered[0].text.includes('Already read first image'), 'existing OCR reading for first.png must remain')
   assert.ok(delivered[0].text.includes('OCR for second.png'), 'missing second.png must be enriched with OCR reading')
   await ctx.dispose()
+})
+
+test('hasReferences pending row whose masked mention matches an already-dispatched bot is never sealed early before references load (#3760)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+  rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+  rt.state.mainBotId = admin.id
+
+  const roomSid = 'room-s23'
+  const room = {
+    id: 'r23',
+    name: 'MaskedMentionRefRoom',
+    sessionId: roomSid,
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id, worker.id],
+    sessions: { [admin.id]: 'm-b1-23', [worker.id]: 'm-b2-23' },
+    seen: {},
+    seq: 1,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+
+  const book = `group-${room.id}`
+  const now = Date.now()
+  // Text contains `@Writer`, which is actually a reference label (`@Writer`) — once references are
+  // loaded, `mentionsIn` masks `@Writer` so the true invite target is Admin (`b1`), NOT `Writer` (`b2`).
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: 'Check @Writer please',
+    hasReferences: true,
+    rpcId: 'rpc-23-ref',
+    messageId: 'msg-23-ref',
+    eventSeq: 1,
+    eventSession: roomSid,
+    dispatch: 'pending',
+    time: now,
+  })
+  // Even if `b2` (Writer) already has a dispatched record, `initial` scan without `resolveReferences`
+  // MUST NOT seal seq 1 as `dispatched: { all: true }` before loading references for Admin (`b1`).
+  rt.ledger.append(book, { event: 'dispatched', targetSeq: 1, botId: worker.id, time: now + 5 })
+  await rt.ledger.written(book)
+
+  const roomEvents = [
+    {
+      seq: 1,
+      type: 'user/message',
+      time: now,
+      data: { id: 'msg-23-ref', content: [{ type: 'text', text: 'Check @Writer please' }], source: { kind: 'user', rpcId: 'rpc-23-ref' } },
+    },
+    {
+      seq: 2,
+      type: 'user/message',
+      time: now + 1,
+      data: {
+        id: 'ref-23-1',
+        content: [{ type: 'text', text: 'Quoted reference body from @Writer' }],
+        source: { kind: 'session-reference', references: [{ label: 'Writer' }] },
+      },
+    },
+  ]
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === roomSid) return { status: 'ok', persisted: true, events: roomEvents }
+    return { status: 'ok', persisted: true, events: [] }
+  }
+
+  const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened, 1, 'initial scan without resolveReferences must not prematurely seal row as dispatched: all')
+  await waitFor(() => delivered.length >= 1, 3000, 'delivery to real target Admin b1')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].toId, admin.id, 'real target Admin must receive message after references mask @Writer')
+  await ctx.dispose()
+})
+
+test('mid-await speaker expansion on the same seq checks the newly added bot receipt before dispatching (#3760)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  const memberEvents = attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+  rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+  rt.state.mainBotId = admin.id
+
+  const roomSid = 'room-s24'
+  const b1Sid = 'm-b1-24'
+  const b2Sid = 'm-b2-24'
+  const room = {
+    id: 'r24',
+    name: 'MidAwaitSpeakerChangeRoom',
+    sessionId: roomSid,
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id, worker.id],
+    sessions: { [admin.id]: b1Sid, [worker.id]: b2Sid },
+    seen: {},
+    seq: 1,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+
+  const book = `group-${room.id}`
+  const now = Date.now()
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: 'Please review the design',
+    rpcId: 'rpc-24-mode',
+    messageId: 'msg-24-mode',
+    dispatch: 'pending',
+    time: now,
+  })
+  await rt.ledger.written(book)
+
+  // Worker (`b2`) ALREADY persisted a durable receipt for seq 1 before crash!
+  memberEvents.set(b2Sid, [
+    {
+      seq: 1,
+      type: 'user/message',
+      time: now + 10,
+      data: {
+        content: [{ type: 'text', text: 'Please review the design' }],
+        source: {
+          kind: 'bot',
+          role: 'room',
+          roomId: room.id,
+          ledgerDispatchSeqs: [1],
+          roomMessageIdentities: ['rpc:rpc-24-mode', 'msg:msg-24-mode'],
+        },
+      },
+    },
+  ])
+
+  let flippedMode = false
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === b1Sid && !flippedMode) {
+      // Mid-await during member receipt check of b1: room mode changes from 'admin' -> 'everyone',
+      // expanding seq 1's target speakers from [b1] to [b1, b2]!
+      flippedMode = true
+      room.mode = 'everyone'
+    }
+    return { status: 'ok', persisted: true, events: [...(memberEvents.get(sid) ?? [])] }
+  }
+
+  const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened, 1, 'bounded re-entry must re-check b2 receipt and dispatch only to unchecked b1')
+  await waitFor(() => delivered.length >= 1, 3000, 'delivery to b1 only')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+  await delay(40)
+
+  assert.deepEqual(delivered.map(d => d.toId), [admin.id], 'newly added speaker b2 with persisted receipt must NOT double-deliver')
+  assert.ok(rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 1 && r.botId === worker.id), 'b2 receipt must be recorded as dispatched')
+  await ctx.dispose()
+})
+
+test('restoring a previously deleted part session clears permanent hold on next recovery, and duplicate-named images each get OCR (#3719 / #3760)', async (t) => {
+  // Subcase A: deleted part session held on Pass 1, then restored on Pass 2 -> prunes cleanly.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const part1Sid = 'room-s25-p1'
+    const part2Sid = 'room-s25-p2'
+    const room = {
+      id: 'r25a',
+      name: 'RestoredDeletedPartRoom',
+      sessionId: part2Sid,
+      parts: [{ sessionId: part1Sid, endedAt: 1_733_000_000_000 }],
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-25a' },
+      seen: { [admin.id]: 2 },
+      seq: 3,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const prevGet = ctx.get
+    ctx.get = name => (name === 'sessionPersistence' ? ctx.sessionPersistence : prevGet?.(name))
+
+    const book = `group-${room.id}`
+    const tOld = 1_732_357_200_000
+    rt.ledger.append(book, { event: 'anchor', id: 'anc-25-p1', from: 1, time: tOld + 5 })
+    rt.ledger.append(book, { seq: 1, who: 'User', text: 'Redacted [REDACTED]', session: true, time: tOld + 10 })
+    rt.ledger.append(book, { seq: 2, who: 'Chief', botId: admin.id, text: 'Reply', time: tOld + 100 })
+    rt.ledger.append(book, { event: 'round', from: 1, to: 2, passed: [], failed: [], time: tOld + 150 })
+    rt.ledger.append(book, {
+      seq: 3,
+      who: 'User',
+      text: 'Redacted raw',
+      rpcId: 'rpc-25-p1',
+      messageId: 'msg-25-p1',
+      eventSeq: 10,
+      eventSession: part1Sid,
+      originTime: tOld,
+      dispatch: 'pending',
+      time: tOld + 86_400_000,
+    })
+    await rt.ledger.written(book)
+
+    const part1Events = legacyRelayTurnEvents({ seqBase: 10, rpcId: 'rpc-25-p1', inboxId: 'msg-25-p1', text: 'Redacted raw', from: 1, anchor: 'anc-25-p1', time: tOld })
+    let restored = false
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === part1Sid) {
+        return restored
+          ? { status: 'ok', persisted: true, events: part1Events }
+          : { status: 'not_found', persisted: true, events: [] }
+      }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id), 0)
+    assert.equal(rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 3), false, 'Pass 1 holds seq 3 untouched while deleted')
+
+    // Restore part 1 on disk -> Pass 2 re-probes part 1 and prunes seq 3 cleanly.
+    restored = true
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id), 0)
+    assert.ok(rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 3 && r.skipped === 'legacy-round-completed'), 'Pass 2 must pick up restored evidence and prune seq 3')
+    assert.equal(delivered.length, 0)
+    await ctx.dispose()
+  }
+
+  // Subcase B: two distinct attachments with identical filename `image.png` must not skip the second image's OCR.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s25b'
+    const room = {
+      id: 'r25b',
+      name: 'DuplicateImageNameOcrRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-25b' },
+      seen: {},
+      seq: 1,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const requestedIds = []
+    rt.imagesForGroup = async (attachments) => {
+      requestedIds.push(...attachments.map(a => a.attachmentId))
+      return attachments.map(att => `[Image "${att.name}", read by vision-mock:]\nOCR body for ${att.attachmentId}\n[End of image "${att.name}"]`)
+    }
+
+    const book = `group-${room.id}`
+    const img1 = { attachmentId: 'att-same-1', mimeType: 'image/png', name: 'image.png' }
+    const img2 = { attachmentId: 'att-same-2', mimeType: 'image/png', name: 'image.png' }
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: '[Image "image.png", read by vision-mock:]\nOCR body for att-same-1\n[End of image "image.png"]',
+      images: [img1, img2],
+      rpcId: 'rpc-25-same-img',
+      messageId: 'msg-25-same-img',
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await rt.ledger.written(book)
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1)
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery of duplicate-named images post')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+
+    assert.deepEqual(requestedIds, ['att-same-2'], 'second same-named image must still be sent to rt.imagesForGroup')
+    assert.ok(delivered[0].text.includes('OCR body for att-same-1'))
+    assert.ok(delivered[0].text.includes('OCR body for att-same-2'))
+    await ctx.dispose()
+  }
 })
