@@ -414,8 +414,12 @@ export function install(rt, {
     let view = null
     if (kind === 'codex') {
       const parsed = parseCodexRateLimits(payload, { source: 'live', ignoreNonMain: true })
-      if (parsed?.status === 'ok' && parsed.groups[0]?.windows?.length > 0) {
-        view = quotaProbes.ingestLive(route, parsed.groups[0].windows, { planType: parsed.planType ?? null })
+      const liveWindows = parsed?.groups?.[0]?.windows ?? []
+      if (parsed?.status === 'ok' && (liveWindows.length > 0 || typeof parsed.creditsAvailable === 'boolean')) {
+        view = quotaProbes.ingestLive(route, liveWindows, {
+          planType: parsed.planType ?? null,
+          ...(typeof parsed.creditsAvailable === 'boolean' ? { creditsAvailable: parsed.creditsAvailable } : {}),
+        })
       }
     } else if (kind === 'claude') {
       const windows = parseClaudeRateLimitEvent(payload)

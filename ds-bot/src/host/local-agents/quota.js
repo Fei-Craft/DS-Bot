@@ -209,6 +209,34 @@ function codexWindowKind(mins, fallback) {
   return `${Math.round(duration)}m`
 }
 
+function hasPositiveCreditBalance(rawBalance) {
+  if (typeof rawBalance === 'number') return Number.isFinite(rawBalance) && rawBalance > 0
+  if (typeof rawBalance === 'string') {
+    const trimmed = rawBalance.trim()
+    if (trimmed === '') return false
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed > 0
+  }
+  return false
+}
+
+// Evaluates whether a Codex rate-limit snapshot has usable credits (without exposing raw balances).
+// Returns `undefined` when the payload carries neither `credits` nor `spendControlReached`.
+function parseCodexCreditsAvailable(snapshot) {
+  const hasCreditsField = Object.hasOwn(snapshot, 'credits')
+  const credits = hasCreditsField ? snapshot.credits : undefined
+  const hasCreditsObject = credits !== undefined && credits !== null && typeof credits === 'object'
+  if (snapshot.spendControlReached === true) return false
+  if (hasCreditsObject) {
+    if (credits.spendControlReached === true) return false
+    if (credits.hasCredits !== true) return false
+    if (credits.unlimited === true) return true
+    return hasPositiveCreditBalance(credits.balance)
+  }
+  if (hasCreditsField && credits === null) return false
+  return undefined
+}
+
 export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = false } = {}) {
   if (payload === undefined || payload === null || typeof payload !== 'object') {
     return { status: 'error', error: 'invalid-response' }
@@ -254,11 +282,13 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
       })
     }
   }
+  const creditsAvailable = parseCodexCreditsAvailable(snapshot)
   const groups = windows.length > 0 ? [{ label: null, description: null, windows }] : []
   return {
     status: 'ok',
     groups,
     ...(planType !== null ? { planType } : {}),
+    ...(typeof creditsAvailable === 'boolean' ? { creditsAvailable } : {}),
     source,
   }
 }
@@ -820,8 +850,17 @@ const quotaView = (result, fetchedAt = null, extras = {}) => ({
   unsupportedReason: result.unsupportedReason ?? null,
   error: result.error ?? null,
   ...(result.planType ? { planType: result.planType } : {}),
+  ...(typeof result.creditsAvailable === 'boolean' ? { creditsAvailable: result.creditsAvailable } : {}),
   ...(extras.stale ? { stale: true, staleError: extras.staleError ?? null } : {}),
   ...(extras.source ?? result.source ? { source: extras.source ?? result.source } : {}),
+})
+
+const goodQuotaResult = good => ({
+  status: 'ok',
+  groups: good.groups,
+  planType: good.planType,
+  source: good.source,
+  ...(typeof good.creditsAvailable === 'boolean' ? { creditsAvailable: good.creditsAvailable } : {}),
 })
 
 export const unsupportedQuota = unsupportedReason => quotaView({ status: 'unsupported', unsupportedReason })
@@ -842,22 +881,31 @@ export class QuotaProbes {
 
   // Merges live-streamed rate-limit windows from an active Codex/Claude session
   // directly into the cache at zero probe cost.
-  ingestLive(route, windows, { planType = null } = {}) {
-    if (!route || !Array.isArray(windows) || windows.length === 0) return null
+  ingestLive(route, windows, { planType = null, creditsAvailable } = {}) {
+    const incomingWindows = Array.isArray(windows) ? windows : []
+    const hasCreditsSignal = typeof creditsAvailable === 'boolean'
+    if (!route || (incomingWindows.length === 0 && !hasCreditsSignal)) return null
     const checkedAt = this.now()
     const prev = this.lastGood.get(route)
     const mergedWindows = [...(prev?.groups?.[0]?.windows ?? [])]
-    for (const incoming of windows) {
+    for (const incoming of incomingWindows) {
       const idx = mergedWindows.findIndex(w => w.window === incoming.window && (w.label ?? null) === (incoming.label ?? null))
       if (idx === -1) mergedWindows.push(incoming)
       else mergedWindows[idx] = incoming
     }
-    const groups = [{ label: null, description: null, windows: mergedWindows }]
+    const groups = mergedWindows.length > 0 ? [{ label: null, description: null, windows: mergedWindows }] : []
     const resolvedPlan = planType ?? prev?.planType ?? null
-    const good = { fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live' }
+    const resolvedCredits = hasCreditsSignal ? creditsAvailable : prev?.creditsAvailable
+    const good = {
+      fetchedAt: checkedAt,
+      groups,
+      planType: resolvedPlan,
+      source: 'live',
+      ...(typeof resolvedCredits === 'boolean' ? { creditsAvailable: resolvedCredits } : {}),
+    }
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
-    const view = quotaView({ status: 'ok', groups, planType: resolvedPlan, source: 'live' }, checkedAt)
+    const view = quotaView(goodQuotaResult(good), checkedAt)
     this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
     return view
   }
@@ -880,7 +928,7 @@ export class QuotaProbes {
         if (signal.aborted) {
           const good = this.lastGood.get(route)
           return good
-            ? quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
+            ? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
         }
         const checkedAt = this.now()
@@ -891,6 +939,7 @@ export class QuotaProbes {
             groups: result.groups ?? [],
             planType: result.planType ?? null,
             source: result.source ?? null,
+            ...(typeof result.creditsAvailable === 'boolean' ? { creditsAvailable: result.creditsAvailable } : {}),
           }
           this.lastGood.set(route, good)
           const view = quotaView(result, checkedAt)
@@ -906,7 +955,7 @@ export class QuotaProbes {
           // reports `rate_limits_available: false` while real turns stream `rate_limit_event`).
           const good = this.lastGood.get(route)
           if (good?.source === 'live' && result.unsupportedReason === 'api-key') {
-            const view = quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt)
+            const view = quotaView(goodQuotaResult(good), good.fetchedAt)
             this.cache.set(route, { checkedAt, retryAt: checkedAt + ttl, view })
             return view
           }
@@ -923,7 +972,7 @@ export class QuotaProbes {
         const good = this.lastGood.get(route)
         const view = good !== undefined
           ? quotaView(
-              { status: 'ok', groups: good.groups, planType: good.planType, source: good.source },
+              goodQuotaResult(good),
               good.fetchedAt,
               { stale: true, staleError: result.error ?? 'probe-failed' },
             )

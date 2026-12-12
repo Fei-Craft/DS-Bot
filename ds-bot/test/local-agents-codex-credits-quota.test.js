@@ -1,0 +1,533 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { ENGINES } from '../src/host/local-agents/engines.js'
+import { DEFAULT_COOLDOWN_MS, QuotaFailoverPool, parseQuotaCooldownMs, quotaViewProvesHealthy } from '../src/host/local-agents/failover.js'
+import { install as installLocalAgents } from '../src/host/local-agents/index.js'
+import { QuotaProbes, parseCodexRateLimits } from '../src/host/local-agents/quota.js'
+
+const ROUTE = 'local-codex-cli'
+const BASE_NOW_MS = Date.parse('2026-12-12T06:00:00.000Z')
+const FUTURE_RESET_EPOCH_S = Math.floor((BASE_NOW_MS + 3 * 3_600_000) / 1_000)
+
+function codexPayload({
+  usedPercent = 100,
+  secondary = null,
+  planType = 'plus',
+  credits,
+  spendControlReached,
+} = {}) {
+  const snapshot = {
+    limitId: 'codex',
+    planType,
+    primary: { usedPercent, windowDurationMins: 300, resetsAt: FUTURE_RESET_EPOCH_S },
+    secondary,
+    ...(credits !== undefined ? { credits } : {}),
+    ...(spendControlReached !== undefined ? { spendControlReached } : {}),
+  }
+  return {
+    rateLimits: snapshot,
+    rateLimitsByLimitId: { codex: snapshot },
+  }
+}
+
+test('positive Codex credits prevent passive quota-meter cooldown without leaking raw balance', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  const stringPayload = codexPayload({
+    credits: { hasCredits: true, unlimited: false, balance: '12.50' },
+    spendControlReached: false,
+  })
+  const parsed = parseCodexRateLimits(stringPayload, { source: 'rpc' })
+  assert.equal(parsed.status, 'ok')
+  assert.equal(parsed.creditsAvailable, true)
+  assert.equal(Object.hasOwn(parsed, 'credits'), false)
+  assert.equal(Object.hasOwn(parsed, 'balance'), false)
+
+  const view = await probes.read(ROUTE, { probe: async () => parsed })
+  assert.equal(view.status, 'ok')
+  assert.equal(view.creditsAvailable, true)
+  assert.equal(Object.hasOwn(view, 'credits'), false)
+  assert.equal(Object.hasOwn(view, 'balance'), false)
+  assert.equal(JSON.stringify(view).includes('12.50'), false)
+
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: view }), null)
+  const decision = pool.selectRoute(ROUTE, {
+    candidates: [ROUTE],
+    signInState: () => true,
+    peekQuota: () => probes.peek(ROUTE),
+  })
+  assert.equal(decision.route, ROUTE)
+  assert.equal(decision.allExhausted, false)
+  assert.equal(decision.switched, false)
+
+  // Numeric positive balance is accepted identically without exposing raw balance.
+  const numericParsed = parseCodexRateLimits(
+    codexPayload({
+      credits: { hasCredits: true, unlimited: false, balance: 12.5 },
+      spendControlReached: false,
+    }),
+    { source: 'rpc' },
+  )
+  assert.equal(numericParsed.creditsAvailable, true)
+  assert.equal(JSON.stringify(numericParsed).includes('12.5'), false)
+})
+
+test('unlimited Codex credits bypass passive quota cooldown even when balance is null or zero', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  for (const balance of [null, '0']) {
+    const parsed = parseCodexRateLimits(
+      codexPayload({
+        credits: { hasCredits: true, unlimited: true, balance },
+        spendControlReached: false,
+      }),
+      { source: 'rpc' },
+    )
+    assert.equal(parsed.creditsAvailable, true)
+    const view = await probes.read(ROUTE, { refresh: true, probe: async () => parsed })
+    assert.equal(view.creditsAvailable, true)
+    assert.equal(pool.cooldownOf(ROUTE, { quotaView: view }), null)
+    const decision = pool.selectRoute(ROUTE, {
+      candidates: [ROUTE],
+      signInState: () => true,
+      peekQuota: () => probes.peek(ROUTE),
+    })
+    assert.equal(decision.route, ROUTE)
+    assert.equal(decision.allExhausted, false)
+    clock += 1_000
+  }
+})
+
+test('unavailable, depleted, invalid, or spend-capped credits keep passive cooldown, while absent credits omit the field', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  const blockedPayloads = [
+    codexPayload({ credits: { hasCredits: false, unlimited: false, balance: '12.50' }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '0' }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: 0 }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '-1' }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '' }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: null }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: 'invalid' }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: 'NaN' }, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: 'Infinity' }, spendControlReached: false }),
+    codexPayload({ credits: null, spendControlReached: false }),
+    codexPayload({ credits: { hasCredits: true, unlimited: true, balance: '12.50' }, spendControlReached: true }),
+    codexPayload({ credits: { hasCredits: true, unlimited: true, balance: '12.50', spendControlReached: true } }),
+  ]
+
+  for (const payload of blockedPayloads) {
+    const parsed = parseCodexRateLimits(payload, { source: 'rpc' })
+    assert.equal(parsed.creditsAvailable, false)
+    const view = await probes.read(ROUTE, { refresh: true, probe: async () => parsed })
+    assert.equal(view.creditsAvailable, false)
+    const cooldown = pool.cooldownOf(ROUTE, { quotaView: view })
+    assert.equal(cooldown?.reason, 'quota-meter-exhausted')
+    assert.equal(cooldown?.source, 'quota-probe')
+    const decision = pool.selectRoute(ROUTE, {
+      candidates: [ROUTE],
+      signInState: () => true,
+      peekQuota: () => probes.peek(ROUTE),
+    })
+    assert.equal(decision.route, null)
+    assert.equal(decision.allExhausted, true)
+    clock += 1_000
+  }
+
+  // Legacy Codex snapshots without credits or spendControlReached omit creditsAvailable.
+  const legacyParsed = parseCodexRateLimits(codexPayload(), { source: 'rpc' })
+  assert.equal(Object.hasOwn(legacyParsed, 'creditsAvailable'), false)
+  const legacyView = await probes.read(ROUTE, { refresh: true, probe: async () => legacyParsed })
+  assert.equal(Object.hasOwn(legacyView, 'creditsAvailable'), false)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: legacyView })?.reason, 'quota-meter-exhausted')
+})
+
+test('live Codex account/rateLimits/updated and ingestLive propagate creditsAvailable and downgrade immediately when depleted or capped', async (t) => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  // 1. QuotaProbes read -> stale fallback -> ingestLive downgrade -> recovery -> zero-balance downgrade.
+  const active = parseCodexRateLimits(
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '12.50' }, spendControlReached: false }),
+    { source: 'rpc' },
+  )
+  const initialView = await probes.read(ROUTE, { probe: async () => active })
+  assert.equal(initialView.creditsAvailable, true)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: initialView }), null)
+
+  clock += 1_000
+  const staleView = await probes.read(ROUTE, { refresh: true, probe: async () => ({ status: 'error', error: 'probe-failed' }) })
+  assert.equal(staleView.stale, true)
+  assert.equal(staleView.creditsAvailable, true)
+
+  clock += 1_000
+  const capped = parseCodexRateLimits(
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '12.50' }, spendControlReached: true }),
+    { source: 'live', ignoreNonMain: true },
+  )
+  const cappedView = probes.ingestLive(ROUTE, capped.groups[0].windows, {
+    planType: capped.planType ?? null,
+    creditsAvailable: capped.creditsAvailable,
+  })
+  assert.equal(cappedView.creditsAvailable, false)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: cappedView })?.reason, 'quota-meter-exhausted')
+
+  clock += 1_000
+  const restoredView = probes.ingestLive(ROUTE, active.groups[0].windows, {
+    planType: active.planType ?? null,
+    creditsAvailable: active.creditsAvailable,
+  })
+  assert.equal(restoredView.creditsAvailable, true)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: restoredView }), null)
+
+  clock += 1_000
+  const depleted = parseCodexRateLimits(
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '0' }, spendControlReached: false }),
+    { source: 'live', ignoreNonMain: true },
+  )
+  const depletedView = probes.ingestLive(ROUTE, depleted.groups[0].windows, {
+    planType: depleted.planType ?? null,
+    creditsAvailable: depleted.creditsAvailable,
+  })
+  assert.equal(depletedView.creditsAvailable, false)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: depletedView })?.reason, 'quota-meter-exhausted')
+
+  // 2. End-to-end through installLocalAgents() -> CodexEngine.onNotice('account/rateLimits/updated') -> index.js onQuotaUpdate.
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-codex-credits-'))
+  const effects = []
+  let registeredAdapter
+  const rt = {
+    home,
+    ctx: {
+      get: name => (name === 'llm'
+        ? {
+            listProviders: () => [],
+            registerAdapter: (_routes, adapter) => {
+              registeredAdapter = adapter
+              return Object.assign(() => {}, { replace: () => {} })
+            },
+          }
+        : undefined),
+      effect: fn => effects.push(fn()),
+    },
+    state: {
+      bots: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    save: async () => {},
+    load: async () => {},
+    warn() {},
+    releaseKickoff: async () => {},
+  }
+  t.after(async () => {
+    for (const dispose of effects) await dispose?.()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => true,
+    refreshSearchDirs: async () => {},
+    now: () => clock,
+  })
+
+  await rt.localAgentsEndpoint('local-agents', {})
+  assert.ok(registeredAdapter !== undefined, 'local-agents adapter should be registered')
+  const engine = registeredAdapter.deps.spawnEngine('codex', ROUTE, ENGINES[ROUTE])
+
+  // Live update with active credits allows route selection and clears passive cooldown in Settings view.
+  engine.onNotice(
+    'account/rateLimits/updated',
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '12.50' }, spendControlReached: false }),
+  )
+  const afterLiveActive = await rt.localAgentsEndpoint('local-agents', {})
+  const activeEntry = afterLiveActive.detected.find(entry => entry.route === ROUTE)
+  assert.equal(activeEntry?.quota?.creditsAvailable, true)
+  assert.equal(activeEntry?.cooldown, null)
+  const liveDecision = registeredAdapter.deps.resolveQuotaRoute(ROUTE)
+  assert.equal(liveDecision.route, ROUTE)
+  assert.equal(liveDecision.allExhausted, false)
+
+  // Subsequent live update with spendControlReached: true immediately revokes exemption.
+  clock += 1_000
+  engine.onNotice(
+    'account/rateLimits/updated',
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '12.50' }, spendControlReached: true }),
+  )
+  const afterLiveCapped = await rt.localAgentsEndpoint('local-agents', {})
+  const cappedEntry = afterLiveCapped.detected.find(entry => entry.route === ROUTE)
+  assert.equal(cappedEntry?.quota?.creditsAvailable, false)
+  assert.equal(cappedEntry?.cooldown?.coolingDown, true)
+  const cappedDecision = registeredAdapter.deps.resolveQuotaRoute(ROUTE)
+  assert.equal(cappedDecision.route, null)
+  assert.equal(cappedDecision.allExhausted, true)
+})
+
+test('explicit runtime cooldown is never cleared by a depleted snapshot with creditsAvailable: true', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  const exhausted = pool.markExhausted(ROUTE, {
+    error: { message: 'Usage limit reached. Resets in 30 minutes.' },
+  })
+  assert.equal(exhausted?.source, 'runtime')
+
+  clock += 5_000
+  const parsed = parseCodexRateLimits(
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '12.50' }, spendControlReached: false }),
+    { source: 'rpc' },
+  )
+  const view = await probes.read(ROUTE, { probe: async () => parsed })
+  assert.equal(view.creditsAvailable, true)
+
+  assert.equal(quotaViewProvesHealthy(view, exhausted.exhaustedAt), false)
+  assert.equal(pool.observeQuota(ROUTE, view), false)
+
+  const activeCooldown = pool.cooldownOf(ROUTE, { quotaView: view })
+  assert.equal(activeCooldown?.source, 'runtime')
+  assert.equal(activeCooldown?.cooldownUntil, exhausted.cooldownUntil)
+
+  const decision = pool.selectRoute(ROUTE, {
+    candidates: [ROUTE],
+    signInState: () => true,
+    peekQuota: () => probes.peek(ROUTE),
+  })
+  assert.equal(decision.route, null)
+  assert.equal(decision.allExhausted, true)
+})
+
+test('transient 429 without explicit reset falls back to 5m backoff when creditsAvailable or stale, while explicit reset and post-depletion passive cooldown still hold', async () => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const weeklyResetEpochS = Math.floor((BASE_NOW_MS + 7 * 24 * 3_600_000) / 1_000)
+
+  const weeklyPayload = {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: weeklyResetEpochS },
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '15.00' },
+      spendControlReached: false,
+    },
+  }
+  const activeView = await probes.read(ROUTE, { probe: async () => parseCodexRateLimits(weeklyPayload, { source: 'rpc' }) })
+  assert.equal(activeView.creditsAvailable, true)
+
+  // 1. Transient 429 without explicit duration must NOT borrow the bypassed 7-day subscription resetAt.
+  const parsedTransient = parseQuotaCooldownMs({ message: 'Rate limit reached' }, { now: clock, quotaView: activeView })
+  assert.equal(parsedTransient.cooldownMs, DEFAULT_COOLDOWN_MS)
+  assert.equal(parsedTransient.resetsAtKnown, false)
+
+  const runtimeEntry = pool.markExhausted(ROUTE, { error: { message: 'Too many tokens per minute' }, quotaView: activeView })
+  assert.equal(runtimeEntry?.source, 'runtime')
+  assert.equal(runtimeEntry?.resetsAtKnown, false)
+  assert.equal(runtimeEntry?.cooldownUntil, clock + DEFAULT_COOLDOWN_MS)
+
+  // 2. Stale quota snapshot must also fall back to 5m backoff even when creditsAvailable is false.
+  const staleDepletedView = { ...activeView, creditsAvailable: false, stale: true, staleError: 'probe-failed' }
+  const parsedStale = parseQuotaCooldownMs({ message: 'Rate limit reached' }, { now: clock, quotaView: staleDepletedView })
+  assert.equal(parsedStale.cooldownMs, DEFAULT_COOLDOWN_MS)
+  assert.equal(parsedStale.resetsAtKnown, false)
+
+  // 3. Explicit duration in error text still wins over fallback.
+  const parsedExplicit = parseQuotaCooldownMs({ message: 'Rate limit reached, try again in 12 minutes' }, { now: clock, quotaView: activeView })
+  assert.equal(parsedExplicit.cooldownMs, 12 * 60_000)
+  assert.equal(parsedExplicit.resetsAtKnown, true)
+
+  // 4. Once credits are actually depleted and the 5m runtime cooldown expires, cooldownOf() seamlessly
+  //    falls through to passiveQuotaCooldown() for the remaining 7-day subscription window.
+  clock += 1_000
+  const depletedView = await probes.read(ROUTE, {
+    refresh: true,
+    probe: async () => parseCodexRateLimits({
+      rateLimits: {
+        ...weeklyPayload.rateLimits,
+        credits: { hasCredits: true, unlimited: false, balance: '0' },
+      },
+    }, { source: 'rpc' }),
+  })
+  assert.equal(depletedView.creditsAvailable, false)
+
+  clock = runtimeEntry.cooldownUntil + 1_000
+  const passiveAfterRuntime = pool.cooldownOf(ROUTE, { quotaView: depletedView })
+  assert.equal(passiveAfterRuntime?.source, 'quota-probe')
+  assert.equal(passiveAfterRuntime?.reason, 'quota-meter-exhausted')
+  assert.equal(passiveAfterRuntime?.cooldownUntil, weeklyResetEpochS * 1_000)
+})
+
+test('windowless live Codex rateLimits updates propagate creditsAvailable/spendControlReached without losing cached windows or fabricating empty groups', async (t) => {
+  let clock = BASE_NOW_MS
+  const probes = new QuotaProbes(() => clock)
+  const pool = new QuotaFailoverPool({ now: () => clock })
+
+  // 1. Cold cache: empty windows without creditsAvailable returns null; with boolean creditsAvailable keeps groups: [].
+  assert.equal(probes.ingestLive(ROUTE, []), null)
+  assert.equal(probes.ingestLive(ROUTE, null), null)
+  const coldCreditsView = probes.ingestLive(ROUTE, [], { creditsAvailable: true })
+  assert.ok(coldCreditsView !== null)
+  assert.deepEqual(coldCreditsView.groups, [])
+  assert.equal(coldCreditsView.creditsAvailable, true)
+
+  // 2. Warm cache with 100% depleted windows + active credits: windowless live update flips creditsAvailable to false
+  //    while preserving existing depleted windows so passive cooldown activates immediately.
+  clock += 1_000
+  const initialParsed = parseCodexRateLimits(
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '10.00' }, spendControlReached: false }),
+    { source: 'rpc' },
+  )
+  const warmView = await probes.read(ROUTE, { refresh: true, probe: async () => initialParsed })
+  assert.equal(warmView.creditsAvailable, true)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: warmView }), null)
+
+  clock += 1_000
+  const windowlessDepletedPayload = {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '0' },
+      spendControlReached: false,
+    },
+  }
+  const parsedWindowless = parseCodexRateLimits(windowlessDepletedPayload, { source: 'live', ignoreNonMain: true })
+  assert.equal(parsedWindowless.status, 'ok')
+  assert.deepEqual(parsedWindowless.groups, [])
+  assert.equal(parsedWindowless.creditsAvailable, false)
+
+  const downgradedView = probes.ingestLive(ROUTE, [], {
+    planType: parsedWindowless.planType ?? null,
+    creditsAvailable: parsedWindowless.creditsAvailable,
+  })
+  assert.equal(downgradedView?.creditsAvailable, false)
+  assert.equal(downgradedView?.groups?.[0]?.windows?.length, 1)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: downgradedView })?.reason, 'quota-meter-exhausted')
+
+  // 3. End-to-end through installLocalAgents() onQuotaUpdate with sibling failover profile.
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-codex-windowless-'))
+  const effects = []
+  let registeredAdapter
+  const rt = {
+    home,
+    ctx: {
+      get: name => (name === 'llm'
+        ? {
+            listProviders: () => [],
+            registerAdapter: (_routes, adapter) => {
+              registeredAdapter = adapter
+              return Object.assign(() => {}, { replace: () => {} })
+            },
+          }
+        : undefined),
+      effect: fn => effects.push(fn()),
+    },
+    state: {
+      bots: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'backup', name: 'Backup', baseRoute: ROUTE }],
+        retiredProfiles: [],
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    save: async () => {},
+    load: async () => {},
+    warn() {},
+    releaseKickoff: async () => {},
+  }
+  t.after(async () => {
+    for (const dispose of effects) await dispose?.()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => true,
+    refreshSearchDirs: async () => {},
+    now: () => clock,
+  })
+
+  await rt.localAgentsEndpoint('local-agents', {})
+  const engine = registeredAdapter.deps.spawnEngine('codex', ROUTE, ENGINES[ROUTE])
+
+  // Seed active credits with 100% depleted subscription window on primary route.
+  engine.onNotice(
+    'account/rateLimits/updated',
+    codexPayload({ credits: { hasCredits: true, unlimited: false, balance: '10.00' }, spendControlReached: false }),
+  )
+  assert.equal(registeredAdapter.deps.resolveQuotaRoute(ROUTE).route, ROUTE)
+
+  // Non-main limitId windowless notice must remain ignored.
+  clock += 1_000
+  engine.onNotice('account/rateLimits/updated', {
+    rateLimits: {
+      limitId: 'codex_spark',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: false, unlimited: false, balance: '0' },
+      spendControlReached: true,
+    },
+  })
+  assert.equal(registeredAdapter.deps.resolveQuotaRoute(ROUTE).route, ROUTE)
+
+  // Windowless main-limit spendControlReached/zero-balance notice flips creditsAvailable -> false
+  // and immediately fails over to the healthy sibling profile.
+  clock += 1_000
+  engine.onNotice('account/rateLimits/updated', windowlessDepletedPayload)
+  const afterWindowlessDepleted = await rt.localAgentsEndpoint('local-agents', {})
+  const primaryEntry = afterWindowlessDepleted.detected.find(entry => entry.route === ROUTE)
+  assert.equal(primaryEntry?.quota?.creditsAvailable, false)
+  assert.equal(primaryEntry?.quota?.groups?.[0]?.windows?.length, 1)
+  assert.equal(primaryEntry?.cooldown?.coolingDown, true)
+
+  const failoverDecision = registeredAdapter.deps.resolveQuotaRoute(ROUTE)
+  assert.equal(failoverDecision.route, `${ROUTE}@backup`)
+  assert.equal(failoverDecision.switched, true)
+  assert.equal(failoverDecision.allExhausted, false)
+
+  // Windowless recovery notice (credits replenished) restores primary route immediately.
+  clock += 1_000
+  engine.onNotice('account/rateLimits/updated', {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '25.00' },
+      spendControlReached: false,
+    },
+  })
+  assert.equal(registeredAdapter.deps.resolveQuotaRoute(ROUTE).route, ROUTE)
+
+  // Windowless spendControlReached: true also revokes exemption immediately.
+  clock += 1_000
+  engine.onNotice('account/rateLimits/updated', {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '25.00' },
+      spendControlReached: true,
+    },
+  })
+  assert.equal(registeredAdapter.deps.resolveQuotaRoute(ROUTE).route, `${ROUTE}@backup`)
+})
