@@ -26,6 +26,7 @@ import {
   ScriptOutputLedger,
 } from './code-mode/output.js'
 import { DEFAULT_FOREGROUND_WAIT_MS, ScriptRunManager } from './code-mode/manager.js'
+import { admittedToolEntries, lookupExecutableTool } from './dsh-tools-compat.js'
 
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
@@ -122,19 +123,14 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
       if (scope !== input.agent) return new Map()
       let admitted = input.toolSet?.view(scope)
       if (admitted === undefined) {
-        // DSH 0.2.2 fallback when `input.toolSet` is omitted. DSH 0.2.3 replaces
-        // `definitions`/`executable`/`toolSet` with composable roots and `toolStep`,
-        // where `tools.getAll(scope)` returns only the selected root's model-facing
-        // entries (e.g. `run_code`), not program bindings. Fail closed rather than
-        // approximating bindings from `getAll()` until code-mode migrates to 0.2.3 roots.
-        if (typeof tools?.definitions !== 'function' || typeof tools?.executable !== 'function') {
-          return new Map()
-        }
-        admitted = new Map(
-          tools.definitions(scope)
-            .filter(tool => tools.executable(tool.name, scope) === tool)
-            .map(tool => [tool.name, tool]),
-        )
+        // Fallback when `input.toolSet` is omitted, across DSH 0.2.2/0.2.3 (#3633):
+        // `admittedToolEntries` uses `definitions`+`executable` identity filtering on
+        // 0.2.2 and `getAll(scope)` on 0.2.3 (which already applies shadowing and
+        // restrictions; a PTC root serves only `run_code`, dropped below). No admitted
+        // set means fail closed with an empty Map, never a TypeError on removed APIs.
+        const entries = admittedToolEntries(tools, scope)
+        if (entries === undefined) return new Map()
+        admitted = new Map(entries.map(tool => [tool.name, tool]))
       }
       let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script')
       if (mode === 'hybrid' || mode === 'script') {
@@ -194,7 +190,20 @@ export class CodeModeExecutor {
       get: (toolName, scope, toolSet) => {
         if (toolName === 'run_code') return this.runCodeTool
         if (toolName === 'wait_for_script') return this.waitForScriptTool
-        return ctx.tools.executable(toolName, scope, toolSet)
+        // `executable()` was removed in DSH 0.2.3 (#3633): resolve through the same
+        // compat lookup the vault shell tool uses, so a missing/removed API fails
+        // closed (undefined) instead of throwing `is not a function` mid-dispatch.
+        // Nested PTC dispatch carries no step snapshot here: on 0.2.2 `executable`
+        // honors `programToolSet` admission directly; on 0.2.3 the private
+        // `registered(name, scope)` lookup (when exposed) is the admission check, so
+        // only claim a nested parent on a modern registry — a 0.2.2 host without
+        // `registered` must still resolve via `executable`, never fail closed.
+        const modern = typeof ctx.tools?.executable !== 'function'
+        return lookupExecutableTool(ctx.tools, toolName, {
+          agent: scope,
+          toolSet,
+          ...(modern ? { parent: Symbol('code-mode') } : {}),
+        })
       },
       reject: (toolName, nested) => {
         if (nested) {

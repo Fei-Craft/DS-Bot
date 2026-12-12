@@ -16,6 +16,7 @@ import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
+import { admittedToolEntries, lookupExecutableTool } from './dsh-tools-compat.js'
 
 export const SCRIPT_TASK_PREFIX = 'sc_'
 export const SCRIPT_SCHEDULES_FILE = 'script-schedules.json'
@@ -581,9 +582,12 @@ export function createScriptSchedules(rt) {
 
   function buildToolBindings(agent, sessionId, isGroup, signal) {
     const toolsSvc = ctx.get?.('tools') ?? ctx.tools
-    if (toolsSvc === undefined || typeof toolsSvc.definitions !== 'function') return {}
+    // `definitions()` was removed in DSH 0.2.3 (#3633): enumerate admitted bindings
+    // through the compat helper (`definitions`+`executable` identity on 0.2.2,
+    // `getAll(agent)` on 0.2.3) and fail closed when the host offers neither.
+    const defs = admittedToolEntries(toolsSvc, agent)
+    if (defs === undefined) return {}
     const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
-    const defs = toolsSvc.definitions(agent)
     const hasPipeline = typeof toolsSvc.executable === 'function' && typeof ctx.waterfall === 'function'
     const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx) : null
     const rootCallId = `sc-run:${randomUUID()}`
@@ -595,7 +599,7 @@ export function createScriptSchedules(rt) {
       if (DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (hidden?.has(def.name)) continue
-      if (typeof toolsSvc.executable === 'function' && !toolsSvc.executable(def.name, agent)) continue
+      if (typeof toolsSvc.executable === 'function' && !lookupExecutableTool(toolsSvc, def.name, { agent })) continue
       const toolName = def.name
       functions[toolName] = async (rawArgs) => {
         if (signal.aborted) throw new Error(`Check timed out or aborted before calling ${toolName}`)

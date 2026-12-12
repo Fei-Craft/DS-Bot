@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  admittedToolEntries,
   isModernToolRegistry,
   lookupExecutableTool,
   resolveExecutionDefinition,
@@ -348,7 +349,7 @@ test('prompt and office skills name both document_* and office_* tools', async (
   assert.match(loaded.content, /`office_render`/)
 })
 
-test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.2.3, and code-mode fails closed without 0.2.2 toolSet API', async (t) => {
+test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.2.3, and code-mode admits via getAll without 0.2.2 toolSet API', async (t) => {
   const agent = { id: 'g-b1', session: { id: 'g-b1' } }
   const nativeName = process.platform === 'win32' ? 'pwsh' : 'bash'
   const shellDef = { name: nativeName, from: 'live-shell' }
@@ -397,8 +398,10 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
   const set022 = CodeModeExecutor.prototype.programToolSet.call(fakeCodeMode022, { agent }, { hybrid: true })
   assert.deepEqual([...set022.view(agent).keys()], [nativeName, 'read'])
   assert.equal(set022.view({ id: 'other' }).size, 0)
-  // - DSH 0.2.3 (no `definitions`/`executable`, PTC/composable root): fails closed (empty Map, no TypeError)
-  //   instead of approximating program bindings from `tools.getAll()`.
+  // - DSH 0.2.3 (no `definitions`/`executable`): `getAll(scope)` supplies the admitted
+  //   set (it already applies shadowing/restrictions). A PTC root serving only
+  //   `run_code` yields an empty program set (run_code is dropped below), never a
+  //   TypeError on the removed APIs (#3633).
   const ptcRoot023 = {
     getAll: () => [{ name: 'run_code' }],
     get: (name) => (name === 'run_code' ? { name: 'run_code' } : undefined),
@@ -406,6 +409,23 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
   const fakeCodeMode023 = { ctx: { tools: ptcRoot023 }, filterTools: undefined }
   const set023 = CodeModeExecutor.prototype.programToolSet.call(fakeCodeMode023, { agent }, { hybrid: true })
   assert.equal(set023.view(agent).size, 0)
+  // - DSH 0.2.3 with a non-PTC selected root: `getAll()` entries become program
+  //   bindings (hybrid mode keeps program tools, drops the rest), no TypeError.
+  const rootTool023 = {
+    getAll: () => [shellDef, readDef, shadowedDef, nonProgramDef, { name: 'run_code' }, { name: 'wait_for_script' }],
+    get: (name) => ({ shellDef, readDef, shadowedDef, nonProgramDef }[name] ?? undefined),
+    registered: (name) => (name === 'grep' ? shadowedDef : undefined),
+  }
+  const fakeCodeModeRoot023 = { ctx: { tools: rootTool023 }, filterTools: undefined }
+  const setRoot023 = CodeModeExecutor.prototype.programToolSet.call(fakeCodeModeRoot023, { agent }, { hybrid: true })
+  assert.deepEqual([...setRoot023.view(agent).keys()].sort(), [nativeName, 'read', 'grep'].sort())
+  // - No enumeration API at all: fail closed with an empty Map.
+  const setNone = CodeModeExecutor.prototype.programToolSet.call(
+    { ctx: { tools: {} }, filterTools: undefined },
+    { agent },
+    { hybrid: true },
+  )
+  assert.equal(setNone.view(agent).size, 0)
   // - Explicit input.toolSet still works regardless of registry shape.
   const explicitSet = CodeModeExecutor.prototype.programToolSet.call(
     fakeCodeMode023,
@@ -486,6 +506,34 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
     ),
     /The shell is unavailable in this session\./,
   )
+})
+
+test('admittedToolEntries enumerates bindings across DSH 0.2.2/0.2.3 and fails closed (#3633)', () => {
+  const agent = { id: 'g-ent' }
+  const shellDef = { name: 'bash' }
+  const readDef = { name: 'read' }
+  const shadowedDef = { name: 'grep' }
+
+  // 0.2.2: `definitions` filtered by `executable(name, scope) === tool` identity.
+  const v022 = {
+    definitions: () => [shellDef, readDef, shadowedDef],
+    executable: (name) => (name === 'bash' ? shellDef : name === 'read' ? readDef : undefined),
+  }
+  assert.deepEqual(admittedToolEntries(v022, agent).map(tool => tool.name), ['bash', 'read'])
+
+  // 0.2.3: no `definitions`/`executable`; `getAll(scope)` is already restriction-applied.
+  const v023 = {
+    getAll: () => [shellDef, readDef],
+    get: (name) => (name === 'bash' ? shellDef : undefined),
+  }
+  assert.deepEqual(admittedToolEntries(v023, agent).map(tool => tool.name), ['bash', 'read'])
+
+  // Fail-closed shapes: no API, throwing host, non-array payload.
+  assert.equal(admittedToolEntries({}, agent), undefined)
+  assert.equal(admittedToolEntries(undefined, agent), undefined)
+  assert.equal(admittedToolEntries({ getAll: () => { throw new Error('PTC_NO_ROOT') } }, agent), undefined)
+  assert.equal(admittedToolEntries({ getAll: () => ({}) }, agent), undefined)
+  assert.equal(admittedToolEntries({ definitions: () => { throw new Error('BOOM') }, executable: () => shellDef }, agent), undefined)
 })
 
 test('INVALID_TOOL_ARGUMENTS aligns with MALFORMED_RESPONSE in diagnostics and dsh-adapter transient retry', async (t) => {
