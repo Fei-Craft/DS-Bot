@@ -6240,6 +6240,7 @@ export function install(rt) {
         if (slot.ledgerDispatchSeqs?.has(matched.seq) === true) continue
         if (typeof rt.ledger?.isPersisted === 'function' && rt.ledger.isPersisted(book, matched) !== true) continue
         if (isRoomLedgerSeqClosed(room, matched.seq, member.id)) continue
+        if (isPermanentlyUnverifiablePendingSeq(room.id, matched.seq)) continue
         if (isRoomIdentityCancelled(room, { inboxId: matched.messageId, rpcId: matched.rpcId })) continue
         const mentions = mentionsIn(matched.text ?? '', roomMembers)
         const invite = resolveUserInvite({ members: roomMembers, adminId: room.admin, mode: room.mode, mentions })
@@ -8383,7 +8384,6 @@ export function install(rt) {
       const missingFiles = (Array.isArray(post.files) ? post.files : []).map(fileLine).filter(summary => !baseText.includes(summary))
       if (missingReadings.length === 0 && missingFiles.length === 0) continue
       const enrichedText = [baseText, ...missingReadings, ...missingFiles].filter(Boolean).join('\n')
-      post.text = enrichedText
       const currentLogIndex = room.log.findIndex(line => line.seq === post.logged)
       if (currentLogIndex !== -1) {
         const updatedLine = { ...room.log[currentLogIndex], text: enrichedText }

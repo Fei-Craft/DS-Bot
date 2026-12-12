@@ -5,6 +5,14 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.12] - 2026-12-12
+
+### Fixed
+
+- **Pre-0.4.10 group chat upgrade replay storm & duplicate cleanup**: recognized settled pre-0.4.10 group turns across legacy `event: 'round'` records, persisted ID-less user ledger rows (including `v0.3.x` and vault-redacted histories), historical interrupted turns, and truncated `room.log`-reimported ledgers without swallowing modern `0.4.10+` crashes; pruned persisted `0.4.10`/`0.4.11` cold-reconstructed duplicates fail-closed when source segments are unreadable or deleted; and filtered skipped duplicates and ledger lifecycle events out of group search, `read_group_chat`, approval/memory context, and `room.log` ([#3764](https://github.com/Fei-Craft/DS-Bot/pull/3764), fixes [#3760](https://github.com/Fei-Craft/DS-Bot/issues/3760), [#3719](https://github.com/Fei-Craft/DS-Bot/issues/3719), [#3742](https://github.com/Fei-Craft/DS-Bot/issues/3742)).
+- **Group crash-recovery image & attachment preservation**: preserved images and files during legitimate cold crash recovery, isolated image-bearing rounds in FIFO order, and enriched recovered posts with full per-attachment OCR readings and file summaries ([#3764](https://github.com/Fei-Craft/DS-Bot/pull/3764), fixes [#3719](https://github.com/Fei-Craft/DS-Bot/issues/3719)).
+
+
 ## [0.4.11] - 2026-12-11
 
 ### Added
