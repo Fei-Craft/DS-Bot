@@ -2112,3 +2112,485 @@ test('read-only window skips per-row isPersisted checks and refreshes room.log w
   assert.equal(isPersistedCalls, 0, 'read-only refresh + groupSearch must never call isPersisted per row')
   await ctx.dispose()
 })
+
+test('truncated modern v0.4.10+ ledger never swallows an unsettled modern relay whose original row fell below minSeq (#3760 / #3719)', async (t) => {
+  // Subcase A: modern v0.4.10+ room with modern user rows in room.log tail (minSeq = 51) +
+  // later bot reply & seen = 52 + persisted cold-reconstructed pending row for Turn 1 (relayFrom = 10).
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s19a'
+    const tNew = 1_733_920_000_000
+    const room = {
+      id: 'r19a',
+      name: 'TruncatedModernRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-19a' },
+      seen: { [admin.id]: 52 },
+      seq: 53,
+      log: [
+        { seq: 51, who: 'User', text: 'Later modern message', rpcId: 'rpc-mod-51', messageId: 'msg-mod-51', eventSeq: 20, eventSession: roomSid, session: true, time: tNew + 5000 },
+        { seq: 52, who: 'Chief', botId: admin.id, text: 'Later modern reply', time: tNew + 5100 },
+      ],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    rt.ledger.append(book, { seq: 51, who: 'User', text: 'Later modern message', rpcId: 'rpc-mod-51', messageId: 'msg-mod-51', eventSeq: 20, eventSession: roomSid, session: true, time: tNew + 5000 })
+    rt.ledger.append(book, { seq: 52, who: 'Chief', botId: admin.id, text: 'Later modern reply', time: tNew + 5100 })
+    // Persisted cold-reconstructed pending row for modern crashed Turn 1 (relayFrom: 10 < minSeq: 51).
+    rt.ledger.append(book, {
+      seq: 53,
+      who: 'User',
+      text: 'Modern turn 10 crashed before member receipt',
+      rpcId: 'rpc-mod-10',
+      messageId: 'msg-mod-10',
+      eventSeq: 10,
+      eventSession: roomSid,
+      originTime: tNew,
+      dispatch: 'pending',
+      time: tNew + 6000,
+    })
+    await rt.ledger.written(book)
+
+    const roomEvents = [
+      ...legacyRelayTurnEvents({
+        seqBase: 10,
+        rpcId: 'rpc-mod-10',
+        inboxId: 'msg-mod-10',
+        text: 'Modern turn 10 crashed before member receipt',
+        from: 10,
+        anchor: 'anc-mod-10',
+        time: tNew,
+      }),
+    ]
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === roomSid) return { status: 'ok', persisted: true, events: roomEvents }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'truncated modern room must recover unsettled modern turn even when relayFrom < minSeq')
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery of truncated modern turn')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+
+    assert.equal(delivered.length, 1)
+    assert.ok(delivered[0].text.includes('Modern turn 10 crashed before member receipt'))
+    assert.equal(
+      rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 53 && r.skipped === 'legacy-round-completed'),
+      false,
+      'modern pending row must never be marked legacy-round-completed solely because relayFrom < minSeq',
+    )
+    await ctx.dispose()
+  }
+
+  // Subcase B: truncated ledger with NO completion progression evidence (seen={}, cleanFloor={}, no bot reply)
+  // must never swallow an earlier asyncRelay turn.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    rt.state.bots = { [admin.id]: admin }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s19b'
+    const tNew = 1_733_920_000_000
+    const room = {
+      id: 'r19b',
+      name: 'NoProgressionTruncatedRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id],
+      sessions: { [admin.id]: 'm-b1-19b' },
+      seen: {},
+      seq: 51,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    rt.ledger.append(book, { seq: 51, who: 'DS Bot', kind: 'notice', text: 'System notice only', time: tNew + 1000 })
+    await rt.ledger.written(book)
+
+    const roomEvents = legacyRelayTurnEvents({
+      seqBase: 10,
+      rpcId: 'rpc-noprog-10',
+      inboxId: 'msg-noprog-10',
+      text: 'Unanswered turn before notice-only minSeq',
+      from: 10,
+      anchor: 'anc-noprog-10',
+      time: tNew,
+    })
+    rt.readSessionEvidence = async (sid) => {
+      if (sid === roomSid) return { status: 'ok', persisted: true, events: roomEvents }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'truncated ledger with zero progression evidence must not swallow earlier relay')
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery of unanswered turn')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+    assert.ok(delivered[0].text.includes('Unanswered turn before notice-only minSeq'))
+    await ctx.dispose()
+  }
+})
+
+test('deleted part session distinguishes unpersisted not_found (defer fail-closed) from confirmed not_found (hold without replay or FIFO deadlock) (#3760)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+
+  const part1Sid = 'room-s20-part1-deleted'
+  const part2Sid = 'room-s20-part2-live'
+  const room = {
+    id: 'r20',
+    name: 'DeletedPartSessionRoom',
+    sessionId: part2Sid,
+    parts: [{ sessionId: part1Sid, endedAt: 1_733_000_000_000 }],
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id],
+    sessions: { [admin.id]: 'm-b1-20' },
+    seen: { [admin.id]: 2 },
+    seq: 5,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+
+  const prevGet = ctx.get
+  ctx.get = name => (name === 'sessionPersistence' ? ctx.sessionPersistence : prevGet?.(name))
+
+  const book = `group-${room.id}`
+  const tOld = 1_732_357_200_000
+  const tNew = 1_733_920_000_000
+  // Legacy round in part 1 whose original row was vault-redacted (no eventSeq).
+  rt.ledger.append(book, { event: 'anchor', id: 'anc-20-p1', from: 1, time: tOld + 5 })
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'Part 1 redacted [REDACTED]', session: true, time: tOld + 10 })
+  rt.ledger.append(book, { seq: 2, who: 'Chief', botId: admin.id, text: 'Part 1 reply', time: tOld + 100 })
+  rt.ledger.append(book, { event: 'round', from: 1, to: 2, passed: [], failed: [], time: tOld + 150 })
+  // seq 3: ambiguous cold-reconstructed row from deleted part 1 (no hasReferences).
+  rt.ledger.append(book, {
+    seq: 3,
+    who: 'User',
+    text: 'Ambiguous part 1 row without refs',
+    rpcId: 'rpc-20-p1-plain',
+    messageId: 'msg-20-p1-plain',
+    eventSeq: 10,
+    eventSession: part1Sid,
+    originTime: tOld,
+    dispatch: 'pending',
+    time: tOld + 86_400_000,
+  })
+  // seq 4: cold-reconstructed row from deleted part 1 WITH hasReferences: true.
+  rt.ledger.append(book, {
+    seq: 4,
+    who: 'User',
+    text: 'Ambiguous part 1 row with lost refs',
+    hasReferences: true,
+    rpcId: 'rpc-20-p1-ref',
+    messageId: 'msg-20-p1-ref',
+    eventSeq: 15,
+    eventSession: part1Sid,
+    originTime: tOld + 20,
+    dispatch: 'pending',
+    time: tOld + 86_400_010,
+  })
+  // seq 5: genuine modern unsettled crash in readable part 2 right behind seq 3..4.
+  rt.ledger.append(book, {
+    seq: 5,
+    who: 'User',
+    text: 'Genuine part 2 modern message',
+    rpcId: 'rpc-20-p2-modern',
+    messageId: 'msg-20-p2-modern',
+    eventSeq: 10,
+    eventSession: part2Sid,
+    originTime: tNew,
+    dispatch: 'pending',
+    time: tNew + 50,
+  })
+  await rt.ledger.written(book)
+
+  const part2Events = legacyRelayTurnEvents({
+    seqBase: 10,
+    rpcId: 'rpc-20-p2-modern',
+    inboxId: 'msg-20-p2-modern',
+    text: 'Genuine part 2 modern message',
+    from: 5,
+    anchor: 'anc-20-p2',
+    time: tNew,
+  })
+  let part1Mode = 'unpersisted_not_found'
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === part2Sid) return { status: 'ok', persisted: true, events: part2Events }
+    if (sid === part1Sid) {
+      if (part1Mode === 'unpersisted_not_found') return { status: 'not_found', persisted: false, events: [] }
+      return { status: 'not_found', persisted: true, events: [] }
+    }
+    return { status: 'ok', persisted: true, events: [] }
+  }
+
+  // Pass 1: unpersisted not_found must defer fail-closed (neither replaying seq 3/4 nor skipping ahead to seq 5).
+  const opened1 = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened1, 0, 'unpersisted not_found must defer fail-closed')
+  await delay(40)
+  assert.equal(delivered.length, 0)
+
+  // Pass 2: confirmed persisted not_found holds seq 3 & seq 4 visible/pending WITHOUT auto-replay
+  // and WITHOUT forging legacy-round-completed, while unblocking genuine part 2 seq 5!
+  part1Mode = 'confirmed_not_found'
+  const opened2 = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened2, 1, 'confirmed deleted part 1 rows must not deadlock part 2 modern turn')
+  await waitFor(() => delivered.length >= 1, 3000, 'delivery of part 2 modern turn')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'part 2 round finish')
+
+  assert.equal(delivered.length, 1)
+  assert.ok(delivered[0].text.includes('Genuine part 2 modern message'))
+  const records = rt.ledger.records(book)
+  assert.equal(records.some(r => r.event === 'dispatched' && (r.targetSeq === 3 || r.targetSeq === 4)), false, 'ambiguous deleted-part rows must stay untouched pending without forged completion')
+  assert.ok(rt.groupSearch(room.id, 'Ambiguous part 1').results.some(r => r.seq === 3), 'held deleted-part pending row remains visible in search')
+  await ctx.dispose()
+})
+
+test('suffix behind a blocked cold barrier never bypasses member receipt checks when the barrier clears mid-await (#3760)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  const memberEvents = attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+
+  const part1Sid = 'room-s21-part1'
+  const part2Sid = 'room-s21-part2'
+  const memberSid = 'm-b1-21'
+  const room = {
+    id: 'r21',
+    name: 'BarrierClearsMidAwaitRoom',
+    sessionId: part2Sid,
+    parts: [{ sessionId: part1Sid, endedAt: 1_733_000_000_000 }],
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id],
+    sessions: { [admin.id]: memberSid },
+    seen: { [admin.id]: 2 },
+    seq: 5,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+
+  const book = `group-${room.id}`
+  const tOld = 1_732_357_200_000
+  const tNew = 1_733_920_000_000
+  // Legacy round in part 1 (redacted eventSeq).
+  rt.ledger.append(book, { event: 'anchor', id: 'anc-21-p1', from: 1, time: tOld + 5 })
+  rt.ledger.append(book, { seq: 1, who: 'User', text: 'Old part 1 [REDACTED]', session: true, time: tOld + 10 })
+  rt.ledger.append(book, { seq: 2, who: 'Chief', botId: admin.id, text: 'Old reply', time: tOld + 100 })
+  rt.ledger.append(book, { event: 'round', from: 1, to: 2, passed: [], failed: [], time: tOld + 150 })
+  // seq 3: modern turn A (earliest originTime: before barrier seq 4 -> checked in Pass 1).
+  rt.ledger.append(book, {
+    seq: 3,
+    who: 'User',
+    text: 'Modern turn A before barrier',
+    rpcId: 'rpc-21-a',
+    messageId: 'msg-21-a',
+    eventSeq: 10,
+    eventSession: part2Sid,
+    originTime: tOld - 500,
+    dispatch: 'pending',
+    time: tNew,
+  })
+  // seq 4: legacy dirty barrier from unreadable part 1 (`firstBlockedColdAt = 1`).
+  rt.ledger.append(book, {
+    seq: 4,
+    who: 'User',
+    text: 'Blocked dirty part 1 barrier',
+    rpcId: 'rpc-21-barrier',
+    messageId: 'msg-21-barrier',
+    eventSeq: 10,
+    eventSession: part1Sid,
+    originTime: tOld,
+    dispatch: 'pending',
+    time: tNew + 10,
+  })
+  // seq 5: suffix turn C behind barrier seq 4 that ALREADY persisted durable member receipt before crash!
+  rt.ledger.append(book, {
+    seq: 5,
+    who: 'User',
+    text: 'Suffix turn C already received by member',
+    rpcId: 'rpc-21-c',
+    messageId: 'msg-21-c',
+    eventSeq: 20,
+    eventSession: part2Sid,
+    originTime: tNew + 200,
+    dispatch: 'pending',
+    time: tNew + 20,
+  })
+  await rt.ledger.written(book)
+
+  const part2Events = [
+    ...legacyRelayTurnEvents({ seqBase: 10, rpcId: 'rpc-21-a', inboxId: 'msg-21-a', text: 'Modern turn A before barrier', from: 3, anchor: 'anc-21-a', time: tOld - 500 }),
+    ...legacyRelayTurnEvents({ seqBase: 20, rpcId: 'rpc-21-c', inboxId: 'msg-21-c', text: 'Suffix turn C already received by member', from: 5, anchor: 'anc-21-c', time: tNew + 200 }),
+  ]
+  // Member session already holds durable receipt for seq 5 (`rpc-21-c`) from before the crash!
+  const memberPreCrashEvents = [
+    {
+      seq: 1,
+      type: 'user/message',
+      time: tNew + 210,
+      data: {
+        content: [{ type: 'text', text: 'Suffix turn C already received by member' }],
+        source: {
+          kind: 'bot',
+          role: 'room',
+          roomId: room.id,
+          ledgerDispatchSeqs: [5],
+          roomMessageIdentities: ['rpc:rpc-21-c', 'msg:msg-21-c'],
+        },
+      },
+    },
+  ]
+  const origResolveAgent = ctx.sessionController.resolveAgent
+  memberEvents.set(memberSid, [...memberPreCrashEvents])
+  ctx.sessionController.resolveAgent = async (sid) => {
+    const res = await origResolveAgent(sid)
+    if (sid === memberSid && res.agent._events.length === 0) {
+      res.agent._events.push(...memberPreCrashEvents)
+    }
+    return res
+  }
+  let barrierCleared = false
+  let memberReads = 0
+  rt.readSessionEvidence = async (sid) => {
+    if (sid === part2Sid) return { status: 'ok', persisted: true, events: part2Events }
+    if (sid === part1Sid) return { status: 'error', error: new Error('transient abort') }
+    if (sid === memberSid) {
+      memberReads += 1
+      if (!barrierCleared) {
+        // Simulate a concurrent recovery clearing barrier seq 4 DURING Pass 1's member receipt check!
+        barrierCleared = true
+        rt.ledger.append(book, { event: 'dispatched', targetSeq: 4, all: true, skipped: 'legacy-round-completed', time: tNew + 300 })
+        await rt.ledger.written(book)
+      }
+      const evs = memberEvents.get(memberSid) ?? memberPreCrashEvents
+      return { status: 'ok', persisted: true, events: [...evs] }
+    }
+    return { status: 'ok', persisted: true, events: [] }
+  }
+
+  const opened1 = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened1, 1, 'Pass 1 must dispatch ONLY checked prefix seq 3, never unchecked suffix seq 5')
+  await waitFor(() => delivered.length >= 1, 3000, 'delivery of seq 3')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round 1 finish')
+  await delay(60)
+
+  // Follow-up recovery inspects seq 5 against member session, sees pre-crash receipt, and seals seq 5 without redelivery.
+  const opened2 = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened2, 0, 'seq 5 already received by member must be closed without redelivery')
+  await delay(40)
+
+  assert.equal(delivered.length, 1, 'seq 5 must NEVER bypass member receipt checks and double-deliver')
+  assert.ok(delivered[0].text.includes('Modern turn A before barrier'))
+  assert.ok(memberReads >= 1, 'member session must be checked before dispatching suffix seq 5')
+  assert.ok(rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 5 && r.all === true), 'seq 5 must be sealed as dispatched from member receipt proof')
+  await ctx.dispose()
+})
+
+test('per-attachment OCR dedup enriches missing second image and ignores user [Image 1 attached] text, and filterGroupLines strips stale-snapshot dirty rows (#3719 / #3760)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+
+  const roomSid = 'room-s22'
+  const room = {
+    id: 'r22',
+    name: 'PerAttachmentOcrAndFilterRoom',
+    sessionId: roomSid,
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id],
+    sessions: { [admin.id]: 'm-b1-22' },
+    seen: {},
+    seq: 4,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+
+  const ocrRequestedNames = []
+  rt.imagesForGroup = async (attachments) => {
+    ocrRequestedNames.push(...attachments.map(a => a.name))
+    return attachments.map(att => `[Image "${att.name}", read by vision-mock:]\nOCR for ${att.name}\n[End of image "${att.name}"]`)
+  }
+
+  const book = `group-${room.id}`
+  const imgA = { attachmentId: 'att-22-a', mimeType: 'image/png', name: 'first.png' }
+  const imgB = { attachmentId: 'att-22-b', mimeType: 'image/png', name: 'second.png' }
+  const partialBase = [
+    'See below:',
+    '[Image 1 attached]',
+    '[Image "first.png", read by vision-mock:]',
+    'Already read first image',
+    '[End of image "first.png"]',
+  ].join('\n')
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: partialBase,
+    images: [imgA, imgB],
+    rpcId: 'rpc-22-multi',
+    messageId: 'msg-22-multi',
+    dispatch: 'pending',
+    time: Date.now(),
+  })
+  // Also test rt.filterGroupLines against stale memory-review snapshot lines carrying a skipped cold duplicate.
+  const tOld = 1_732_357_200_000
+  rt.ledger.append(book, { seq: 2, who: 'User', text: 'Real old msg', eventSeq: 10, eventSession: roomSid, session: true, time: tOld })
+  const dirtyRow = { seq: 3, who: 'User', text: 'Dirty duplicate from stale snapshot', rpcId: 'rpc-22-dup', messageId: 'msg-22-dup', eventSeq: 10, eventSession: roomSid, originTime: tOld, dispatch: 'pending', time: tOld + 86_400_000 }
+  rt.ledger.append(book, dirtyRow)
+  rt.ledger.append(book, { event: 'dispatched', targetSeq: 3, all: true, skipped: 'legacy-round-completed', time: tOld + 86_400_005 })
+  const realModern = { seq: 4, who: 'User', text: 'Modern surviving line', rpcId: 'rpc-22-mod', messageId: 'msg-22-mod', session: true, time: tOld + 90_000_000 }
+  rt.ledger.append(book, realModern)
+  await rt.ledger.written(book)
+
+  const filtered = rt.filterGroupLines(room.id, [
+    { seq: 2, who: 'User', text: 'Real old msg', eventSeq: 10, eventSession: roomSid, session: true, time: tOld },
+    dirtyRow,
+    { event: 'dispatched', targetSeq: 3, all: true, skipped: 'legacy-round-completed', time: tOld + 86_400_005 },
+    realModern,
+  ])
+  assert.deepEqual(filtered.map(l => l.seq), [2, 4], 'filterGroupLines must strip skipped cold duplicates and lifecycle events from merged snapshots')
+
+  const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened, 1)
+  await waitFor(() => delivered.length >= 1, 3000, 'delivery of multi-image post')
+  await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+
+  assert.deepEqual(ocrRequestedNames, ['second.png'], 'only missing second.png should be sent to rt.imagesForGroup')
+  assert.ok(delivered[0].text.includes('Already read first image'), 'existing OCR reading for first.png must remain')
+  assert.ok(delivered[0].text.includes('OCR for second.png'), 'missing second.png must be enriched with OCR reading')
+  await ctx.dispose()
+})
