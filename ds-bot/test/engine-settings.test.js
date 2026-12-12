@@ -1541,3 +1541,358 @@ test('engine-credentials-* blocks second-order settings-mutate bypass onto model
   })
   await assert.rejects(() => rt.engineEndpoint('credentials-unset', { ref: 'ENV_ONLY_WEB_KEY' }), { code: 'bot/refused' })
 })
+
+test('engine-account-signin awaits initializing transition via watchState, logs failures, and respects timeout (#3518)', async () => {
+  let watchCleanedUp = 0
+  let scenario = 'waiting-browser'
+  const warnings = []
+  const deepseekAccount = {
+    async getState() {
+      return { status: 'no-credential', links: { usageUrl: '', topUpUrl: '' }, attempt: null }
+    },
+    async startSignIn() {
+      return {
+        status: 'no-credential',
+        links: { usageUrl: '', topUpUrl: '' },
+        attempt: { id: `att-${scenario}`, phase: 'initializing' },
+      }
+    },
+    async *watchState(signal) {
+      try {
+        yield {
+          type: 'snapshot',
+          state: { status: 'no-credential', links: { usageUrl: '', topUpUrl: '' }, attempt: { id: `att-${scenario}`, phase: 'initializing' } },
+        }
+        if (scenario === 'timeout') {
+          await new Promise((resolve) => {
+            if (signal?.aborted) { resolve(); return }
+            signal?.addEventListener('abort', resolve, { once: true })
+          })
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, 15))
+        if (signal?.aborted) return
+        if (scenario === 'waiting-browser') {
+          yield {
+            type: 'snapshot',
+            state: {
+              status: 'no-credential',
+              links: { usageUrl: '', topUpUrl: '' },
+              attempt: { id: 'att-waiting-browser', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=ok' },
+            },
+          }
+        } else if (scenario === 'failed') {
+          yield {
+            type: 'snapshot',
+            state: {
+              status: 'no-credential',
+              links: { usageUrl: '', topUpUrl: '' },
+              attempt: { id: 'att-failed', phase: 'failed', errorCode: 'no-response' },
+            },
+          }
+        }
+      } finally {
+        watchCleanedUp += 1
+      }
+    },
+  }
+
+  const { rt } = makeHarness({ services: { deepseekAccount } })
+  rt.config = { ...rt.config, accountSignInInitWaitMs: 80 }
+  rt.warn = (msg) => { warnings.push(String(msg)) }
+
+  // 1. initializing -> waiting-browser resolves within the wait window and cleans up watchState.
+  const okRes = await rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.value.view.attempt.phase, 'waiting-browser')
+  assert.equal(okRes.value.view.attempt.authorizeUrl, 'https://platform.deepseek.com/dsh/authorize?s=ok')
+  assert.equal(watchCleanedUp, 1)
+  assert.equal(warnings.length, 0)
+
+  // 2. initializing -> failed returns the failed attempt immediately and records a host warning.
+  scenario = 'failed'
+  const failRes = await rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(failRes.ok, true)
+  assert.equal(failRes.value.view.attempt.phase, 'failed')
+  assert.equal(failRes.value.view.attempt.errorCode, 'no-response')
+  assert.equal(watchCleanedUp, 2)
+  assert.equal(warnings.some(line => line.includes('code=no-response')), true)
+
+  // 3. Slow initialization past the bounded timeout returns initializing cleanly without throwing.
+  scenario = 'timeout'
+  const slowRes = await rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(slowRes.ok, true)
+  assert.equal(slowRes.value.view.attempt.phase, 'initializing')
+  assert.equal(slowRes.value.view.attempt.authorizeUrl, undefined)
+  assert.equal(watchCleanedUp, 3)
+})
+
+test('engine-account-signin handles superseded attempts, stuck iterators, non-iterable watchers, caller abort, and safe error logging (#3518)', async () => {
+  const warnings = []
+
+  // 1. Superseded watcher (attempt A replaced by attempt B in initializing or waiting-browser)
+  //    never attaches A's caller to B or leaks B's authorizeUrl.
+  for (const replacementAttempt of [
+    { id: 'att-B-init', phase: 'initializing' },
+    { id: 'att-B-url', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=B' },
+  ]) {
+    let returnCalls = 0
+    const deepseekAccount = {
+      async startSignIn() {
+        return { status: 'no-credential', links: { usageUrl: '', topUpUrl: '' }, attempt: { id: 'att-A', phase: 'initializing' } }
+      },
+      watchState() {
+        let step = 0
+        return {
+          [Symbol.asyncIterator]() { return this },
+          async next() {
+            step += 1
+            if (step === 1) {
+              return { done: false, value: { type: 'snapshot', state: { status: 'no-credential', links: {}, attempt: replacementAttempt } } }
+            }
+            return { done: true, value: undefined }
+          },
+          async return() {
+            returnCalls += 1
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    const { rt } = makeHarness({ services: { deepseekAccount } })
+    rt.config = { ...rt.config, accountSignInInitWaitMs: 200 }
+    const res = await rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+    assert.equal(res.ok, true)
+    assert.equal(res.value.superseded, true)
+    assert.equal(res.value.view.attempt.id, 'att-A')
+    assert.equal(res.value.view.attempt.phase, 'cancelled')
+    assert.equal(res.value.view.attempt.authorizeUrl, undefined)
+    assert.equal(returnCalls, 1, 'superseded watcher closes iterator exactly once')
+  }
+
+  // 1b. credential-stored watcher snapshot carrying replacement attempt B strips B and its URL
+  //     and marks superseded; same-attempt credential-stored completion succeeds without URL.
+  {
+    const makeCredWatcherAccount = (snapshotAttempt) => ({
+      async startSignIn() {
+        return { status: 'signed-out', links: { usageUrl: '', topUpUrl: '' }, attempt: { id: 'att-A', phase: 'initializing' } }
+      },
+      watchState() {
+        let step = 0
+        return {
+          [Symbol.asyncIterator]() { return this },
+          async next() {
+            step += 1
+            if (step === 1) {
+              return {
+                done: false,
+                value: {
+                  type: 'snapshot',
+                  state: { status: 'credential-stored', links: { usageUrl: 'https://platform.deepseek.com/usage' }, attempt: snapshotAttempt },
+                },
+              }
+            }
+            return { done: true, value: undefined }
+          },
+          async return() { return { done: true, value: undefined } },
+        }
+      },
+    })
+    const replacedCred = makeHarness({
+      services: {
+        deepseekAccount: makeCredWatcherAccount({ id: 'att-B', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=B' }),
+      },
+    })
+    const replacedRes = await replacedCred.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+    assert.equal(replacedRes.ok, true)
+    assert.equal(replacedRes.value.superseded, true)
+    assert.equal(replacedRes.value.view.status, 'credential-stored')
+    assert.equal(replacedRes.value.view.attempt, null, 'replacement attempt B and its URL must never leak on credential-stored')
+
+    const completedCred = makeHarness({
+      services: {
+        deepseekAccount: makeCredWatcherAccount({ id: 'att-A', phase: 'succeeded', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=A' }),
+      },
+    })
+    const completedRes = await completedCred.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+    assert.equal(completedRes.ok, true)
+    assert.equal(completedRes.value.superseded, undefined)
+    assert.equal(completedRes.value.view.status, 'credential-stored')
+    assert.equal(completedRes.value.view.attempt.id, 'att-A')
+    assert.equal(completedRes.value.view.attempt.phase, 'succeeded')
+    assert.equal(completedRes.value.view.attempt.authorizeUrl, undefined, 'completed credential-stored reply carries no authorizeUrl')
+  }
+
+  // 2. Held next() that settles after deadline does not delay fallback reply, and iterator.return() runs once.
+  let releaseHeldNext
+  let heldReturnCalls = 0
+  const heldAccount = {
+    async startSignIn() {
+      return { status: 'no-credential', links: {}, attempt: { id: 'att-held', phase: 'initializing' } }
+    },
+    watchState() {
+      return {
+        [Symbol.asyncIterator]() { return this },
+        next() {
+          return new Promise((_resolve, reject) => {
+            releaseHeldNext = () => reject(new Error('late secret=tok-late-123'))
+          })
+        },
+        async return() {
+          heldReturnCalls += 1
+          return { done: true, value: undefined }
+        },
+      }
+    },
+  }
+  const heldHarness = makeHarness({ services: { deepseekAccount: heldAccount } })
+  heldHarness.rt.config = { ...heldHarness.rt.config, accountSignInInitWaitMs: 25 }
+  heldHarness.rt.warn = (msg) => { warnings.push(String(msg)) }
+  const t0 = Date.now()
+  const heldRes = await heldHarness.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  const elapsed = Date.now() - t0
+  assert.equal(heldRes.ok, true)
+  assert.equal(heldRes.value.view.attempt.phase, 'initializing')
+  assert.ok(elapsed < 120, `deadline must bound wait independently of held next() (took ${elapsed}ms)`)
+  assert.equal(heldReturnCalls, 1)
+  releaseHeldNext?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  // 3. Absent watchState and non-iterable watchState with throwing return() fall back cleanly.
+  const noWatchHarness = makeHarness({
+    services: {
+      deepseekAccount: {
+        async startSignIn() { return { status: 'no-credential', links: {}, attempt: { id: 'att-nowatch', phase: 'initializing' } } },
+      },
+    },
+  })
+  const noWatchRes = await noWatchHarness.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(noWatchRes.ok, true)
+  assert.equal(noWatchRes.value.view.attempt.phase, 'initializing')
+
+  let bogusReturnCalled = false
+  const nonIterableHarness = makeHarness({
+    services: {
+      deepseekAccount: {
+        async startSignIn() { return { status: 'no-credential', links: {}, attempt: { id: 'att-noniter', phase: 'initializing' } } },
+        watchState() {
+          return {
+            return() {
+              bogusReturnCalled = true
+              return undefined
+            },
+          }
+        },
+      },
+    },
+  })
+  const nonIterRes = await nonIterableHarness.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(nonIterRes.ok, true)
+  assert.equal(nonIterRes.value.view.attempt.phase, 'initializing')
+  assert.equal(bogusReturnCalled, false, 'non-iterable watcher must never have return() invoked')
+
+  // 4. Cooperative caller abort exits immediately and closes iterator once; successful transition closes once.
+  let abortReturnCalls = 0
+  const abortAccount = {
+    async startSignIn() { return { status: 'no-credential', links: {}, attempt: { id: 'att-abort', phase: 'initializing' } } },
+    watchState() {
+      return {
+        [Symbol.asyncIterator]() { return this },
+        next() { return new Promise(() => {}) },
+        async return() { abortReturnCalls += 1; return { done: true, value: undefined } },
+      }
+    },
+  }
+  const abortHarness = makeHarness({ services: { deepseekAccount: abortAccount } })
+  abortHarness.rt.config = { ...abortHarness.rt.config, accountSignInInitWaitMs: 5000 }
+  const callerAc = new AbortController()
+  setTimeout(() => callerAc.abort(), 20)
+  const abortStart = Date.now()
+  const abortRes = await abortHarness.rt.engineEndpoint('account-signin', { callbackOrigin: 'http://127.0.0.1:41905' }, callerAc.signal)
+  assert.equal(abortRes.view.attempt.phase, 'initializing')
+  assert.ok(Date.now() - abortStart < 200)
+  assert.equal(abortReturnCalls, 1)
+
+  let okReturnCalls = 0
+  const okAccount = {
+    async startSignIn() { return { status: 'no-credential', links: {}, attempt: { id: 'att-once', phase: 'initializing' } } },
+    watchState() {
+      let step = 0
+      return {
+        [Symbol.asyncIterator]() { return this },
+        async next() {
+          step += 1
+          if (step === 1) {
+            return {
+              done: false,
+              value: { type: 'snapshot', state: { status: 'no-credential', links: {}, attempt: { id: 'att-once', phase: 'waiting-browser', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?s=1' } } },
+            }
+          }
+          return { done: true, value: undefined }
+        },
+        async return() { okReturnCalls += 1; return { done: true, value: undefined } },
+      }
+    },
+  }
+  const okHarness = makeHarness({ services: { deepseekAccount: okAccount } })
+  const okRes = await okHarness.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.value.view.attempt.phase, 'waiting-browser')
+  assert.equal(okReturnCalls, 1, 'successful transition invokes iterator.return() exactly once')
+
+  // 5. Sensitive-looking provider/storage errors never leak into rt.warn or user-facing RPC errors.
+  const secretToken = 'mock-credential-fixture-999'
+  const secretUrl = 'https://platform.deepseek.com/dsh/authorize?code=topsecret'
+  const safeWarnings = []
+  const failingStartHarness = makeHarness({
+    services: {
+      deepseekAccount: {
+        async startSignIn() {
+          throw Object.assign(new Error(`storage failed at /private/creds ${secretToken} ${secretUrl}`), { code: `raw-${secretToken}` })
+        },
+      },
+    },
+  })
+  failingStartHarness.rt.warn = (msg) => { safeWarnings.push(String(msg)) }
+  const startErrRes = await failingStartHarness.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(startErrRes.ok, false)
+  assert.equal(startErrRes.error.message, 'Could not sign in')
+  assert.equal(safeWarnings.some(line => line.includes('code=unexpected')), true)
+
+  const failingWatchHarness = makeHarness({
+    services: {
+      deepseekAccount: {
+        async startSignIn() { return { status: 'no-credential', links: {}, attempt: { id: `id-${secretToken}`, phase: 'initializing' } } },
+        watchState() {
+          return {
+            [Symbol.asyncIterator]() { return this },
+            async next() {
+              return {
+                done: false,
+                value: {
+                  type: 'snapshot',
+                  state: {
+                    status: 'no-credential',
+                    links: {},
+                    attempt: { id: `id-${secretToken}`, phase: 'failed', errorCode: `Bearer ${secretToken}`, error: secretUrl },
+                  },
+                },
+              }
+            },
+            async return() { return { done: true, value: undefined } },
+          }
+        },
+      },
+    },
+  })
+  failingWatchHarness.rt.warn = (msg) => { safeWarnings.push(String(msg)) }
+  const watchFailRes = await failingWatchHarness.rt.channelCall('engine-account-signin', { callbackOrigin: 'http://127.0.0.1:41905' })
+  assert.equal(watchFailRes.ok, true)
+  assert.equal(watchFailRes.value.view.attempt.phase, 'failed')
+  assert.equal(safeWarnings.some(line => line.includes('engine-account sign-in attempt failed (code=unexpected)')), true)
+  for (const line of [...safeWarnings, ...warnings, startErrRes.error.message]) {
+    assert.equal(line.includes(secretToken), false, `must not leak secret token: ${line}`)
+    assert.equal(line.includes(secretUrl), false, `must not leak secret URL: ${line}`)
+    assert.equal(line.includes('tok-late-123'), false, `must not leak late error text: ${line}`)
+  }
+})

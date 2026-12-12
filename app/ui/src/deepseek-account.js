@@ -4,27 +4,20 @@
 // `FailureCell`, `ModelChoiceDock`, `DeepSeekSignIn`) expect.
 import { language, t } from '../../../ds-bot/src/client/i18n.js'
 import { createSource } from '../../../ds-bot/src/client/sources.js'
+import {
+  accountBus,
+  beginSignInStart,
+  isTerminalPhase,
+  publishDesktopAccountState,
+  subscribeDesktopAccountState,
+  suppressAttempt,
+  trackAttemptId,
+} from './deepseek-account-bus.js'
 import { DesktopDeepSeekSignInModal } from './deepseek-account-modal.js'
 
-const SAFE_EXTERNAL_URL = /^https?:\/\//i
-const safeExternalUrl = value => (typeof value === 'string' && SAFE_EXTERNAL_URL.test(value.trim()) ? value.trim() : null)
+export { publishDesktopAccountState, subscribeDesktopAccountState }
 
-export function currentColorScheme() {
-  return typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') === true ? 'dark' : 'light'
-}
-
-export function authorizeUrlWithTheme(authorizeUrl, colorScheme = currentColorScheme()) {
-  const safe = safeExternalUrl(authorizeUrl)
-  if (!safe) return null
-  try {
-    const url = new URL(safe)
-    url.searchParams.set('theme', colorScheme === 'dark' ? 'dark' : 'light')
-    return url.href
-  } catch {
-    return safe
-  }
-}
-
+const CRED = 'credential-stored'
 const ACCOUNT_COPY = {
   signOut: () => t('Sign out'),
   signOutDescription: () => t('Sign out of your DeepSeek account?'),
@@ -32,156 +25,127 @@ const ACCOUNT_COPY = {
   signOutUnknownDescription: () => t('Signing out may stop running work.'),
 }
 
-function accountPayload() {
-  return {
-    locale: language(),
-    timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
-  }
-}
+const accountPayload = () => ({ locale: language(), timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60 })
+const defaultLoadOpen = () => import('./deepseek-account-open.js')
 
-function loopbackOrigin() {
-  if (typeof window === 'undefined' || typeof window.location?.origin !== 'string') return undefined
-  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(window.location.origin)
-    ? window.location.origin
-    : undefined
-}
-
-const ACCOUNT_BUS_KEY = Symbol.for('ds-bot.desktopAccountBus')
-const accountBus = globalThis[ACCOUNT_BUS_KEY] ?? (globalThis[ACCOUNT_BUS_KEY] = { state: null, listeners: new Set() })
-
-export function getDesktopAccountState() {
-  return accountBus.state
-}
-
-/**
- * Subscribes to bidirectional desktop DeepSeek account state updates across
- * the sidebar `AccountLauncher`, `DesktopDeepSeekSignInModal`, and Settings → Account.
- */
-export function subscribeDesktopAccountState(listener) {
-  if (typeof listener !== 'function') return () => {}
-  accountBus.listeners.add(listener)
-  return () => { accountBus.listeners.delete(listener) }
-}
-
-/**
- * Broadcasts a freshly fetched `engine-account-state` payload across all desktop surfaces.
- */
-export function publishDesktopAccountState(reply, meta = {}) {
-  if (!reply || typeof reply !== 'object') return
-  accountBus.state = reply
-  for (const listener of accountBus.listeners) {
-    try { listener(reply, meta) } catch {}
-  }
-}
-
-export function createDesktopAccountBridge({ call, after, work, refreshModels }) {
-  const bridgeId = Symbol('desktop-account-bridge')
+export function createDesktopAccountBridge({ call, after, work, refreshModels, loadOpen = defaultLoadOpen }) {
+  const bridgeId = Symbol()
+  const safeLoad = () => Promise.resolve().then(loadOpen).catch(() => null)
+  const syncModels = () => { void Promise.resolve(refreshModels?.()).catch(() => {}) }
   const account = createSource({ available: null, view: null })
   const theme = createSource({ dark: typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') === true })
-  let inflight = null
-  let detailsInflight = null
+  const slots = {}
+  let rev = 0
+  const snap = () => account.getSnapshot()
+  const bump = () => { rev += 1; slots.s = null }
+  const markCancel = id => { suppressAttempt(id); trackAttemptId(accountBus.can, id) }
 
-  const fetchDetails = () => {
-    if (detailsInflight) return detailsInflight
-    detailsInflight = Promise.resolve(call('engine-account-state', { details: true, ...accountPayload() }))
-      .then((detailed) => applyReply(detailed, { broadcast: true, skipDetailsFetch: true }))
-      .catch(() => account.getSnapshot())
-      .finally(() => { detailsInflight = null })
-    return detailsInflight
+  const runFetch = (slot, details, onReply) => {
+    if (slots[slot]) return slots[slot]
+    const startedAt = rev
+    const pending = Promise.resolve(call('engine-account-state', { details, ...accountPayload() }))
+      .then(r => (startedAt === rev ? onReply(r) : snap()))
+      .catch(snap)
+      .finally(() => { if (slots[slot] === pending) slots[slot] = null })
+    return (slots[slot] = pending)
   }
 
-  const applyReply = (reply, { broadcast = true, skipDetailsFetch = false } = {}) => {
-    if (!reply || typeof reply !== 'object') return account.getSnapshot()
-    const next = {
-      available: reply.available !== false,
-      view: reply.view ?? null,
-    }
-    const prev = account.getSnapshot()
+  const applyReply = (reply, { broadcast = true, skipDetails = false, mutation = false, cancelId } = {}) => {
+    if (!reply || typeof reply !== 'object') return snap()
+    const next = { available: reply.available !== false, view: reply.view ?? null }
+    const prev = snap()
     const changed = prev.available !== next.available || JSON.stringify(prev.view) !== JSON.stringify(next.view)
-    const becameSignedIn = prev.view?.status !== 'credential-stored' && next.view?.status === 'credential-stored'
+    const becameIn = prev.view?.status !== CRED && next.view?.status === CRED
     if (changed) account.set(next)
-    if (broadcast && (changed || accountBus.state === null)) {
-      publishDesktopAccountState(reply, { source: bridgeId })
+    if (broadcast && (changed || mutation || cancelId || !accountBus.state)) {
+      publishDesktopAccountState(reply, { source: bridgeId, mutation, cancelId })
     }
-    if (becameSignedIn) {
-      void Promise.resolve(refreshModels?.()).catch(() => {})
-      if (!skipDetailsFetch && !next.view?.profile && !next.view?.balance) {
-        void fetchDetails()
+    if (becameIn) {
+      syncModels()
+      if (!skipDetails && !next.view?.profile && !next.view?.balance) {
+        void runFetch('d', true, r => applyReply(r, { skipDetails: true }))
       }
     }
     return next
   }
 
+  const refresh = () => runFetch('s', false, applyReply)
+
   const subscribeExternal = () => subscribeDesktopAccountState((reply, meta) => {
     if (meta?.source === bridgeId) return
+    bump()
     applyReply(reply, { broadcast: false })
   })
 
-  const refresh = () => {
-    if (inflight) return inflight
-    inflight = Promise.resolve(call('engine-account-state', { details: false, ...accountPayload() }))
-      .then(applyReply)
-      .catch(() => account.getSnapshot())
-      .finally(() => { inflight = null })
-    return inflight
-  }
-
-  const startSignIn = async () => {
-    const origin = loopbackOrigin()
-    const reply = await call('engine-account-signin', {
-      ...(origin ? { callbackOrigin: origin } : {}),
-      loginSource: 'desktop',
-      ...accountPayload(),
-    })
+  const startSignIn = async ({ isIntentValid } = {}) => {
+    const tok = beginSignInStart()
+    const origin = typeof window !== 'undefined' && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(window.location?.origin ?? '') ? window.location.origin : undefined
+    const reply = await call('engine-account-signin', { ...(origin && { callbackOrigin: origin }), loginSource: 'desktop', ...accountPayload() })
+    const att = reply?.view?.attempt
+    const id = att?.id
+    const curId = accountBus.state?.view?.attempt?.id
+    const replacedOnBus = Boolean(curId && curId !== tok.preId && curId !== id)
+    const replaced = reply?.superseded === true || accountBus.epoch !== tok.epoch || accountBus.startSeq !== tok.seq || replacedOnBus
+    if (isIntentValid && !isIntentValid()) {
+      if (!replaced && id && reply.view.status !== CRED && !isTerminalPhase(att.phase) && !accountBus.can.has(id)) {
+        markCancel(id)
+        void Promise.resolve(call('engine-account-cancel', { attemptId: id })).then((res) => {
+          const cur = accountBus.state?.view?.attempt
+          const rId = res?.view?.attempt?.id
+          if (cur?.id === id && !isTerminalPhase(cur.phase) && accountBus.epoch === tok.epoch && (!rId || rId === id)) {
+            bump()
+            applyReply(res, { cancelId: id })
+          }
+        }).catch(() => {})
+      } else if (id && id !== curId && (reply?.superseded === true || replacedOnBus)) suppressAttempt(id)
+      return { ...reply, stale: true }
+    }
+    if (replaced || (id && accountBus.sup.has(id))) {
+      if (reply?.superseded === true || replacedOnBus) {
+        if (id && id !== curId) suppressAttempt(id)
+        bump()
+        void refresh()
+      }
+      return { ...reply, stale: true }
+    }
+    bump()
     applyReply(reply)
     return reply
   }
 
-  const cancelSignIn = async (attemptId) => {
-    const reply = await call('engine-account-cancel', { attemptId })
-    applyReply(reply)
+  const runMutation = async (endpoint, payload, startEpoch, targetId, applyMeta) => {
+    const [reply, ops] = await Promise.all([call(endpoint, payload), safeLoad()])
+    if (ops) return ops.reconcileMut(startEpoch, targetId, reply, applyReply, refresh, bump, applyMeta)
+    bump()
+    if (accountBus.epoch === startEpoch && !accountBus.state?.view?.attempt?.id) applyReply(reply, applyMeta)
+    else await refresh()
     return reply
+  }
+
+  const cancelSignIn = (attemptId) => {
+    markCancel(attemptId)
+    return runMutation('engine-account-cancel', { attemptId }, accountBus.epoch, attemptId, { cancelId: attemptId })
   }
 
   const signOut = async () => {
-    const reply = await after(call('engine-account-signout', accountPayload()))
-    applyReply(reply)
-    void Promise.resolve(refreshModels?.()).catch(() => {})
-    return reply
+    const reply = await runMutation('engine-account-signout', accountPayload(), ++accountBus.epoch, undefined, { mutation: true })
+    syncModels()
+    return typeof after === 'function' ? after(Promise.resolve(reply)) : reply
   }
 
-  const hasRunningAccountTasks = async () => {
-    const snap = work?.getSnapshot?.() ?? {}
-    if (Object.keys(snap.bots ?? {}).length > 0) return true
-    if (Object.keys(snap.rooms ?? {}).length > 0) return true
-    if (Object.keys(snap.agents ?? {}).length > 0) return true
-    if (Object.keys(snap.turns ?? {}).length > 0) return true
-    return false
-  }
+  const hasRunningAccountTasks = async () => ['bots', 'rooms', 'agents', 'turns'].some(k => Object.keys(work?.getSnapshot?.()?.[k] ?? {}).length > 0)
 
   // Keep one stable entry reference so `useMemo(() => entry.inject(), [entry])` in shared
   // views (`AccountLauncher`, `FailureCell`) never re-subscribes on unrelated re-renders.
-  const ops = {
-    hooks: { account, theme },
-    refresh,
-    startSignIn,
-    cancelSignIn,
-    signOut,
-    hasRunningAccountTasks,
-  }
-  const entry = {
-    component: DesktopDeepSeekSignInModal,
-    inject: () => ops,
-  }
-
-  const accountT = () => key => (typeof ACCOUNT_COPY[key] === 'function' ? ACCOUNT_COPY[key]() : key)
+  const ops = { hooks: { account, theme }, refresh, startSignIn, cancelSignIn, signOut, hasRunningAccountTasks }
+  const entry = { component: DesktopDeepSeekSignInModal, inject: () => ops }
 
   return {
     account,
     refresh,
-    signInEntry: () => (account.getSnapshot().available === false ? null : entry),
-    canSignIn: () => account.getSnapshot().available !== false,
-    accountT,
+    signInEntry: () => (snap().available === false ? null : entry),
+    canSignIn: () => snap().available !== false,
+    accountT: () => key => ACCOUNT_COPY[key]?.() ?? key,
     subscribeExternal,
   }
 }

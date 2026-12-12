@@ -100,6 +100,151 @@ function accountClientOf(body, rt) {
   return { version, locale, timezoneOffsetSeconds: offset }
 }
 
+const SIGNIN_INIT_WAIT_MS = 4000
+const WAIT_STOPPED = Symbol('engine-account-wait-stopped')
+const SAFE_ACCOUNT_ERROR_CODES = new Set([
+  'cancelled',
+  'expired',
+  'invalid-grant',
+  'network',
+  'no-response',
+  'protocol',
+  'rate-limited',
+  'server',
+  'storage',
+  'unauthorized',
+])
+
+function classifyAccountErrorCode(raw) {
+  if (typeof raw !== 'string') return 'unexpected'
+  const normalized = raw.trim().toLowerCase()
+  return SAFE_ACCOUNT_ERROR_CODES.has(normalized) ? normalized : 'unexpected'
+}
+
+function safeSignInStartError(code) {
+  const message = code === 'no-response'
+    ? 'Something went wrong. Please check your network connection and try again.'
+    : code === 'expired'
+      ? 'Sign in expired. Try again.'
+      : 'Could not sign in'
+  return Object.assign(new Error(message), { code: 'bot/failed' })
+}
+
+async function awaitSignInInitialization(account, initialView, signal, { timeoutMs = SIGNIN_INIT_WAIT_MS, rt } = {}) {
+  let latest = initialView
+  let superseded = false
+  const attemptId = initialView?.attempt?.id
+  if (
+    initialView?.attempt?.phase !== 'initializing'
+    || typeof attemptId !== 'string'
+    || attemptId === ''
+    || typeof account?.watchState !== 'function'
+    || signal?.aborted
+    || timeoutMs <= 0
+  ) {
+    if (latest?.attempt?.phase === 'failed') {
+      rt?.warn?.(`engine-account sign-in attempt failed (code=${classifyAccountErrorCode(latest.attempt.errorCode)})`)
+    }
+    return { view: latest, superseded: false }
+  }
+  const ac = new AbortController()
+  let resolveStop
+  const stopPromise = new Promise((resolve) => { resolveStop = resolve })
+  const stopWait = () => {
+    ac.abort()
+    resolveStop(WAIT_STOPPED)
+  }
+  signal?.addEventListener('abort', stopWait, { once: true })
+  const timer = setTimeout(stopWait, timeoutMs)
+
+  let iterator = null
+  let iteratorDone = false
+  let iteratorClosed = false
+  const closeIteratorOnce = () => {
+    if (iteratorClosed) return
+    iteratorClosed = true
+    ac.abort()
+    if (!iteratorDone && iterator && typeof iterator.return === 'function') {
+      Promise.resolve()
+        .then(() => iterator.return())
+        .catch((error) => {
+          rt?.warn?.(`engine-account sign-in watch cleanup failed (code=${classifyAccountErrorCode(error?.code)})`)
+        })
+    }
+  }
+
+  try {
+    const iterable = account.watchState(ac.signal)
+    const getIterator = iterable !== null && (typeof iterable === 'object' || typeof iterable === 'function')
+      ? iterable[Symbol.asyncIterator]
+      : undefined
+    if (typeof getIterator !== 'function') {
+      return { view: latest, superseded: false }
+    }
+    const candidate = getIterator.call(iterable)
+    if (!candidate || typeof candidate.next !== 'function') {
+      return { view: latest, superseded: false }
+    }
+    iterator = candidate
+    while (!ac.signal.aborted) {
+      const nextPromise = Promise.resolve().then(() => iterator.next())
+      const raced = await Promise.race([nextPromise, stopPromise])
+      if (raced === WAIT_STOPPED) {
+        nextPromise.catch((error) => {
+          if (!ac.signal.aborted) {
+            rt?.warn?.(`engine-account sign-in watch failed (code=${classifyAccountErrorCode(error?.code)})`)
+          }
+        })
+        break
+      }
+      if (!raced || raced.done) {
+        iteratorDone = true
+        break
+      }
+      const update = raced.value
+      const next = update && typeof update === 'object' && 'state' in update ? update.state : update
+      if (!next || typeof next !== 'object' || (!('status' in next) && !('attempt' in next))) continue
+      const nextAttempt = next.attempt ?? null
+      if (next.status === 'credential-stored') {
+        if (nextAttempt && nextAttempt.id !== attemptId) {
+          superseded = true
+          latest = { ...next, attempt: null }
+        } else {
+          latest = nextAttempt ? { ...next, attempt: { id: attemptId, phase: 'succeeded' } } : next
+        }
+        break
+      }
+      if (nextAttempt?.id !== attemptId) {
+        superseded = true
+        latest = {
+          ...initialView,
+          attempt: { id: attemptId, phase: 'cancelled' },
+        }
+        break
+      }
+      latest = next
+      if (
+        nextAttempt.phase !== 'initializing'
+        || (typeof nextAttempt.authorizeUrl === 'string' && nextAttempt.authorizeUrl.trim() !== '')
+      ) {
+        break
+      }
+    }
+  } catch (error) {
+    if (!ac.signal.aborted) {
+      rt?.warn?.(`engine-account sign-in watch failed (code=${classifyAccountErrorCode(error?.code)})`)
+    }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stopWait)
+    closeIteratorOnce()
+  }
+  if (!superseded && latest?.attempt?.phase === 'failed') {
+    rt?.warn?.(`engine-account sign-in attempt failed (code=${classifyAccountErrorCode(latest.attempt.errorCode)})`)
+  }
+  return { view: latest, superseded }
+}
+
 function titleFromItem(item) {
   const projected = item?.projections?.values?.title
   if (typeof projected === 'string') return projected
@@ -882,8 +1027,18 @@ export function install(rt) {
           : meta?.requestOrigin
         const callbackOrigin = validateCallbackOrigin(rawOrigin)
         const loginSource = body.loginSource === 'web' ? 'web' : 'desktop'
-        const view = await account.startSignIn(accountClientOf(body, rt), callbackOrigin, loginSource)
-        return { available: true, view }
+        let initialView
+        try {
+          initialView = await account.startSignIn(accountClientOf(body, rt), callbackOrigin, loginSource)
+        } catch (error) {
+          const code = classifyAccountErrorCode(error?.code)
+          rt?.warn?.(`engine-account sign-in start failed (code=${code})`)
+          throw safeSignInStartError(code)
+        }
+        const rawWaitMs = rt.config?.accountSignInInitWaitMs
+        const timeoutMs = Number.isFinite(rawWaitMs) ? Math.max(0, Math.min(15_000, Math.trunc(rawWaitMs))) : SIGNIN_INIT_WAIT_MS
+        const { view, superseded } = await awaitSignInInitialization(account, initialView, signal, { timeoutMs, rt })
+        return superseded ? { available: true, view, superseded: true } : { available: true, view }
       }
       case 'account-cancel': {
         writeCheck()
