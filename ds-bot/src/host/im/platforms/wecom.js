@@ -346,6 +346,13 @@ export default {
 
     const onCallback = async (headers, body, session = {}) => {
       if (stopped) return
+      // Only the two documented chat types are dispatched. A callback with a
+      // missing or unknown chattype would otherwise fall through as a "group"
+      // with mentioned=true — a channel/ai-assistant compat frame or a future
+      // chat type would ring the group binding flow for a message nobody
+      // @-ed. Undispatched frames must not be remembered either: nothing of
+      // theirs is ever answered through the passive req_id.
+      if (body.chattype !== 'single' && body.chattype !== 'group') return
       const key = chatKeyOf(body)
       // Inside the serialized item, so the id replaces the previous chat's one
       // only once the message it came with is the one being handled. Only a
@@ -358,7 +365,6 @@ export default {
         rememberReqId(key, headers?.req_id === undefined || headers.req_id === null ? undefined : String(headers.req_id), session.receivedAt)
       }
       const direct = body.chattype === 'single'
-      // Groups only count when the bot was @-ed: the text keeps the mention.
       // A voice message carries its own transcription, which is all of the text
       // there is to send on. A mixed message carries its words as items, so those
       // are gathered here rather than dropped: a caption is the whole instruction.
@@ -405,7 +411,15 @@ export default {
         chat: { key, kind: direct ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? ''), name: String(body.from?.name ?? body.from?.userid ?? '') },
         text: words, images, files,
-        mentioned: body.chattype !== 'single' && body.mention_robot === true,
+        // WeCom pushes ONLY the group messages that @-ed the bot (the official
+        // contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调), and the
+        // wire carries no mention flag at all — mention_robot was a guessed field
+        // that never exists, so requiring it dropped every group mention in the
+        // core before pairing, registration or routing ever ran. The leading
+        // "@BotName" is NOT stripped here: nothing on the wire or in the config
+        // names the bot's display name (botId is the id, not the mention text),
+        // so guessing a cut would eat what the user wrote.
+        mentioned: body.chattype === 'group',
         messageId: String(body.msgid ?? ''),
       })
     }
