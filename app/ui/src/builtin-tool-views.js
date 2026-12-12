@@ -1156,6 +1156,35 @@ const WorkingDirectoryToolView = makeSimpleToolView({
   summaryOf: (block, cwd) => shortPath(readArgText(block, 'cd', 'path', 'cwd', 'directory'), cwd),
 })
 
+const EnterWorktreeToolView = makeSimpleToolView({
+  icon: FolderIcon,
+  label: 'Enter worktree',
+  summaryOf: block => compact(readArgText(block, 'name', 'branch', 'from') || argSummary(block?.args)),
+})
+
+function worktreeResultPath(block) {
+  const meta = block?.meta
+  if (meta && typeof meta === 'object') {
+    if (typeof meta.path === 'string' && meta.path !== '') return meta.path
+    if (typeof meta.repositoryRoot === 'string' && meta.repositoryRoot !== '') return meta.repositoryRoot
+  }
+  const raw = formatResult(block).trim()
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (typeof parsed?.path === 'string' && parsed.path !== '') return parsed.path
+      if (typeof parsed?.repositoryRoot === 'string' && parsed.repositoryRoot !== '') return parsed.repositoryRoot
+    } catch { /* ignore non-JSON output */ }
+  }
+  return ''
+}
+
+const ExitWorktreeToolView = makeSimpleToolView({
+  icon: FolderIcon,
+  label: 'Exit worktree',
+  summaryOf: (block, cwd) => shortPath(worktreeResultPath(block) || readArgText(block, 'path', 'repositoryRoot'), cwd),
+})
+
 const BUILTIN_VIEWS = [
   ['bash', ShellToolView],
   ['pwsh', ShellToolView],
@@ -1177,6 +1206,8 @@ const BUILTIN_VIEWS = [
   ['run_code', RunCodeToolView],
   ['skill', SkillToolView],
   ['working_directory', WorkingDirectoryToolView],
+  ['enter_worktree', EnterWorktreeToolView],
+  ['exit_worktree', ExitWorktreeToolView],
   ...OFFICE_TOOL_NAMES.map(name => [name, OfficeToolView]),
   ...BROWSER_TOOL_NAMES.map(name => [name, BrowserToolView]),
   ['cua', ComputerToolView],

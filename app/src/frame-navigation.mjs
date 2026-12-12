@@ -26,6 +26,7 @@
 // drift without ever admitting path separators or encoding tricks — and a real ticket
 // can never collide with the literal inner-route segment `doc` (3 characters).
 const CANVAS_PREFIX = '/api/bot-canvas/'
+const DEEP_VIEW_HTML_FRAME_PATH = '/api/bot/deep-view-html-frame.html'
 const DOC_SEGMENT = 'doc'
 const TICKET_ID = /^[A-Za-z0-9_-]{16,64}$/
 
@@ -80,6 +81,23 @@ function canvasRouteOf(rawUrl, origin) {
   if (!TICKET_ID.test(ticket)) return undefined
   if (asset === '' || asset.endsWith('/')) return undefined
   return { layer: segments[0] === DOC_SEGMENT ? 'doc' : 'wrapper', ticket }
+}
+
+// Static, zero-query sandboxed Deep View HTML bootstrap route (`/api/bot/deep-view-html-frame.html`).
+// Runs in an opaque sandbox (`sandbox="allow-scripts"`) with its own `connect-src 'none'` CSP;
+// only an initial direct child mount initiated by the trusted app origin is permitted.
+function isDeepViewHtmlFrameUrl(rawUrl, origin) {
+  if (typeof rawUrl !== 'string' || rawUrl === '' || typeof origin !== 'string' || origin === '') return false
+  let parsed
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    && parsed.origin === origin
+    && parsed.pathname === DEEP_VIEW_HTML_FRAME_PATH
+    && parsed.search === ''
 }
 
 /**
@@ -162,6 +180,22 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
     if (targetRoute !== undefined) {
       if (targetRoute.layer !== 'wrapper') return false
       return chain.length === 1
+        && typeof origin === 'string' && origin !== ''
+        && chain[0].origin === origin
+        && initiatorOrigin === origin
+    }
+
+    // Once a frame (or any ancestor) is on the Deep View HTML sandbox route, refuse every
+    // subsequent navigation fail-closed before any request can leave the frame.
+    if (isDeepViewHtmlFrameUrl(frameUrl, origin) || chain.some(entry => isDeepViewHtmlFrameUrl(entry.url, origin))) {
+      return false
+    }
+
+    // Initial mount of the static Deep View HTML sandbox frame directly beneath the
+    // trusted top-level app frame, initiated by the app origin itself.
+    if (isDeepViewHtmlFrameUrl(url, origin)) {
+      return (frameUrl === '' || frameUrl === 'about:blank')
+        && chain.length === 1
         && typeof origin === 'string' && origin !== ''
         && chain[0].origin === origin
         && initiatorOrigin === origin

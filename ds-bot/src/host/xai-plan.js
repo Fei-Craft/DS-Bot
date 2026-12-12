@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
+import { preferredCallbackLang, sendOAuthCallbackPage } from './oauth-callback-page.js'
 import { serviceOf } from './services.js'
 import { DEFAULT_XAI_API_BASE, createXaiPlanRelay, isPinnedXaiUrl } from './xai-plan-relay.js'
 
@@ -35,14 +36,6 @@ const DEVICE_SLOW_DOWN_INCREMENT_MS = 5_000
 const DEVICE_SAFETY_MARGIN_MS = 3_000
 const DEVICE_DEFAULT_EXPIRES_MS = 5 * 60_000
 const USER_AGENT = 'ds-bot-xai-plan/1.0'
-
-const CALLBACK_SECURITY_HEADERS = {
-  'content-type': 'text/html; charset=utf-8',
-  'cache-control': 'no-store',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
-  'referrer-policy': 'no-referrer',
-  connection: 'close',
-}
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
@@ -152,34 +145,6 @@ export function normalizeXaiModels(payload) {
     })
   }
   return models
-}
-
-function callbackHtml({ ok, title, body }) {
-  const accent = ok ? '#00c972' : '#e02135'
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #fcfcfc; color: #141414; }
-  @media (prefers-color-scheme: dark) { body { background: #141414; color: #f2f2f2; } .card { background: #1d1d1d; border-color: rgba(255,255,255,.1); } .sub { color: rgba(242,242,242,.64); } }
-  .card { max-width: 380px; margin: 24px; padding: 24px; border-radius: 14px; border: 1px solid rgba(20,20,20,.1); background: #fff; text-align: center; }
-  .dot { width: 12px; height: 12px; border-radius: 50%; background: ${accent}; margin: 0 auto 14px; }
-  h1 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
-  .sub { margin: 0; font-size: 13px; line-height: 1.5; color: rgba(20,20,20,.64); }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="dot"></div>
-    <h1>${title}</h1>
-    <p class="sub">${body}</p>
-  </div>
-</body>
-</html>`
 }
 
 function positiveSecondsMs(value, fallbackMs) {
@@ -687,7 +652,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
         const { displayName: _n, api: _a, baseURL: _u, apiKeyEnv: _k, models: _m, compat: _c, ...kept } = stored && typeof stored === 'object' ? stored : {}
         const profile = {
           ...kept,
-          displayName: 'xAI Plan',
+          displayName: 'SpaceXSI Plan',
           api: 'openai-responses',
           baseURL: route.baseURL,
           apiKeyEnv: XAI_PLAN_KEY_REF,
@@ -764,7 +729,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     temporaryError = null
     await closePending({ force: true })
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
     const response = await send(`${issuerBase}/oauth2/device/code`, {
       method: 'POST',
@@ -776,7 +741,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
       }).toString(),
     })
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
     if (!response.ok) {
       const detail = await response.text().catch(() => '')
@@ -784,7 +749,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     }
     const device = await response.json()
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
     if (!device?.device_code || !device?.user_code || !device?.verification_uri) {
       throw new Error('xAI device authorization response was incomplete.')
@@ -818,7 +783,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     }
     entry.timer = setTimeout(() => {
       if (pending === entry) {
-        if (!disposed && gen === signInGen) temporaryError = 'xAI sign-in code expired. Try again.'
+        if (!disposed && gen === signInGen) temporaryError = 'SpaceXSI sign-in code expired. Try again.'
         void closePending({ force: true, only: entry })
       }
     }, expiresInMs + 5_000)
@@ -887,17 +852,17 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
         await closePending({ force: true, only: entry })
         if (!disposed && gen === signInGen) {
           if (code === 'access_denied' || code === 'authorization_denied') {
-            temporaryError = 'xAI sign-in was canceled.'
+            temporaryError = 'SpaceXSI sign-in was canceled.'
           } else if (code === 'expired_token') {
-            temporaryError = 'xAI sign-in code expired. Try again.'
+            temporaryError = 'SpaceXSI sign-in code expired. Try again.'
           } else {
-            temporaryError = `xAI sign-in failed (${pollRes.status}).`
+            temporaryError = `SpaceXSI sign-in failed (${pollRes.status}).`
           }
         }
         return
       }
       if (pending === entry) {
-        if (!disposed && gen === signInGen) temporaryError = 'xAI sign-in code expired. Try again.'
+        if (!disposed && gen === signInGen) temporaryError = 'SpaceXSI sign-in code expired. Try again.'
         await closePending({ force: true, only: entry })
       }
     })()
@@ -958,7 +923,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     await closePending({ force: true })
     await drainClosingServers({ force: true })
     if (disposed || gen !== signInGen) {
-      throw invalid('xAI sign-in was canceled.')
+      throw invalid('SpaceXSI sign-in was canceled.')
     }
 
     const verifier = base64Url(randomBytes(48))
@@ -969,10 +934,17 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     let entry
     let expectedHosts = new Set()
     const server = createServer(async (req, res) => {
+      const lang = preferredCallbackLang(req.headers['accept-language'])
+      const zh = lang === 'zh'
+      const sendCallback = (status, ok, title, body) => sendOAuthCallbackPage(res, { status, ok, title, body, lang, closeConnection: true })
       const hostHeader = String(req.headers.host ?? '').trim().toLowerCase()
       if (expectedHosts.size > 0 && !expectedHosts.has(hostHeader)) {
-        res.writeHead(403, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'Sign-in could not be verified', body: 'Return to DS Bot and try signing in again.' }))
+        sendCallback(
+          403,
+          false,
+          zh ? '无法验证本次登录' : 'Sign-in could not be verified',
+          zh ? '请返回 DS Bot 重新发起登录。' : 'Return to DS Bot and try signing in again.',
+        )
         return
       }
       if (req.method !== 'GET') {
@@ -984,8 +956,12 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
       try {
         parsed = new URL(req.url ?? '/', 'http://127.0.0.1')
       } catch {
-        res.writeHead(400, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'Invalid sign-in request', body: 'Return to DS Bot and try signing in again.' }))
+        sendCallback(
+          400,
+          false,
+          zh ? '登录请求无效' : 'Invalid sign-in request',
+          zh ? '请返回 DS Bot 重新发起登录。' : 'Return to DS Bot and try signing in again.',
+        )
         return
       }
       if (parsed.pathname !== XAI_OAUTH_REDIRECT_PATH) {
@@ -995,8 +971,12 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
       }
       const returnedState = parsed.searchParams.get('state') ?? ''
       if (!entry || pending !== entry || !constantEqual(returnedState, entry.expectedState)) {
-        res.writeHead(400, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'Sign-in could not be verified', body: 'Return to DS Bot and try signing in again.' }))
+        sendCallback(
+          400,
+          false,
+          zh ? '无法验证本次登录' : 'Sign-in could not be verified',
+          zh ? '请返回 DS Bot 重新发起登录。' : 'Return to DS Bot and try signing in again.',
+        )
         return
       }
       const err = parsed.searchParams.get('error')
@@ -1005,33 +985,49 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
         if (!disposed && entry.gen === signInGen) {
           temporaryError = parsed.searchParams.get('error_description') || `xAI sign-in failed (${err}).`
         }
-        res.writeHead(200, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'xAI sign-in canceled', body: 'You can close this tab and return to DS Bot.' }))
+        sendCallback(
+          200,
+          false,
+          zh ? '已取消 SpaceXSI 登录' : 'SpaceXSI sign-in canceled',
+          zh ? '你可以关闭此标签页并返回 DS Bot。' : 'You can close this tab and return to DS Bot.',
+        )
         return
       }
       const code = parsed.searchParams.get('code') ?? ''
       if (!code) {
         await closePending({ force: false, only: entry, waitForServer: false })
         if (!disposed && entry.gen === signInGen) {
-          temporaryError = 'xAI sign-in callback was missing an authorization code.'
+          temporaryError = 'SpaceXSI sign-in callback was missing an authorization code.'
         }
-        res.writeHead(400, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'xAI sign-in failed', body: 'Return to DS Bot and try again.' }))
+        sendCallback(
+          400,
+          false,
+          zh ? 'SpaceXSI 登录失败' : 'SpaceXSI sign-in failed',
+          zh ? '请返回 DS Bot 重试。' : 'Return to DS Bot and try again.',
+        )
         return
       }
       try {
         await completeBrowserCode(entry, { code, state: returnedState, fromCallback: true })
-        res.writeHead(200, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: true, title: 'Signed in to xAI', body: 'You can close this tab and return to DS Bot.' }))
+        sendCallback(
+          200,
+          true,
+          zh ? '已登录 SpaceXSI' : 'Signed in to SpaceXSI',
+          zh ? '你可以关闭此标签页并返回 DS Bot。' : 'You can close this tab and return to DS Bot.',
+        )
       } catch (error) {
         if (!error?.alreadyExchanging) {
           await closePending({ force: false, only: entry, waitForServer: false })
           if (!disposed && entry.gen === signInGen) {
-            temporaryError = error?.message ?? 'xAI sign-in failed.'
+            temporaryError = error?.message ?? 'SpaceXSI sign-in failed.'
           }
         }
-        res.writeHead(error?.alreadyExchanging ? 409 : 400, CALLBACK_SECURITY_HEADERS)
-        res.end(callbackHtml({ ok: false, title: 'xAI sign-in failed', body: 'Return to DS Bot and try again.' }))
+        sendCallback(
+          error?.alreadyExchanging ? 409 : 400,
+          false,
+          zh ? 'SpaceXSI 登录失败' : 'SpaceXSI sign-in failed',
+          zh ? '请返回 DS Bot 重试。' : 'Return to DS Bot and try again.',
+        )
       }
     })
 
@@ -1074,7 +1070,7 @@ export function install(rt, { env = process.env, fetchFn, sleepFn } = {}) {
     }
     entry.timer = setTimeout(() => {
       if (pending === entry) {
-        if (!disposed && gen === signInGen) temporaryError = 'xAI sign-in timed out. Try again.'
+        if (!disposed && gen === signInGen) temporaryError = 'SpaceXSI sign-in timed out. Try again.'
         void closePending({ force: true, only: entry })
       }
     }, SIGN_IN_TIMEOUT_MS)
