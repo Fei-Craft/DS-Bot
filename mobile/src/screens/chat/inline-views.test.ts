@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { checkShownView, compileDeepUiLang } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES, isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../../../../ds-bot/src/deep-view/fence-languages.js'
-import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, matchesPendingView, splitChatViews, toggleOptionSelection, viewFocusKey, viewHasControls, viewReminderLabel } from './inline-views.ts'
+import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, matchesPendingView, settledViewBody, splitChatViews, toggleOptionSelection, viewFocusKey, viewHasControls, viewLocked, viewReminderLabel } from './inline-views.ts'
 import { setLang, t } from '../../ui/i18n.ts'
 
 test('splitChatViews places transcript-backed views inline and falls back missing ones to the tail', () => {
@@ -139,4 +140,69 @@ test('choice allowCustom keeps independent draft across spaces and declared-opti
   assert.equal(s2.nextValue, 'Golang')
   assert.equal(initialChoiceCustomDraft('Golang', declared, false), 'Golang')
   assert.equal(initialChoiceCustomDraft('Go', declared, false), '')
+})
+
+// A closed interactive card keeps the view the host put on the row instead of
+// collapsing to its title: the phone redraws it after a restart or a rolled-over
+// part, the way the desktop rebuilds it from its saved transcript (#3766).
+test('a closed row redraws the view it carries', () => {
+  const chart = { type: 'chart', kind: 'bar', categories: ['a'], series: [{ data: [1] }] }
+  assert.deepEqual(settledViewBody({ kind: 'closed', view: chart, title: 'Release readiness' }), {
+    root: chart,
+    title: 'Release readiness',
+    readOnly: true,
+    displayOnly: false,
+    unframed: true,
+  })
+})
+
+test('a closed row with nothing to draw keeps its title shell', () => {
+  assert.equal(settledViewBody({ kind: 'closed', title: 'Release readiness' }), null)
+  assert.equal(settledViewBody({ kind: 'closed', view: null, title: 'Release readiness' }), null)
+})
+
+// The live copy is gone (a restart, an unloaded part) but the row still has the view.
+test('a pending row whose live card is gone still redraws its view', () => {
+  const chart = { type: 'chart', kind: 'bar', categories: ['a'], series: [{ data: [1] }] }
+  assert.equal(settledViewBody({ kind: 'view', pending: true, view: chart })?.root, chart)
+  assert.equal(settledViewBody({ kind: 'view', pending: true }), null)
+  // A row that still has its live card, or one that is not a card at all, is not this.
+  assert.equal(settledViewBody({ kind: 'view', view: chart }), null)
+  assert.equal(settledViewBody({ kind: 'bot', view: chart }), null)
+})
+
+test('a settled card with controls draws but can never be submitted', () => {
+  const form = { type: 'stack', children: [{ type: 'form', id: 'f1', fields: [] }, { type: 'submit', id: 's1', label: 'Send' }] }
+  const body = settledViewBody({ kind: 'closed', view: form, title: 'Approve the release' })
+  assert.equal(body?.displayOnly, true, 'a settled card is display-only')
+  assert.equal(body?.readOnly, false)
+  assert.equal(body?.unframed, false, 'a card with controls keeps its frame')
+})
+
+// Display-only has to reach the controls, not just the submit handler: a settled form
+// that still takes typing and presses reads as broken (#3766 review).
+test('a display-only card locks its controls', () => {
+  assert.equal(viewLocked(false, true, false, null), true, 'display-only alone locks the controls')
+  assert.equal(viewLocked(true, false, false, null), true)
+  assert.equal(viewLocked(false, false, true, null), true)
+  assert.equal(viewLocked(false, false, false, 'answer'), true)
+  // The live card stays interactive.
+  assert.equal(viewLocked(false, false, false, null), false)
+  assert.equal(viewLocked(undefined, undefined, false, null), false)
+})
+
+// The transcript renderer is JSX with no renderer under `node --test`, so the branch
+// is pinned from its source. Both the closed row and the pending row must hand the
+// rebuilt view to a card; a count cannot be satisfied by a comment or by one branch.
+test('the transcript renderer draws a settled row from its view', () => {
+  const source = readFileSync(new URL('./items.tsx', import.meta.url), 'utf8')
+  assert.equal((source.match(/\bsettledViewBody\s*\(/g) ?? []).length >= 2, true, 'both rows ask for the settled body')
+  assert.equal((source.match(/root=\{body\.root\}/g) ?? []).length, 2, 'both rows hand the rebuilt view to a card')
+})
+
+// The lock has to reach the controls themselves: a correct viewLocked that the card
+// never calls leaves every input and button live (#3766 review).
+test('the card locks its controls through viewLocked', () => {
+  const source = readFileSync(new URL('./view.tsx', import.meta.url), 'utf8')
+  assert.match(source, /readOnly=\{viewLocked\(readOnly, displayOnly, busy, done\)\}/, 'Node gets the combined lock')
 })

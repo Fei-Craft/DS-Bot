@@ -14,8 +14,8 @@ import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
-import { ViewCard } from './view.tsx'
-import { viewHasControls } from './inline-views.ts'
+import { ViewCard, ViewBlueprintBody } from './view.tsx'
+import { settledViewBody, viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import type { FileRef } from '../../team/file-preview.ts'
@@ -152,6 +152,14 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
   if (item.kind === 'closed') {
     const badge = t(item.closed === 'replied' ? 'Answered by message' : 'Dismissed')
     const prompt = item.question?.question ?? item.title ?? ''
+    const body = settledViewBody(item)
+    if (body !== null) {
+      return (
+        <DeepViewCard variant="settled" indent={inRoom && !flat} title={prompt} badge={<DeepViewBadge label={badge} p={p} />} p={p}>
+          <ViewBlueprintBody sessionId={rowSessionId ?? ''} draftId={rowKey} root={body.root} p={p} readOnly={body.readOnly} displayOnly={body.displayOnly} unframed={body.unframed} />
+        </DeepViewCard>
+      )
+    }
     return (
       <DeepViewCard variant="settled" indent={inRoom && !flat} p={p}>
         <View style={styles.settledHead}>
@@ -176,7 +184,13 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         />
       )
     }
-    if (item.pending === true) return null
+    if (item.pending === true) {
+      // The live copy is gone (a restart, an unloaded part). The row still carries the
+      // view, so keep a read-only record instead of a blank line.
+      const body = settledViewBody(item)
+      if (body === null) return null
+      return <ViewCard sessionId={rowSessionId ?? ''} draftId={rowKey} title={body.title ?? item.title} root={body.root} p={p} readOnly={body.readOnly} displayOnly={body.displayOnly} unframed={body.unframed} indent={inRoom && !flat} />
+    }
     if (item.view !== undefined) {
       const hasControls = viewHasControls(item.view)
       return <ViewCard sessionId={rowSessionId ?? ''} draftId={rowKey} title={item.title} root={item.view} p={p} readOnly={!hasControls} displayOnly={hasControls} unframed={!hasControls} indent={inRoom && !flat} />

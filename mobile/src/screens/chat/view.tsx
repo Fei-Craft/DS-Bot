@@ -13,7 +13,7 @@ import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
-import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
+import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection, viewLocked } from './inline-views.ts'
 
 const type = typeScale
 const SERIES = ['accent', 'green', 'magenta', 'violet', 'cyan', 'star']
@@ -105,7 +105,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, p, readOnly, d
   const surfaceBg = unframed === true ? p.main : p.card
   return (
     <View>
-      <Node node={root} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly === true || busy || done !== null} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
+      <Node node={root} val={val} p={p} surfaceBg={surfaceBg} readOnly={viewLocked(readOnly, displayOnly, busy, done)} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
       {done === null && readOnly !== true && displayOnly !== true ? <Pressable accessibilityRole="button" disabled={busy} onPress={dismiss} style={[styles.dismiss, busy ? { opacity: 0.4 } : null]}><Text style={[type.caption, { color: p.ink3 }]}>{t('Dismiss')}</Text></Pressable> : null}
       {failed !== null ? <Text accessibilityRole="alert" style={[type.caption, { color: p.danger, marginTop: 4 }]}>{failed}</Text> : null}
       {done !== null && done !== 'dismiss' ? <Text style={[type.caption, { color: p.green, marginTop: 4 }]}>{t('Done')}</Text> : null}
