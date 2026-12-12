@@ -59,11 +59,17 @@ export interface SettledViewBody {
 // none to draw. A closed interactive card keeps its card instead of collapsing to a
 // title, and a pending one whose live copy is gone keeps a visible record. Either way
 // nothing in it can be submitted again: answering belongs to the live card.
+//
+// `unframed` says the body is drawn without a card behind it, which decides the surface
+// its charts sit on. A closed row always sits inside the settled card's own background,
+// so it is never unframed there; only a pending row brings its own frame through
+// ViewCard, or none (#3766 review).
 export function settledViewBody(item: SettledViewRow): SettledViewBody | null {
   if (item.view === undefined || item.view === null) return null
   if (item.kind !== 'closed' && !(item.kind === 'view' && item.pending === true)) return null
   const hasControls = viewHasControls(item.view)
-  return { root: item.view, title: item.title, readOnly: !hasControls, displayOnly: hasControls, unframed: !hasControls }
+  const unframed = item.kind !== 'closed' && !hasControls
+  return { root: item.view, title: item.title, readOnly: !hasControls, displayOnly: hasControls, unframed }
 }
 
 // Whether the controls inside a card are inert. `displayOnly` counts: a settled card

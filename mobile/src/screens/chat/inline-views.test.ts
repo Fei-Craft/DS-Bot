@@ -152,8 +152,22 @@ test('a closed row redraws the view it carries', () => {
     title: 'Release readiness',
     readOnly: true,
     displayOnly: false,
-    unframed: true,
+    unframed: false,
   })
+})
+
+// The frame flag picks the surface a view's charts sit on: `ViewBlueprintBody` reads it
+// as `surfaceBg = unframed ? p.main : p.card`, and a donut's hole is painted with it.
+// A closed row is drawn inside the settled card's own `p.card`, so it must not ask for
+// the frameless surface; a pending row brings its own frame through ViewCard (#3766 review).
+test('a settled row asks for the surface its own frame paints', () => {
+  const chart = { type: 'chart', kind: 'donut', categories: ['a'], series: [{ data: [1] }] }
+  assert.equal(settledViewBody({ kind: 'closed', view: chart })?.unframed, false, 'inside the settled p.card frame')
+  assert.equal(settledViewBody({ kind: 'view', pending: true, view: chart })?.unframed, true, 'drawn unframed over p.main')
+  // A card with controls keeps its frame on both rows, so both sit on p.card.
+  const form = { type: 'form', id: 'f1', fields: [] }
+  assert.equal(settledViewBody({ kind: 'closed', view: form })?.unframed, false)
+  assert.equal(settledViewBody({ kind: 'view', pending: true, view: form })?.unframed, false)
 })
 
 test('a closed row with nothing to draw keeps its title shell', () => {
@@ -201,8 +215,10 @@ test('the transcript renderer draws a settled row from its view', () => {
 })
 
 // The lock has to reach the controls themselves: a correct viewLocked that the card
-// never calls leaves every input and button live (#3766 review).
+// never calls leaves every input and button live (#3766 review). Whitespace-tolerant
+// and aware of a hoisted `const locked = viewLocked(…)`, so a readable rewrite stays green.
 test('the card locks its controls through viewLocked', () => {
   const source = readFileSync(new URL('./view.tsx', import.meta.url), 'utf8')
-  assert.match(source, /readOnly=\{viewLocked\(readOnly, displayOnly, busy, done\)\}/, 'Node gets the combined lock')
+  assert.match(source, /\bviewLocked\s*\(/, 'the card builds the lock through viewLocked')
+  assert.match(source, /\breadOnly=\{[^}\n]*(?:viewLocked\s*\(|\blocked\b)/, 'Node gets that lock')
 })
