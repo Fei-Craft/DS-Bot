@@ -243,6 +243,30 @@ test('a stale refresh rejected after a new sign-in does not clear the new sessio
   assert.equal(await client.getCloudAccessToken(), 'signed-in-access')
 })
 
+test('a refresh forced after a new sign-in does not wait on the old session\'s refresh', async () => {
+  const { client, held, waitHeld } = await heldSessionClient()
+  const stale = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(1)
+  const startUrl = await client.beginCloudSignIn({ provider: 'github', issuer: ISSUER, isWeb: false })
+  const state = new URL(startUrl).searchParams.get('client_state')!
+  const completing = client.completeCloudSignIn({ code: 'c1', state }, { isWeb: false })
+  await waitHeld(2)
+  held[1].answer(200, { access_token: 'signed-in-access', refresh_token: 'signed-in-refresh', expires_in: 900 })
+  assert.equal((await completing).ok, true)
+
+  const fresh = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(3)
+  assert.equal(held[2].body.refresh_token, 'signed-in-refresh')
+  // The old refresh settling must not drop the new one, or a second caller would rotate the token twice.
+  held[0].answer(401, { error: 'invalid_grant' })
+  assert.equal(await stale, undefined)
+  const joined = client.getCloudAccessToken({ forceRefresh: true })
+  held[2].answer(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 900 })
+  assert.deepEqual([await fresh, await joined], ['fresh-access', 'fresh-access'])
+  assert.equal(held.length, 3)
+  assert.equal((await client.loadCloudSession())?.refreshToken, 'fresh-refresh')
+})
+
 test('resolveRelayTokenIssuer probes /v1/auth-info, fails closed for third-party relays, and respects explicit off mode', async () => {
   const client = createCloudAuthClient({ store: memoryStore() })
 

@@ -128,6 +128,8 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
   let accessToken = null
   let accessIssuer = null
   let accessExpiresAt = 0
+  // The refresh on the wire and the session it belongs to; a newer session never joins
+  // it, because its answer is discarded once sessionGen moves on.
   let refreshInFlight = null
   // Bumped whenever the session is replaced (signed in or out): a refresh already on
   // the wire carries the old session, and its answer must not overwrite the new one.
@@ -326,9 +328,9 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
   }
 
   const refreshAccessToken = async () => {
-    if (refreshInFlight !== null) return refreshInFlight
-    refreshInFlight = (async () => {
-      const gen = sessionGen
+    if (refreshInFlight?.gen === sessionGen) return refreshInFlight.promise
+    const gen = sessionGen
+    const promise = (async () => {
       const refreshToken = await readRefreshToken()
       if (!refreshToken) return undefined
       const base = issuer()
@@ -394,9 +396,10 @@ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs }
         return accessToken
       })
     })().finally(() => {
-      refreshInFlight = null
+      if (refreshInFlight?.promise === promise) refreshInFlight = null
     })
-    return refreshInFlight
+    refreshInFlight = { gen, promise }
+    return promise
   }
 
   rt.cloudAuthToken = async ({ forceRefresh = false, issuer: expectedIssuer } = {}) => {

@@ -268,7 +268,9 @@ export function createCloudAuthClient(deps: {
   const authInfoCache = new Map<string, { at: number; ok: boolean; info: RelayAuthInfo }>()
   const trustedRelaysCache = new Map<string, { at: number; relays: string[] }>()
   let cachedAccess: { issuer: string; token: string; expiresAt: number } | null = null
-  let refreshInFlight: Promise<string | undefined> | null = null
+  // The refresh on the wire and the session it belongs to; a newer session never joins
+  // it, because its answer is discarded once sessionGen moves on.
+  let refreshInFlight: { gen: number; promise: Promise<string | undefined> } | null = null
   // Bumped whenever the session is replaced (signed in or out): a refresh already on
   // the wire carries the old session, and its answer must not overwrite the new one.
   let sessionGen = 0
@@ -800,9 +802,12 @@ export function createCloudAuthClient(deps: {
     if (!options.forceRefresh && cachedAccess && cachedAccess.issuer === session.issuer && now() + TOKEN_REFRESH_MARGIN_MS < cachedAccess.expiresAt) {
       return cachedAccess.token
     }
-    if (refreshInFlight !== null) return refreshInFlight
+    // Read before the session was replaced: refreshing now would rotate the new
+    // session's token under the old generation and throw the answer away.
+    if (gen !== sessionGen) return undefined
+    if (refreshInFlight?.gen === gen) return refreshInFlight.promise
 
-    refreshInFlight = (async () => {
+    const promise: Promise<string | undefined> = (async () => {
       const res = await fetchJsonWithTimeout<{
         access_token?: string
         refresh_token?: string
@@ -853,9 +858,9 @@ export function createCloudAuthClient(deps: {
       return json.access_token
     })()
       .catch(() => undefined)
-      .finally(() => { refreshInFlight = null })
-
-    return refreshInFlight
+      .finally(() => { if (refreshInFlight?.promise === promise) refreshInFlight = null })
+    refreshInFlight = { gen, promise }
+    return promise
   }
 
   const signOutCloudAuth = async (fetchFn: typeof fetch = defaultFetch): Promise<void> => {
