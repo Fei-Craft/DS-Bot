@@ -2955,4 +2955,59 @@ test('restoring a previously deleted part session clears permanent hold on next 
     )
     await ctx.dispose()
   }
+
+  // Subcase C: OCR/filename containing `@Writer` must NEVER redirect a recovered post away from Admin.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const roomSid = 'room-s25c'
+    const room = {
+      id: 'r25c',
+      name: 'OcrMentionIsolationRoom',
+      sessionId: roomSid,
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-25c', [worker.id]: 'm-b2-25c' },
+      seen: {},
+      seq: 1,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    rt.imagesForGroup = async attachments => attachments.map(
+      att => `[Image "${att.name}", read by vision-mock:]\nScreenshot mentions @Writer inside image\n[End of image "${att.name}"]`,
+    )
+
+    const book = `group-${room.id}`
+    const img = { attachmentId: 'att-ocr-mention-1', mimeType: 'image/png', name: 'screenshot.png' }
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: 'Please summarize this screenshot',
+      images: [img],
+      rpcId: 'rpc-25c-ocr',
+      messageId: 'msg-25c-ocr',
+      dispatch: 'pending',
+      time: Date.now(),
+    })
+    await rt.ledger.written(book)
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1)
+    await waitFor(() => delivered.length >= 1, 3000, 'delivery to Admin despite @Writer in OCR')
+    await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'round finish')
+
+    assert.deepEqual(delivered.map(d => d.toId), [admin.id], 'OCR @Writer must not redirect recovered post away from Admin')
+    assert.ok(delivered[0].text.includes('Screenshot mentions @Writer inside image'), 'Admin still receives full OCR text')
+    await ctx.dispose()
+  }
 })
