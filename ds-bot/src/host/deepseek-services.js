@@ -8,8 +8,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { receivedAttachmentAtPath } from './received-attachments.js'
 import { serviceOf } from './services.js'
 import { own } from './store.js'
+import { toolCallerBotId } from './threads.js'
 
 // The text answer every team tool gives (tools.js exports the same shape).
 const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -484,8 +486,27 @@ export function install(rt) {
     throw invalid('That attachment is not in this conversation; upload the file or image to the chat, or give a path in your working folder')
   }
 
-  async function inputBytes(exec, args) {
-    const attachments = ctx.get?.('attachments')
+  async function attachmentBytes(attachments, { kind, ref }, signal) {
+    if (kind === 'image') {
+      if (typeof attachments.readImage !== 'function') throw unavailable('This DSH cannot read uploaded images')
+      const { data, ref: image } = await attachments.readImage(ref, signal)
+      if (data.byteLength > OCR_MAX_BYTES) throw invalid('The image is larger than 100 MiB')
+      const mediaType = typeof image.mediaType === 'string' && image.mediaType !== '' ? image.mediaType : 'image/png'
+      const ext = mediaType.split('/')[1]?.replace(/[^a-z]+/g, '') ?? 'png'
+      return { bytes: data, name: nameOfPath(image.name ?? `image.${ext}`), mediaType }
+    }
+    const chunks = []
+    let size = 0
+    for await (const chunk of attachments.readFileStream(ref, signal)) {
+      size += chunk.byteLength
+      if (size > OCR_MAX_BYTES) throw invalid('The file is larger than 100 MiB')
+      chunks.push(chunk)
+    }
+    return { bytes: concat(chunks), name: nameOfPath(ref.name ?? 'document'), mediaType: mimeOfName(ref.name ?? '') }
+  }
+
+  async function inputBytes(exec, args, callerBotId) {
+    const attachments = serviceOf(ctx, 'attachments')
     const path = typeof args.path === 'string' && args.path.trim() !== '' ? args.path : undefined
     const attachmentId = typeof args.attachment_id === 'string' && args.attachment_id !== '' ? args.attachment_id : undefined
     if ((path === undefined) === (attachmentId === undefined)) {
@@ -493,36 +514,29 @@ export function install(rt) {
     }
     if (attachmentId !== undefined) {
       if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
-      const found = await attachmentOf(exec, attachmentId)
-      if (found.kind === 'image') {
-        if (typeof attachments.readImage !== 'function') throw unavailable('This DSH cannot read uploaded images')
-        const { data, ref } = await attachments.readImage(found.ref, exec.signal)
-        if (data.byteLength > OCR_MAX_BYTES) throw invalid('The image is larger than 100 MiB')
-        const mediaType = typeof ref.mediaType === 'string' && ref.mediaType !== '' ? ref.mediaType : 'image/png'
-        const ext = mediaType.split('/')[1]?.replace(/[^a-z]+/g, '') ?? 'png'
-        return { bytes: data, name: nameOfPath(ref.name ?? `image.${ext}`), mediaType }
-      }
-      const ref = found.ref
-      const chunks = []
-      let size = 0
-      for await (const chunk of attachments.readFileStream(ref, exec.signal)) {
-        size += chunk.byteLength
-        if (size > OCR_MAX_BYTES) throw invalid('The file is larger than 100 MiB')
-        chunks.push(chunk)
-      }
-      return { bytes: concat(chunks), name: nameOfPath(ref.name ?? 'document'), mediaType: mimeOfName(ref.name ?? '') }
+      return attachmentBytes(attachments, await attachmentOf(exec, attachmentId), exec.signal)
     }
-    const fs = ctx.get?.('fs')
+    const fs = serviceOf(ctx, 'fs')
     if (fs === undefined) throw unavailable('This DSH cannot read workspace files here')
-    const cwd = typeof ctx.get?.('workingDirectory')?.ensure === 'function' && exec.agent !== undefined
-      ? await ctx.get('workingDirectory').ensure(exec.agent, exec.signal)
+    const workingDirectory = serviceOf(ctx, 'workingDirectory')
+    const cwd = typeof workingDirectory?.ensure === 'function' && exec.agent !== undefined
+      ? await workingDirectory.ensure(exec.agent, exec.signal)
       : undefined
-    const target = await fs.resolve(path, { ...(cwd !== undefined ? { cwd } : {}), signal: exec.signal })
+    const location = cwd !== undefined ? { cwd } : {}
+    const target = await fs.resolve(path, { ...location, signal: exec.signal })
     const info = await fs.stat(target, exec.signal)
     if (info === undefined) throw invalid(`There is no file at ${path}`)
     if (info.type !== 'file') throw invalid(`${path} is not a file`)
     const processPath = typeof fs.processPath === 'function' ? fs.processPath(target) : target.displayPath
     if (typeof rt.inData === 'function' && await rt.inData(processPath)) {
+      if (attachments === undefined) throw unavailable('This DSH cannot read uploaded files')
+      const received = await receivedAttachmentAtPath(rt, exec, processPath, callerBotId)
+      if (received !== undefined) {
+        // The resolved process path may have followed a link at the input leaf.
+        if (typeof fs.lstat !== 'function' || (await fs.lstat(path, location, exec.signal))?.type === 'file') {
+          return attachmentBytes(attachments, received, exec.signal)
+        }
+      }
       throw invalid(`${path} is inside DeepSeek Harness or team data, which Bots cannot read`)
     }
     const bytes = await fs.readBytes(target, exec.signal, OCR_MAX_BYTES)
@@ -594,17 +608,16 @@ export function install(rt) {
     }
   }
 
-  async function ocrDocument(args, exec) {
+  async function ocrDocument(args, exec, callerBotId) {
     const prefs = servicePrefs(rt)
     if (prefs.ocr !== true) throw unavailable('DeepSeek document recognition is off. Ask the user to turn it on in DS Bot settings.')
     const purpose = args.purpose === undefined ? 'text_recognition' : String(args.purpose)
     if (!PURPOSES.includes(purpose)) throw invalid(`purpose must be ${PURPOSES.join(' or ')}`)
     // Snapshot privacy ownership before the long OCR network request, so deleting
     // a private Bot while recognition is in flight cannot downgrade spill isolation.
-    const callerBotId = rt.selfOf(exec.agent?.id)
-    const callerBot = callerBotId !== undefined && typeof rt.botOf === 'function' ? rt.botOf(callerBotId) : undefined
+    const callerBot = rt.botOf?.(callerBotId)
     const isPrivateBot = callerBot?.private === true
-    const input = await inputBytes(exec, args)
+    const input = await inputBytes(exec, args, callerBotId)
     const form = new FormData()
     form.append('purpose', purpose)
     form.append('file', new Blob([input.bytes], { type: input.mediaType }), input.name)
@@ -645,14 +658,15 @@ export function install(rt) {
     description: 'Read the text of a document or scanned file — PDF, Word, PowerPoint, or an image of a page — with DeepSeek\'s document recognition (a paid call on your DeepSeek API key, enabled in DS Bot settings). Give exactly one of path or attachment_id. The text comes back page by page; a long result is also written to a file you can read.',
     parameters: {
       path: { type: 'string', description: 'Path of a file in your working folder; a relative path starts in that folder. For an uploaded file or image, use attachment_id' },
-      attachment_id: { type: 'string', description: 'attachmentId of a file or image uploaded to this conversation; the only way to read an upload with this tool' },
+      attachment_id: { type: 'string', description: 'attachmentId of a file or image uploaded to this conversation' },
       purpose: { type: 'string', enum: PURPOSES, description: '"text_recognition" (default): direct text extraction for text documents, page recognition otherwise. "rich_layout_recognition": every page recognized with layout and figure locations' },
     },
     output,
     async execute(args, exec) {
       await rt.load()
-      if (rt.selfOf(exec.agent?.id) === undefined) return 'Only Bots on the team can use read_document.'
-      return ocrDocument(args, exec)
+      const callerBotId = await toolCallerBotId(rt, exec)
+      if (callerBotId === undefined) return 'Only Bots on the team can use read_document.'
+      return ocrDocument(args, exec, callerBotId)
     },
   })
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { install, normalizeServices } from '../src/host/deepseek-services.js'
 
@@ -488,6 +488,71 @@ test('read_document reads an uploaded image through attachments.readImage, still
   // An image id that is not in the session is still refused.
   await assert.rejects(() => readTool(rt).execute({ attachment_id: 'sha256:stranger' }, exec(sessionWithImage('sha256:img1'))), /not in this conversation/)
 })
+
+for (const scenario of ['absolute path', 'normalized path', 'child session']) {
+  test(`#3542 OCR reads a document received by the calling session with ${scenario}`, async (t) => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-ocr-upload-')))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const path = join(root, 'attachments', 'v1', 'objects', 'document')
+    const ref = { attachmentId: 'sha256:doc', name: 'scan.pdf' }
+    const doc = Buffer.from('%PDF-1.7')
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, doc)
+    const attachments = {
+      fileHostPath: item => item === ref ? path : undefined,
+      async* readFileStream(item) {
+        assert.equal(item, ref)
+        yield doc
+      },
+    }
+    const inputPath = scenario === 'normalized path'
+      ? `.${sep}${relative(root, dirname(path))}${sep}..${sep}${basename(dirname(path))}${sep}${sep}${basename(path)}`
+      : path
+    const pathsRead = []
+    const fs = {
+      resolve: async displayPath => {
+        pathsRead.push(displayPath)
+        return { displayPath: resolve(root, displayPath) }
+      },
+      stat: async () => ({ type: 'file' }),
+      lstat: async () => ({ type: 'file' }),
+      readBytes: async () => assert.fail('an uploaded file is read through the attachment service'),
+    }
+    const { rt } = setup({
+      keys: { DEEPSEEK_API_KEY: 'sk-1' }, fs, attachments, sessions: { bot1: 'bot1' },
+      bots: { bot1: { id: 'bot1' } }, prefs: { deepseekServices: { ocr: true } },
+    })
+    rt.dshHome = root
+    rt.inData = async target => target === path
+    const session = {
+      id: scenario === 'child session' ? 'bot-child' : 'bot1',
+      surface: { nodes: [0] },
+      eventAt: () => ({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }),
+    }
+    if (scenario === 'child session') {
+      session.header = { origin: 'subagent', parentSession: 'bot-intermediate' }
+      rt.readSessionHeader = async id => id === 'bot-intermediate' ? { origin: 'subagent', parentSession: 'bot1' } : undefined
+    }
+    const calls = stubFetch(t, () => json({
+      id: 'ocr-file', object: 'ocr.result', created: 1, purpose: 'text_recognition', page_count: 1,
+      pages: [{ index: 0, text: 'text in the document', finish_reason: 'stop' }],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+    }))
+    await assert.rejects(() => readTool(rt).execute({ path }, exec(sessionWithFile('elsewhere'))), /cannot read/)
+    assert.equal(calls.length, 0)
+    const caller = exec(session, { agent: { id: session.id, session } })
+    const out = await readTool(rt).execute({ path: inputPath }, caller)
+    assert.match(out, /text in the document/)
+    assert.equal(pathsRead.at(-1), inputPath)
+    assert.equal(calls[0].init.body.get('file').type, 'application/pdf')
+    assert.equal(calls[0].init.body.get('file').name, 'scan.pdf')
+    if (scenario === 'child session') {
+      session.surface.nodes = []
+      await assert.rejects(() => readTool(rt).execute({ path: inputPath }, caller), /cannot read/)
+      assert.equal(calls.length, 1)
+    }
+  })
+}
 
 test('read_document refuses an attachment_id that is not in the calling session', async (t) => {
   const attachments = { async* readFileStream() { yield new Uint8Array([1]) } }
