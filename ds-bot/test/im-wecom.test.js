@@ -159,6 +159,31 @@ test('a single chat is direct, a template-card event reports the action', async 
   assert.equal(actions[0].data, 'q:q1:0')
 })
 
+// WeCom pushes only the group messages that @-ed the bot and puts no reliable
+// mention flag on the wire (the official SDK types define none), so a group
+// message counts as a mention whether or not the callback carries the field.
+// Regression: the adapter read a guessed `mention_robot`, never saw it, and the
+// core silently dropped every group mention.
+test('every pushed group message counts as a mention', async (t) => {
+  const fake = await fakeWecom()
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_subscribe'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g1' }, body: { msgid: 'mg1', msgtype: 'text', chattype: 'group', chatid: 'c1', from: { userid: 'u1' }, text: { content: '@bot hello' } } })
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g2' }, body: { msgid: 'mg2', msgtype: 'text', chattype: 'group', chatid: 'c1', from: { userid: 'u1' }, mention_robot: false, text: { content: 'hello all' } } })
+  assert.ok(await until(() => messages.length === 2), 'both group messages reached the core')
+  assert.equal(messages[0].chat.kind, 'group')
+  assert.equal(messages[0].chat.key, 'c1')
+  assert.equal(messages[0].mentioned, true)
+  assert.equal(messages[1].mentioned, true, 'a group callback is a mention whatever the wire says')
+})
+
 test('a send replies through the callback req_id, and after that window aibot_send_msg', async (t) => {
   const fake = await fakeWecom()
   const messages = []
