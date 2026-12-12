@@ -442,6 +442,11 @@ export function install(rt) {
     if (held === undefined || runtimeWritesClosed || rt.readOnly() !== undefined) return Promise.resolve()
     return queueRuntimeWrite(id, held)
   }
+  // Adapter-state keys an account swap must drop: every polling cursor (a
+  // platform may name it offset, cursor or since) and the account-scoped room
+  // caches. The serialized reset and the in-memory copy share this list so they
+  // can never disagree.
+  const RUNTIME_RESET_KEYS = new Set(['offset', 'cursor', 'since', 'rooms', 'directRooms'])
   const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
     if (!force && runtimeWritesClosed) return
     if (!runtimeOwnsFile(id)) return
@@ -451,13 +456,14 @@ export function install(rt) {
     // with no recorded messages is written exactly like an older one, without
     // the empty object. Reading still defaults a missing `sent` to {}.
     const { cards, sent } = held.data
-    // `clearRuntimeKeys` writes the adapter-state object minus its cursor keys
-    // WITHOUT mutating the in-memory copy: the account swap's cursor reset is
-    // atomic exactly because no write that executes before it can ever see —
-    // and persist — the cleared state, so a failed reset leaves the disk
-    // carrying the old account's cursor exactly as it was.
+    // `clearRuntimeKeys` serializes the adapter-state object without its cursor
+    // keys and only deletes them from the in-memory copy AFTER the bytes are
+    // published: an ordinary write that runs before the reset can never see —
+    // and persist — the cleared state, so a failed reset leaves the disk carrying
+    // the old account's cursor exactly as it was. Replaying the old account's
+    // cursor with the new credentials was a permanent 400 after a swap (#3706).
     const runtime = clearRuntimeKeys === true
-      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor'))
+      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => !RUNTIME_RESET_KEYS.has(key)))
       : held.data.runtime
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
@@ -490,6 +496,12 @@ export function install(rt) {
       // (Windows) degrades to the flushed-bytes write, the strongest ordering
       // that platform offers.
       if (durable) await syncDirRequired(imDir)
+      // The bytes are published, so the in-memory copy catches up here: leaving
+      // the cursor keys in memory let the next ordinary write put them straight
+      // back on disk, reset or not.
+      if (clearRuntimeKeys === true) {
+        for (const key of RUNTIME_RESET_KEYS) delete held.data.runtime[key]
+      }
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {})
       throw error
@@ -2848,8 +2860,8 @@ export function install(rt) {
       if (held.write === pending) break
     }
     await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
-    delete held.data.runtime.offset
-    delete held.data.runtime.cursor
+    // queueRuntimeWrite only resolves once the reset is durably published, and
+    // that write already dropped the cursor keys from the in-memory copy too.
     return true
   }
 

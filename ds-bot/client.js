@@ -3637,6 +3637,23 @@ var init_zh = __esm({
       "No such chat": "找不到这个聊天",
       "Choose a Bot or a group": "请选择一个 Bot 或群聊",
       "This platform has no QR login": "这个平台不支持扫码登录",
+      "Homeserver URL": "Homeserver 地址",
+      "User ID": "用户 ID",
+      "Access token": "访问令牌",
+      "Room ID": "房间 ID",
+      "Create a user for the bot on any homeserver.": "在任意 homeserver 上为 Bot 创建一个用户。",
+      "Sign in as that user with a Matrix client and copy its access token.": "用 Matrix 客户端以该用户登录，复制访问令牌。",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.": "把该用户邀请进房间，然后粘贴 homeserver、用户 ID 和令牌。",
+      "Leave the room id empty to read every joined room, or set one to read only that room.": "房间 ID 留空表示读取所有已加入的房间，填写则只读取该房间。",
+      "Enter the homeserver URL first": "请先填写 homeserver 地址",
+      "The homeserver URL is not a valid URL": "homeserver 地址不是合法的 URL",
+      "The homeserver URL must start with http:// or https://": "homeserver 地址必须以 http:// 或 https:// 开头",
+      "Paste the bot user id first": "请先填写 Bot 用户 ID",
+      "The user id looks wrong: it has the form @name:homeserver": "用户 ID 格式不对，应为 @name:homeserver",
+      "Paste the access token first": "请先填写访问令牌",
+      "The room id looks wrong: it has the form !name:homeserver": "房间 ID 格式不对，应为 !name:homeserver",
+      "Matrix did not say who this token belongs to": "Matrix 没有返回这个令牌属于哪个账号",
+      "This Matrix room is encrypted (E2EE); DS Bot cannot read it": "这个 Matrix 房间已加密（E2EE），DS Bot 无法读取",
       "Paste the bot token first": "请先粘贴机器人令牌",
       "Telegram did not say who this token belongs to": "Telegram 没有返回这个令牌属于哪个机器人",
       "A webhook or another program uses this bot": "已有 Webhook 或其他程序在使用这个机器人",
@@ -6637,6 +6654,23 @@ var init_ja = __esm({
       "No such chat": "該当するチャットが見つかりません",
       "Choose a Bot or a group": "Bot またはグループを選択してください",
       "This platform has no QR login": "このプラットフォームは QR ログインに対応していません",
+      "Homeserver URL": "Homeserver の URL",
+      "User ID": "ユーザー ID",
+      "Access token": "アクセストークン",
+      "Room ID": "ルーム ID",
+      "Create a user for the bot on any homeserver.": "任意の homeserver で Bot 用のユーザーを作成します。",
+      "Sign in as that user with a Matrix client and copy its access token.": "Matrix クライアントでそのユーザーとしてサインインし、アクセストークンをコピーします。",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.": "そのユーザーをルームに招待し、homeserver、ユーザー ID、トークンを貼り付けます。",
+      "Leave the room id empty to read every joined room, or set one to read only that room.": "ルーム ID を空欄にすると参加中のすべてのルーム、指定するとそのルームだけを読み取ります。",
+      "Enter the homeserver URL first": "先に homeserver の URL を入力してください",
+      "The homeserver URL is not a valid URL": "homeserver の URL が正しくありません",
+      "The homeserver URL must start with http:// or https://": "homeserver の URL は http:// または https:// で始まる必要があります",
+      "Paste the bot user id first": "先に Bot のユーザー ID を入力してください",
+      "The user id looks wrong: it has the form @name:homeserver": "ユーザー ID の形式が正しくありません（@name:homeserver）",
+      "Paste the access token first": "先にアクセストークンを入力してください",
+      "The room id looks wrong: it has the form !name:homeserver": "ルーム ID の形式が正しくありません（!name:homeserver）",
+      "Matrix did not say who this token belongs to": "Matrix はこのトークンがどのアカウントのものか返しませんでした",
+      "This Matrix room is encrypted (E2EE); DS Bot cannot read it": "この Matrix ルームは暗号化（E2EE）されているため、DS Bot は読み取れません",
       "Paste the bot token first": "先にボットトークンを貼り付けてください",
       "Telegram did not say who this token belongs to": "Telegram からこのトークンの所有者情報が返されませんでした",
       "A webhook or another program uses this bot": "Webhook または別のプログラムがこのボットを使用しています",
@@ -11251,6 +11285,23 @@ var init_ko = __esm({
       "No such chat": "해당 채팅을 찾을 수 없습니다",
       "Choose a Bot or a group": "Bot 또는 그룹을 선택하세요",
       "This platform has no QR login": "이 플랫폼은 QR 로그인을 지원하지 않습니다",
+      "Homeserver URL": "홈서버 URL",
+      "User ID": "사용자 ID",
+      "Access token": "액세스 토큰",
+      "Room ID": "방 ID",
+      "Create a user for the bot on any homeserver.": "원하는 homeserver에서 Bot용 사용자를 만드세요.",
+      "Sign in as that user with a Matrix client and copy its access token.": "Matrix 클라이언트로 그 사용자로 로그인한 뒤 액세스 토큰을 복사하세요.",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.": "그 사용자를 방에 초대한 다음 homeserver, 사용자 ID, 토큰을 붙여넣으세요.",
+      "Leave the room id empty to read every joined room, or set one to read only that room.": "방 ID를 비워 두면 참여한 모든 방을, 지정하면 그 방만 읽습니다.",
+      "Enter the homeserver URL first": "homeserver URL을 먼저 입력하세요",
+      "The homeserver URL is not a valid URL": "homeserver URL이 올바른 URL이 아닙니다",
+      "The homeserver URL must start with http:// or https://": "homeserver URL은 http:// 또는 https://로 시작해야 합니다",
+      "Paste the bot user id first": "Bot 사용자 ID를 먼저 입력하세요",
+      "The user id looks wrong: it has the form @name:homeserver": "사용자 ID 형식이 올바르지 않습니다. 형식은 @name:homeserver입니다",
+      "Paste the access token first": "액세스 토큰을 먼저 입력하세요",
+      "The room id looks wrong: it has the form !name:homeserver": "방 ID 형식이 올바르지 않습니다. 형식은 !name:homeserver입니다",
+      "Matrix did not say who this token belongs to": "Matrix가 이 토큰이 어떤 계정의 것인지 알려주지 않았습니다",
+      "This Matrix room is encrypted (E2EE); DS Bot cannot read it": "이 Matrix 방은 암호화(E2EE)되어 있어 DS Bot이 읽을 수 없습니다",
       "Paste the bot token first": "먼저 봇 토큰을 붙여넣으세요",
       "Telegram did not say who this token belongs to": "Telegram에서 이 토큰이 속한 봇 정보를 반환하지 않았습니다",
       "A webhook or another program uses this bot": "웹훅 또는 다른 프로그램이 이 봇을 사용 중입니다",
@@ -15867,6 +15918,23 @@ var init_es = __esm({
       "No such chat": "No existe ese chat",
       "Choose a Bot or a group": "Elige un Bot o un grupo",
       "This platform has no QR login": "Esta plataforma no admite inicio de sesión por QR",
+      "Homeserver URL": "URL del homeserver",
+      "User ID": "ID de usuario",
+      "Access token": "Token de acceso",
+      "Room ID": "ID de sala",
+      "Create a user for the bot on any homeserver.": "Crea un usuario para el bot en cualquier homeserver.",
+      "Sign in as that user with a Matrix client and copy its access token.": "Inicia sesión con ese usuario en un cliente de Matrix y copia su token de acceso.",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.": "Invita al usuario a una sala y pega el homeserver, el ID de usuario y el token.",
+      "Leave the room id empty to read every joined room, or set one to read only that room.": "Deja el ID de sala vacío para leer todas las salas unidas, o indícalo para leer solo esa.",
+      "Enter the homeserver URL first": "Introduce primero la URL del homeserver",
+      "The homeserver URL is not a valid URL": "La URL del homeserver no es una URL válida",
+      "The homeserver URL must start with http:// or https://": "La URL del homeserver debe empezar por http:// o https://",
+      "Paste the bot user id first": "Introduce primero el ID de usuario del bot",
+      "The user id looks wrong: it has the form @name:homeserver": "El ID de usuario no tiene el formato correcto: @nombre:homeserver",
+      "Paste the access token first": "Introduce primero el token de acceso",
+      "The room id looks wrong: it has the form !name:homeserver": "El ID de sala no tiene el formato correcto: !nombre:homeserver",
+      "Matrix did not say who this token belongs to": "Matrix no indicó a qué cuenta pertenece este token",
+      "This Matrix room is encrypted (E2EE); DS Bot cannot read it": "Esta sala de Matrix está cifrada (E2EE); DS Bot no puede leerla",
       "Paste the bot token first": "Pega primero el token del bot",
       "Telegram did not say who this token belongs to": "Telegram no indicó a qué bot pertenece este token",
       "A webhook or another program uses this bot": "Un webhook u otro programa está usando este bot",
@@ -20440,6 +20508,23 @@ var init_fr = __esm({
       "No such chat": "Discussion introuvable",
       "Choose a Bot or a group": "Choisissez un Bot ou un groupe",
       "This platform has no QR login": "Cette plateforme ne propose pas de connexion par QR code",
+      "Homeserver URL": "URL du homeserver",
+      "User ID": "Identifiant utilisateur",
+      "Access token": "Jeton d’accès",
+      "Room ID": "Identifiant de salon",
+      "Create a user for the bot on any homeserver.": "Créez un utilisateur pour le bot sur n’importe quel homeserver.",
+      "Sign in as that user with a Matrix client and copy its access token.": "Connectez-vous avec cet utilisateur dans un client Matrix et copiez son jeton d’accès.",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.": "Invitez l’utilisateur dans un salon, puis collez le homeserver, l’identifiant utilisateur et le jeton.",
+      "Leave the room id empty to read every joined room, or set one to read only that room.": "Laissez l’identifiant de salon vide pour lire tous les salons rejoints, ou renseignez-le pour ne lire que ce salon.",
+      "Enter the homeserver URL first": "Renseignez d’abord l’URL du homeserver",
+      "The homeserver URL is not a valid URL": "L’URL du homeserver n’est pas une URL valide",
+      "The homeserver URL must start with http:// or https://": "L’URL du homeserver doit commencer par http:// ou https://",
+      "Paste the bot user id first": "Renseignez d’abord l’identifiant utilisateur du bot",
+      "The user id looks wrong: it has the form @name:homeserver": "L’identifiant utilisateur n’a pas le format attendu : @nom:homeserver",
+      "Paste the access token first": "Renseignez d’abord le jeton d’accès",
+      "The room id looks wrong: it has the form !name:homeserver": "L’identifiant de salon n’a pas le format attendu : !nom:homeserver",
+      "Matrix did not say who this token belongs to": "Matrix n’a pas indiqué à quel compte appartient ce jeton",
+      "This Matrix room is encrypted (E2EE); DS Bot cannot read it": "Ce salon Matrix est chiffré (E2EE) ; DS Bot ne peut pas le lire",
       "Paste the bot token first": "Collez d’abord le jeton du bot",
       "Telegram did not say who this token belongs to": "Telegram n’a pas indiqué à qui appartient ce jeton",
       "A webhook or another program uses this bot": "Un webhook ou un autre programme utilise ce bot",
@@ -25054,6 +25139,23 @@ var init_de = __esm({
       "No such chat": "Chat nicht gefunden",
       "Choose a Bot or a group": "Wähle einen Bot oder eine Gruppe aus",
       "This platform has no QR login": "Diese Plattform unterstützt keine QR-Anmeldung",
+      "Homeserver URL": "Homeserver-URL",
+      "User ID": "Benutzer-ID",
+      "Access token": "Zugriffstoken",
+      "Room ID": "Raum-ID",
+      "Create a user for the bot on any homeserver.": "Lege auf einem beliebigen Homeserver einen Benutzer für den Bot an.",
+      "Sign in as that user with a Matrix client and copy its access token.": "Melde dich mit diesem Benutzer in einem Matrix-Client an und kopiere das Zugriffstoken.",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.": "Lade den Benutzer in einen Raum ein und füge dann Homeserver, Benutzer-ID und Token ein.",
+      "Leave the room id empty to read every joined room, or set one to read only that room.": "Lass die Raum-ID leer, um alle beigetretenen Räume zu lesen, oder gib eine an, um nur diesen Raum zu lesen.",
+      "Enter the homeserver URL first": "Gib zuerst die Homeserver-URL ein",
+      "The homeserver URL is not a valid URL": "Die Homeserver-URL ist keine gültige URL",
+      "The homeserver URL must start with http:// or https://": "Die Homeserver-URL muss mit http:// oder https:// beginnen",
+      "Paste the bot user id first": "Gib zuerst die Benutzer-ID des Bots ein",
+      "The user id looks wrong: it has the form @name:homeserver": "Die Benutzer-ID hat nicht das Format @name:homeserver",
+      "Paste the access token first": "Gib zuerst das Zugriffstoken ein",
+      "The room id looks wrong: it has the form !name:homeserver": "Die Raum-ID hat nicht das Format !name:homeserver",
+      "Matrix did not say who this token belongs to": "Matrix hat nicht verraten, zu welchem Konto dieses Token gehört",
+      "This Matrix room is encrypted (E2EE); DS Bot cannot read it": "Dieser Matrix-Raum ist verschlüsselt (E2EE); DS Bot kann ihn nicht lesen",
       "Paste the bot token first": "Füge zuerst das Bot-Token ein",
       "Telegram did not say who this token belongs to": "Telegram hat nicht angegeben, zu welchem Bot dieses Token gehört",
       "A webhook or another program uses this bot": "Ein Webhook oder ein anderes Programm verwendet diesen Bot bereits",
@@ -43212,11 +43314,11 @@ function installCompiledStyles(source, tag) {
 // src/client/styles.js
 init_text();
 var SHELL_CSS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-matrix:#0dbd8b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-matrix:#12b886;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger:#ff6b72;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
 ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-ink-${name}:${dark}}`).join("")}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
@@ -50540,6 +50642,19 @@ var IM_PLATFORMS = [
     ],
     buttons: true,
     groups: true
+  },
+  {
+    id: "matrix",
+    name: "Matrix",
+    fields: [
+      { key: "homeserver", label: "Homeserver URL", hint: "https://matrix.example.org" },
+      { key: "userId", label: "User ID", hint: "@bot:example.org" },
+      { key: "accessToken", label: "Access token", secret: true },
+      { key: "roomId", label: "Room ID", hint: "!room:example.org", optional: true }
+    ],
+    buttons: false,
+    groups: true,
+    help: "https://spec.matrix.org/latest/client-server-api/"
   }
 ];
 var imPlatform = (id) => IM_PLATFORMS.find((platform) => platform.id === id);
@@ -91409,6 +91524,15 @@ var GUIDES = {
       "Add the scopes app_mentions:read, chat:write, im:history and files:read, and subscribe to app_mention and message.im.",
       "Install the app to the workspace and paste both tokens."
     ]
+  },
+  matrix: {
+    link: ["https://matrix.org/", "matrix.org"],
+    steps: [
+      "Create a user for the bot on any homeserver.",
+      "Sign in as that user with a Matrix client and copy its access token.",
+      "Invite the user to a room, then paste the homeserver, the user id and the token.",
+      "Leave the room id empty to read every joined room, or set one to read only that room."
+    ]
   }
 };
 var platformOf = (id) => IM_PLATFORMS.find((entry) => entry.id === id) ?? { id, name: id, fields: [] };
@@ -91627,7 +91751,7 @@ function AddView({ platform, roster, actions, onBack }) {
   const [busy, setBusy] = (0, import_react84.useState)(false);
   const [error, setError] = (0, import_react84.useState)(null);
   const set = (key, value) => setFields((current2) => ({ ...current2, [key]: value }));
-  const missing = shown.fields.some((field) => !field.options && String(fields[field.key] ?? "").trim() === "");
+  const missing = shown.fields.some((field) => !field.options && field.optional !== true && String(fields[field.key] ?? "").trim() === "");
   const add = () => {
     if (busy || botId === "" || missing) return;
     setBusy(true);
@@ -91648,10 +91772,11 @@ function AddView({ platform, roster, actions, onBack }) {
       );
     }
     const label = t(field.label);
+    const placeholder = `${field.hint ?? label}${field.optional === true ? ` · ${t("Optional")}` : ""}`;
     return (0, import_react84.createElement)(
       Row2,
       { key: field.key, label, className: "bt-im-field" },
-      field.secret ? (0, import_react84.createElement)("span", { className: "bt-q-field bt-secret-field bt-im-secret" }, (0, import_react84.createElement)(MaskedInput, { value: fields[field.key] ?? "", onChange: (value) => set(field.key, value), onEnter: add, label: field.hint ? `${field.hint}…` : label })) : (0, import_react84.createElement)("input", { className: "bt-input", "aria-label": label, placeholder: label, spellCheck: false, autoComplete: "off", value: fields[field.key] ?? "", onChange: (event) => set(field.key, event.target.value), onKeyDown: (event) => {
+      field.secret ? (0, import_react84.createElement)("span", { className: "bt-q-field bt-secret-field bt-im-secret" }, (0, import_react84.createElement)(MaskedInput, { value: fields[field.key] ?? "", onChange: (value) => set(field.key, value), onEnter: add, label: field.hint ? `${field.hint}…` : label })) : (0, import_react84.createElement)("input", { className: "bt-input", "aria-label": `${label}${field.optional === true ? ` (${t("Optional")})` : ""}`, placeholder, title: field.optional === true ? t("Optional") : void 0, spellCheck: false, autoComplete: "off", value: fields[field.key] ?? "", onChange: (event) => set(field.key, event.target.value), onKeyDown: (event) => {
         if (event.key === "Enter" && !event.nativeEvent.isComposing) add();
       } })
     );
@@ -101307,7 +101432,7 @@ var SEARCH_ENTRIES = [
   { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
   // Connect
   { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram matrix discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
   { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
   { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
   { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },

@@ -99,7 +99,7 @@ export const SEARCH_ENTRIES = [
 
   // Connect
   { id: 'connectors', label: 'Connectors', group: 'Connect', page: 'connectors', icon: 'connectors', isPage: true, keywords: 'github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成' },
-  { id: 'im', label: 'IM', group: 'Connect', page: 'im', icon: 'im', isPage: true, keywords: 'wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯' },
+  { id: 'im', label: 'IM', group: 'Connect', page: 'im', icon: 'im', isPage: true, keywords: 'wechat weixin feishu dingtalk wecom qq telegram matrix discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯' },
   { id: 'phone', label: 'Phone', group: 'Connect', page: 'phone', icon: 'phone', isPage: true, keywords: 'mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端' },
   { id: 'phone-access', label: 'Phone access', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-access', keywords: 'phone access remote enable mobile 手机访问 开启手机远控 远程访问' },
   { id: 'phone-mode', label: 'Connection mode', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-mode', keywords: 'connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透' },

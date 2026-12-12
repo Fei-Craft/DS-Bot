@@ -45,7 +45,7 @@ const KNOWN_LOCAL_AGENTS = new Set([
   'claude-code', 'codex', 'gemini', 'antigravity', 'opencode', 'cursor', 'devin', 'qoder',
 ])
 const KNOWN_THEMES = new Set(['deepseek', 'mono', 'paper', 'moonlight', 'fei'])
-const KNOWN_IM = new Set(['telegram', 'feishu', 'discord', 'slack', 'dingtalk', 'wecom', 'qq', 'weixin'])
+const KNOWN_IM = new Set(['telegram', 'feishu', 'discord', 'slack', 'dingtalk', 'wecom', 'qq', 'weixin', 'matrix'])
 const KNOWN_FEATURES = new Set([
   'group_chat', 'background_task', 'bot_browser', 'computer_use', 'schedule',
   'phone_link', 'im_bridge', 'memory_recall', 'office_docs', 'voice_input',
