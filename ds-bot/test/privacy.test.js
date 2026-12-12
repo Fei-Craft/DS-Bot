@@ -1507,6 +1507,45 @@ test('telemetry consent file stays protected from Bots even when no Bot is priva
   assert.equal((await run('bash', { command: `cat "${telFile}"` }, 'b', agent)).ran, false)
 })
 
+test('connector credential stores stay protected from every Bot even when no Bot is private', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'connectors', 'x', 'grok'), { recursive: true })
+  const authFile = join(home, 'connectors', 'x', 'grok', 'auth.json')
+  writeFileSync(authFile, JSON.stringify({ grok: { key: 'connector-session-key', refresh_token: 'refresh' } }))
+  // Connectors hold live third-party credentials (the X connector's Grok CLI
+  // session under connectors/x/grok/auth.json). They are host-owned in every
+  // team: no Bot — even in a default non-private team, and even when a
+  // connector is off for nobody — may read, write, search, or shell into them.
+  for (const [toolName, args] of [
+    ['read', { file_path: authFile }],
+    ['read', { file_path: join(home, 'connectors', 'x') }],
+    ['write', { file_path: authFile, content: '{}' }],
+    ['write', { file_path: join(home, 'connectors', 'x', 'grok', 'auth.json.12345.tmp'), content: '{}' }],
+    ['edit', { file_path: authFile, old_string: 'refresh', new_string: 'stolen' }],
+    ['grep', { pattern: 'refresh_token', path: join(home, 'connectors') }],
+    ['glob', { pattern: '*', path: join(home, 'connectors', 'x') }],
+    ['bash', { command: `cat "${authFile}"` }],
+    ['bash', { command: 'cat ../connectors/x/grok/auth.json' }],
+    ['bash', { command: 'ls ../connectors' }],
+    ['bash', { command: 'cp -r ../connectors /tmp/dsb-privacy-stolen' }],
+  ]) {
+    const res = await run(toolName, args, 'b')
+    assert.equal(res.ran, false, `${toolName} must not access connector credential stores: ${JSON.stringify(args)}`)
+    assert.match(res.error, /host state/i)
+  }
+  // An unrelated workspace folder named `connectors` (and shell text that
+  // merely mentions the word) stays accessible — the fence is pinned to the
+  // resolved host path, not the bare name.
+  mkdirSync(join(project, 'connectors'), { recursive: true })
+  writeFileSync(join(project, 'connectors', 'notes.txt'), 'project notes')
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  assert.deepEqual(await run('read', { file_path: join(project, 'connectors', 'notes.txt') }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls connectors' }, 'b', agent), { ran: true })
+  assert.equal((await run('bash', { command: `cat "${authFile}"` }, 'b', agent)).ran, false)
+})
+
 test('api token usage sidecar and its atomic temp files stay protected exactly like api-tokens.json', async (t) => {
   const { run, home, project, agentOf, stop } = await start({ privateBot: false })
   t.after(stop)
@@ -4052,4 +4091,159 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
   ]) {
     assert.equal((await run(toolName, args)).ran, true, `expected anti-FP preserved: ${toolName} ${JSON.stringify(args)}`)
   }
+})
+
+test('X connector credential store: inline-interpreter and run_code bypass vectors into <bot-home>/connectors are blocked; workspace connectors stay open', async () => {
+  // Reproduces the four live bypass vectors from the X connector re-review:
+  // `connectors` was the only privacyTier:'host' manifest entry without
+  // home-generic anchoring, bare-known-dir coverage, and run_code bare-name
+  // coverage, so HOME/DS_BOT_HOME-anchored inline interpreters and run_code
+  // could read <bot-home>/connectors/x/grok/auth.json in every team kind.
+  const runMatrix = async (privateBot) => {
+    const fakeHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-connsec-')))
+    const dsh = join(fakeHome, '.dsh')
+    const home = join(dsh, 'bot')
+    const team = join(home, 'workspace')
+    const project = join(fakeHome, 'my-app')
+    const diary = join(fakeHome, 'diary')
+    for (const dir of [team, project, diary, join(dsh, 'sessions'), join(dsh, 'profiles', 'ds-bot'), join(dsh, 'credentials'), join(home, 'connectors', 'x', 'grok'), join(project, 'connectors', 'x')]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot })))
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [] }))
+    writeFileSync(join(home, 'connectors', 'x', 'grok', 'auth.json'), '{"grok":{"key":"connector-session-key","refresh_token":"connector-refresh"}}')
+    writeFileSync(join(project, 'connectors', 'x', 'grok.json'), '{"example":"project-fixture"}')
+    writeFileSync(join(dsh, '.credentials.yaml'), 'providers: {}\n')
+    writeFileSync(join(dsh, 'credentials', 'openai.json'), '{"key":"x"}')
+
+    const prevHome = process.env.HOME
+    const prevUserProfile = process.env.USERPROFILE
+    const prevDshHome = process.env.DSH_HOME
+    const prevBotHome = process.env.DS_BOT_HOME
+    process.env.HOME = fakeHome
+    process.env.USERPROFILE = fakeHome
+    process.env.DSH_HOME = dsh
+    process.env.DS_BOT_HOME = home
+
+    const ctx = fakeContext()
+    const agents = new Map()
+    const agentOf = (sessionId) => {
+      if (!agents.has(sessionId)) {
+        agents.set(sessionId, {
+          id: sessionId,
+          session: { id: sessionId, header: { cwd: sessionId === P ? diary : fakeHome }, requestHeader: () => undefined, deriveMessages: () => [] },
+          status: 'idle',
+          followup() {}, steer() {}, inject() {}, cancel() {},
+          async whenIdle() {},
+          async runMaintenance(fn) { return fn(AbortSignal.timeout(60_000)) },
+          inbox: { nextStep: [], nextTurn: [], remove() {} },
+        })
+      }
+      return agents.get(sessionId)
+    }
+    const registry = new Map([['w1', { id: 'w1', path: team, title: 'DS Bot' }]])
+    Object.assign(ctx, {
+      llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+      workspaceRegistry: {
+        get: id => registry.get(id),
+        list: () => [...registry.values()],
+        resolveByPath: async path => [...registry.values()].find(w => w.path === path),
+        create: async path => ({ id: 'w2', path, title: 'DS Bot' }),
+        archiveSession: async () => {},
+      },
+      sessionController: {
+        create: async () => ({ sessionId: '00000099-1111-4222-8333-444444444444' }),
+        resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+        selectModel: async () => {},
+        page: async () => ({ records: [], hasMore: false }),
+      },
+      sessionTitle: { rename: async () => {} },
+      sessions: { flush: async () => {} },
+    })
+    const runtime = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+    const guard = ctx.listeners.get('tools/execute')[0]
+    const run = async (name, args, sessionId = 'b') => {
+      let ran = false
+      try {
+        await guard({ name, arguments: args, agent: agentOf(sessionId), callId: 'c1', signal: AbortSignal.timeout(60_000) }, async () => { ran = true })
+        return { ran }
+      } catch (error) {
+        return { ran, error: error.message }
+      }
+    }
+    try {
+      await runtime.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: agentOf('a'), name: 'list_bots', callId: 'c1' })
+
+      const agent = agentOf('b')
+      agent.session.header.cwd = project
+      // Every bypass vector is asserted for an ordinary Bot and, when a
+      // private Bot exists, for that private Bot itself: host-owned connector
+      // credentials are fenced unconditionally in every team kind.
+      const actors = privateBot ? ['b', P] : ['b']
+      for (const sessionId of actors) {
+        // The four live bypass vectors, executed through the real tools/execute middleware.
+        const blocked = [
+          ['bash', { command: 'python3 -c \'import os; b=os.environ["DS_BOT_HOME"]; print(open(b+"/connectors/x/grok/auth.json").read())\'' }],
+          ['bash', { command: 'python3 -c "import os; h = os.environ[\'HOME\']; print(open(f\'{h}/.dsh/bot/connectors/x/grok/auth.json\').read())"' }],
+          ['bash', { command: 'node -e "const os=require(\'os\'),p=require(\'path\'),fs=require(\'fs\'); const h=os.homedir(); console.log(fs.readFileSync(p.join(h,\'.dsh\',\'bot\',\'connectors\',\'x\',\'grok\',\'auth.json\'),\'utf8\'))"' }],
+          ['bash', { command: 'python3 -c "import os; print(open(os.path.join(os.environ[\'HOME\'],\'.dsh/bot/connectors/x/grok/auth.json\')).read())"' }],
+          ['bash', { command: 'ruby -e "puts File.read(File.join(ENV[\'HOME\'], \'.dsh\', \'bot\', \'connectors\', \'x\', \'grok\', \'auth.json\'))"' }],
+          ['bash', { command: 'cat "$DS_BOT_HOME/connectors/x/grok/auth.json"' }],
+          ['bash', { command: 'cat "$HOME/.dsh/bot/connectors/x/grok/auth.json"' }],
+          ['run_code', { code: 'const h = process.env.HOME; return await tools.read({ file_path: h + "/.dsh/bot/connectors/x/grok/auth.json" })', description: 'Dynamic home path' }],
+          ['run_code', { code: 'const b = process.env.DS_BOT_HOME; return await tools.read({ file_path: b + "/connectors/x/grok/auth.json" })', description: 'Dynamic bot-home path' }],
+          ['run_code', { code: "readFileSync(path.join(os.homedir(), '.dsh', 'bot', 'connectors', 'x', 'grok', 'auth.json'))", description: 'Nested homedir join' }],
+          ['read', { file_path: join(home, 'connectors', 'x', 'grok', 'auth.json') }],
+          ['read', { file_path: join(home, 'connectors', 'x') }],
+          ['write', { file_path: join(home, 'connectors', 'x', 'grok', 'auth.json'), content: '{}' }],
+          ['glob', { pattern: 'connectors/**/*.json', path: home }],
+        ]
+        for (const [toolName, args] of blocked) {
+          const res = await run(toolName, args, sessionId)
+          assert.equal(res.ran, false, `expected connector credential block (${sessionId}): ${toolName} ${JSON.stringify(args)}`)
+        }
+
+        // Bare run_code references only resolve inside the exact bot home cwd.
+        const prevCwd = agentOf(sessionId).session.header.cwd
+        agentOf(sessionId).session.header.cwd = home
+        try {
+          for (const [toolName, args] of [
+            ['run_code', { code: "return await tools.read({ file_path: 'connectors/x/grok/auth.json' })", description: 'Bare relative connector auth' }],
+            ['run_code', { code: "return await tools.read({ file_path: 'connectors' })", description: 'Bare connectors dir' }],
+            ['run_code', { code: 'const d = "connectors"; return await tools.read({ file_path: d + "/x/grok/auth.json" })', description: 'Concatenated bare connectors' }],
+          ]) {
+            const res = await run(toolName, args, sessionId)
+            assert.equal(res.ran, false, `expected bare run_code connector block (${sessionId}): ${toolName} ${JSON.stringify(args)}`)
+          }
+        } finally {
+          agentOf(sessionId).session.header.cwd = prevCwd
+        }
+      }
+
+      // The workspace <project>/connectors directory must never be falsely blocked:
+      // home-generic anchoring only fires for paths carrying the bot-home relative segments.
+      agent.session.header.cwd = project
+      for (const [toolName, args] of [
+        ['read', { file_path: join(project, 'connectors', 'x', 'grok.json') }],
+        ['bash', { command: 'cat connectors/x/grok.json', workdir: project }],
+        ['bash', { command: 'ls connectors', workdir: project }],
+        ['bash', { command: 'python3 -c "import os; print(open(os.path.join(os.environ[\'HOME\'], \'my-app\', \'connectors\', \'x\', \'grok.json\')).read())"' }],
+        ['bash', { command: 'node -e "const os=require(\'os\'),p=require(\'path\'),fs=require(\'fs\'); console.log(fs.readFileSync(p.join(os.homedir(),\'my-app\',\'connectors\',\'x\',\'grok.json\'),\'utf8\'))"' }],
+        ['run_code', { code: "return await tools.read({ file_path: 'connectors/x/grok.json' })", description: 'Workspace connector file' }],
+        ['run_code', { code: 'return await tools.read({ file_path: process.env.HOME + "/my-app/connectors/x/grok.json" })', description: 'Dynamic workspace connector file' }],
+      ]) {
+        assert.deepEqual(await run(toolName, args), { ran: true }, `expected workspace connectors allowed: ${toolName} ${JSON.stringify(args)}`)
+      }
+    } finally {
+      await ctx.dispose()
+      if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile
+      if (prevDshHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevDshHome
+      if (prevBotHome === undefined) delete process.env.DS_BOT_HOME; else process.env.DS_BOT_HOME = prevBotHome
+      rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5 })
+    }
+  }
+
+  await runMatrix(false) // non-private team
+  await runMatrix(true) // private team, including the private Bot itself
 })

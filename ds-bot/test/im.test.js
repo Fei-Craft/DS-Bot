@@ -2452,40 +2452,73 @@ test('non-QQ platforms keep filtering bot-triggered silent text regardless of th
   // The audience relaxation is a QQ-only quota adaptation. On every other
   // platform a Bot-triggered turn keeps the exact pre-existing behavior: silent
   // progress text never reaches IM even when the triggering message names the
-  // user as its audience.
+  // user as its audience. The bracket `[PASS]` sentinel is internal protocol
+  // text and is stripped on every platform (incl. QQ) — only the wider silent
+  // vocabulary follows the QQ audience relaxation.
   for (const platform of ['telegram', 'feishu']) {
     const s = await start({ platform })
     t.after(s.stop)
     await pairedConn(s)
     await dm(s, 'u1', 'status')
     const requestId = s.prompts.at(-1).requestId
+    // Turn 1 is a pure Bot-triggered turn with `audience: 'user'` bound to the
+    // IM origin via rpcId (no human steer): non-QQ platforms must drop BOTH `[PASS]`
+    // and bare `pass` regardless of the audience hint.
     s.emitEvent('a', 'turn/start', { turn: 1 })
-    s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
-    s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'status' }] })
+    s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'answer the user' }] })
     s.emitEvent('a', 'assistant/message', {
       turn: 1,
-      message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'Here is your report' }] },
+      message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }, { type: 'text', text: 'Here is your report' }] },
+    })
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    // Turn 2 is a mixed Bot + human-steered turn: human steer keeps bare `pass`
+    // while still stripping `[PASS]`.
+    await dm(s, 'u1', 'did tests pass?')
+    const steerId = s.prompts.at(-1).requestId
+    s.emitEvent('a', 'turn/start', { turn: 2 })
+    s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] })
+    s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: steerId }, content: [{ type: 'text', text: 'did tests pass?' }] })
+    s.emitEvent('a', 'assistant/message', {
+      turn: 2,
+      message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }] },
     })
     await s.rt.imWhenIdle()
-    assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Here is your report']], `${platform} must drop silent text from a bot-triggered turn`)
+    assert.deepEqual(
+      s.fake.sent.map(entry => [entry.chat.key, entry.text]),
+      [['dm-u1', 'Here is your report'], ['dm-u1', 'pass']],
+      `${platform} must drop silent text on pure bot turns and keep bare pass on human-steered turns`,
+    )
     await s.close()
   }
 
-  // And on QQ the same input keeps the audience-relaxed behavior.
+  // And on QQ the same pure bot turn keeps the audience-relaxed bare `pass` while stripping `[PASS]`.
   const s = await start({ platform: 'qq' })
   t.after(s.stop)
   await pairedConn(s)
   await dm(s, 'u1', 'status')
   const requestId = s.prompts.at(-1).requestId
   s.emitEvent('a', 'turn/start', { turn: 1 })
-  s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user' }, content: [{ type: 'text', text: 'answer the user' }] })
-  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'status' }] })
+  s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user', rpcId: requestId }, content: [{ type: 'text', text: 'answer the user' }] })
   s.emitEvent('a', 'assistant/message', {
     turn: 1,
     message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'Here is your report' }] },
   })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await s.rt.imWhenIdle()
-  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '[PASS]\n\nHere is your report']], 'QQ keeps user-audience text')
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Here is your report']], 'QQ still strips the [PASS] sentinel, keeping user-audience prose')
+
+  // The QQ audience relaxation itself survives for the wider silent vocabulary:
+  // a bare `pass` block on the same pure user-audience turn is kept as prose.
+  await dm(s, 'u1', 'status 2')
+  const requestId2 = s.prompts.at(-1).requestId
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'bot', role: 'request', audience: 'user', rpcId: requestId2 }, content: [{ type: 'text', text: 'answer the user' }] })
+  s.emitEvent('a', 'assistant/message', {
+    turn: 2,
+    message: { content: [{ type: 'text', text: 'pass' }, { type: 'text', text: 'Second report' }] },
+  })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]).at(-1), ['dm-u1', 'pass\n\nSecond report'], 'QQ keeps bare pass as user-audience prose')
 })
 
 test('reply origin: an unregistered Feishu request after a desktop turn is withheld and diagnosed once', async (t) => {
@@ -6309,4 +6342,120 @@ test('dispose drains an in-flight token card send and persists delivered state s
     0,
     'restart must not resend a form card that finished delivering during dispose',
   )
+})
+
+test('#3337: Telegram bound group reply survives workspace instruction load/refresh while preserving isolation', async (t) => {
+  const s = await start({ platform: 'telegram' })
+  t.after(s.stop)
+  const { conn, one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Private Group', target: { roomId: 'r1' }, at: 1 }
+  one.chats.g2 = { kind: 'group', title: 'Other Group', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args)
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+
+  const runGroupTurn = async (turn, text, extraMessages = [], chat = { key: 'g1', kind: 'group', title: 'Private Group' }) => {
+    const beforeSent = s.fake.sent.length
+    await gm(s, 'u1', text, { mentioned: true, chat })
+    const requestId = s.prompts.at(-1).requestId
+    s.emitEvent(roomSid, 'turn/start', { turn })
+    s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: requestId }, content: [{ type: 'text', text }] })
+    for (const msg of extraMessages) s.emitEvent(roomSid, 'user/message', msg)
+    s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: `reply-${turn}` })
+    s.emitEvent(roomSid, 'turn/end', { turn, reason: { kind: 'completed' } })
+    await s.flush()
+    return s.fake.sent.slice(beforeSent)
+  }
+
+  // Turn 1: initial workspace instructions load (agent-instructions, form: 'instructions').
+  const t1 = await runGroupTurn(1, '@fakebot ping 1', [{
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      baseline: true,
+      changes: [{ action: 'load', scope: 'workspace', path: 'AGENTS.md' }],
+    },
+    content: [{ type: 'text', text: '# Workspace instructions' }],
+  }])
+  assert.equal(t1.length, 1, 'initial workspace instructions load must not drop Telegram group reply')
+  assert.equal(t1[0].chat.key, 'g1')
+  assert.equal(t1[0].text, '**Writer**: reply-1')
+
+  // Turn 2: steady turn with unchanged instructions.
+  const t2 = await runGroupTurn(2, '@fakebot ping 2')
+  assert.equal(t2.length, 1)
+  assert.equal(t2[0].chat.key, 'g1')
+  assert.equal(t2[0].text, '**Writer**: reply-2')
+
+  // Turn 3: workspace instructions refresh after a one-line edit.
+  const t3 = await runGroupTurn(3, '@fakebot ping 3', [{
+    source: {
+      kind: 'agent-instructions',
+      form: 'instructions',
+      changes: [{ action: 'update', scope: 'workspace', path: 'AGENTS.md' }],
+    },
+    content: [{ type: 'text', text: '# Updated workspace instructions' }],
+  }])
+  assert.equal(t3.length, 1, 'workspace instructions refresh must not drop Telegram group reply')
+  assert.equal(t3[0].chat.key, 'g1')
+  assert.equal(t3[0].text, '**Writer**: reply-3')
+
+  // Turn 4: other safe DSH context forms (skill-invocation, catalog) also keep the origin.
+  const t4 = await runGroupTurn(4, '@fakebot ping 4', [
+    { source: { kind: 'skill-invocation', name: 'demo', form: 'instructions' }, content: [{ type: 'text', text: 'skill' }] },
+    { source: { kind: 'custom-catalog', form: 'catalog' }, content: [{ type: 'text', text: 'catalog' }] },
+  ])
+  assert.equal(t4.length, 1)
+  assert.equal(t4[0].chat.key, 'g1')
+  assert.equal(t4[0].text, '**Writer**: reply-4')
+  assert.equal(warnings.length, 0, 'no withheld warning during normal context-only injections')
+
+  // Isolation 1: cross-session recall (form: 'recall', e.g. session-reference) must still drop origin and withhold.
+  const t5Recall = await runGroupTurn(5, '@fakebot ping recall', [{
+    source: { kind: 'session-reference', form: 'recall' },
+    content: [{ type: 'text', text: 'private text from another session' }],
+  }])
+  assert.equal(t5Recall.length, 0, 'cross-session recall joining a group turn must still withhold IM reply')
+  assert.ok(warnings.some(args => args[1] === 'turn origin was dropped or mixed'))
+
+  // Isolation 2: non-IM (Web/Desktop) user message joining the turn still drops origin.
+  const t5 = await runGroupTurn(6, '@fakebot ping 5', [{
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'desktop interruption' }],
+  }])
+  assert.equal(t5.length, 0, 'non-IM input joining a group turn must still withhold IM reply')
+  assert.ok(warnings.some(args => args[1] === 'turn origin was dropped or mixed'))
+
+  // Isolation 3: another Telegram group joining the same turn still mixes and withholds.
+  const beforeMixed = s.fake.sent.length
+  await gm(s, 'u1', '@fakebot from g1', { mentioned: true, chat: { key: 'g1', kind: 'group', title: 'Private Group' } })
+  const req1 = s.prompts.at(-1).requestId
+  await gm(s, 'u1', '@fakebot from g2', { mentioned: true, chat: { key: 'g2', kind: 'group', title: 'Other Group' } })
+  const req2 = s.prompts.at(-1).requestId
+  s.emitEvent(roomSid, 'turn/start', { turn: 7 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req1 }, content: [{ type: 'text', text: 'from g1' }] })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req2 }, content: [{ type: 'text', text: 'from g2' }] })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'reply-7' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.fake.sent.length, beforeMixed, 'conflicting IM group claims must still withhold reply')
+
+  // Isolation 4: rebinding g1 away from r1 mid-turn still blocks reply to g1.
+  const beforeRebind = s.fake.sent.length
+  await gm(s, 'u1', '@fakebot before rebind', { mentioned: true, chat: { key: 'g1', kind: 'group', title: 'Private Group' } })
+  const req3 = s.prompts.at(-1).requestId
+  s.emitEvent(roomSid, 'turn/start', { turn: 8 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: req3 }, content: [{ type: 'text', text: 'before rebind' }] })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'agent-instructions', form: 'instructions', changes: [{ action: 'update', scope: 'workspace', path: 'AGENTS.md' }] },
+    content: [{ type: 'text', text: '# Refreshed' }],
+  })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { botId: 'a' } })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'reply-8' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
 })

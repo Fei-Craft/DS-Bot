@@ -121,8 +121,9 @@ function skipOptionalTitleAndClose(text, from) {
 // slashes before Markdown parses them, while leaving code blocks, code spans, link
 // titles, UNC paths (`\\server`), and already-forward-slash destinations (`C:/...`
 // that may contain valid Markdown escapes like `\[`) untouched.
+const WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/
 export function normalizeFileLinks(text) {
-  if (typeof text !== 'string' || !text.includes('](') || !text.includes('\\')) return text
+  if (typeof text !== 'string' || !text.includes('](') || !WINDOWS_DRIVE_LINK_RE.test(text)) return text
   let out = ''
   let cursor = 0
   let i = 0
@@ -333,6 +334,17 @@ export function reminderPrompts(text) {
     return []
   }
 }
+
+// DSH marks one administrative `[SCHEDULE CHANGE]` notice with the same source.kind
+// 'schedule' as a genuine reminder delivery. The first line still separates them without
+// ambiguity: every delivery frames its content as JSON field lines under
+// `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]`, so a prompt that even starts with
+// or mentions `[SCHEDULE CHANGE]` can never move it to the first line. The header must
+// be its own line: `[SCHEDULE CHANGE]ing the plan` is user text, not a notice. This is
+// the same matcher the host keeps in schedules.js' isScheduleChangeNotice; the client
+// cannot import the host module, so both sides carry the one-line contract verbatim.
+const SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/
+export const isScheduleChangeText = text => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? '').trimStart())
 export const stripHeader = text => text.replace(HEADER, '')
 
 // Of the Bots in a conversation, the one whose memory changed last, by the host's

@@ -1,7 +1,7 @@
 // Shared retryable React.lazy helper so chunk load failures are never permanently cached
 // inside React's lazy payload. Reused by engine-settings-bridge, right-panel terminal,
 // settings-entry-lazy, and settings-pages-lazy.
-import { createElement as h, lazy } from 'react'
+import { createElement as h, lazy, Suspense, useRef } from 'react'
 import { requestWindowReload } from '../../../ds-bot/src/client/reload-action.js'
 import { bustImportUrl } from './import-url.js'
 
@@ -183,4 +183,19 @@ export function createRetryableLazy(loadModule, pickExport) {
   }
   RetryableLazy.attempt = () => attempt
   return RetryableLazy
+}
+
+export function createLazyPass(loadModule, exportName) {
+  const Lazy = createRetryableLazy(loadModule, m => m[exportName])
+  return props => h(Suspense, { fallback: null }, h(Lazy, props))
+}
+
+export function createLazyGate(loadModule, exportName, useActive) {
+  const Lazy = createRetryableLazy(loadModule, m => m[exportName])
+  return function LazyGated(props) {
+    const everActiveRef = useRef(false)
+    if (useActive(props)) everActiveRef.current = true
+    if (!everActiveRef.current) return null
+    return h(Suspense, { fallback: null }, h(Lazy, props))
+  }
 }
