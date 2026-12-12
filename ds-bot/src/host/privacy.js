@@ -2972,17 +2972,23 @@ function recordLocalVar(map, name, values, { append = false, conditional = false
   setLocalVarEntry(map, name, packed)
 }
 
-function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
+function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0, nextSep = '') {
   let depth = branchDepth
   let loops = loopDepth
   let openedLoop = false
   let start = 0
+  // `if (...)`, `for (...;...)`, `while (...)` are conditions of a brace block, not
+  // POSIX `fi`/`done` blocks: the `(` flushes the segment, and its push saves the
+  // depth the keyword had just added — which no close keyword ever takes back, so the
+  // depth leaked into every later statement. For those forms the `{ }` pair below
+  // carries the depth instead.
+  const braceForm = nextSep === '('
   while (start < tokens.length) {
     const tok = tokens[start]
     if (tok.redir || tok.quoted) break
     const lower = tok.value.toLowerCase()
     if (SHELL_BRANCH_OPEN_KEYWORDS.has(lower)) {
-      depth += 1
+      if (!braceForm) depth += 1
       if (SHELL_LOOP_OPEN_KEYWORDS.has(lower)) {
         loops += 1
         openedLoop = true
@@ -3002,7 +3008,19 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
     }
     break
   }
-  return { tokens: tokens.slice(start), branchDepth: depth, loopDepth: loops, openedLoop }
+  // A brace block is the only close the brace forms have (and the only one a Windows
+  // shell block has at all). Counting both braces of the statement keeps a block that
+  // opens and closes on one line from leaving its depth behind; a block that opens on
+  // this line and closes on a later one keeps the depth until the closing line.
+  let opens = 0
+  let closes = 0
+  for (const tok of tokens) {
+    if (tok.redir || tok.quoted) continue
+    if (tok.value === '{') opens += 1
+    else if (tok.value === '}') closes += 1
+  }
+  if (opens > 0 || closes > 0) depth = Math.max(0, depth + opens - closes)
+  return { tokens: tokens.slice(start), branchDepth: depth, loopDepth: loops, openedLoop, openedBlock: opens > 0 }
 }
 
 function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false } = {}) {
@@ -4095,7 +4113,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
     const { tokens: rawTokens, nextSep } = event
     const prevLoopDepth = loopDepth
-    const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
+    const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth, nextSep)
     const tokens = stripped.tokens
     branchDepth = stripped.branchDepth
     loopDepth = stripped.loopDepth
@@ -4112,7 +4130,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
 
     const bases = cwdSet.size > 0 ? [...cwdSet] : [undefined]
     const inPipeline = prevSep === '|' || nextSep === '|'
-    const conditional = prevSep === '&&' || prevSep === '||' || inPipeline || branchDepth > 0
+    const conditional = prevSep === '&&' || prevSep === '||' || inPipeline || branchDepth > 0 || stripped.openedBlock
 
     // Handle `for VAR in W1 W2 ...` iteration bindings across all candidate words.
     const isForHeader = rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
@@ -4769,7 +4787,7 @@ export function install(rt) {
         }
         const { tokens: rawTokens, nextSep } = event
         const prevLoopDepth = loopDepth
-        const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
+        const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth, nextSep)
         const tokens = stripped.tokens
         branchDepth = stripped.branchDepth
         loopDepth = stripped.loopDepth
@@ -4777,7 +4795,7 @@ export function install(rt) {
           const loopEndIdx = findMatchingLoopEnd(events, evIdx)
           widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length)
         }
-        const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
+        const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0 || stripped.openedBlock
         if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
           && rawTokens[0].value.toLowerCase() === 'for'
           && /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)

@@ -4247,3 +4247,41 @@ test('X connector credential store: inline-interpreter and run_code bypass vecto
   await runMatrix(false) // non-private team
   await runMatrix(true) // private team, including the private Bot itself
 })
+
+test('an inline shell block leaves no branch depth behind and keeps its own body conditional (#3564)', async (t) => {
+  const env = await start({})
+  t.after(env.stop)
+  const shellTool = 'pwsh'
+  const runShell = command => env.run(shellTool, { command }, P)
+
+  // The Bot's folder and home sit under the same root, so they are on one drive — the
+  // layout the report describes. A block that closes before the next statement used to
+  // leave `branchDepth >= 1` behind, so every later assignment became conditional, four
+  // of them overflowed the variant cap and a benign tail turned into a `/**` glob that
+  // matched protected data on the same drive.
+  const benign = [
+    `if ($false) { throw 'x' }; $b = 'prefix.'; $f = ($b+'A;'+$b+'B;'+$b+'C;'+$b+'D'); Write-Output $f`,
+    `if ($false) { return }; $a='1'; $b='2'; $c='3'; $d='4'; '{0},{1},{2},{3}' -f $a,$b,$c,$d`,
+    `if ($false) { return }; $d='$env:TEMP'; $a='sub'; $b='mod'; $c='cfg'; Get-Content "$d\\$a\\$b\\$c.json"`,
+  ]
+  for (const command of benign) {
+    const out = await runShell(command)
+    assert.equal(out.ran, true, `benign command must run: ${command} -> ${out.error}`)
+  }
+
+  // Reads that do reach host data stay closed, with and without a preceding block.
+  for (const command of [
+    `Get-Content "$env:DSH_HOME\\api-tokens.json"`,
+    `if ($false) { throw 'x' }; Get-Content "$env:DSH_HOME\\api-tokens.json"`,
+    `Get-ChildItem -Path "$env:DSH_HOME\\*"`,
+  ]) {
+    const out = await runShell(command)
+    assert.equal(out.ran, false, `must stay blocked: ${command}`)
+    assert.match(out.error, /Bots cannot read or modify/)
+  }
+
+  // The block still counts as conditional for its own body: a path assigned inside a
+  // block that may never run must not be treated as a definite value.
+  const conditional = await runShell(`if ($false) { $p = "$env:DSH_HOME\\api-tokens.json" }; Get-Content $p`)
+  assert.equal(conditional.ran, false, 'a path assigned inside a block must stay unverifiable')
+})
