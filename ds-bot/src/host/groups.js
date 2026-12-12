@@ -8325,22 +8325,41 @@ export function install(rt) {
         ? (enrichedLineText.get(initialLogLine) ?? rt.ledger?.record?.(bookOf(room.id), post.logged)?.text)
         : undefined
       const baseText = fullBaseText ?? initialLogLine?.text ?? post.text ?? ''
-      const matchedBudgetByKey = new Map()
+      const countByKey = new Map()
+      const totalByKey = new Map()
+      const keyOfAttachment = (att) => (
+        typeof att?.name === 'string' && att.name !== ''
+          ? `name:${att.name}`
+          : (typeof att?.attachmentId === 'string' && att.attachmentId !== '' ? `id:${att.attachmentId}` : '')
+      )
+      const hasAttachmentIdMatch = (text, att) => {
+        if (typeof text !== 'string' || text === '' || typeof att?.attachmentId !== 'string' || att.attachmentId === '') return false
+        const id = att.attachmentId
+        const idTokens = id.startsWith('sha256:')
+          ? [id, id.slice('sha256:'.length, 'sha256:'.length + 8), id.slice('sha256:'.length)]
+          : [id]
+        return idTokens.some((tok) => {
+          const re = new RegExp(`^\\[Image [^\\n]*${escapeRegExp(tok)}[^\\n]*(?: attached[^\\n]*\\]|, read by [^\\n]+\\])$`, 'm')
+          return re.test(text)
+        })
+      }
+      if (Array.isArray(post.images)) {
+        for (const att of post.images) {
+          const key = keyOfAttachment(att)
+          if (key !== '') totalByKey.set(key, (totalByKey.get(key) ?? 0) + 1)
+        }
+      }
       const missingImageAttachments = Array.isArray(post.images) && post.images.length > 0 && typeof rt.imagesForGroup === 'function'
         ? post.images.filter((att) => {
-            const key = typeof att?.name === 'string' && att.name !== ''
-              ? `name:${att.name}`
-              : (typeof att?.attachmentId === 'string' && att.attachmentId !== '' ? `id:${att.attachmentId}` : '')
+            if (hasAttachmentIdMatch(baseText, att)) return false
+            const key = keyOfAttachment(att)
             if (key === '') return true
-            if (!matchedBudgetByKey.has(key)) {
-              matchedBudgetByKey.set(key, countAttachmentImageReadings(baseText, att))
-            }
-            const remaining = matchedBudgetByKey.get(key)
-            if (remaining > 0) {
-              matchedBudgetByKey.set(key, remaining - 1)
-              return false
-            }
-            return true
+            if (!countByKey.has(key)) countByKey.set(key, countAttachmentImageReadings(baseText, att))
+            // Only skip by filename when every attachment sharing that filename already has a
+            // header in `baseText`; when duplicate-named images are partially read without an
+            // attachmentId/saved-path match, re-query them all and deduplicate by exact text so
+            // reverse-ordered partial readings never leave an earlier image unread.
+            return countByKey.get(key) < (totalByKey.get(key) ?? 1)
           })
         : []
       const readings = missingImageAttachments.length > 0 ? await rt.imagesForGroup(missingImageAttachments, rt.sessionOfRoom(room)) : []
