@@ -57,13 +57,19 @@ export function settledQuestionPicks(
   ]
 }
 
+export type SettledViewAnswer = NonNullable<ChatItem['answers']>[number]
+
+export function settledViewValues(answer: SettledViewAnswer | undefined, nodeId: unknown) {
+  return typeof nodeId === 'string' && answer?.action === nodeId ? answer.values : undefined
+}
+
 export function settledViewReplies(item: Pick<ChatItem, 'views' | 'answers'>) {
   return (item.views ?? []).map((entry, index) => {
     const answer = item.answers?.find(candidate => candidate.id === entry.id) ?? item.answers?.[index]
     return {
       ...entry,
       detail: answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : '',
-      inputs: answer?.values?.inputs,
+      answer,
     }
   })
 }

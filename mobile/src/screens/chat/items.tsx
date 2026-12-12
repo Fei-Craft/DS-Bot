@@ -219,7 +219,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <View key={i} style={{ gap: 4 }}>
             {reply.title ? <Text style={[type.small, { color: p.ink2, fontWeight: '500' }]}>{reply.title}</Text> : null}
             <Text style={[type.small, { color: p.ink }]}>{reply.detail !== '' ? reply.detail : source}</Text>
-            {reply.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} initialInputs={reply.inputs} p={p} readOnly /> : null}
+            {reply.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} settledAnswer={reply.answer} p={p} readOnly /> : null}
           </View>
         ))}
       </DeepViewCard>

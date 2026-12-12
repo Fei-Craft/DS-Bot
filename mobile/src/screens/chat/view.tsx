@@ -14,6 +14,7 @@ import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
 import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
+import { settledViewValues, type SettledViewAnswer } from './settled.ts'
 
 const type = typeScale
 const SERIES = ['accent', 'green', 'magenta', 'violet', 'cyan', 'star']
@@ -48,12 +49,12 @@ export function ViewCard({ sessionId, id, draftId, title, root, p, readOnly, dis
 // a placeholder only where it sits, like the desktop's errored cell.
 // `root` is the blueprint's root node (stack, options, form, …), as the computer stores it.
 // The body is frameless so the Needs-you inbox can render the same content inline.
-export function ViewBlueprintBody({ sessionId, id, draftId, root, initialInputs, p, readOnly, displayOnly, unframed, onSettled }: {
+export function ViewBlueprintBody({ sessionId, id, draftId, root, settledAnswer, p, readOnly, displayOnly, unframed, onSettled }: {
   sessionId: string
   id?: string
   draftId?: string
   root: unknown
-  initialInputs?: Record<string, unknown>
+  settledAnswer?: SettledViewAnswer
   p: Palette
   readOnly?: boolean
   displayOnly?: boolean
@@ -65,7 +66,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, initialInputs,
   const drafts = useDrafts()
   const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => {
     const defaults = collectInputs(root)
-    for (const [id, value] of Object.entries(initialInputs ?? {})) defaults.set(id, value)
+    for (const [id, value] of Object.entries(settledAnswer?.values?.inputs ?? {})) defaults.set(id, value)
     return defaults
   })
   const [lets] = useState<Map<string, unknown>>(() => collectLets(root))
@@ -110,7 +111,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, initialInputs,
   const surfaceBg = unframed === true ? p.main : p.card
   return (
     <View>
-      <Node node={root} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly === true || busy || done !== null} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
+      <Node node={root} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly === true || busy || done !== null} inputs={inputs} setInputs={setInputs} answer={answer} settledAnswer={settledAnswer} done={done} draftKey={draftKey} />
       {done === null && readOnly !== true && displayOnly !== true ? <Pressable accessibilityRole="button" disabled={busy} onPress={dismiss} style={[styles.dismiss, busy ? { opacity: 0.4 } : null]}><Text style={[type.caption, { color: p.ink3 }]}>{t('Dismiss')}</Text></Pressable> : null}
       {failed !== null ? <Text accessibilityRole="alert" style={[type.caption, { color: p.danger, marginTop: 4 }]}>{failed}</Text> : null}
       {done !== null && done !== 'dismiss' ? <Text style={[type.caption, { color: p.green, marginTop: 4 }]}>{t('Done')}</Text> : null}
@@ -144,19 +145,19 @@ function* walk(node: unknown): Generator<Record<string, unknown>> {
   if (Array.isArray(rec.options)) for (const opt of rec.options) yield* walk(opt)
 }
 
-function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, done, draftKey }: {
+function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, settledAnswer, done, draftKey }: {
   node: unknown; val: (v: unknown) => unknown; p: Palette; surfaceBg: string; readOnly: boolean
   inputs: Map<string, unknown>; setInputs: (fn: (m: Map<string, unknown>) => Map<string, unknown>) => void
-  answer: (id: string, action: string, values: unknown) => void; done: string | null; draftKey?: string
+  answer: (id: string, action: string, values: unknown) => void; settledAnswer?: SettledViewAnswer; done: string | null; draftKey?: string
 }) {
   if (node === null || typeof node !== 'object') return null
   const n = node as Record<string, unknown>
-  const kids = () => (Array.isArray(n.children) ? n.children.map((c, i) => <Node key={i} node={c} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />) : null)
+  const kids = () => (Array.isArray(n.children) ? n.children.map((c, i) => <Node key={i} node={c} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} settledAnswer={settledAnswer} done={done} draftKey={draftKey} />) : null)
   switch (n.type) {
     case 'stack': return <View style={{ gap: 10 }}>{kids()}</View>
     // Each cell takes an even share and wraps under the others when the card is too narrow.
     case 'row': return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>{(kids() ?? []).map((kid, i) => <View key={i} style={{ flexGrow: 1, flexBasis: 220, minWidth: 0 }}>{kid}</View>)}</View>
-    case 'tabs': return <TabsNode n={n} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
+    case 'tabs': return <TabsNode n={n} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} settledAnswer={settledAnswer} done={done} draftKey={draftKey} />
     case 'badge': {
       const tone = String(val(n.tone) ?? 'neutral')
       const toneColor: Record<string, string> = { good: p.green, warn: p.star, bad: p.danger, accent: p.accent }
@@ -372,7 +373,7 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
       )
     }
     case 'options':
-      return <OptionsNode n={n} p={p} readOnly={readOnly} answer={answer} draftKey={draftKey} />
+      return <OptionsNode n={n} p={p} readOnly={readOnly} answer={answer} selected={settledViewValues(settledAnswer, n.id)?.selected} draftKey={draftKey} />
     case 'confirm': {
       const id = String(n.id)
       return (
@@ -385,7 +386,7 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, do
       )
     }
     case 'form':
-      return <FormNode n={n} val={val} p={p} readOnly={readOnly} answer={answer} draftKey={draftKey} />
+      return <FormNode n={n} val={val} p={p} readOnly={readOnly} answer={answer} submittedFields={settledViewValues(settledAnswer, n.id)?.fields} draftKey={draftKey} />
     case 'submit':
       return <DeepViewButton label={String(val(n.label) ?? t('Submit'))} variant="primary" disabled={readOnly} p={p} fullWidth
         onPress={() => answer(String(n.id), 'submit', {})} />
@@ -451,10 +452,10 @@ function ChoiceNode({ n, val, p, readOnly, inputs, setInputs }: {
   )
 }
 
-function TabsNode({ n, val, p, surfaceBg, readOnly, inputs, setInputs, answer, done, draftKey }: {
+function TabsNode({ n, val, p, surfaceBg, readOnly, inputs, setInputs, answer, settledAnswer, done, draftKey }: {
   n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; surfaceBg: string; readOnly: boolean
   inputs: Map<string, unknown>; setInputs: (fn: (m: Map<string, unknown>) => Map<string, unknown>) => void
-  answer: (id: string, action: string, values: unknown) => void; done: string | null; draftKey?: string
+  answer: (id: string, action: string, values: unknown) => void; settledAnswer?: SettledViewAnswer; done: string | null; draftKey?: string
 }) {
   const children = Array.isArray(n.children) ? n.children as Record<string, unknown>[] : []
   const [active, setActive] = useState(0)
@@ -474,13 +475,15 @@ function TabsNode({ n, val, p, surfaceBg, readOnly, inputs, setInputs, answer, d
           )
         })}
       </ScrollView>
-      <Node node={children[index]} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} done={done} draftKey={draftKey} />
+      <Node node={children[index]} val={val} p={p} surfaceBg={surfaceBg} readOnly={readOnly} inputs={inputs} setInputs={setInputs} answer={answer} settledAnswer={settledAnswer} done={done} draftKey={draftKey} />
     </View>
   )
 }
 
-function OptionsNode({ n, p, readOnly, answer, draftKey }: { n: Record<string, unknown>; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; draftKey?: string }) {
+function OptionsNode({ n, p, readOnly, answer, selected, draftKey }: { n: Record<string, unknown>; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; selected?: string[]; draftKey?: string }) {
   const id = String(n.id), options = Array.isArray(n.options) ? n.options : [], multi = n.multi === true, allowCustom = n.allowCustom === true
+  const labels = options.map(o => typeof o?.label === 'string' && o.label.trim() !== '' ? o.label : String(choiceValue(o)))
+  const selectedCustom = selected?.find(label => !labels.includes(label))
   const [picked, setPicked] = usePersistentState<Set<string>>(draftKey === undefined ? undefined : `${draftKey}/picked`, () => new Set())
   const [customText, setCustomText] = usePersistentState<string>(draftKey === undefined ? undefined : `${draftKey}/custom`, () => '')
   const toggle = (v: string) => {
@@ -497,19 +500,21 @@ function OptionsNode({ n, p, readOnly, answer, draftKey }: { n: Record<string, u
   return (
     <View style={{ gap: 6, marginTop: 4 }}>
       {options.map((o, i) => {
-        const label = typeof (o as any)?.label === 'string' && (o as any).label.trim() !== '' ? String((o as any).label) : String(choiceValue(o))
+        const label = labels[i]
         const description = typeof (o as any)?.description === 'string' ? String((o as any).description) : ''
         const v = label
-        const on = picked.has(v)
+        const on = selected?.includes(v) ?? picked.has(v)
         return (
-          <Pressable key={i} accessibilityRole="button" disabled={readOnly} onPress={() => (multi || allowCustom) ? toggle(v) : answer(id, 'options', { selected: [v] })}
+          <Pressable key={i} accessibilityRole="button" accessibilityState={{ selected: on }} disabled={readOnly} onPress={() => (multi || allowCustom) ? toggle(v) : answer(id, 'options', { selected: [v] })}
             style={[styles.optionRow, { borderColor: on ? p.accent : p.line, backgroundColor: on ? p.hover : 'transparent' }]}>
             <Text style={[type.settingsRow, { color: p.ink }]}>{label}</Text>
             {description ? <Text style={[type.settingsRow, { color: p.ink3, fontSize: 12 }]}>{description}</Text> : null}
           </Pressable>
         )
       })}
-      {allowCustom ? (
+      {selectedCustom !== undefined ? (
+        <Text accessibilityState={{ selected: true }} style={[styles.optionRow, type.settingsRow, { borderColor: p.accent, backgroundColor: p.hover, color: p.ink }]}>{selectedCustom}</Text>
+      ) : allowCustom && selected === undefined ? (
         <TextInput
           editable={!readOnly}
           placeholder={typeof n.customPlaceholder === 'string' ? n.customPlaceholder : t('Type your own…')}
@@ -524,7 +529,7 @@ function OptionsNode({ n, p, readOnly, answer, draftKey }: { n: Record<string, u
   )
 }
 
-function FormNode({ n, val, p, readOnly, answer, draftKey }: { n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; draftKey?: string }) {
+function FormNode({ n, val, p, readOnly, answer, submittedFields, draftKey }: { n: Record<string, unknown>; val: (v: unknown) => unknown; p: Palette; readOnly: boolean; answer: (id: string, action: string, values: unknown) => void; submittedFields?: Record<string, string>; draftKey?: string }) {
   const id = String(n.id), fields = Array.isArray(n.fields) ? n.fields : []
   const [values, setValues] = usePersistentState<Record<string, string>>(draftKey === undefined ? undefined : `${draftKey}/form`, () => ({}))
   return (
@@ -532,9 +537,11 @@ function FormNode({ n, val, p, readOnly, answer, draftKey }: { n: Record<string,
       {fields.map((f: Record<string, unknown>, i: number) => (
         <View key={i} style={{ gap: 4 }}>
         {f?.label !== undefined ? <Text style={[type.caption, { color: p.ink2 }]}>{String(val(f.label) ?? '')}</Text> : null}
-        <TextInput editable={!readOnly} placeholder={f?.placeholder !== undefined ? String(val(f.placeholder) ?? '') : undefined} placeholderTextColor={p.ink3} multiline={f?.kind === 'multiline'}
+        {submittedFields !== undefined
+          ? <Text selectable style={[styles.field, { color: p.ink, backgroundColor: p.hover }]}>{submittedFields[String(f?.id ?? i)] ?? String(val(f?.value) ?? '')}</Text>
+          : <TextInput editable={!readOnly} placeholder={f?.placeholder !== undefined ? String(val(f.placeholder) ?? '') : undefined} placeholderTextColor={p.ink3} multiline={f?.kind === 'multiline'}
           value={values[String(f?.id ?? i)] ?? ''} onChangeText={v => setValues(prev => ({ ...prev, [String(f?.id ?? i)]: v }))}
-          style={[styles.field, { color: p.ink, backgroundColor: p.hover }]} />
+          style={[styles.field, { color: p.ink, backgroundColor: p.hover }]} />}
         </View>
       ))}
       <DeepViewButton label={String(val(n.submitLabel) ?? t('Submit'))} variant="primary" disabled={readOnly} p={p} fullWidth

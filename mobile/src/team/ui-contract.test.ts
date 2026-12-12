@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote } from '../screens/chat/settled.ts'
+import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
 import { setLang, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 
@@ -48,10 +48,25 @@ test('a settled confirmation keeps its recorded body and answer inputs', () => {
     { type: 'confirm', id: 'publish', confirmLabel: 'Publish' },
   ] }
   const inputs = { rollout: 50 }
+  const answer = { id: 'approval', action: 'publish', values: { confirmed: true, inputs } }
   assert.deepEqual(settledViewReplies({
     views: [{ id: 'approval', title: 'Release approval', view }],
-    answers: [{ id: 'approval', action: 'publish', values: { confirmed: true, inputs } }],
-  }), [{ id: 'approval', title: 'Release approval', view, detail: 'Publish', inputs }])
+    answers: [answer],
+  }), [{ id: 'approval', title: 'Release approval', view, detail: 'Publish', answer }])
+})
+
+test('settled forms and options replay complete values only on the answered node', () => {
+  const note = 'Please confirm the release notes. '.repeat(10).trim()
+  const form = { type: 'form', id: 'release', fields: [{ id: 'note', label: 'Note', multiline: true }] }
+  const options = { type: 'options', id: 'lanes', options: [{ label: 'Ship now' }], multi: true, allowCustom: true }
+  const selected = ['Ship now', 'After approval']
+  const [formReply, optionsReply] = settledViewReplies({
+    views: [{ id: 'form', title: 'Release', view: form }, { id: 'pick', title: 'Pick a lane', view: options }],
+    answers: [{ id: 'pick', action: options.id, values: { selected } }, { id: 'form', action: form.id, values: { fields: { note } } }],
+  })
+  assert.equal(settledViewValues(formReply.answer, form.id)?.fields?.note, note)
+  assert.deepEqual(settledViewValues(optionsReply.answer, options.id)?.selected, selected)
+  assert.equal(settledViewValues(optionsReply.answer, form.id), undefined)
 })
 
 test('roomTitle localizes only the host-generated You prefix', () => {
