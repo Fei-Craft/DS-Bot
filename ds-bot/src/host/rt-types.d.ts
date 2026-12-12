@@ -176,6 +176,8 @@ export interface HostRuntime {
   browserFrame: any
   /** @owner src/host/browser.js */
   browserOpen: any
+  /** @owner src/host/browser.js */
+  browserOpenUrl: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
@@ -887,9 +889,17 @@ export interface HostRuntime {
   /** @owner src/host/handoffs.js */
   lateWork: any
   /** @owner src/host/learning.js */
+  learningAvailable: any
+  /** @owner src/host/learning.js */
+  learningChanged: any
+  /** @owner src/host/learning.js */
   learningDue: any
   /** @owner src/host/learning.js */
+  learningEnabled: any
+  /** @owner src/host/learning.js */
   learningEndpoint: any
+  /** @owner src/host/memory.js */
+  learningMemoryLines: any
   /** @owner src/host/learning.js */
   learningRun: any
   /** @owner src/host/learning.js */

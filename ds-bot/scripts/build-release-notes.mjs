@@ -17,7 +17,8 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u
 const LOCALE_KEY = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u
 const FALLBACK_MAX_ITEMS = 8
 const USER_COPY_GUARD_SINCE = '0.4.7'
-const MAX_USER_ITEMS = 7
+// Keep one user-visible change per bullet without squeezing unrelated items together.
+const MAX_USER_ITEMS = 20
 const MAX_INTRO_CHARS = { zh: 32, default: 110 }
 const MAX_ITEM_CHARS = { zh: 48, default: 130 }
 const MAX_SPONSOR_TITLE_CHARS = { zh: 24, default: 60 }

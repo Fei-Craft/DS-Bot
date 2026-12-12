@@ -657,7 +657,7 @@ test('ConnectorsPage disables ConnectorRow actions in detail and connected views
   assert.equal(roSwitch?.props.disabled, true, 'Read-only switch disabled in read-only mode')
 })
 
-test('BotConnectors drawer shows MCP connectors disabled and off with a note for local CLI routes (#3087)', () => {
+test('BotConnectors drawer hides inapplicable MCP connectors without a note for local CLI routes while keeping Mailbox interactive', () => {
   const calls = []
   const actions = { connectorSet: (id, patch) => { calls.push({ id, patch }); return Promise.resolve() } }
   const run = promise => promise
@@ -671,29 +671,23 @@ test('BotConnectors drawer shows MCP connectors disabled and off with a note for
     rerender()
   }
 
-  // Local CLI route in DetailsDrawer (no Card): GitHub is off & disabled with a .bt-note; Mailbox stays on & interactive.
+  // Local CLI route in DetailsDrawer (no Card): only bridged Mailbox is shown; no GitHub toggle and no .bt-note.
   draw({ id: 'b1', model: 'local-codex-cli/default', engine: 'local-codex-cli' })
   const switches = collect(node => node.props?.role === 'switch')
   assert.deepEqual(
     switches.map(node => [node.props['aria-label'], node.props['aria-checked'], node.props.disabled]),
-    [['Mailbox', true, false], ['GitHub', false, true]],
+    [['Mailbox', true, false]],
   )
-  const note = collect(node => node.props?.className === 'bt-note')[0]
-  assert.equal(flatten(note).join(''), 'MCP connectors do not reach local agents. Local agents use their own integrations.')
-  switches[1].props.onClick()
-  assert.deepEqual(calls, [], 'clicking disabled MCP switch on a local CLI route does not call connectorSet')
+  assert.equal(collect(node => node.props?.className === 'bt-note').length, 0)
   switches[0].props.onClick()
   assert.deepEqual(structuredClone(calls), [{ id: 'mail', patch: { offFor: ['b1'] } }])
 
-  // Custom ACP route without Mailbox still renders the note and disabled-off switch.
+  // Custom ACP route without Mailbox or bridged connectors omits the Connectors section entirely (no empty shell).
   calls.length = 0
   draw({ id: 'b2', model: 'local-acp-agent-1/default' }, { connectors: connectors.connectors, mail: { accounts: [] } })
-  const acpSwitches = collect(node => node.props?.role === 'switch')
-  assert.deepEqual(
-    acpSwitches.map(node => [node.props['aria-label'], node.props['aria-checked'], node.props.disabled]),
-    [['GitHub', false, true]],
-  )
-  assert.equal(collect(node => node.props?.className === 'bt-note').length, 1)
+  assert.equal(collect(node => node.props?.role === 'switch').length, 0)
+  assert.equal(collect(node => node.props?.className === 'bt-drawer-model').length, 0)
+  assert.equal(collect(node => node.props?.className === 'bt-note').length, 0)
 
   // Non-local model route (including explicit engine: 'dsh') keeps MCP switches interactive with no note.
   draw({ id: 'b1', model: 'deepseek/deepseek-chat', engine: 'dsh' })
@@ -707,7 +701,7 @@ test('BotConnectors drawer shows MCP connectors disabled and off with a note for
   assert.deepEqual(structuredClone(calls), [{ id: 'github', patch: { offFor: ['b1'] } }])
 })
 
-test('BotConnectors keeps native X connector interactive on local CLI routes alongside Mailbox', () => {
+test('BotConnectors keeps native X connector interactive on local CLI routes while hiding unbridged MCP connectors', () => {
   const calls = []
   const actions = { connectorSet: (id, patch) => { calls.push({ id, patch }); return Promise.resolve() } }
   const run = promise => promise
@@ -724,8 +718,9 @@ test('BotConnectors keeps native X connector interactive on local CLI routes alo
   const switches = collect(node => node.props?.role === 'switch')
   assert.deepEqual(
     switches.map(node => [node.props['aria-label'], node.props['aria-checked'], node.props.disabled]),
-    [['X', true, false], ['GitHub', false, true]],
+    [['X', true, false]],
   )
+  assert.equal(collect(node => node.props?.className === 'bt-note').length, 0)
   switches[0].props.onClick()
   assert.deepEqual(structuredClone(calls), [{ id: 'x', patch: { offFor: ['b1'] } }])
 })

@@ -2556,3 +2556,53 @@ test('Transcript keeps clicked cards anchored on expand/collapse at tail and res
     sandbox.ResizeObserver = origRO
   }
 })
+
+test('Chat passes explicit placement (queued / steering / transcript) to noteSent', async () => {
+  const noted = []
+  let running = true
+  const roster = {
+    ready: true,
+    prefs: { enterToSend: true },
+    bots: [{ id: 'b1', sessionId: 'b1', name: 'Chief' }],
+    byId: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief' } },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+  }
+  const team = {
+    actions: {
+      noteSent: (sessionId, meta) => { noted.push({ sessionId, ...meta }); return () => {} },
+      send: async () => {},
+      speech: () => undefined,
+      openVoice() {},
+      clearQuote() {},
+      canReferenceChat: () => false,
+    },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map(running ? [['b1', { running: true }]] : [])),
+      useSessions: s => s({ ids: ['b1'], byId: { b1: { id: 'b1' } } }),
+    },
+    chat: { on: () => () => {} },
+  }
+  const inst = mount({ sessionId: 'b1', team })
+  try {
+    const sendWith = async (text, keyEvent) => {
+      let tree = inst.render()
+      textarea(tree).props.onChange({ target: { value: text } })
+      tree = inst.render()
+      textarea(tree).props.onKeyDown({ key: 'Enter', preventDefault() {}, ...keyEvent })
+      await tick()
+    }
+    await sendWith('queued while running', {})
+    await sendWith('steered while running', { metaKey: true })
+    running = false
+    inst.render()
+    await sendWith('normal while idle', {})
+    assert.deepEqual(noted.map(item => item.placement), ['queued', 'steering', 'transcript'])
+  } finally {
+    inst.unmount()
+  }
+})

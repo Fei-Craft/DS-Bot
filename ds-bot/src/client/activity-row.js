@@ -44,10 +44,12 @@ export function backgroundActivity() {
   return null
 }
 
-// A queued message waits for the next turn, so only a transcript or steering
-// send counts as fresh input; a steer the host saw counts from when it landed.
-export const freshInputAt = (submissions, steeredAt) => Math.max(0, steeredAt ?? 0,
-  ...(submissions ?? []).filter(sub => sub.placement !== 'queued').map(sub => sub.time))
+// Only a host-confirmed mid-turn steer (`steeredAt`, set once the Bot actually
+// reads the interjection) restarts a running turn's phrase and clock. Optimistic
+// or unread `pendingSubmissions` (queued or waiting unread in inbox['next-step'])
+// must never fake a fresh turn clock while the previous turn is still running.
+export const freshInputAt = (_submissions, steeredAt) =>
+  typeof steeredAt === 'number' && Number.isFinite(steeredAt) && steeredAt > 0 ? steeredAt : 0
 
 // The shell's running status renders inside the flow, before its pending steering
 // rows, so hosting the row there puts it above an interjection's echo and it jumps
@@ -225,7 +227,16 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
   return undefined
 }
 
-export function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive, useSession, useWork, actions }) {
+export function serverSteeredAt({ sessionId, bot, room, work }) {
+  const validTime = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
+  const direct = validTime(work?.steered?.[sessionId])
+  if (direct !== undefined) return direct
+  if (room !== undefined) return validTime(work?.steered?.[currentPart(room)]) ?? validTime(work?.steered?.[room.id])
+  if (bot !== undefined) return validTime(work?.steered?.[currentPart(bot)]) ?? validTime(work?.steered?.[bot.id])
+  return undefined
+}
+
+export function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive, useWork, actions }) {
   const roster = useRoster(value => value)
   const bot = roster.byId[sessionId]
   const room = roster.roomsById[sessionId]
@@ -237,8 +248,8 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const runAt = useRef(0)
   if (!running) runAt.current = 0
   else if (runAt.current === 0) runAt.current = Date.now()
-  const steeredAt = useWork?.(work => work.steered?.[sessionId])
-  const pendingInput = useSession(snapshot => freshInputAt(snapshot?.pendingSubmissions, steeredAt))
+  const steeredAt = useWork?.(work => serverSteeredAt({ sessionId, bot, room, work }))
+  const inputAt = running ? freshInputAt(undefined, steeredAt) : 0
   // The one switch the row names: a working-folder move jumps the chat to a fresh
   // part while a turn is not running, so without it the conversation just empties.
   const moveAt = useWork?.((work) => {
@@ -294,11 +305,6 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused })
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
   const visible = moveAt !== 0 || fgVisible
-  const inputRef = useRef(0)
-  // A steer keeps the run going, so nothing else resets the row: fresh input is
-  // the newest activity, and the phrase and the clock restart from the send.
-  const inputAt = Math.max(inputRef.current, pendingInput)
-  inputRef.current = inputAt
   const want = !visible ? null
     : moveAt !== 0 ? { mode: 'move', key: 'move', label: t('Switching working folder'), state: 'thinking' }
       : inputAt > (selected?.at ?? 0)

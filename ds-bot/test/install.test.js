@@ -365,10 +365,11 @@ const TEAM = {
   questions: {},
 }
 
-test('in the Desktop profile read_browser is the last tool and reads through the window', async (t) => {
+test('in the Desktop profile open_browser is the last tool and read_browser reads through the window', async (t) => {
   const { ctx, call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
-  assert.equal(rt.teamTools.at(-1).name, 'read_browser')
+  assert.equal(rt.teamTools.at(-1).name, 'open_browser')
+  assert.equal(rt.teamTools.at(-2).name, 'read_browser')
   assert.ok(ctx.calls.indexOf('effect ds-bot: browser channel') < ctx.calls.indexOf('effect ds-bot: api route'))
   const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
 
@@ -387,6 +388,19 @@ test('in the Desktop profile read_browser is the last tool and reads through the
   assert.match(text, /Hello from the page/)
   assert.match(text, /\[1\] link "More" → https:\/\/example\.com\/more/)
   assert.equal((await call('state', {})).value.browser, true)
+  const open = args => rt.teamTools.find(d => d.name === 'open_browser').execute(args, { agent: { id: 'b2' } })
+  assert.match(await open({ url: 'file:///etc/passwd' }), /cannot open in your browser panel/)
+  assert.match(await open({ url: 'http://user:pass@localhost:5173/' }), /cannot open in your browser panel/)
+  const openingPoll = call('browser-wait', { clientId: 'w2', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const opening = open({ url: 'http://localhost:5173/demo' })
+  const openResponse = (await openingPoll).value
+  assert.equal(openResponse.requests.length, 1)
+  assert.equal(openResponse.requests[0].botId, 'b2')
+  assert.equal(openResponse.requests[0].url, 'http://localhost:5173/demo')
+  assert.equal(openResponse.requests[0].open, true)
+  assert.equal((await call('browser-result', { id: openResponse.requests[0].id, ok: true, opened: true })).value, true)
+  assert.match(await opening, /Opened http:\/\/localhost:5173\/demo in your browser panel/)
 })
 
 test('browser takeover and give-back are user-only and publish hold state', async t => {
