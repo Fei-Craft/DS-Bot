@@ -5649,7 +5649,45 @@ test('a new group message runs after a stop while the previous image reading is 
   }
 })
 
-test('stopping a group image reading saves the rest of the opening batch without waking its members', async (t) => {
+test('a recovered image stop releases the opening and keeps the logged attachment out of later prompts', async (t) => {
+  const host = await start(t)
+  const reading = Promise.withResolvers()
+  const attachment = { attachmentId: 'sha256:recovered-image', mediaType: 'image/png', name: 'shot.png' }
+  const original = '@Writer Inspect the recovered image'
+  rt.ledger.append('group-r1', {
+    seq: 1, who: 'User', text: original, images: [attachment], rpcId: 'recover-image', dispatch: 'pending', time: Date.now(),
+  })
+  await rt.ledger.written('group-r1')
+  rt.readSessionEvidence = async () => ({ status: 'ok', persisted: true, events: [] })
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  let started = false
+  rt.assembleLlm = () => { started = true; return reading.promise }
+  let next
+  try {
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches('r1'), 1)
+    await settle(() => started, 5_000, 'the logged attachment starts reading')
+    assert.equal((await host.call('stop-room-work', { roomId: 'r1' })).value, true)
+    await settle(() => !rt.roomActive('r1'), 5_000, 'the recovered opening releases before OCR finishes')
+    next = host.round('after-recovered-image', host.say('@Tester Continue with text'))
+    await settle(() => host.agentOf('gc').calls.length === 1, 5_000, 'new text is delivered while OCR is pending')
+    const followup = host.begin('gc')
+    assert.ok(text(followup).includes(original))
+    assert.equal(followup.content.some(block => block.type === 'image'), false)
+    host.finish('gc', 'Continued')
+    await waitRound(next)
+    const saved = savedLogLines(host).filter(line => line.text === original)
+    assert.equal(saved.length, 1)
+    assert.deepEqual(saved[0].images, [attachment])
+    assert.equal(saved[0].imageReadingStopped, true)
+    assert.equal(host.agentOf('gb').calls.length, 0)
+  } finally {
+    next?.cancel()
+    reading.resolve({ finish: { kind: 'aborted' } })
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
+test('stopping an isolated image reading preserves the surrounding user posts in order', async (t) => {
   const host = await start(t)
   const reading = Promise.withResolvers()
   const attachment = { attachmentId: 'sha256:batch-image', mediaType: 'image/png', name: 'shot.png' }
@@ -5659,9 +5697,9 @@ test('stopping a group image reading saves the rest of the opening batch without
     readingStarted = true
     return reading.promise
   }
-  const first = '@Writer Check the first note'
+  const first = '@Chief Check the first note'
   const imagePost = '@Writer Inspect the batch image'
-  const last = '@Chief Keep the final note'
+  const last = '@Tester Keep the final note'
   host.emit('r1', 'user/message', host.say(first))
   host.emit('r1', 'user/message', {
     content: [{ type: 'text', text: imagePost }, { type: 'image', attachment }],
@@ -5670,8 +5708,15 @@ test('stopping a group image reading saves the rest of the opening batch without
   const opening = host.round('stopped-image-batch', host.say(last))
   let next
   try {
+    // The text prefix finishes in its own round before the isolated image starts.
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    assert.equal(readingStarted, false)
+    assert.ok(text(host.begin('ga')).includes(first))
+    host.finish('ga', '[PASS]')
     await settle(() => readingStarted, SETTLE_MS, 'the second post starts reading its image')
     assert.equal((await host.call('stop-room-work', { roomId: 'r1' })).value, true)
+    await settle(() => !rt.roomActive('r1'))
+    assert.equal(host.agentOf('gc').calls.length, 0, 'the trailing post waits for new user input')
     next = host.round('after-batch-stop', host.say('@Tester Continue with the text'))
     await settle(() => host.agentOf('gc').calls.length === 1, SETTLE_MS, 'the next text reaches Tester while the batch image is pending')
 
@@ -5681,8 +5726,10 @@ test('stopping a group image reading saves the rest of the opening batch without
     assert.deepEqual(recorded.map(line => line.text), [first, imagePost, last])
     assert.deepEqual(recorded[1].images, [attachment])
     assert.equal(host.agentOf('gb').calls.length, 0)
-    assert.equal(host.agentOf('ga').calls.length, 0)
-    host.begin('gc')
+    assert.equal(host.agentOf('ga').calls.length, 1)
+    const followup = host.begin('gc')
+    assert.ok(text(followup).includes(last))
+    assert.equal(followup.content.some(block => block.type === 'image'), false)
     host.finish('gc', 'Continued')
     await waitRound(next)
     assert.equal(rt.roomActive('r1'), false)
@@ -5761,7 +5808,7 @@ for (const overlapsOpeningSave of [false, true]) test(overlapsOpeningSave
   }
 })
 
-for (const relayInOpening of [true, false]) test(`stopping an opening image releases a cross-group caller whose relay ${relayInOpening ? 'is in the opening batch' : 'is waiting for the opening'}`, async (t) => {
+for (const relayInOpening of [true, false]) test(`stopping an opening image releases a cross-group caller whose relay ${relayInOpening ? 'is queued behind the isolated image' : 'is waiting for the opening'}`, async (t) => {
   const host = await start(t, {}, undefined, {
     r2: { id: 'r2', name: 'Source', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'ga2', b: 'gb2' }, log: [], seq: 0, seen: {} },
   })
@@ -5797,7 +5844,13 @@ for (const relayInOpening of [true, false]) test(`stopping an opening image rele
   let waiting
   try {
     await started.promise
-    if (!relayInOpening) {
+    if (relayInOpening) {
+      // A cold read can outlast the cancelled opening and its queue cleanup.
+      rt.readSessionEvidence = async () => {
+        await Promise.allSettled(rt.roomRounds('r1'))
+        return { status: 'ok', persisted: true, events: [] }
+      }
+    } else {
       waiting = host.round('cross-group-call-waits-for-opening', relay)
       await settle(() => !rt.roomInbox.has('r1'), SETTLE_MS, 'the cross-group call has left the group inbox')
     }

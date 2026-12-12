@@ -213,12 +213,28 @@ test('checkAndroidUpdate rejects insecure HTTP redirects during metadata fetch',
   )
 })
 
-test('channel switching allows stable->alpha opt-in and prevents same-core rollback when returning to stable', async () => {
+test('channel switching allows stable->alpha opt-in and same-core stable promotion when returning to stable', async () => {
+  assert.equal(isEligibleVersion('0.4.10-alpha.6', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligibleVersion('0.4.11-alpha.1', '0.4.10', 'stable'), false)
+  assert.equal(isEligibleVersion('0.4.10-alpha.6', '0.4.10', 'stable'), false)
   assert.equal(isEligibleVersion('0.4.7-alpha.1', '0.4.6', 'stable'), false)
   assert.equal(isEligibleVersion('0.4.7-alpha.1', '0.4.6', 'alpha'), true)
-  assert.equal(isEligibleVersion('0.4.7', '0.4.7-alpha.3', 'alpha'), false)
-  assert.equal(isEligibleVersion('0.4.7', '0.4.7-alpha.3', 'stable'), false)
+  // Standard SemVer: 0.4.10-alpha.5 < 0.4.10, so same-core stable promotion is an upgrade.
+  assert.equal(isEligibleVersion('0.4.10', '0.4.10-alpha.5', 'stable'), true)
+  assert.equal(isEligibleVersion('0.4.10', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligibleVersion('0.4.7', '0.4.7-alpha.3', 'alpha'), true)
+  assert.equal(isEligibleVersion('0.4.7', '0.4.7-alpha.3', 'stable'), true)
   assert.equal(isEligibleVersion('0.4.8', '0.4.7-alpha.3', 'stable'), true)
+  assert.equal(isEligibleVersion('0.4.10-alpha.6', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligibleVersion('0.4.11-alpha.1', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligibleVersion('0.4.11', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligibleVersion('0.4.11-alpha.1', '0.4.10', 'alpha'), true)
+  assert.equal(isEligibleVersion('0.4.10-alpha.6', '0.4.10', 'alpha'), false)
+  assert.equal(isEligibleVersion('0.4.10-alpha.4', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligibleVersion('0.4.9', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligibleVersion('0.4.9', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligibleVersion('0.4.10', '0.4.10', 'stable'), false)
+  assert.equal(isEligibleVersion('0.4.10', '0.4.10', 'alpha'), false)
 
   const releases = [
     {
@@ -244,8 +260,11 @@ test('channel switching allows stable->alpha opt-in and prevents same-core rollb
   assert.equal(optedIn.status, 'available')
   assert.equal(optedIn.release.version, '0.4.8-alpha.1')
 
-  const waitingForNextCore = await checkAndroidUpdate({ currentVersion: '0.4.7-alpha.3', channel: 'stable', fetch: mockFetch })
-  assert.equal(waitingForNextCore.status, 'up-to-date')
+  // Returning to stable from 0.4.7-alpha.3 now lands on the same-core stable 0.4.7
+  // (the newer 0.4.8-alpha.1 prerelease is ignored on the stable channel).
+  const promoted = await checkAndroidUpdate({ currentVersion: '0.4.7-alpha.3', channel: 'stable', fetch: mockFetch })
+  assert.equal(promoted.status, 'available')
+  assert.equal(promoted.release.version, '0.4.7')
 
   // Mirror manifest on alpha channel checks both alpha-android.json and latest-android.json
   // instead of returning up-to-date early when alpha-android.json lags behind a newer stable.

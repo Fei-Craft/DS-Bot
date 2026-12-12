@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { test } from 'node:test'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { engineOf, profileRoute } from '../src/host/local-agents/engines.js'
@@ -462,12 +462,12 @@ test('Antigravity and Devin named profile isolation contracts + profile fork cap
       profileRoute('local-devin-cli', 'alt'),
       [],
       [{ id: 'alt', baseRoute: 'local-devin-cli', name: 'Devin Alt' }],
-      { home, platform: 'darwin' },
+      { home: '/srv/home', platform: 'darwin' },
     )
     assert.deepEqual(devinSpec.args, ['acp', '--process-model', 'in-process'])
-    assert.equal(devinSpec.env.XDG_DATA_HOME, join(devinSpec.profileDir, 'data'))
-    assert.equal(devinSpec.env.XDG_CONFIG_HOME, join(devinSpec.profileDir, 'config'))
-    assert.equal(devinSpec.env.XDG_CACHE_HOME, join(devinSpec.profileDir, 'cache'))
+    assert.equal(devinSpec.env.XDG_DATA_HOME, posix.join(devinSpec.profileDir, 'data'))
+    assert.equal(devinSpec.env.XDG_CONFIG_HOME, posix.join(devinSpec.profileDir, 'config'))
+    assert.equal(devinSpec.env.XDG_CACHE_HOME, posix.join(devinSpec.profileDir, 'cache'))
 
     // Verify localAgentSupportsFork resolves baseRoute for named profiles via installLocalAgents.
     const registered = new Set()

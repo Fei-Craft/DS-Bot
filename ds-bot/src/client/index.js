@@ -40,6 +40,8 @@ import { SIDE_CSS, sideSource } from './side-chat.js'
 import { SIDE_APP_CSS } from './side-app-styles.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
 import { AnsweredReply, WIDGET_CSS } from './widget-cell.js'
+import { MarkdownText } from './dsh-primitives.js'
+import { DeepViewFence, DeepViewHtmlFence, DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES, english, uiEn, uiZh, setWorkspaceImageReader, getWorkspaceImageReader } from '../deep-view/react.js'
 import { CHANGES_CSS } from './changes-card.js'
 import { HANDOFF_CSS } from './handoff-card.js'
 import { COMPUTER_CSS } from './computer.js'
@@ -81,7 +83,7 @@ import {
 import { STORAGE } from './storage.js'
 import { freePriority, groupsFor, surfaceGroups, writeMode } from './surface.js'
 import './locales/all.js'
-import { installLocale, t } from './i18n.js'
+import { installLocale, language, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
@@ -920,6 +922,26 @@ export function apply(ctx) {
     },
   })
 
+  // Workspace-relative Image() nodes in Deep View read session files through DSH's image URL.
+  ctx.effect(() => {
+    const reader = async (sessionId, src, _opts, signal) => {
+      try {
+        const url = await ctx.uiConversation.imageUrl(sessionId, { path: src })
+        if (!url) return { ok: false }
+        const res = await fetch(url, signal ? { signal } : undefined)
+        if (!res.ok) return { ok: false }
+        const buf = await res.arrayBuffer()
+        return { ok: true, value: { data: new Uint8Array(buf) } }
+      } catch {
+        return { ok: false }
+      }
+    }
+    setWorkspaceImageReader(reader)
+    return () => {
+      if (getWorkspaceImageReader() === reader) setWorkspaceImageReader(undefined)
+    }
+  }, 'ds-bot: deep-view workspace image reader')
+
   // The desktop app carries the floating indicator and the tray entries, and reads the
   // OS idle time for the foreground gate; the entries and the pushes ride its bridge.
   ctx.effect(() => startComputerBridge({
@@ -1275,6 +1297,43 @@ export function apply(ctx) {
     () => shadow('conversation.chat.node', { key: 'compaction', priority: BOT_PRIORITY, locale: 'chat' }, CellEmpty),
     // A profile update is a chat event even when it arrives as a non-waking note.
     () => shadow('conversation.chat.node', { key: 'context', priority: BOT_PRIORITY, locale: 'chat' }, ProfileUpdateCell),
+    ...DEEP_VIEW_FENCE_LANGUAGES.map(fenceLang => () => ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register({
+      name: 'conversation.chat.markdown.fence',
+      id: 'ds-bot-deep-view',
+      key: fenceLang,
+      priority: BOT_PRIORITY,
+    }, function DeepViewFenceSlot(props) {
+      const fenceT = (key, params) => {
+        const en = uiEn[key]
+        if (en !== undefined) {
+          const translated = t(en, params)
+          if (translated !== en) return translated
+        }
+        const active = language() || (typeof document !== 'undefined' ? document.documentElement?.lang || '' : '')
+        const dict = /^zh\b/i.test(active) ? uiZh : uiEn
+        return english(dict[key] ?? en ?? key, params)
+      }
+      const sessionId = props.sessionId ?? props.session?.id ?? props.face?.sessionId
+      return h(DeepViewFence, { ...props, sessionId, t: fenceT, Markdown: MarkdownText })
+    }))),
+    ...DEEP_VIEW_HTML_FENCE_LANGUAGES.map(fenceLang => () => ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register({
+      name: 'conversation.chat.markdown.fence',
+      id: 'ds-bot-deep-view',
+      key: fenceLang,
+      priority: BOT_PRIORITY,
+    }, function DeepViewHtmlFenceSlot(props) {
+      const fenceT = (key, params) => {
+        const en = uiEn[key]
+        if (en !== undefined) {
+          const translated = t(en, params)
+          if (translated !== en) return translated
+        }
+        const active = language() || (typeof document !== 'undefined' ? document.documentElement?.lang || '' : '')
+        const dict = /^zh\b/i.test(active) ? uiZh : uiEn
+        return english(dict[key] ?? en ?? key, params)
+      }
+      return h(DeepViewHtmlFence, { ...props, t: fenceT })
+    }))),
     ...(canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
       const offs = ['user', 'steering'].map(key => shadow('conversation.chat.node', { key, priority: BOT_PRIORITY, locale: 'chat', inject: face }, UserMessageCell))
       return () => { for (const off of offs) off() }

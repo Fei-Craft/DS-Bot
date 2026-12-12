@@ -509,13 +509,20 @@ export function install(rt) {
     // the user. A `[SCHEDULE CHANGE]` notice declares itself "not a delivery of the task",
     // so it is dropped from admission here — before it can be logged, queued as a fake user
     // post or invite the members ahead of the task's time. Genuine reminders always enter.
-    // Bots' own chats keep the notice: their agent does read it as informational context.
+    // Bots' and members' own chats keep the notice as informational context — but only
+    // when the batch carries genuine input for it to ride on (see the collapse below).
     const relay = isRelaySession(sessionId)
     const messages = relay ? decision.messages.filter(message => !isScheduleChangeNotice(message)) : decision.messages
-    // Defense in depth for notices persisted in an inbox before this filter existed: when
-    // the drop leaves nothing but context-only messages (runtime/time context, snapshots —
-    // the same non-waking sources isContextOnlySource classifies), the step itself has no
-    // input to run. The collapse mirrors parts.js' takeOverStep: a reject ends the opening
+    // A `[SCHEDULE CHANGE]` notice is never a reason to wake a model step: it declares
+    // itself "not a delivery of the task and needs no action". The delivery path makes
+    // it a waking kind ('schedule' is in parts.js' WAKING_KINDS — the genuine reminder
+    // needs that), so a notice alone used to open a whole turn the model answered with
+    // [PASS], and its commit then surfaced in the chat as a phantom "Routine started"
+    // row. Defense in depth for notices persisted in an inbox before this gate existed:
+    // when every waking input of the batch is such a notice and nothing but context-only
+    // messages (runtime/time context, snapshots — the same non-waking sources
+    // isContextOnlySource classifies) would survive, the step itself has no input to run.
+    // The collapse mirrors parts.js' takeOverStep: a reject ends the opening
     // step as a no-op without a model call (the turn's ending is recorded as 'blocked',
     // which turns.js deliberately does not read as a failure, unlike 'error'); it also
     // passes straight through the outer clock listeners, so no time-context message revives
@@ -536,7 +543,17 @@ export function install(rt) {
     // turn to blocked, and never truncates queued input. Reject would truncate tool-chain
     // turns and strand queued input (the reject path never re-reads the inbox), so the
     // bounded single clock step is the correct trade.
-    if (relay && messages.length < decision.messages.length && !messages.some(message => !isContextOnlySource(message?.source))) {
+    //
+    // The gate is noise-driven, not relay-driven: on a relay Session notices are dropped
+    // outright above, while on a member's or Bot's own chat they stay as context — so the
+    // batch collapses only when the notices (dropped or merely present) were its every
+    // waking input. A genuine [SCHEDULE REMINDER] delivery or any other real input beside
+    // them never collapses, and there the notice rides along as the readable context it
+    // exists to be. What a pure notice wake loses is nothing: committed or not, the notice
+    // is identical noise, and anything it announces is visible in schedule_list.
+    const noiseOnly = decision.messages.some(isScheduleChangeNotice)
+      && !messages.some(message => !isContextOnlySource(message?.source) && !isScheduleChangeNotice(message))
+    if (noiseOnly) {
       // dsh-agent-loop's step-1 reject path closes the turn without re-reading the inbox,
       // so anything still queued in next-turn would sit until some unrelated later wake.
       // Once the driver is fully idle, its remaining input is re-driven through the public
@@ -546,7 +563,7 @@ export function install(rt) {
       if (step === 1 && typeof rt.redriveInbox === 'function' && agent !== undefined && agent !== null) {
         const redrive = rt.redriveInbox
         void agent.whenIdle?.().then(() => {
-          if (redrive(agent)) rt.warn('ds-bot: re-drove input stranded behind a schedule notice collapsed on relay %s', sessionId)
+          if (redrive(agent)) rt.warn('ds-bot: re-drove input stranded behind a collapsed schedule notice on %s', sessionId)
         }).catch(() => {})
       }
       return step === 1 ? { kind: 'reject' } : { kind: 'enter', messages: [] }

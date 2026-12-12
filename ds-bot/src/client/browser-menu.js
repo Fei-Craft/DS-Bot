@@ -4,7 +4,6 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from
 import { CheckIcon, FileIcon, FolderIcon, SideIcon, TerminalIcon } from './icons.js'
 import { stepMenuFocus, useLinger } from './motion.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { LivePreviewIcon } from './side-app-icons.js'
 import { menuSideApps } from './side-apps.js'
 import { t } from './i18n.js'
 
@@ -102,17 +101,6 @@ export function sideAppMenuItems(subject, actions, onView, extraItems = [], opti
     if (!item) continue
     if (item.key) seen.add(item.key)
     out.push(item)
-  }
-  if (typeof actions?.openLivePreview === 'function' && !seen.has('side-app:live-preview')) {
-    seen.add('side-app:live-preview')
-    out.push({
-      key: 'side-app:live-preview',
-      icon: LivePreviewIcon,
-      label: t('Live Preview'),
-      onPick: () => {
-        void Promise.resolve(actions.openLivePreview(subject)).catch(error => actions.reportError?.(error, 'live-preview-open'))
-      },
-    })
   }
   for (const app of menuSideApps(options)) {
     const key = `side-app:${app.id}`
