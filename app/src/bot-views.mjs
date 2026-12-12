@@ -304,7 +304,7 @@ export class BotViews {
       else callback()
     })
     this.#guests.setDownloadHandler(`bot:${botId}`, (event, item, source) => {
-      const target = [...this.#views.values()].find(value => value.botId === botId && value.view.webContents === source)
+      const target = [...this.#views.values()].find(value => value.botId === botId && value.view?.webContents === source)
       if (!target) { event.preventDefault(); return }
       this.#download(target, event, item)
     })
@@ -413,7 +413,7 @@ export class BotViews {
     }
     // The renderer reports CSS pixels; native view bounds are window DIPs.
     if (rect !== null) {
-      const bounds = rectOf(rect, this.#window()?.webContents.getZoomFactor() ?? 1)
+      const bounds = rectOf(rect, this.#window()?.webContents?.getZoomFactor() ?? 1)
       entry.bounds = bounds
       entry.view.setBounds(bounds)
     }
@@ -422,9 +422,7 @@ export class BotViews {
     if (visible === true) {
       this.#touch(entry)
       // Re-apply this tab's own zoom factor when shown so same-origin tabs never drift visually.
-      if (typeof entry.view.webContents.setZoomFactor === 'function') {
-        entry.view.webContents.setZoomFactor(entry.previewZoom)
-      }
+      this.#liveContents(entry)?.setZoomFactor?.(entry.previewZoom)
       if (this.#active.get(entry.botId) !== tabId) {
         this.#active.set(entry.botId, tabId)
         this.#remember(entry)
@@ -464,7 +462,8 @@ export class BotViews {
     entry.busy += 1
     try {
       if (resurrected && action === 'read') await entry.initialLoad
-      const contents = entry.view.webContents
+      const contents = this.#liveContents(entry)
+      if (!contents) throw new Error('Browser tab is closed')
       switch (action) {
         case 'navigate': {
           const url = String(payload.url)
@@ -545,8 +544,9 @@ export class BotViews {
     this.#dormant.delete(tabId)
     this.#dropSaved(botId, tabId)
     const wasVisible = entry.visibleNow === true
-    const wasFocused = !entry.view.webContents.isDestroyed()
-      && (typeof entry.view.webContents.isFocused === 'function' ? entry.view.webContents.isFocused() : wasVisible)
+    const liveContents = this.#liveContents(entry)
+    const wasFocused = liveContents !== null
+      && (typeof liveContents.isFocused === 'function' ? liveContents.isFocused() : wasVisible)
     // The view leaves the window too: only closing its contents would keep the child view.
     this.#window()?.contentView.removeChildView(entry.view)
     if (entry.consolePublishTimer !== null) {
@@ -558,7 +558,7 @@ export class BotViews {
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)
-    if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false })
+    this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
     if (wasVisible && wasFocused) this.#returnFocusToWindow()
     this.#onChange({ type: 'closed', botId, tabId })
     return true
@@ -648,7 +648,7 @@ export class BotViews {
    */
   release() {
     for (const [tabId, entry] of [...this.#views]) {
-      if (!entry.view.webContents.isDestroyed()) {
+      if (this.#liveContents(entry)) {
         entry.visibleNow = false
         this.#waiting.add(tabId)
         continue
@@ -668,7 +668,7 @@ export class BotViews {
     if (window === undefined || window === null) return
     for (const [tabId, entry] of [...this.#views]) {
       if (!this.#waiting.has(tabId)) continue
-      if (entry.view.webContents.isDestroyed()) {
+      if (!this.#liveContents(entry)) {
         this.#views.delete(tabId)
         this.#waiting.delete(tabId)
         if (this.#active.get(entry.botId) === tabId) this.#active.delete(entry.botId)
@@ -682,7 +682,8 @@ export class BotViews {
 
   hasFocusedView() {
     for (const entry of this.#views.values()) {
-      if (entry.visibleNow && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused?.()) {
+      const contents = this.#liveContents(entry)
+      if (entry.visibleNow && contents?.isFocused?.()) {
         return true
       }
     }
@@ -702,7 +703,8 @@ export class BotViews {
     if (direction !== 'back' && direction !== 'forward') return false
     const entry = this.#findVisibleViewAt(point) ?? this.#findFocusedView()
     if (!entry) return false
-    const contents = entry.view.webContents
+    const contents = this.#liveContents(entry)
+    if (!contents) return false
     if (direction === 'back' && contents.canGoBack()) contents.goBack()
     else if (direction === 'forward' && contents.canGoForward()) contents.goForward()
     return true
@@ -710,7 +712,8 @@ export class BotViews {
 
   #findFocusedView() {
     for (const entry of this.#views.values()) {
-      if (entry.visibleNow && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused?.()) {
+      const contents = this.#liveContents(entry)
+      if (entry.visibleNow && contents?.isFocused?.()) {
         return entry
       }
     }
@@ -720,7 +723,7 @@ export class BotViews {
   #findVisibleViewAt(point) {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
     for (const entry of this.#views.values()) {
-      if (!entry.visibleNow || entry.view.webContents.isDestroyed()) continue
+      if (!entry.visibleNow || !this.#liveContents(entry)) continue
       // Bounds reflect the latest renderer `place()` report (in window DIPs).
       const b = entry.bounds
       if (!b) continue
@@ -748,7 +751,7 @@ export class BotViews {
       entry.previewEmulating = false
       entry.previewEmulationGen += 1
       this.#releaseDebugger(entry)
-      if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false })
+      this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
     }
     const allClients = new Set()
     for (const clients of this.#clients.values()) for (const client of clients) allClients.add(client)
@@ -821,8 +824,8 @@ export class BotViews {
   }
 
   #applyVisibility(entry) {
-    const contents = entry.view.webContents
-    if (contents.isDestroyed()) return
+    const contents = this.#liveContents(entry)
+    if (!contents) return
     const visibleNow = this.#isVisible(entry)
     const wasVisible = entry.visibleNow === true
     const wasFocused = typeof contents.isFocused === 'function' ? contents.isFocused() : wasVisible
@@ -845,7 +848,7 @@ export class BotViews {
 
   #evictEntry(entry) {
     if (!this.#views.has(entry.tabId) || !this.#evictable(entry)) return
-    const destroyed = entry.view.webContents.isDestroyed()
+    const destroyed = this.#liveContents(entry) === null
     const state = destroyed
       ? {
         botId: entry.botId, tabId: entry.tabId, createdByBot: entry.createdByBot,
@@ -875,7 +878,7 @@ export class BotViews {
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)
-    if (!destroyed) entry.view.webContents.close({ waitForBeforeUnload: false })
+    if (!destroyed) this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
   }
 
   #evictOverflow(keepTabId) {
@@ -908,23 +911,28 @@ export class BotViews {
     return entry
   }
 
+  #liveContents(entry) {
+    const contents = entry?.view?.webContents
+    return contents && !contents.isDestroyed() ? contents : null
+  }
+
   #urlOf(entry) {
-    const current = entry.view.webContents.getURL()
+    const current = this.#liveContents(entry)?.getURL()
     return current || entry.fallbackUrl || 'about:blank'
   }
 
   #titleOf(entry) {
-    const current = entry.view.webContents.getTitle()
+    const current = this.#liveContents(entry)?.getTitle()
     return current || entry.fallbackTitle || ''
   }
 
   #state(entry) {
-    const contents = entry.view.webContents
+    const contents = this.#liveContents(entry)
     return {
       botId: entry.botId, tabId: entry.tabId, createdByBot: entry.createdByBot,
-      url: this.#urlOf(entry), title: this.#titleOf(entry), loading: contents.isLoading() || entry.initialLoading === true,
-      canGoBack: contents.canGoBack(), canGoForward: contents.canGoForward(),
-      favicon: entry.favicon ?? null, error: entry.error ?? null, live: true,
+      url: this.#urlOf(entry), title: this.#titleOf(entry), loading: (contents?.isLoading() ?? false) || entry.initialLoading === true,
+      canGoBack: contents?.canGoBack() ?? false, canGoForward: contents?.canGoForward() ?? false,
+      favicon: entry.favicon ?? null, error: entry.error ?? null, live: contents !== null,
       botAttached: entry.sessions.size > 0,
       consoleErrors: entry.consoleErrors.map(item => ({ ...item })),
       previewAppearance: entry.previewAppearance,
@@ -933,18 +941,18 @@ export class BotViews {
   }
 
   #publish(entry) {
-    if (this.#views.get(entry.tabId) !== entry || entry.view.webContents.isDestroyed()) return
+    if (this.#views.get(entry.tabId) !== entry || !this.#liveContents(entry)) return
     if (this.#remember(entry)) this.#persist()
     this.#onChange({ type: 'changed', ...this.#state(entry) })
   }
 
   #publishTransient(entry) {
-    if (this.#views.get(entry.tabId) !== entry || entry.view.webContents.isDestroyed()) return
+    if (this.#views.get(entry.tabId) !== entry || !this.#liveContents(entry)) return
     this.#onChange({ type: 'changed', ...this.#state(entry) })
   }
 
   #scheduleConsolePublish(entry) {
-    if (this.#views.get(entry.tabId) !== entry || entry.view.webContents.isDestroyed()) return
+    if (this.#views.get(entry.tabId) !== entry || !this.#liveContents(entry)) return
     if (entry.consolePublishTimer !== null) return
     entry.consolePublishTimer = setTimeout(() => {
       entry.consolePublishTimer = null
@@ -1044,17 +1052,38 @@ export class BotViews {
   }
 
   #ensureDebugger(entry) {
-    const contents = entry.view.webContents
-    if (contents.isDestroyed()) return
+    const contents = this.#liveContents(entry)
+    if (!contents) return
     const debuggerApi = contents.debugger
     if (!entry.debuggerWired) {
       entry.debuggerWired = true
       debuggerApi.on('message', (_event, method, params, childSessionId) => {
         if (entry.sessions.size === 0) return
-        if (method === 'Target.detachedFromTarget' && params?.sessionId) {
-          for (const sessionMap of entry.sessionMaps.values()) sessionMap.delete(params.sessionId)
+        if (method === 'Target.attachedToTarget' && params?.sessionId) {
+          const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
+          for (const [socket, sessionMap] of entry.sessionMaps) {
+            if (params.sessionId !== entry.sessions.get(socket)) {
+              sessionMap.set(params.sessionId, { entry, nativeId: params.sessionId, parentNativeId })
+            }
+          }
+        } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
+          for (const sessionMap of entry.sessionMaps.values()) {
+            const removed = new Set([params.sessionId])
+            let changed = true
+            while (changed) {
+              changed = false
+              for (const [id, route] of sessionMap) {
+                if (removed.has(id) || (route.parentNativeId && removed.has(route.parentNativeId))) {
+                  sessionMap.delete(id)
+                  removed.add(id)
+                  changed = true
+                }
+              }
+            }
+          }
         }
-        this.#sendToSessions(entry, { method, params: this.#framePayload(entry, method, params) }, childSessionId)
+        const isChildSession = Boolean(childSessionId)
+        this.#sendToSessions(entry, { method, params: this.#framePayload(entry, method, params, { isChildSession }) }, childSessionId)
       })
       debuggerApi.on('detach', () => {
         entry.debuggerAttached = false
@@ -1075,8 +1104,8 @@ export class BotViews {
       if (gen !== entry.previewEmulationGen) return
       if (this.#views.get(entry.tabId) !== entry) return
       const mode = internal ? entry.desiredPreviewAppearance : requestedMode
-      const contents = entry.view.webContents
-      if (contents.isDestroyed() || !contents.debugger || typeof contents.debugger.sendCommand !== 'function') {
+      const contents = this.#liveContents(entry)
+      if (typeof contents?.debugger?.sendCommand !== 'function') {
         entry.previewEmulating = false
         entry.previewAppearance = 'system'
         return
@@ -1138,8 +1167,8 @@ export class BotViews {
   #releaseDebugger(entry, { resetForPreview = false } = {}) {
     if (entry.sessions.size > 0) return
     if (!resetForPreview && entry.previewEmulating) return
-    const contents = entry.view.webContents
-    if (contents.isDestroyed()) {
+    const contents = this.#liveContents(entry)
+    if (!contents) {
       entry.debuggerAttached = false
       entry.previewEmulating = false
       entry.mainFrameId = undefined
@@ -1148,8 +1177,8 @@ export class BotViews {
     if (entry.pendingNativeDetaches > 0) return
     const debuggerApi = contents.debugger
     const restorePreview = resetForPreview && entry.desiredPreviewAppearance !== 'system'
-    if (entry.debuggerAttached || debuggerApi.isAttached?.() === true) {
-      try { debuggerApi.detach?.() } catch {}
+    if (entry.debuggerAttached || debuggerApi?.isAttached?.() === true) {
+      try { debuggerApi?.detach?.() } catch {}
     }
     entry.debuggerAttached = false
     entry.previewEmulating = false
@@ -1163,13 +1192,15 @@ export class BotViews {
     return frameId === entry.mainFrameId ? entry.tabId : frameId
   }
 
-  #framePayload(entry, method, payload) {
+  #framePayload(entry, method, payload, { isChildSession = false } = {}) {
     if (!payload || typeof payload !== 'object') return payload
-    if (method === 'Page.getFrameTree' && payload.frameTree?.frame && !payload.frameTree.frame.parentId) {
-      entry.mainFrameId = payload.frameTree.frame.id
+    if (!isChildSession) {
+      if (method === 'Page.getFrameTree' && payload.frameTree?.frame && !payload.frameTree.frame.parentId) {
+        entry.mainFrameId = payload.frameTree.frame.id
+      }
+      if (method === 'Page.frameNavigated' && payload.frame && !payload.frame.parentId) entry.mainFrameId = payload.frame.id
+      if (method === 'Page.frameAttached' && !payload.parentFrameId) entry.mainFrameId = payload.frameId
     }
-    if (method === 'Page.frameNavigated' && payload.frame && !payload.frame.parentId) entry.mainFrameId = payload.frame.id
-    if (method === 'Page.frameAttached' && !payload.parentFrameId) entry.mainFrameId = payload.frameId
     // Fast path: 99% of CDP payloads (screenshots, DOM/AX trees, network bodies) carry
     // no frame references matching mainFrameId; skip expensive multi-MB structuredClone.
     const mainId = entry.mainFrameId
@@ -1179,25 +1210,36 @@ export class BotViews {
     const hasDirectMatch = payload.frameId === mainId
       || payload.parentFrameId === mainId
       || payload.context?.auxData?.frameId === mainId
+      || payload.targetInfo?.parentFrameId === mainId
     if (!hasFrameTree && !hasFrameObj && !hasDirectMatch) return payload
     const value = structuredClone(payload)
     const mapFrame = frame => {
       if (!frame) return
       if (frame.id !== undefined) frame.id = this.#frameId(entry, frame.id)
       if (frame.parentId !== undefined) frame.parentId = this.#frameId(entry, frame.parentId)
-      for (const child of frame.childFrames ?? []) mapFrame(child)
     }
-    if (hasFrameTree) mapFrame(value.frameTree?.frame)
+    const mapFrameTree = node => {
+      if (!node) return
+      mapFrame(node.frame)
+      for (const child of node.childFrames ?? []) mapFrameTree(child)
+    }
+    if (hasFrameTree) mapFrameTree(value.frameTree)
     if (value.frameId !== undefined) value.frameId = this.#frameId(entry, value.frameId)
     if (value.parentFrameId !== undefined) value.parentFrameId = this.#frameId(entry, value.parentFrameId)
     if (value.frame) mapFrame(value.frame)
     if (value.context?.auxData?.frameId !== undefined) value.context.auxData.frameId = this.#frameId(entry, value.context.auxData.frameId)
+    if (value.targetInfo?.parentFrameId !== undefined) value.targetInfo.parentFrameId = this.#frameId(entry, value.targetInfo.parentFrameId)
     return value
   }
 
   #sendToSessions(entry, message, childSessionId) {
     for (const [socket, rootSessionId] of entry.sessions) {
-      if (childSessionId) entry.sessionMaps.get(socket)?.set(childSessionId, { entry, nativeId: childSessionId })
+      if (childSessionId && childSessionId !== rootSessionId) {
+        const sessionMap = entry.sessionMaps.get(socket)
+        if (sessionMap && !sessionMap.has(childSessionId)) {
+          sessionMap.set(childSessionId, { entry, nativeId: childSessionId })
+        }
+      }
       this.#send(socket, { ...message, sessionId: childSessionId || rootSessionId })
     }
   }
@@ -1220,7 +1262,7 @@ export class BotViews {
     const info = entry => this.#targetInfo(entry)
     const isActive = () => clientState.closed !== true && this.#disposed !== true && socket.readyState === 1
     const publishDetached = entry => {
-      if (this.#views.get(entry.tabId) === entry && !entry.view.webContents.isDestroyed()) {
+      if (this.#views.get(entry.tabId) === entry && this.#liveContents(entry)) {
         this.#onChange({ type: 'changed', ...this.#state(entry) })
       }
     }
@@ -1240,7 +1282,10 @@ export class BotViews {
     const detachNativeRoute = async route => {
       route.entry.pendingNativeDetaches += 1
       try {
-        await route.entry.view.webContents.debugger.sendCommand('Target.detachFromTarget', { sessionId: route.nativeId })
+        const debuggerApi = this.#liveContents(route.entry)?.debugger
+        if (debuggerApi) {
+          await debuggerApi.sendCommand('Target.detachFromTarget', { sessionId: route.nativeId }, route.parentNativeId)
+        }
       } catch {} finally {
         route.entry.pendingNativeDetaches = Math.max(0, route.entry.pendingNativeDetaches - 1)
         this.#releaseDebugger(route.entry, { resetForPreview: true })
@@ -1288,7 +1333,7 @@ export class BotViews {
     }
     clientState.end = end
     const attach = entry => {
-      if (!isActive() || entry === undefined || this.#views.get(entry.tabId) !== entry || entry.view.webContents.isDestroyed()) return undefined
+      if (!isActive() || entry === undefined || this.#views.get(entry.tabId) !== entry || !this.#liveContents(entry)) return undefined
       const existing = entry.sessions.get(socket)
       if (existing) return existing
       this.#touch(entry)
@@ -1340,7 +1385,7 @@ export class BotViews {
           if (clientState.discover) for (const entry of targets()) this.#send(socket, { method: 'Target.targetCreated', params: { targetInfo: info(entry) } })
           reply({}); return
         }
-        if (method === 'Target.setAutoAttach') {
+        if (!sessionId && method === 'Target.setAutoAttach') {
           clientState.autoAttach = params.autoAttach === true
           if (clientState.autoAttach) for (const entry of targets()) if (!entry.sessions.has(socket)) attach(entry)
           reply({}); return
@@ -1385,13 +1430,17 @@ export class BotViews {
         if (sessionId) {
           const route = sessions.get(sessionId)
           if (!route) throw new Error('Unknown target session')
+          const contents = this.#liveContents(route.entry)
+          if (!contents) throw new Error('Browser tab is closed')
           this.#touch(route.entry)
           this.#ensureDebugger(route.entry)
           const nativeParams = { ...params }
-          if (nativeParams.frameId === route.entry.tabId) nativeParams.frameId = route.entry.mainFrameId
-          const result = await route.entry.view.webContents.debugger.sendCommand(method, nativeParams, route.nativeId)
+          if (!route.nativeId && route.entry.mainFrameId !== undefined && nativeParams.frameId === route.entry.tabId) {
+            nativeParams.frameId = route.entry.mainFrameId
+          }
+          const result = await contents.debugger.sendCommand(method, nativeParams, route.nativeId)
           if (!isActive() || sessions.get(sessionId) !== route) return
-          reply(this.#framePayload(route.entry, method, result))
+          reply(this.#framePayload(route.entry, method, result, { isChildSession: Boolean(route.nativeId) }))
           return
         }
         if (['Browser.getBrowserCommandLine', 'Browser.getWindowForTarget', 'Target.setDiscoverTargets'].includes(method)) { reply({}); return }
@@ -1418,9 +1467,10 @@ export class BotViews {
   }
 
   #targetInfo(entry) {
+    const contents = this.#liveContents(entry)
     return {
-      targetId: entry.tabId, type: 'page', title: entry.view.webContents.getTitle(),
-      url: entry.view.webContents.getURL(), attached: entry.sessions.size > 0, canAccessOpener: true,
+      targetId: entry.tabId, type: 'page', title: contents?.getTitle() ?? entry.fallbackTitle ?? '',
+      url: contents?.getURL() ?? entry.fallbackUrl ?? 'about:blank', attached: entry.sessions.size > 0, canAccessOpener: true,
       browserContextId: `bot:${entry.botId}`, ...(entry.openerId ? { openerId: entry.openerId } : {}),
     }
   }

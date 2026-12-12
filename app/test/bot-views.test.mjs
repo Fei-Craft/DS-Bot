@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -158,7 +158,7 @@ test('CDP endpoint creates and loads an initial view for a Bot with no tabs', as
 })
 
 test('CDP relay limits targets and created tabs to the token Bot', async t => {
-  const { manager, views } = fixture()
+  const { manager } = fixture()
   t.after(() => manager.dispose())
   manager.create('a')
   manager.create('b')
@@ -1381,6 +1381,295 @@ test('forget closes old WebSockets immediately while hold is still awaiting nati
 
   releaseNative()
   await holdPromise
+})
+
+test('CDP child-session frames do not overwrite mainFrameId, remap frameTree children, and forward target auto-attach', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T1' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const rootSessionId = attached.result.sessionId
+  const dbg = views[0].webContents.debugger
+  const sent = []
+  dbg.sendCommand = async (method, params, childSessionId) => {
+    sent.push({ method, params, childSessionId })
+    if (method === 'Page.getFrameTree') {
+      if (childSessionId === 'child-s1') {
+        return {
+          frameTree: {
+            frame: { id: 'oopif-1', url: 'https://other.example/' },
+          },
+        }
+      }
+      return {
+        frameTree: {
+          frame: { id: 'main-native', url: 'https://example.com/' },
+          childFrames: [
+            {
+              frame: { id: 'static-child', parentId: 'main-native', url: 'https://example.com/sub' },
+            },
+          ],
+        },
+      }
+    }
+    return {}
+  }
+
+  // Before mainFrameId is established, inbound frameId === tabId must not be clobbered to undefined.
+  await request(socket, 10, 'Page.createIsolatedWorld', { frameId: 'T1', worldName: 'init' }, rootSessionId)
+  const earlyCall = sent.find(call => call.method === 'Page.createIsolatedWorld')
+  assert.equal(earlyCall.params.frameId, 'T1')
+
+  // Root Page.getFrameTree maps both the root frame and childFrames[*].frame.parentId.
+  const rootTree = await request(socket, 2, 'Page.getFrameTree', {}, rootSessionId)
+  assert.equal(rootTree.result.frameTree.frame.id, 'T1')
+  assert.equal(rootTree.result.frameTree.childFrames[0].frame.id, 'static-child')
+  assert.equal(rootTree.result.frameTree.childFrames[0].frame.parentId, 'T1')
+
+  // Target.setAutoAttach on a page session must forward to the native debugger rather than being swallowed.
+  await request(socket, 3, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, rootSessionId)
+  assert.equal(
+    sent.some(call => call.method === 'Target.setAutoAttach' && call.childSessionId === undefined),
+    true,
+    'page-session Target.setAutoAttach must be forwarded to the native debugger',
+  )
+
+  const events = []
+  socket.on('message', raw => {
+    const message = JSON.parse(raw.toString())
+    if (message.method) events.push(message)
+  })
+
+  // Electron emits Target.attachedToTarget on the parent (root) session with params.sessionId naming the child.
+  dbg.emit('message', {}, 'Target.attachedToTarget', {
+    sessionId: 'child-s1',
+    targetInfo: { targetId: 'oopif-1', type: 'iframe', parentFrameId: 'main-native', url: 'https://other.example/' },
+    waitingForDebugger: true,
+  }, '')
+  await waitUntil(() => events.some(event => event.method === 'Target.attachedToTarget'), 'child Target.attachedToTarget was not relayed')
+  const childAttach = events.find(event => event.method === 'Target.attachedToTarget')
+  assert.equal(childAttach.sessionId, rootSessionId)
+  assert.equal(childAttach.params.targetInfo.parentFrameId, 'T1')
+
+  // Child-session Page.getFrameTree without parentId must route to child-s1 and keep oopif-1 unmapped.
+  const childTree = await request(socket, 4, 'Page.getFrameTree', {}, 'child-s1')
+  assert.equal(childTree.error, undefined, 'child session registered by Target.attachedToTarget must accept commands')
+  assert.equal(childTree.result.frameTree.frame.id, 'oopif-1')
+
+  // Nested grandchild session emitted under child-s1 keeps parentNativeId across child events for explicit and cascaded detach.
+  dbg.emit('message', {}, 'Target.attachedToTarget', {
+    sessionId: 'child-s2',
+    targetInfo: { targetId: 'oopif-nested', type: 'iframe', parentFrameId: 'oopif-1', url: 'https://nested.example/' },
+    waitingForDebugger: true,
+  }, 'child-s1')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'oopif-nested', url: 'https://nested.example/loaded' } }, 'child-s2')
+  await waitUntil(
+    () => events.some(event => event.sessionId === 'child-s2' && event.method === 'Page.frameNavigated'),
+    'nested child frame event was not relayed',
+  )
+  const nestedEnable = await request(socket, 11, 'Page.enable', {}, 'child-s2')
+  assert.equal(nestedEnable.error, undefined)
+  assert.equal(sent.some(call => call.method === 'Page.enable' && call.childSessionId === 'child-s2'), true)
+  await request(socket, 12, 'Target.detachFromTarget', { sessionId: 'child-s2' }, 'child-s1')
+  assert.equal(
+    sent.some(call => call.method === 'Target.detachFromTarget' && call.params.sessionId === 'child-s2' && call.childSessionId === 'child-s1'),
+    true,
+    'detaching a nested child session must target its parent native session even after child events',
+  )
+
+  // Cascading Target.detachedFromTarget on parent still removes nested child routes after child events.
+  dbg.emit('message', {}, 'Target.attachedToTarget', {
+    sessionId: 'child-s3',
+    targetInfo: { targetId: 'oopif-nested-2', type: 'iframe', parentFrameId: 'oopif-1', url: 'https://nested.example/2' },
+    waitingForDebugger: true,
+  }, 'child-s1')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'oopif-nested-2', url: 'https://nested.example/2' } }, 'child-s3')
+  await waitUntil(
+    () => events.some(event => event.sessionId === 'child-s3' && event.method === 'Page.frameNavigated'),
+    'second nested child event was not relayed',
+  )
+
+  // Child-session Page.frameNavigated and Page.frameAttached without parentId/parentFrameId must not overwrite mainFrameId.
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'oopif-1', url: 'https://other.example/next' } }, 'child-s1')
+  dbg.emit('message', {}, 'Page.frameAttached', { frameId: 'oopif-2' }, 'child-s1')
+  await waitUntil(
+    () => events.some(event => event.sessionId === 'child-s1' && event.method === 'Page.frameAttached'),
+    'child frame events were not relayed',
+  )
+  const childNav = events.find(event => event.sessionId === 'child-s1' && event.method === 'Page.frameNavigated')
+  const childFrameAttach = events.find(event => event.sessionId === 'child-s1' && event.method === 'Page.frameAttached')
+  assert.equal(childNav.params.frame.id, 'oopif-1')
+  assert.equal(childFrameAttach.params.frameId, 'oopif-2')
+
+  // Subsequent top-level events and inbound commands still map main-native <-> T1, while child inbound frameId is untouched.
+  dbg.emit('message', {}, 'Page.frameAttached', { frameId: 'sub-2', parentFrameId: 'main-native' }, '')
+  await waitUntil(
+    () => events.some(event => event.sessionId === rootSessionId && event.method === 'Page.frameAttached'),
+    'top-level frameAttached event was not relayed',
+  )
+  const topFrameAttach = events.find(event => event.sessionId === rootSessionId && event.method === 'Page.frameAttached')
+  assert.equal(topFrameAttach.params.parentFrameId, 'T1')
+
+  await request(socket, 5, 'Page.navigate', { frameId: 'T1', url: 'https://example.com/next' }, rootSessionId)
+  await request(socket, 6, 'Page.navigate', { frameId: 'T1', url: 'https://other.example/sub' }, 'child-s1')
+  const rootNavCall = sent.find(call => call.method === 'Page.navigate' && call.childSessionId === undefined)
+  const childNavCall = sent.find(call => call.method === 'Page.navigate' && call.childSessionId === 'child-s1')
+  assert.equal(rootNavCall.params.frameId, 'main-native')
+  assert.equal(childNavCall.params.frameId, 'T1')
+
+  // Parent Target.detachedFromTarget cascades to remove child-s3 even after child-s3 emitted events.
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'child-s1', targetId: 'oopif-1' }, '')
+  const staleChild = await request(socket, 13, 'Page.enable', {}, 'child-s3')
+  assert.equal(staleChild.error.message, 'Unknown target session')
+})
+
+test('Playwright connectOverCDP survives an iframe local-to-OOPIF-to-local swap without FrameManager.frameAttached assertion crash', async t => {
+  const { chromium } = await import('playwright-core')
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'T1', url: 'https://example.com/' })
+  const dbg = views[0].webContents.debugger
+  let autoAttachEnabled = false
+  let childResumed = false
+  dbg.sendCommand = async (method, params, childSessionId) => {
+    if (!dbg.attached) throw new Error('Debugger is not attached')
+    if (method === 'Target.setAutoAttach' && !childSessionId && params?.autoAttach === true) {
+      autoAttachEnabled = true
+      return {}
+    }
+    if (method === 'Page.getFrameTree') {
+      if (childSessionId === 'oopif-s1') {
+        return {
+          frameTree: {
+            frame: {
+              id: 'iframe-1',
+              url: 'https://other.example/embed',
+              securityOrigin: 'https://other.example',
+              mimeType: 'text/html',
+              loaderId: 'loader-oopif',
+            },
+          },
+        }
+      }
+      return {
+        frameTree: {
+          frame: {
+            id: 'main-native',
+            url: 'https://example.com/',
+            securityOrigin: 'https://example.com',
+            mimeType: 'text/html',
+            loaderId: 'loader-main',
+          },
+        },
+      }
+    }
+    if (method === 'Runtime.runIfWaitingForDebugger' && childSessionId === 'oopif-s1') {
+      childResumed = true
+      return {}
+    }
+    return {}
+  }
+
+  const endpoint = await manager.endpoint('a')
+  const browser = await chromium.connectOverCDP(endpoint)
+  t.after(async () => {
+    try { await browser.close() } catch {}
+  })
+  const page = browser.contexts()[0].pages()[0]
+  assert.ok(page, 'connectOverCDP should expose the Bot view page')
+
+  // 1. Local iframe attaches under the main frame.
+  dbg.emit('message', {}, 'Page.frameAttached', { frameId: 'iframe-1', parentFrameId: 'main-native' }, '')
+  dbg.emit('message', {}, 'Page.frameNavigated', {
+    frame: {
+      id: 'iframe-1',
+      parentId: 'main-native',
+      url: 'https://example.com/frame',
+      securityOrigin: 'https://example.com',
+      mimeType: 'text/html',
+      loaderId: 'loader-f1',
+    },
+  }, '')
+  await waitUntil(() => page.frames().length === 2, 'local iframe did not attach to Playwright page')
+
+  // 2. Iframe swaps to a cross-origin OOPIF.
+  dbg.emit('message', {}, 'Page.frameDetached', { frameId: 'iframe-1', reason: 'swap' }, '')
+  if (autoAttachEnabled) {
+    dbg.emit('message', {}, 'Target.attachedToTarget', {
+      sessionId: 'oopif-s1',
+      targetInfo: {
+        targetId: 'iframe-1',
+        type: 'iframe',
+        parentFrameId: 'main-native',
+        title: '',
+        url: 'https://other.example/embed',
+        attached: true,
+      },
+      waitingForDebugger: true,
+    }, '')
+    await waitUntil(() => childResumed, 'Playwright did not finish initializing the OOPIF child session')
+  }
+
+  // 3. Iframe swaps back to same-origin (triggers FrameManager.frameAttached assertion if auto-attach or mainFrameId broke).
+  dbg.emit('message', {}, 'Page.frameAttached', { frameId: 'iframe-1', parentFrameId: 'main-native' }, '')
+  if (autoAttachEnabled) {
+    dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'oopif-s1', targetId: 'iframe-1' }, '')
+  }
+
+  // 4. Subsequent subframe under main-native still maps to the main frame without colliding.
+  dbg.emit('message', {}, 'Page.frameAttached', { frameId: 'iframe-2', parentFrameId: 'main-native' }, '')
+  await waitUntil(() => page.frames().length === 3, 'subsequent subframe under main frame did not attach cleanly')
+  assert.equal(autoAttachEnabled, true, 'page-session Target.setAutoAttach must be forwarded so OOPIF swaps stay tracked')
+  assert.equal(page.frames().length, 3)
+})
+
+test('CDP socket close and view cleanup do not throw when view.webContents is already undefined', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T1' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+
+  // Simulate Electron releasing view.webContents before socket teardown and cleanup run.
+  views[0].webContents = undefined
+
+  const done = closed(socket)
+  socket.close()
+  await done
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.equal(manager.hasFocusedView(), false)
+  assert.equal(manager.hasVisibleViewAt({ x: 10, y: 10 }), false)
+  assert.doesNotThrow(() => manager.cover(true))
+  await assert.rejects(() => manager.operate('a', 'command', { tabId: 'T1', command: 'reload' }), /Browser tab is closed/u)
+  await manager.close('a', 'T1')
+
+  manager.create('a', { tabId: 'T2' })
+  views[1].webContents = undefined
+  assert.doesNotThrow(() => manager.release())
+  assert.deepEqual(manager.sync('a'), [])
+
+  manager.create('a', { tabId: 'T3' })
+  views[2].webContents = undefined
+  assert.doesNotThrow(() => manager.dispose())
+})
+
+test('preview work queued before webContents teardown ignores the closed view', async t => {
+  const { manager, views, changes } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'P' })
+  const contents = views[0].webContents
+  const before = changes.length
+  const preview = manager.operate('a', 'preview', { tabId: 'P', options: { appearance: 'dark' } })
+  views[0].webContents = undefined
+  await preview
+  manager.place('P', null, true)
+  contents.emit('console-message', { level: 'error', message: 'late error' })
+  assert.equal(contents.cdpCalls.length, 0)
+  assert.equal(changes.length, before)
 })
 
 test('preview operation applies zoom, prefers-color-scheme CDP emulation, and console error collection/reset', async t => {
