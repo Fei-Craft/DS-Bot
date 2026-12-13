@@ -76,6 +76,7 @@ test('a CLI Bot row shows its agent mark right after the name, then its role', (
   assert.equal(textOf(parts[0]), 'Coder')
   assert.equal(parts[1].type?.name, 'AgentBadge')
   assert.equal(parts[1].props.engine, 'local-claude-code')
+  assert.equal(parts[1].type(parts[1].props).props.style.marginLeft, 0)
   assert.ok(classes(parts[2]).includes('bt-row-role'))
   assert.equal(textOf(parts[2]), 'Reviewer')
   // The row's accessible name carries the role, which aria-label hides from readers.
@@ -108,6 +109,8 @@ test('the Main Bot tile shows the agent mark beside its name', () => {
   assert.ok(tileName !== undefined, 'the Main Bot is drawn as a tile')
   assert.ok(classes(tileName).includes('bt-tile-name-cli'), 'the CLI modifier carries the new layout')
   assert.equal(childrenOf(tileName).map(part => part.type?.name ?? part.props.className).includes('AgentBadge'), true)
+  const [badge] = badgesOf(tileName)
+  assert.equal(badge.type(badge.props).props.style.marginLeft, 0)
   // The tile's own role chip is untouched.
   assert.deepEqual(walk(root, node => classes(node).includes('bt-chip')).map(textOf), ['Reviewer'])
 })
@@ -129,6 +132,13 @@ test('a Main Bot that runs on no CLI keeps its tile as it was', () => {
   assert.match(SHELL_CSS, /\.bt-tile-name-cli\{[^}]*display:flex/)
 })
 
+test('a short role tag does not need a wider minimum than its text', () => {
+  const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', role: 'QA' })
+  const [tag] = roleTagsOf(root)
+  assert.equal(textOf(tag), 'QA')
+  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*min-width:0;min-width:calc-size\(max-content,min\(size,40px\)\)/)
+})
+
 test('a long role is capped, keeps its full text on hover, and gives way before the name', () => {
   const role = 'A very long responsibility label that would not fit'
   const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', role })
@@ -137,7 +147,7 @@ test('a long role is capped, keeps its full text on hover, and gives way before 
   assert.match(SHELL_CSS, /\.bt-tag\{[^}]*max-width:96px[^}]*text-overflow:ellipsis/)
   // The role's shrink factor dwarfs the name's, so the name only truncates once the role
   // is down to its readable stub.
-  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*flex:0 1000 auto[^}]*min-width:40px/)
+  assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*flex:0 1000 auto[^}]*min-width:calc-size\(max-content,min\(size,40px\)\)/)
   // A long name still has its own ellipsis to fall back on.
   assert.match(SHELL_CSS, /\.bt-row-title\{[^}]*min-width:0[^}]*text-overflow:ellipsis/)
 })
