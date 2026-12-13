@@ -395,7 +395,9 @@ export function install(rt, {
     if (typeof route !== 'string' || route === '') return null
     const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home })
     if (typeof customReadFingerprint === 'function') return customReadFingerprint(route, spec) ?? null
-    return readRouteAccountFingerprint(spec, { home: userHome ?? homedir(), env: hostEnv })
+    return readRouteAccountFingerprint(spec, {
+      home: userHome ?? homedir(), env: hostEnv, stateDir: rt.home, readOnly: rt.readOnly?.() !== undefined,
+    })
   }
   const writeQuotaCooldownsToStore = () => {
     if (disposed || rt.readOnly?.() !== undefined) return
@@ -409,6 +411,9 @@ export function install(rt, {
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA' || blocked.provider !== route) return false
+      // Legacy quota cards carried neither an account nor a deadline.
+      // Only reach this migration when the route has no effective cooldown.
+      if (blocked.accountFingerprint == null && blocked.cooldownUntil == null) return true
       if (expiredOnly) {
         return typeof blocked.cooldownUntil === 'number' && Number.isFinite(blocked.cooldownUntil) && nowMs >= blocked.cooldownUntil
       }
@@ -426,18 +431,37 @@ export function install(rt, {
     for (const bot of lifted) delete bot.blocked
     return lifted
   }
-  const pendingRouteRecycle = new Set()
-  const reconcileRouteQuotaAccount = (route, { persist = true } = {}) => {
+  // Selection (including a standby hint) cannot consume a pending recycle.
+  // A route stays pending through shutdown so concurrent users wait for the
+  // final rollback write before reading or replacing the persisted session.
+  const pendingRouteRecycle = new Map()
+  const recycleQuotaRoute = (route) => {
+    if (!pendingRouteRecycle.has(route)) return
+    const running = pendingRouteRecycle.get(route)
+    if (running) return running
+    const closing = adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+      .then(async () => {
+        if (disposed || rt.readOnly?.() !== undefined) return
+        clearRouteSessions(route)
+        await rt.save()
+      })
+      .then(() => pendingRouteRecycle.delete(route), error => {
+        pendingRouteRecycle.set(route, null)
+        throw error
+      })
+    pendingRouteRecycle.set(route, closing)
+    return closing
+  }
+  const reconcileRouteQuotaAccount = (route, { persist = true, deferRecycle = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof route !== 'string' || route === '') return null
     const fp = readAccountFingerprint(route)
     const synced = quotaFailover.syncAccount(route, fp)
     let dirty = synced.changed
     let lifted = []
     if (synced.switched) {
-      pendingRouteRecycle.add(route)
+      if (!pendingRouteRecycle.has(route)) pendingRouteRecycle.set(route, null)
       quotaProbes.invalidate(route, { dropLastGood: true })
       manager.clearIdentityCache(route)
-      clearRouteSessions(route)
       dirty = true
       if (!synced.restored) {
         lifted = unblockRouteQuotaBots(route, {
@@ -446,12 +470,16 @@ export function install(rt, {
           nowMs: now(),
         })
       }
-    } else if (synced.activeCooldown === null) {
+    } else if (synced.activeCooldown === null && !quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) {
       lifted = unblockRouteQuotaBots(route, {
         currentFingerprint: fp,
         expiredOnly: fp === null,
         nowMs: now(),
       })
+    }
+    if (!deferRecycle && pendingRouteRecycle.has(route)) {
+      synced.recycle = recycleQuotaRoute(route)
+      synced.recycle?.catch(() => rt.warn?.('ds-bot: could not recycle local agent route %s', route))
     }
     if (lifted.length > 0) dirty = true
     if (dirty) {
@@ -466,8 +494,7 @@ export function install(rt, {
   const reconcileLocalAgentQuota = (route) => {
     if (disposed) return
     if (typeof route === 'string' && route !== '') {
-      reconcileRouteQuotaAccount(route)
-      return
+      return reconcileRouteQuotaAccount(route)?.recycle
     }
     const routes = new Set()
     const saved = store().quotaCooldowns
@@ -498,10 +525,15 @@ export function install(rt, {
     }
     reconcileLocalAgentQuota()
   }
-  const localAgentQuotaBlockMeta = (route) => {
+  const localAgentQuotaBlockMeta = (route, attempt) => {
     if (typeof route !== 'string' || route === '') return undefined
     const active = quotaFailover.cooldownOf(route, { quotaView: quotaProbes.peek(route) })
-    const accountFingerprint = active?.accountFingerprint ?? readAccountFingerprint(route)
+    const current = readAccountFingerprint(route)
+    // The serialized DSH error has no account fields. A different account
+    // must not inherit a late failure from this turn.
+    const owner = attempt?.route === route ? attempt.accountFingerprint : undefined
+    if (owner && ((current && owner !== current) || (active?.accountFingerprint && owner !== active.accountFingerprint))) return null
+    const accountFingerprint = owner ?? active?.accountFingerprint ?? current
     const cooldownUntil = typeof active?.cooldownUntil === 'number' && Number.isFinite(active.cooldownUntil)
       ? active.cooldownUntil
       : undefined
@@ -531,9 +563,10 @@ export function install(rt, {
     }
   }
 
-  const onQuotaUpdate = (route, payload) => {
+  const onQuotaUpdate = (route, payload, owner) => {
     if (disposed || typeof route !== 'string' || route === '') return
-    reconcileRouteQuotaAccount(route)
+    const synced = reconcileRouteQuotaAccount(route)
+    if (synced?.switched || (owner && synced?.accountFingerprint && owner !== synced.accountFingerprint)) return
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
     const kind = ENGINES[baseRoute]?.kind
     let view = null
@@ -542,7 +575,7 @@ export function install(rt, {
       if (parsed?.status === 'ok' && parsed.groups[0]?.windows?.length > 0) {
         view = quotaProbes.ingestLive(route, parsed.groups[0].windows, {
           planType: parsed.planType ?? null,
-          ...(parsed.ordinaryUsageAllowed === false ? { ordinaryUsageAllowed: false } : {}),
+          ordinaryUsageAllowed: parsed.ordinaryUsageAllowed,
         })
       }
     } else if (kind === 'claude') {
@@ -556,7 +589,12 @@ export function install(rt, {
       unblockSameEngineBots(route)
     }
   }
-  const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
+  const spawnEngine = (kind, route, spec) => {
+    const owner = kind === 'acp' ? null : readAccountFingerprint(route)
+    return spawnEngineWithHooks(kind, route, spec, {
+      onQuotaUpdate: (id, payload) => onQuotaUpdate(id, payload, owner),
+    })
+  }
 
   const adapter = new LocalAgentAdapter({
     rt,
@@ -566,9 +604,18 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
+    recycleQuotaRoute,
+    quotaFingerprintOf: (route, sessionId) => {
+      const accountFingerprint = readAccountFingerprint(route)
+      if (sessionId !== undefined && rt.isBotSession?.(sessionId)) {
+        const entry = rt.liveOf?.(sessionId)
+        if (entry) entry.quotaAttempt = { route, accountFingerprint }
+      }
+      return accountFingerprint
+    },
     resolveQuotaRoute: (requestedRoute, opts = {}) => {
       const candidates = sameEngineCandidates(requestedRoute)
-      for (const candidate of candidates) reconcileRouteQuotaAccount(candidate)
+      for (const candidate of candidates) reconcileRouteQuotaAccount(candidate, { deferRecycle: true })
       const selection = quotaFailover.selectRoute(requestedRoute, {
         ...opts,
         candidates,
@@ -576,31 +623,31 @@ export function install(rt, {
         signInState: signInStateOf,
         peekQuota: candidate => quotaProbes.peek(candidate),
       })
-      if (selection?.route && pendingRouteRecycle.delete(selection.route)) {
+      if (selection?.route && pendingRouteRecycle.has(selection.route)) {
         return { ...selection, recycleRoute: true }
       }
       return selection
     },
-    onQuotaExhausted: (route, { error } = {}) => {
+    onQuotaExhausted: (route, { error, accountFingerprint = readAccountFingerprint(route) } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      const accountFingerprint = readAccountFingerprint(route)
-      quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route), accountFingerprint })
+      const entry = quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route), accountFingerprint })
       if (rt.readOnly?.() === undefined) {
         writeQuotaCooldownsToStore()
         void rt.save?.().catch(() => {})
       }
+      if (entry?.archived) return
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
-    onQuotaHealthy: (route, { generation } = {}) => {
+    onQuotaHealthy: (route, { generation, accountFingerprint: fp = readAccountFingerprint(route) } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      const fp = readAccountFingerprint(route)
+      if (generation !== undefined && generation !== quotaFailover.generationOf(route)) return
       const cleared = quotaFailover.markHealthy(route, { generation, accountFingerprint: fp })
       if (rt.readOnly?.() === undefined) {
         const lifted = Object.values(state.bots ?? {}).filter((bot) => {
           const blocked = bot?.blocked
           if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA' || blocked.provider !== route) return false
-          return fp === null || blocked.accountFingerprint === undefined || blocked.accountFingerprint === fp
+          return blocked.accountFingerprint === undefined || blocked.accountFingerprint === fp
         })
         for (const bot of lifted) delete bot.blocked
         if (cleared || lifted.length > 0) {
@@ -1063,7 +1110,8 @@ export function install(rt, {
     await initialScan
     const entry = found.get(target.baseRoute)
     if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
-    reconcileRouteQuotaAccount(route)
+    const recycle = reconcileRouteQuotaAccount(route)?.recycle
+    if (recycle) await recycle
     const signedIn = target.isProfile ? profileProbes.get(route)?.signedIn : entry.signedIn
     if (signedIn === false) {
       quotaProbes.invalidate(route, { dropLastGood: true })
@@ -1135,13 +1183,13 @@ export function install(rt, {
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         for (const agent of list.detected) {
           quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
-          if (agent.signedIn === true) quotaFailover.clear(agent.route)
+          if (agent.signedIn === true) await reconcileRouteQuotaAccount(agent.route)?.recycle
           agent.quota = quotaProbes.peek(agent.route)
           agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
         }
         for (const profile of list.profiles) {
           quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
-          if (profile.signedIn === true) quotaFailover.clear(profile.route)
+          if (profile.signedIn === true) await reconcileRouteQuotaAccount(profile.route)?.recycle
           profile.quota = quotaProbes.peek(profile.route)
           profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
         }

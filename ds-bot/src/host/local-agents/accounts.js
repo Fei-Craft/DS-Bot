@@ -3,10 +3,10 @@
 // every account's writes under a per-account mutex. It never sees a token: the
 // official CLI owns the credential store, and only sanitized challenge metadata
 // (URL, user code, expiry) crosses back into DS Bot.
-import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
+import { createHmac, randomBytes } from 'node:crypto'
+import { lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { cleanEnv, findExecutable, launchOf, probeSignIn, processGroupAlive, runProbeCommand, signalProcessGroup, spawnAgent, terminateChild } from './discover.js'
 import { ENGINES, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
@@ -259,23 +259,91 @@ function envString(env, key, platform = process.platform) {
 }
 
 const nonEmptyString = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null)
-const hashFingerprint = (prefix, material) => `${prefix}:${createHash('sha256').update(material).digest('hex').slice(0, 24)}`
+// The host key stays outside the exported state. A reader must never replace a
+// missing or damaged key: a different key would look like an account switch.
+function fingerprintKey(stateDir, readOnly) {
+  if (!stateDir || !isAbsolute(stateDir)) return null
+  const path = join(stateDir, 'quota-fingerprint.key')
+  try {
+    if (!readOnly && !lstatSync(path, { throwIfNoEntry: false })) {
+      try {
+        writeFileSync(path, randomBytes(32), { mode: 0o600, flag: 'wx' })
+      } catch (error) {
+        if (error.code !== 'EEXIST') return null
+      }
+    }
+    const stat = lstatSync(path)
+    if (!stat.isFile() || stat.size !== 32 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return null
+    return readFileSync(path)
+  } catch { return null }
+}
 
-// Derives a deterministic, privacy-safe SHA-256 fingerprint for the CLI account
-// currently active on `spec` (Codex or Antigravity). Uses stable subject claims
-// (account_id / sub / iss / email, or refresh_token fallback when subject claims
-// are absent) so same-account access_token refreshes keep the same fingerprint
-// while external account swaps produce a distinct one. Returns `null` (fail-closed)
-// when no stable credential identity can be read. Never returns plaintext secrets.
-export function readRouteAccountFingerprint(spec, { home = homedir(), platform = process.platform, env = process.env } = {}) {
-  if (spec === undefined || spec === null) return null
+function antigravityFiles(spec, home) {
+  const paths = spec.profile === true
+    ? (spec.profileDir ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name)) : [])
+    : [
+        join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+        join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
+      ]
+  return paths.flatMap(path => {
+    try {
+      const stat = lstatSync(path)
+      return stat.isFile() ? [{ path, time: stat.mtimeMs }] : []
+    } catch { return [] }
+  }).sort((a, b) => b.time - a.time)
+}
+
+// Prefer a stable account identifier over a rotating token. No raw identity
+// or credential leaves this function. OS login-presence probes have no subject.
+export function readRouteAccountFingerprint(spec, { home = homedir(), platform = process.platform, env = process.env, stateDir, readOnly = false } = {}) {
+  if (!spec) return null
+  const hashFingerprint = (prefix, material) => {
+    const key = fingerprintKey(stateDir, readOnly)
+    if (key === null) return null
+    return prefix + ':' + createHmac('sha256', key).update(prefix + '|' + material).digest('hex').slice(0, 24)
+  }
+  // Explicit route settings win. An ambient key cannot override a configured
+  // file identity or stand in for an isolated profile.
+  const fromEnv = (source, names, prefix) => {
+    for (const name of names) {
+      const value = envString(source, name, platform)
+      if (value) return hashFingerprint(prefix, 'apikey|' + value)
+    }
+    return null
+  }
+  const fallback = (names, prefix) => spec.profile ? null : fromEnv(env, names, prefix)
+  if (spec.id === 'claude-code' || spec.id === 'grok-cli') {
+    const claude = spec.id === 'claude-code'
+    const prefix = claude ? 'claude' : 'grok'
+    const names = claude ? ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'] : ['XAI_API_KEY']
+    const configured = fromEnv(spec.env, names, prefix)
+    if (configured) return configured
+    const envDir = claude ? 'CLAUDE_CONFIG_DIR' : 'GROK_HOME'
+    const dir = spec.profile ? spec.profileDir
+      : (envString(spec.env, envDir, platform) || envString(env, envDir, platform) || join(home, claude ? '.claude' : '.grok'))
+    if (!dir || !isAbsolute(dir)) return null
+    const data = readJsonSilent(join(dir, claude ? '.credentials.json' : 'auth.json'))
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const entries = claude ? [data.claudeAiOauth ?? data] : Object.values(data)
+      for (const entry of entries) {
+        const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub ?? entry?.email ?? entry?.username)
+        if (subject) return hashFingerprint(prefix, 'account|' + subject)
+        const refresh = nonEmptyString(entry?.refreshToken ?? entry?.refresh_token)
+        if (refresh) return hashFingerprint(prefix, 'refresh|' + refresh)
+      }
+    }
+    return fallback(names, prefix)
+  }
   if (spec.id === 'codex-cli') {
+    const names = ['OPENAI_API_KEY']
+    const configured = fromEnv(spec.env, names, 'codex')
+    if (configured) return configured
     const dir = spec.profile === true
       ? spec.profileDir
       : (envString(spec.env, 'CODEX_HOME', platform) || envString(env, 'CODEX_HOME', platform) || join(home, '.codex'))
     if (typeof dir !== 'string' || dir.trim() === '') return null
     const data = readJsonSilent(join(dir, 'auth.json'))
-    if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return fallback(names, 'codex')
     const idPayload = decodeJwtPayload(data?.tokens?.id_token)
     const accessPayload = decodeJwtPayload(data?.tokens?.access_token)
     const idAuthClaim = idPayload?.['https://api.openai.com/auth']
@@ -312,19 +380,11 @@ export function readRouteAccountFingerprint(spec, { home = homedir(), platform =
     if (apiKey !== null) return hashFingerprint('codex', `apikey|${apiKey}`)
     const refreshToken = nonEmptyString(data?.tokens?.refresh_token ?? data?.refresh_token)
     if (refreshToken !== null) return hashFingerprint('codex', `refresh|${refreshToken}`)
-    return null
+    return fallback(names, 'codex')
   }
   if (spec.id === 'antigravity') {
-    const candidates = spec.profile === true
-      ? (typeof spec.profileDir === 'string' && spec.profileDir.trim() !== ''
-          ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name))
-          : [])
-      : [
-          join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-          join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
-        ]
-    for (const file of candidates) {
-      const data = readJsonSilent(file)
+    for (const { path } of antigravityFiles(spec, home)) {
+      const data = readJsonSilent(path)
       if (data === null || typeof data !== 'object' || Array.isArray(data)) continue
       const jwtPayload = decodeJwtPayload(data.id_token ?? data.token?.id_token)
         ?? decodeJwtPayload(data.access_token ?? data.token?.access_token)
@@ -361,16 +421,8 @@ export function readFileAccountIdentity(spec, { home = homedir(), platform = pro
     }
   }
   if (spec.id === 'antigravity') {
-    const candidates = spec.profile === true
-      ? (typeof spec.profileDir === 'string' && spec.profileDir.trim() !== ''
-          ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name))
-          : [])
-      : [
-          join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-          join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
-        ]
-    for (const file of candidates) {
-      const data = readJsonSilent(file)
+    for (const { path } of antigravityFiles(spec, home)) {
+      const data = readJsonSilent(path)
       if (data === null || typeof data !== 'object') continue
       const direct = sanitizeIdentityValue(data.id_token_email ?? data.email ?? data.token?.email)
       if (direct !== null) return { accountLabel: direct, plan: null }

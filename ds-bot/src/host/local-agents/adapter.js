@@ -223,6 +223,18 @@ export class LocalAgentAdapter extends LlmAdapter {
     return engineOf(route, this.deps.customAgents?.() ?? [], this.deps.profiles?.() ?? [], { home: this.deps.home ?? this.deps.rt?.home })
   }
 
+  quotaAttempt(route, sessionId) {
+    return {
+      generation: this.deps.quotaEpochOf?.(route),
+      accountFingerprint: this.deps.quotaFingerprintOf?.(route, sessionId),
+    }
+  }
+
+  recycleQuotaRoute(route) {
+    if (this.deps.recycleQuotaRoute) return this.deps.recycleQuotaRoute(route)
+    return this.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+  }
+
   providerInfo(route) {
     const engine = this.specOf(route)
     return { id: route, name: engine?.name ?? route }
@@ -1773,7 +1785,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
     }
     if (resolution?.recycleRoute === true) {
-      await this.closeRoute(effectiveRoute, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+      await this.recycleQuotaRoute(effectiveRoute)
     }
     const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
     // The cooldown generation of the route this attempt runs on, noted before any CLI
@@ -1781,7 +1793,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // may only clear the cooldown if no fresher exhaustion evidence landed meanwhile —
     // otherwise a slow healthy turn finishing after a concurrent failure would erase
     // the very cooldown that proves the account is rate-limited.
-    const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(effectiveRoute) : undefined
+    const quotaAttempt = this.quotaAttempt(effectiveRoute, sessionId)
     let claimedLive
     let live
     let yieldedFromDrain = false
@@ -2170,11 +2182,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.state = 'running'
         live.scheduleIdle()
       }
-      for await (const chunk of this.drain(live, effectiveOptions)) {
+      for await (const chunk of this.drain(live, effectiveOptions, quotaAttempt)) {
         yieldedFromDrain = true
         yield chunk
       }
-      if (!effectiveOptions.signal?.aborted) this.deps.onQuotaHealthy?.(effectiveRoute, { generation: quotaEpoch })
+      if (!effectiveOptions.signal?.aborted) this.deps.onQuotaHealthy?.(effectiveRoute, quotaAttempt)
     } catch (error) {
       // The caller sees the failure now: a start that died before accepting its
       // prompt must not count as delivered, in case the host retries or restarts next.
@@ -2245,7 +2257,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(effectiveRoute, { error: llmError })
+          this.deps.onQuotaExhausted?.(effectiveRoute, { ...quotaAttempt, error: llmError })
         }
         if (
           !yieldedFromDrain
@@ -2262,6 +2274,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (next?.route && !nextTried.has(next.route)) {
             releaseClaim()
             if (live !== undefined) await this.closeLive(live, { idle: true })
+            if (next.recycleRoute) await this.recycleQuotaRoute(next.route)
             this.deps.onQuotaFailover?.({
               sessionId: String(sessionId),
               requestedRoute,
@@ -2512,7 +2525,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Consume the CLI's events until the turn ends or a bridged call suspends it.
-  async *drain(live, options) {
+  async *drain(live, options, quotaAttempt) {
     let index = 0
     let textBuf = ''
     let textIndex = -1
@@ -2845,7 +2858,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (event.error?.cancelRecovery === true) llmError.cancelRecovery = true
           if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
             llmError[QUOTA_REPORTED] = true
-            this.deps.onQuotaExhausted?.(live.route, { error: llmError })
+            this.deps.onQuotaExhausted?.(live.route, { ...quotaAttempt, error: llmError })
           }
           throw llmError
         }
@@ -3373,7 +3386,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Reads a request's events to its end. Text is the answer; a tool call the CLI
   // tries is refused and a permission it asks for denied. A compaction ends when the
   // CLI says it condensed, which may come after the prompt itself ended.
-  async collect(live, take, signal, { compaction = false, turnId } = {}) {
+  async collect(live, take, signal, { compaction = false, turnId, quotaAttempt = this.quotaAttempt(live.route) } = {}) {
     let text = ''
     let usage
     const add = (more) => {
@@ -3440,7 +3453,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             const llmError = toLlmError(event.error, live)
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true
-              this.deps.onQuotaExhausted?.(live.route, { error: llmError })
+              this.deps.onQuotaExhausted?.(live.route, { ...quotaAttempt, error: llmError })
             }
             throw llmError
           }
@@ -3492,7 +3505,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
     }
     if (resolution?.recycleRoute === true && route !== undefined) {
-      await this.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+      await this.recycleQuotaRoute(route)
     }
     const spec = route === undefined ? undefined : this.specOf(route)
     if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
@@ -3504,7 +3517,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // Same generation contract as the streaming path: an auxiliary ask that ends
     // successfully may only clear a cooldown when none fresher was written since
     // this attempt started.
-    const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(route) : undefined
+    const quotaAttempt = this.quotaAttempt(route)
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
     const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
@@ -3532,21 +3545,21 @@ export class LocalAgentAdapter extends LlmAdapter {
       // queue; a prompt the CLI refuses ends the request at once.
       const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${prompt}` : prompt }], { signal: effectiveSignal, effort }))
         .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
-      const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
-      this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
+      const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal, { quotaAttempt })
+      this.deps.onQuotaHealthy?.(route, quotaAttempt)
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
       const llmError = toLlmError(error, { spec, route })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(route, { error: llmError })
+          this.deps.onQuotaExhausted?.(route, { ...quotaAttempt, error: llmError })
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
           const next = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), exclude: nextTried })
           if (next?.route && !nextTried.has(next.route)) {
-            failoverNext = { route: next.route, tried: nextTried }
+            failoverNext = { route: next.route, tried: nextTried, recycleRoute: next.recycleRoute }
           } else if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
             const enriched = this.deps.formatQuotaExhausted(requestedRoute, { triedRoutes: nextTried, error: llmError })
             if (typeof enriched === 'string' && enriched !== '') {
@@ -3577,6 +3590,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     if (failoverNext !== undefined) {
+      if (failoverNext.recycleRoute) await this.recycleQuotaRoute(failoverNext.route)
       return await this.ask(sessionId, {
         system, prompt, signal, route: requestedRoute, model: record.model, kind, retryCliFlags,
         [FAILOVER_ROUTE]: failoverNext.route,

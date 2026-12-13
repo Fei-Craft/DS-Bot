@@ -209,6 +209,17 @@ function codexWindowKind(mins, fallback) {
   return `${Math.round(duration)}m`
 }
 
+// The public view masks all windows while ordinary usage is denied. Keep the
+// provider's reading separate so a later partial update can lift just that mask.
+const unmaskedWindows = new WeakMap()
+const rawWindow = window => unmaskedWindows.get(window) ?? window
+function maskWindow(window) {
+  if (window.disabled) return window
+  const masked = { ...window, disabled: true, remainingFraction: null }
+  unmaskedWindows.set(masked, window)
+  return masked
+}
+
 export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = false } = {}) {
   if (payload === undefined || payload === null || typeof payload !== 'object') {
     return { status: 'error', error: 'invalid-response' }
@@ -223,7 +234,8 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
     return { status: 'ok', groups: [], ...(textOrNull(snapshot.planType) ? { planType: textOrNull(snapshot.planType) } : {}), source }
   }
   const planType = textOrNull(snapshot.planType)
-  const ordinaryUsageDisallowed = snapshot.ordinaryUsageAllowed === false || payload.ordinaryUsageAllowed === false
+  const ordinaryUsageAllowed = snapshot.ordinaryUsageAllowed === false || payload.ordinaryUsageAllowed === false
+    ? false : snapshot.ordinaryUsageAllowed ?? payload.ordinaryUsageAllowed
   const isMonthlyPlan = planType === 'free' || planType === 'go'
   const windows = []
   const seen = new Set()
@@ -234,7 +246,7 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
     const key = `${window}:${label ?? ''}`
     if (seen.has(key)) return
     seen.add(key)
-    const disabled = ordinaryUsageDisallowed || raw.disabled === true
+    const disabled = raw.disabled === true
     windows.push({
       window,
       ...(label !== null ? { label } : {}),
@@ -246,7 +258,7 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
   addWindow(snapshot.primary, isMonthlyPlan ? MONTHLY_MINS : 300)
   addWindow(snapshot.secondary, WEEKLY_MINS)
   if (snapshot.individualLimit && typeof snapshot.individualLimit.remainingPercent === 'number' && Number.isFinite(snapshot.individualLimit.remainingPercent)) {
-    const disabled = ordinaryUsageDisallowed || snapshot.individualLimit.disabled === true
+    const disabled = snapshot.individualLimit.disabled === true
     const remaining = disabled ? null : clamp01(snapshot.individualLimit.remainingPercent / 100)
     if (windows.length === 0) {
       windows.push({
@@ -257,12 +269,13 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
       })
     }
   }
-  const groups = windows.length > 0 ? [{ label: null, description: null, windows }] : []
+  const visible = ordinaryUsageAllowed === false ? windows.map(maskWindow) : windows
+  const groups = visible.length > 0 ? [{ label: null, description: null, windows: visible }] : []
   return {
     status: 'ok',
     groups,
     ...(planType !== null ? { planType } : {}),
-    ...(ordinaryUsageDisallowed ? { ordinaryUsageAllowed: false } : {}),
+    ...(typeof ordinaryUsageAllowed === 'boolean' ? { ordinaryUsageAllowed } : {}),
     source,
   }
 }
@@ -820,11 +833,13 @@ export async function probeGrokQuota(path, { signal, timeoutMs = GROK_TIMEOUT_MS
 const quotaView = (result, fetchedAt = null, extras = {}) => ({
   status: result.status,
   fetchedAt,
-  groups: result.groups ?? [],
+  groups: result.ordinaryUsageAllowed === false
+    ? (result.groups ?? []).map(group => ({ ...group, windows: group.windows.map(maskWindow) }))
+    : result.groups ?? [],
   unsupportedReason: result.unsupportedReason ?? null,
   error: result.error ?? null,
   ...(result.planType ? { planType: result.planType } : {}),
-  ...(result.ordinaryUsageAllowed === false ? { ordinaryUsageAllowed: false } : {}),
+  ...(typeof result.ordinaryUsageAllowed === 'boolean' ? { ordinaryUsageAllowed: result.ordinaryUsageAllowed } : {}),
   ...(extras.stale ? { stale: true, staleError: extras.staleError ?? null } : {}),
   ...(extras.source ?? result.source ? { source: extras.source ?? result.source } : {}),
 })
@@ -851,19 +866,21 @@ export class QuotaProbes {
     if (!route || !Array.isArray(windows) || windows.length === 0) return null
     const checkedAt = this.now()
     const prev = this.lastGood.get(route)
-    const mergedWindows = [...(prev?.groups?.[0]?.windows ?? [])]
+    const mergedWindows = (prev?.groups?.[0]?.windows ?? []).map(rawWindow)
     for (const incoming of windows) {
       const idx = mergedWindows.findIndex(w => w.window === incoming.window && (w.label ?? null) === (incoming.label ?? null))
-      if (idx === -1) mergedWindows.push(incoming)
-      else mergedWindows[idx] = incoming
+      if (idx === -1) mergedWindows.push(rawWindow(incoming))
+      else mergedWindows[idx] = rawWindow(incoming)
     }
     const groups = [{ label: null, description: null, windows: mergedWindows }]
     const resolvedPlan = planType ?? prev?.planType ?? null
-    const disallowed = ordinaryUsageAllowed === false
-    const good = { fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live', ...(disallowed ? { ordinaryUsageAllowed: false } : {}) }
+    const good = {
+      fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live',
+      ordinaryUsageAllowed: ordinaryUsageAllowed ?? prev?.ordinaryUsageAllowed,
+    }
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
-    const view = quotaView({ status: 'ok', groups, planType: resolvedPlan, source: 'live', ...(disallowed ? { ordinaryUsageAllowed: false } : {}) }, checkedAt)
+    const view = quotaView({ status: 'ok', ...good }, checkedAt)
     this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
     return view
   }
@@ -886,7 +903,7 @@ export class QuotaProbes {
         if (signal.aborted) {
           const good = this.lastGood.get(route)
           return good
-            ? quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
+            ? quotaView({ status: 'ok', ...good }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
         }
         const checkedAt = this.now()
@@ -897,6 +914,7 @@ export class QuotaProbes {
             groups: result.groups ?? [],
             planType: result.planType ?? null,
             source: result.source ?? null,
+            ordinaryUsageAllowed: result.ordinaryUsageAllowed,
           }
           this.lastGood.set(route, good)
           const view = quotaView(result, checkedAt)
@@ -912,7 +930,7 @@ export class QuotaProbes {
           // reports `rate_limits_available: false` while real turns stream `rate_limit_event`).
           const good = this.lastGood.get(route)
           if (good?.source === 'live' && result.unsupportedReason === 'api-key') {
-            const view = quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt)
+            const view = quotaView({ status: 'ok', ...good }, good.fetchedAt)
             this.cache.set(route, { checkedAt, retryAt: checkedAt + ttl, view })
             return view
           }
@@ -929,7 +947,7 @@ export class QuotaProbes {
         const good = this.lastGood.get(route)
         const view = good !== undefined
           ? quotaView(
-              { status: 'ok', groups: good.groups, planType: good.planType, source: good.source },
+              { status: 'ok', ...good },
               good.fetchedAt,
               { stale: true, staleError: result.error ?? 'probe-failed' },
             )

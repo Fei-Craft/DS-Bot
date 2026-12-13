@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { QuotaFailoverPool, quotaViewProvesHealthy } from '../src/host/local-agents/failover.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { parseCodexRateLimits } from '../src/host/local-agents/quota.js'
+import { readRouteAccountFingerprint } from '../src/host/local-agents/accounts.js'
+import { parseCodexRateLimits, QuotaProbes } from '../src/host/local-agents/quota.js'
 import { install as installStore } from '../src/host/store.js'
 import { install as installTurns } from '../src/host/turns.js'
 
@@ -94,7 +95,7 @@ function makeTestHost({
       listProviders: () => [],
       registerAdapter(_routes, adapter) {
         registeredAdapter = adapter
-        return () => {}
+        return Object.assign(() => {}, { replace() {} })
       },
     },
   }
@@ -134,8 +135,8 @@ function makeTestHost({
   installLocalAgents(rt, {
     now,
     userHome,
-    env: { ...process.env, CODEX_HOME: codexHome, HOME: userHome },
-    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : cmd === 'agy' ? '/usr/local/bin/agy' : undefined),
+    env: { CODEX_HOME: codexHome, HOME: userHome },
+    findExecutable: cmd => ['codex', 'agy'].includes(cmd) ? join(home, 'mock-cli', cmd) : undefined,
     probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
     probeSignIn: async () => true,
     refreshSearchDirs: async () => {},
@@ -166,7 +167,8 @@ function makeTestHost({
       async prompt(session) {
         spawnCounts.prompts += 1
         const mode = quotaBehavior(route)
-        if (mode === 'quota') {
+        if (mode === 'partial') session.push({ type: 'text', text: 'partial output' })
+        if (mode === 'quota' || mode === 'partial') {
           session.push({ type: 'error', error: { message: 'Usage limit reached. Resets in 20m.' } })
           return
         }
@@ -219,6 +221,12 @@ function makeTestHost({
     get saveCount() { return saveCount },
     runTurn,
     emitTurnEndError,
+    complete(sessionId, provider) {
+      const session = { id: sessionId, requestHeader: () => ({ config: { provider, model: 'default' } }) }
+      for (const fn of listeners.get('session/event') ?? []) {
+        fn(session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+      }
+    },
     dispose,
   }
 }
@@ -584,3 +592,293 @@ test('multi-bot/profile isolation, read-only safety, and unknown-fingerprint fai
   assert.equal(host.rt.state.bots.bWork.blocked?.code, 'LOCAL_AGENT_QUOTA', 'isolated @work profile bot stays blocked')
   assert.equal(host.rt.state.bots.bAgy.blocked?.code, 'LOCAL_AGENT_QUOTA', 'Antigravity bot stays blocked')
 })
+
+const primary = 'local-codex-cli'
+const backup = 'local-codex-cli@work'
+const quotaError = { code: 'LOCAL_AGENT_QUOTA', message: 'Usage limit reached. Resets in 20m.' }
+const fixtureTime = Date.parse('2026-12-13T08:00:00Z')
+
+async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-quota-r2-'))
+  const home = join(root, 'host')
+  const userHome = join(root, 'user')
+  const codexHome = join(userHome, '.codex')
+  const work = join(root, 'work')
+  mkdirSync(home)
+  const change = (id, route = primary) => writeCodexAuth(route === backup ? work : codexHome, { accountId: id, sub: id })
+  change('first')
+  if (profile) change('sibling', backup)
+  const bot = { id: 'b', name: 'Bot', sessionId: 's', model: primary + '/default', ...(blocked ? { blocked } : {}) }
+  const host = makeTestHost({
+    home, userHome, codexHome, bots: { b: bot }, quotaBehavior, readOnly, now: () => fixtureTime,
+    profiles: profile ? [{ id: 'work', baseRoute: primary, name: 'Work', configDir: work }] : [],
+  })
+  t.after(async () => {
+    await host.dispose()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  return { ...host, bot, change, home, userHome, codexHome, state: host.rt.state.localAgents }
+}
+
+test('R2 refresh retains the base and profile cooldowns and the archived account', async t => {
+  const { rt, adapter, state, change } = await quotaHost(t, { profile: true })
+  const exhaust = route => adapter.deps.onQuotaExhausted(route, { error: quotaError })
+  exhaust(primary)
+  change('second')
+  rt.reconcileLocalAgentQuota(primary)
+  exhaust(primary)
+  exhaust(backup)
+  const saved = structuredClone(state.quotaCooldowns)
+  const list = await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.ok(list.detected.find(a => a.route === primary).cooldown)
+  assert.ok(list.profiles.find(a => a.route === backup).cooldown)
+  change('first')
+  rt.reconcileLocalAgentQuota(primary)
+  assert.equal(Object.keys(state.quotaCooldowns.byAccount).length, 3)
+  assert.deepEqual(state.quotaCooldowns.byAccount, saved.byAccount)
+  assert.ok(rt.localAgentQuotaBlockMeta(primary).cooldownUntil)
+})
+
+for (const method of ['stream', 'ask']) {
+  test(`R2 ${method} quota belongs to the account that started the request`, async t => {
+    const host = await quotaHost(t, { quotaBehavior: () => { host.change('second'); return 'quota' } })
+    const { rt, adapter, state, bot } = host
+    const original = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+    const run = () => method === 'stream' ? host.runTurn('s', primary)
+      : adapter.ask('s', { route: primary, model: 'default', prompt: 'hello', system: '' })
+    await assert.rejects(run, { code: 'LOCAL_AGENT_QUOTA' })
+    const entry = Object.values(state.quotaCooldowns.byAccount)[0]
+    assert.equal(entry.accountFingerprint, original)
+    if (bot.blocked) assert.equal(bot.blocked.accountFingerprint, original)
+    rt.reconcileLocalAgentQuota(primary)
+    assert.equal(bot.blocked, undefined)
+    assert.equal(state.quotaCooldowns.byRoute[primary], undefined)
+    host.change('first')
+    rt.reconcileLocalAgentQuota(primary)
+    assert.equal(rt.localAgentQuotaBlockMeta(primary).cooldownUntil, entry.cooldownUntil)
+  })
+
+  test(`R2 ${method} late success does not clear a different account's block on return`, async t => {
+    const host = await quotaHost(t, { quotaBehavior: () => {
+      host.change('first')
+      host.bot.blocked = { ...original }
+      return 'ok'
+    } })
+    const { rt, adapter, bot, state } = host
+    adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+    const original = { code: quotaError.code, provider: primary, sessionId: 's', ...rt.localAgentQuotaBlockMeta(primary) }
+    host.change('second')
+    rt.reconcileLocalAgentQuota(primary)
+    if (method === 'stream') {
+      await host.runTurn('s', primary)
+      host.complete('s', primary)
+    } else await adapter.ask('s', { route: primary, model: 'default', prompt: 'hello', system: '' })
+    rt.reconcileLocalAgentQuota(primary)
+    assert.deepEqual(bot.blocked, original)
+    assert.equal(state.quotaCooldowns.byRoute[primary]?.accountFingerprint, original.accountFingerprint)
+  })
+}
+
+for (const late of [true, false]) {
+  test(`R2 a switch during a stream cannot block the new account on ${late ? 'a late quota error' : 'worker exit'}`, async t => {
+    const host = await quotaHost(t, { quotaBehavior: () => {
+      host.change('second')
+      host.rt.reconcileLocalAgentQuota(primary)
+      return 'quota'
+    } })
+    const before = host.rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+    // Either the worker exits first or an already queued quota event wins.
+    const closing = Promise.withResolvers()
+    if (late) host.adapter.closeRoute = () => closing.promise
+    try {
+      await assert.rejects(() => host.runTurn('s', primary), { code: late ? 'LOCAL_AGENT_QUOTA' : 'LOCAL_AGENT_EXIT' })
+      assert.equal(host.bot.blocked, undefined)
+      if (late) assert.equal(Object.values(host.state.quotaCooldowns.byAccount)[0].accountFingerprint, before)
+    } finally {
+      closing.resolve()
+      await host.rt.reconcileLocalAgentQuota(primary)
+    }
+  })
+}
+
+test('R2 an old exhaustion after a resync cannot replace the current cooldown', () => {
+  const pool = new QuotaFailoverPool({ now: () => fixtureTime })
+  pool.syncAccount(primary, 'first')
+  pool.syncAccount(primary, 'second')
+  const current = pool.markExhausted(primary, { accountFingerprint: 'second', error: quotaError })
+  pool.markExhausted(primary, { accountFingerprint: 'first', error: quotaError })
+  assert.deepEqual(pool.cooldownOf(primary), current)
+  assert.equal(Object.keys(pool.exportState().byAccount).length, 2)
+})
+
+for (const method of ['stream', 'ask', 'standby']) {
+  test(`R2 ${method} recycles a changed sibling before use, never on standby`, async t => {
+    const host = await quotaHost(t, { profile: true, quotaBehavior: route => {
+      if (route === backup) return 'ok'
+      host.change('replacement', backup)
+      return method === 'standby' ? 'partial' : 'quota'
+    } })
+    const { adapter } = host
+    adapter.deps.onQuotaExhausted(backup, { error: quotaError })
+    const closed = []
+    const closeRoute = adapter.closeRoute.bind(adapter)
+    adapter.closeRoute = async (route, ...args) => { closed.push(route); await closeRoute(route, ...args) }
+    if (method === 'standby') {
+      await assert.rejects(() => host.runTurn('s', primary), { code: 'LOCAL_AGENT_QUOTA' })
+      assert.equal(closed.includes(backup), false)
+    }
+    const result = method === 'ask'
+      ? await adapter.ask('s', { route: primary, model: 'default', prompt: 'hello', system: '' })
+      : await host.runTurn('s', primary)
+    assert.equal(result, 'ok-from-' + backup)
+    assert.equal(closed.filter(route => route === backup).length, 1)
+  })
+}
+
+test('R2 legacy quota blocks recover without removing a current cooldown', async t => {
+  const legacy = () => ({ code: quotaError.code, provider: primary, sessionId: 's', at: fixtureTime - 1000 })
+  const { bot, rt, adapter } = await quotaHost(t, { blocked: legacy() })
+  assert.equal(bot.blocked, undefined, 'a legacy block with no active cooldown must not survive upgrade')
+  adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+  bot.blocked = legacy()
+  rt.reconcileLocalAgentQuota(primary)
+  assert.ok(bot.blocked, 'a real cooldown still blocks')
+})
+
+test('R2 the last rollback write is cleared only after route shutdown', async t => {
+  const { adapter, rt, state, change } = await quotaHost(t)
+  adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+  const record = { route: primary, cliSessionId: 'previous' }
+  state.sessions.s = record
+  const closing = Promise.withResolvers()
+  let started = false
+  adapter.closeRoute = async () => {
+    started = true
+    await closing.promise
+    state.sessions.s = { ...record }
+  }
+  change('second')
+  const pending = rt.reconcileLocalAgentQuota(primary)
+  try {
+    assert.equal(state.sessions.s, record)
+    assert.equal(started, true)
+  } finally { closing.resolve() }
+  await pending
+  assert.equal(state.sessions.s, undefined)
+})
+
+test('R2 newest readable Antigravity identity wins over legacy files', async t => {
+  const { rt, userHome } = await quotaHost(t)
+  const route = 'local-antigravity'
+  writeAgyToken(userHome, { sub: 'old' })
+  const before = rt.localAgentQuotaBlockMeta(route).accountFingerprint
+  const folder = join(userHome, '.gemini', 'antigravity-acp')
+  mkdirSync(folder, { recursive: true })
+  const newer = join(folder, 'acp_token.json')
+  writeFileSync(newer, JSON.stringify({ sub: 'new' }))
+  utimesSync(newer, 2_000_000_000, 2_000_000_000)
+  assert.notEqual(rt.localAgentQuotaBlockMeta(route).accountFingerprint, before)
+  writeFileSync(newer, '{')
+  assert.equal(rt.localAgentQuotaBlockMeta(route).accountFingerprint, before)
+})
+
+for (const [id, variable, dir, filename, identity] of [
+  ['codex-cli', 'OPENAI_API_KEY', '.codex', 'auth.json', { account_id: 'local' }],
+  ['claude-code', 'ANTHROPIC_API_KEY', '.claude', '.credentials.json', { claudeAiOauth: { accountUuid: 'local' } }],
+  ['grok-cli', 'XAI_API_KEY', '.grok', 'auth.json', { work: { email: 'local@example.test' } }],
+]) {
+  if (id !== 'codex-cli') test(`R2 ${id} file identity survives token refresh and detects a switch`, async t => {
+    const { home, userHome } = await quotaHost(t)
+    const profileDir = join(userHome, dir)
+    mkdirSync(profileDir, { recursive: true })
+    const read = (account, token) => {
+      const value = id === 'claude-code'
+        ? { claudeAiOauth: { accountUuid: account, accessToken: token } }
+        : { work: { email: account + '@example.test', key: token } }
+      writeFileSync(join(profileDir, filename), JSON.stringify(value))
+      return readRouteAccountFingerprint({ id, profile: true, profileDir }, { home: userHome, env: {}, stateDir: home })
+    }
+    const original = read('first', 'one')
+    assert.ok(original)
+    assert.equal(read('first', 'two'), original)
+    assert.notEqual(read('second', 'three'), original)
+  })
+
+  test(`R2 ${id} detects configured identities without crossing profile boundaries`, async t => {
+    const { home, userHome } = await quotaHost(t)
+    const spec = { id }
+    const read = (config, env = {}) => readRouteAccountFingerprint(config, { home: userHome, env, stateDir: home })
+    const file = join(userHome, dir, filename)
+    if (id === 'codex-cli') unlinkSync(file)
+    const first = read(spec, { [variable]: 'fixture-one' })
+    assert.ok(first)
+    assert.notEqual(read(spec, { [variable]: 'fixture-two' }), first)
+    assert.equal(read({ ...spec, env: { [variable]: 'fixture-one' } }, { [variable]: 'fixture-two' }), first)
+    assert.equal(read({ ...spec, profile: true, profileDir: join(home, 'empty') }, { [variable]: 'fixture-one' }), null)
+    mkdirSync(join(userHome, dir), { recursive: true })
+    writeFileSync(file, JSON.stringify(identity))
+    assert.ok(read(spec))
+    assert.notEqual(read(spec), first)
+  })
+}
+
+test('R2 fingerprints persist per host with a private key and read-only hosts do not create one', async t => {
+  const first = await quotaHost(t)
+  const second = await quotaHost(t)
+  const fingerprint = host => host.rt.localAgentQuotaBlockMeta(primary)?.accountFingerprint
+  const a = fingerprint(first)
+  assert.ok(a)
+  assert.notEqual(fingerprint(second), a)
+  const key = join(first.home, 'quota-fingerprint.key')
+  if (process.platform !== 'win32') assert.equal(statSync(key).mode & 0o777, 0o600)
+  assert.equal(readRouteAccountFingerprint({ id: 'codex-cli' }, { home: first.userHome, stateDir: first.home, env: {}, readOnly: true }), a)
+  const viewer = await quotaHost(t, { readOnly: () => 'read-only' })
+  assert.equal(fingerprint(viewer), undefined)
+  assert.throws(() => statSync(join(viewer.home, 'quota-fingerprint.key')), { code: 'ENOENT' })
+})
+
+const liveQuota = (allowed, secondary = false, disabled = false) => parseCodexRateLimits({
+  primary: { usedPercent: 20, windowDurationMins: 300 },
+  ...(secondary ? { secondary: { usedPercent: 30, windowDurationMins: 10080, disabled } } : {}),
+  ...(allowed === undefined ? {} : { ordinaryUsageAllowed: allowed }),
+}, { source: 'live' })
+
+test('R2 partial live readings retain ordinary usage denial until explicit recovery', () => {
+  const probes = new QuotaProbes()
+  const denied = liveQuota(false, true)
+  probes.ingestLive(primary, denied.groups[0].windows, denied)
+  const update = liveQuota(undefined)
+  const partial = probes.ingestLive(primary, update.groups[0].windows, update)
+  assert.equal(partial.ordinaryUsageAllowed, false)
+  assert.ok(partial.groups[0].windows.every(w => w.disabled))
+  assert.equal(quotaViewProvesHealthy(partial), false)
+})
+
+test('R2 single-window recovery clears only disabled flags imposed by the account', () => {
+  for (const explicit of [false, true]) {
+    const probes = new QuotaProbes()
+    const denied = liveQuota(false, true, explicit)
+    probes.ingestLive(primary, denied.groups[0].windows, denied)
+    const recovered = liveQuota(true)
+    const view = probes.ingestLive(primary, recovered.groups[0].windows, recovered)
+    assert.equal(view.groups[0].windows[1].disabled, explicit)
+    assert.equal(view.groups[0].windows[1].remainingFraction, explicit ? null : 0.7)
+  }
+})
+
+for (const fallback of ['unsupported', 'error', 'aborted']) {
+  test(`R2 ${fallback} last-good fallback retains ordinary usage denial`, async () => {
+    const probes = new QuotaProbes()
+    await probes.read(primary, { probe: () => liveQuota(false, true) })
+    const pending = probes.read(primary, {
+      refresh: true,
+      probe: () => fallback === 'unsupported' ? { status: 'unsupported', unsupportedReason: 'api-key' } : { status: 'error' },
+    })
+    if (fallback === 'aborted') probes.invalidate(primary, { dropLastGood: false })
+    const view = await pending
+    assert.equal(view.status, 'ok')
+    assert.equal(view.ordinaryUsageAllowed, false)
+    assert.equal(quotaViewProvesHealthy(view), false)
+  })
+}

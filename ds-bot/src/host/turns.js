@@ -2077,7 +2077,7 @@ export function install(rt) {
     })
   }
 
-  const blockBot = (id, session, failure) => {
+  const blockBot = (id, session, failure, quotaAttempt) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || !BLOCKING_CODES.has(failure.code)) return false
     const roomId = (rt.groupOwners.get(id) ?? rt.pastOwners?.get(id))?.roomId
@@ -2086,9 +2086,13 @@ export function install(rt) {
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
     }
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
-    const quotaMeta = failure.code === 'LOCAL_AGENT_QUOTA' && provider
-      ? rt.localAgentQuotaBlockMeta?.(provider)
+    const quotaFailure = failure.code === 'LOCAL_AGENT_QUOTA'
+    // A route change can end the old worker before its queued quota error arrives.
+    const account = provider && (quotaFailure || (quotaAttempt && failure.code === 'LOCAL_AGENT_EXIT'))
+      ? rt.localAgentQuotaBlockMeta?.(provider, quotaAttempt)
       : undefined
+    if (account === null) return false
+    const quotaMeta = quotaFailure ? account : undefined
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
@@ -2397,7 +2401,7 @@ export function install(rt) {
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
     if (blocked?.code === 'LOCAL_AGENT_QUOTA' && typeof blocked.provider === 'string') {
-      rt.reconcileLocalAgentQuota?.(blocked.provider)
+      await rt.reconcileLocalAgentQuota?.(blocked.provider)
     }
     const targetId = sessionId ?? (roomId === undefined || roomId === blocked?.roomId ? blocked?.sessionId : undefined)
     const targetRoom = roomId ?? rt.groupOwners.get(targetId)?.roomId
@@ -3115,6 +3119,8 @@ export function install(rt) {
         break
       }
       case 'turn/end': {
+        const quotaAttempt = entry.quotaAttempt
+        delete entry.quotaAttempt
         entry.quietHandoffPending = false
         setActivity(id, undefined)
         const cut = entry.cut
@@ -3245,14 +3251,21 @@ export function install(rt) {
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
           if (watched) rememberFailure(id, turn, failure, session)
-          if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
+          if (blockBot(id, session, failure, quotaAttempt) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
           rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
-          unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
+          const bot = rt.botOf(rt.selfOf(id))
+          const blocked = bot?.blocked
+          // A late success is evidence only for the account that served the turn.
+          if (blocked?.code !== 'LOCAL_AGENT_QUOTA' || !quotaAttempt
+            || (blocked.provider === quotaAttempt.route && blocked.accountFingerprint === quotaAttempt.accountFingerprint
+              && !rt.localAgentQuotaBlockMeta?.(blocked.provider, quotaAttempt)?.cooldownUntil)) {
+            unblockBot(bot, id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
+          }
           // Reasoning markup a gateway inlined comes off before the pass test:
           // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
           const rawReply = stripReasoning(texts.join('\n\n').trim())
