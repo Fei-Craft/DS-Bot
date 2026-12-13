@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { parse } from 'yaml'
@@ -13,10 +13,8 @@ test('probe the PATH runner, preserve command arguments and retire stale overlay
   const dir = mkdtempSync('/tmp/appimage runner ')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const profile = { dir: join(dir, 'ds-bot'), layers: [], patches: [{ insert: [local] }] }
-  const bash = join(dir, 'bash')
   const bwrap = join(dir, 'bwrap')
   const log = join(dir, 'args')
-  symlinkSync(spawnSync('bash', ['-pc', 'printf %s "$BASH"'], { encoding: 'utf8' }).stdout, bash)
   writeFileSync(bwrap, `#!${process.execPath}
 require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)))
 `, { mode: 0o755 })
@@ -30,7 +28,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.
     assert.deepEqual(args().slice(-8), ['--tmpfs', '/tmp', ...bind, '--', node, '-v'])
     const [{ config }] = parse(readFileSync(file, 'utf8'))
     const [program, ...prefix] = config.runnerCommand
-    assert.equal(program, bash)
+    assert.equal(program, '/bin/sh')
     assert.equal(prefix.at(-2), bwrap)
     const run = options => {
       const result = spawnSync(program, [...prefix, ...options, ...command], { encoding: 'utf8', env: { PATH: dir } })
@@ -38,10 +36,11 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.
       return args()
     }
     const workspace = ['--bind', '/work', '/work']
-    assert.deepEqual(run(['--tmpfs', '/tmp', ...workspace]), ['--tmpfs', '/tmp', ...bind, ...workspace, ...command])
+    assert.deepEqual(run(['--tmpfs', '/tmp', ...workspace]), ['--tmpfs', '/tmp', ...workspace, ...bind, ...command])
     assert.deepEqual(run([]), command)
   }
 
+  const warn = t.mock.method(console, 'warn', () => {})
   const node = join('/tmp/.mount_DS-Bot123', nodePath)
   const custom = { ...profile, patches: [{ insert: [{ ...local, config: { runnerCommand: ['custom'] } }] }] }
   for (const [current, executable, path = dir] of [
@@ -58,6 +57,25 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.
   writeFileSync(bwrap, `#!${process.execPath}\nprocess.exit(1)\n`)
   assert.deepEqual(appImageSandboxPatch(profile, node, dir), [])
   assert.equal(existsSync(file), false)
+  assert.equal(warn.mock.callCount(), 0)
+
+  // Native read-only bwrap works but running the bundled Node fails.
+  writeFileSync(bwrap, `#!${process.execPath}\nprocess.exit(process.argv.at(-1) === 'true' ? 0 : 1)\n`)
+  assert.deepEqual(appImageSandboxPatch(profile, node, dir), [])
+  assert.equal(warn.mock.callCount(), 1)
+  assert.match(warn.mock.calls[0].arguments[0], /workspace-write/)
+
+  const marker = join(dir, 'first-probe')
+  writeFileSync(bwrap, `#!${process.execPath}
+const fs = require('node:fs')
+const marker = ${JSON.stringify(marker)}
+if (!fs.existsSync(marker)) {
+  fs.writeFileSync(marker, '')
+  process.exit(1)
+}
+`)
+  assert.deepEqual(appImageSandboxPatch(profile, node, dir), [file])
+  assert.equal(warn.mock.callCount(), 1)
 })
 
 test('AppImage Node runs read-only alongside a writable workspace and private tmp', { skip: process.platform !== 'linux' }, async t => {
@@ -72,9 +90,8 @@ test('AppImage Node runs read-only alongside a writable workspace and private tm
   const home = temp('appimage-home-')
   const workspace = temp('sandbox workspace ')
   const profile = { dir: join(home, 'ds-bot'), layers: [], patches: [{ insert: [local] }] }
-  for (const mount of [temp('.mount_DS-Bot'), join(parent, '.mount_DS-Bot123'), temp('appimage_extracted_')]) {
+  for (const mount of [temp('.mount_DS-Bot'), join(parent, '.mount_DS-Bot123'), join(parent, 'appimage_extracted_test')]) {
     const node = join(mount, nodePath)
-    assert.deepEqual(appImageSandboxPatch(profile, node), [])
     mkdirSync(dirname(node), { recursive: true })
     copyFileSync(process.execPath, node)
     const [file] = appImageSandboxPatch(profile, node)
@@ -82,19 +99,26 @@ test('AppImage Node runs read-only alongside a writable workspace and private tm
     const { Context } = await import('@deepseek-ai/cordis')
     const { LocalSandboxProvider } = await import('@deepseek-ai/dsh-sandbox-local')
     const provider = new LocalSandboxProvider(new Context(), { probeTimeoutMs: 5000, ...config })
-    const run = async (mode, ...command) => {
-      const { argv } = await provider.confine(command, { mode, workspaceRoot: workspace })
-      return spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' })
+    const run = async (policy, ...command) => {
+      const { argv } = await provider.confine(command, policy)
+      return spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: { PATH: '' } })
     }
-    const result = await run('workspace-write', node, '-e', `
-      const fs = require('node:fs')
-      const assert = require('node:assert/strict')
-      assert.equal(fs.existsSync(process.argv[1]), false)
-      assert.throws(() => fs.writeFileSync(process.execPath + '.test', ''), { code: 'EROFS' })
-      fs.writeFileSync(process.argv[2], 'ok')
-    `, home, join(workspace, 'result'))
-    assert.equal(result.status, 0, result.stderr)
-    assert.ok(existsSync(join(workspace, 'result')))
-    assert.equal((await run('read-only', '/bin/echo', '--tmpfs', '/tmp')).stdout, '--tmpfs /tmp\n')
+    for (const policy of [
+      { workspaceRoot: workspace },
+      { workspaceRoot: parent },
+      { workspaceRoot: workspace, additionalWritableRoots: [parent] },
+    ]) {
+      const result = await run({ mode: 'workspace-write', ...policy }, node, '-e', `
+        const fs = require('node:fs')
+        const assert = require('node:assert/strict')
+        assert.equal(fs.existsSync(process.argv[1]), false)
+        assert.throws(() => fs.writeFileSync(process.execPath + '.test', ''), { code: 'EROFS' })
+        fs.writeFileSync(process.argv[2], 'ok')
+      `, home, join(policy.workspaceRoot, 'result'))
+      assert.equal(result.status, 0, result.stderr)
+      assert.ok(existsSync(join(policy.workspaceRoot, 'result')))
+    }
+    const readOnly = await run({ mode: 'read-only', workspaceRoot: workspace }, '/bin/echo', '--tmpfs', '/tmp')
+    assert.equal(readOnly.stdout, '--tmpfs /tmp\n')
   }
 })

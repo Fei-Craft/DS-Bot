@@ -1,14 +1,27 @@
-#!/usr/bin/env bash
-# DSH appends bwrap options, then -- and the command. Never interpret
-# command arguments as mount options, even when they contain --tmpfs.
+#!/bin/sh
 bwrap=$1
 mount=$2
 shift 2
-for ((i = 1; i <= $#; i++)); do
-  [[ ${!i} == -- ]] && break
-  next=$((i + 1))
-  if [[ ${!i} == --tmpfs && ${!next} == /tmp ]]; then
-    exec "$bwrap" "${@:1:next}" --ro-bind "$mount" "$mount" "${@:next+1}"
+
+# Rotate the original argv once, preserving empty arguments and quoting.
+# Bind last so a writable workspace containing the extracted app cannot
+# mask its read-only mount. Stop inspecting options at the first --.
+options=yes
+previous=
+private_tmp=no
+for arg do
+  shift
+  if [ "$options" = yes ]; then
+    if [ "$arg" = -- ]; then
+      options=no
+      if [ "$private_tmp" = yes ]; then
+        set -- "$@" --ro-bind "$mount" "$mount"
+      fi
+    elif [ "$previous" = --tmpfs ] && [ "$arg" = /tmp ]; then
+      private_tmp=yes
+    fi
+    previous=$arg
   fi
+  set -- "$@" "$arg"
 done
 exec "$bwrap" "$@"

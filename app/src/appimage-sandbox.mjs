@@ -42,15 +42,29 @@ export function appImageSandboxPatch(profile, executable = process.execPath, pat
 
   // A custom runner bypasses DSH's Linux backend selection. Leave it in
   // charge (including Landlock fallback) unless this runner actually works.
-  const bash = findProgram('bash', path)
   const bwrap = findProgram('bwrap', path)
-  if (!bash || !bwrap) return skip()
-  const runnerCommand = [bash, '-p', runner, bwrap, mount]
-  const probe = spawnSync(runnerCommand[0], [
-    ...runnerCommand.slice(1), '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid',
-    '--proc', '/proc', '--die-with-parent', '--tmpfs', '/tmp', '--', executable, '-v',
-  ], { stdio: 'ignore', timeout: local.config?.probeTimeoutMs ?? 5000 })
-  if (probe.status !== 0) return skip()
+  if (!bwrap) return skip()
+  const runnerCommand = ['/bin/sh', runner, bwrap, mount]
+  const base = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent']
+  const timeout = local.config?.probeTimeoutMs
+  const deadline = performance.now() + (Number.isSafeInteger(timeout) && timeout > 0 ? timeout : 5000)
+  const works = (program, args) => {
+    const remaining = Math.ceil(deadline - performance.now())
+    return remaining > 0 && spawnSync(program, args, { stdio: 'ignore', timeout: remaining }).status === 0
+  }
+  const probe = () => works(runnerCommand[0], [
+    ...runnerCommand.slice(1), ...base, '--tmpfs', '/tmp', '--', executable, '-v',
+  ])
+  if (!probe()) {
+    // DSH probes only read-only mode. If that works, it can still select
+    // unmodified bwrap and hide Node again in workspace-write mode.
+    if (!works(bwrap, [...base, '--', 'true'])) return skip()
+    // Retry once after a transient startup failure before giving up the overlay.
+    if (!probe()) {
+      console.warn('AppImage sandbox probe failed. DSH may select bwrap without access to the bundled Node runtime in workspace-write mode.')
+      return skip()
+    }
+  }
 
   const config = { ...local.config, runnerCommand, runnerFailureSignatures: ['bwrap: '] }
   writeFileSync(file, dump([{ id: local.id, name: local.name, config }], { schema: entryListSchema }))
