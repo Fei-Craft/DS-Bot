@@ -100,8 +100,47 @@ function estimateSessionLogBytes(log) {
 // Scoped per `feed` instance so different sessions/tests never share cached logs,
 // while switching Bots or visiting Settings and returning paints instantaneously.
 const feedSessionLogCaches = new WeakMap()
-// Only the exact cached log can reuse measured row heights. Evicting it also releases them.
-const cachedRowHeights = new WeakMap()
+// Per-session bounded LRU cache of measured committed row heights keyed by stable `row.key`,
+// paired with the container width at measurement time so long (>250 events), streaming, cold,
+// and incrementally updated sessions restore accurately without width-change pollution.
+const MAX_ROW_HEIGHT_SESSIONS = 100
+const MAX_ROW_HEIGHT_ENTRIES = 500
+const sessionRowHeights = new Map()
+
+function readCachedRowHeights(sessionId, width) {
+  if (!sessionId || !(width > 0)) return null
+  const entry = sessionRowHeights.get(sessionId)
+  if (!entry || Math.abs(entry.width - width) > 1) return null
+  sessionRowHeights.delete(sessionId)
+  sessionRowHeights.set(sessionId, entry)
+  return new Map(entry.map)
+}
+
+function writeCachedRowHeights(sessionId, width, measuredMap) {
+  if (!sessionId || !(width > 0) || !measuredMap) return
+  let entry = sessionRowHeights.get(sessionId)
+  if (!entry || Math.abs(entry.width - width) > 1) {
+    entry = { width, map: new Map() }
+  } else {
+    entry.width = width
+    sessionRowHeights.delete(sessionId)
+  }
+  for (const [key, height] of measuredMap) {
+    if (entry.map.has(key)) entry.map.delete(key)
+    entry.map.set(key, height)
+  }
+  while (entry.map.size > MAX_ROW_HEIGHT_ENTRIES) {
+    const oldest = entry.map.keys().next().value
+    if (oldest === undefined) break
+    entry.map.delete(oldest)
+  }
+  sessionRowHeights.set(sessionId, entry)
+  while (sessionRowHeights.size > MAX_ROW_HEIGHT_SESSIONS) {
+    const oldest = sessionRowHeights.keys().next().value
+    if (oldest === undefined) break
+    sessionRowHeights.delete(oldest)
+  }
+}
 
 function getSessionLogCache(feed, fallbackRef) {
   if (feed && typeof feed === 'object') {
@@ -1994,7 +2033,7 @@ export function SessionTranscript({
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
-  scrollerRef, following = true,
+  scrollerRef, following = true, initialScrollTop,
   onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
@@ -2008,11 +2047,11 @@ export function SessionTranscript({
   // measures real rendered DOM heights (via commit + ResizeObserver) into `measuredHeightsRef`,
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
-  const measuredHeightsRef = useRef({ sessionId: null, map: new Map() })
+  const measuredHeightsRef = useRef({ sessionId: null, width: 0, map: new Map() })
   const heightsDirtyRef = useRef(false)
   const anchorRef = useRef(null)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
-    measuredHeightsRef.current = { sessionId, map: new Map() }
+    measuredHeightsRef.current = { sessionId, width: 0, map: new Map() }
     heightsDirtyRef.current = false
     anchorRef.current = null
   }
@@ -2034,16 +2073,36 @@ export function SessionTranscript({
   const mountedSessionRef = useRef(null)
   const preparing = canVirtualize && !activeMetrics.height
     && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
-  const prepareWindow = (node, scrollTop) => {
-    const height = node.clientHeight
-    if (!height) return
-    const cached = cachedRowHeights.get(log)
-    if (cached && cached.width === node.clientWidth) {
-      measuredHeightsRef.current.map = new Map(cached.map)
+  const initialScrollTopRef = useRef(initialScrollTop)
+  initialScrollTopRef.current = initialScrollTop
+  const initVirtualWindow = useCallback((node) => {
+    const height = node?.clientHeight || 0
+    if (!height) return false
+    const width = node.clientWidth || 0
+    const cached = readCachedRowHeights(sessionId, width)
+    if (cached) {
+      measuredHeightsRef.current = { sessionId, width, map: cached }
+    } else if (width > 0) {
+      measuredHeightsRef.current.width = width
     }
     const flowTop = node.querySelector('[data-bt-flow]')?.offsetTop ?? 0
+    const scrollTop = Number.isFinite(initialScrollTopRef.current)
+      ? initialScrollTopRef.current
+      : (node.scrollTop || 0)
     setViewportMetrics({ sessionId, scrollTop, height, flowTop })
-  }
+    return true
+  }, [sessionId])
+  useLayoutEffect(() => {
+    if (!preparing) return
+    const node = scrollerRef?.current
+    if (!node) return
+    initVirtualWindow(node)
+  }, [preparing, scrollerRef, initVirtualWindow])
+  const onDeferStateRef = useRef(onDeferState)
+  onDeferStateRef.current = onDeferState
+  useLayoutEffect(() => () => {
+    onDeferStateRef.current?.(false, 0, 0, false, false)
+  }, [])
 
   const measureFlowRowsRef = useRef(null)
   const scheduleSyncRef = useRef(null)
@@ -2060,6 +2119,10 @@ export function SessionTranscript({
     let rafId = 0
     const sync = () => {
       rafId = 0
+      if (preparing) {
+        initVirtualWindow(scroller)
+        return
+      }
       const nextHeight = scroller.clientHeight || 0
       const nextTop = scroller.scrollTop || 0
       const nextFlowTop = flow ? flow.offsetTop : 0
@@ -2119,14 +2182,9 @@ export function SessionTranscript({
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, scrollerRef, sessionId, following, preparing])
+  }, [canVirtualize, scrollerRef, sessionId, following, preparing, initVirtualWindow])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
-  useLayoutEffect(() => {
-    const node = scrollerRef?.current
-    if (!virtualActive || !node || log.writing || log.events.length > MAX_CACHED_SESSION_EVENTS) return
-    cachedRowHeights.set(log, { width: node.clientWidth, map: measuredHeightsRef.current.map })
-  }, [virtualActive, log, scrollerRef])
   useLayoutEffect(() => {
     const scroller = scrollerRef?.current
     if (!scroller || !virtualActive) return undefined
@@ -2191,10 +2249,22 @@ export function SessionTranscript({
   const prevTopRef = useRef({ sessionId: null, start: 0, topPx: 0 })
   const measureMountedSlice = useCallback(() => {
     if (!virtualActive) return
-    const flow = scrollerRef?.current?.querySelector?.('[data-bt-flow]')
+    const scroller = scrollerRef?.current
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!flow) return
-    const map = measuredHeightsRef.current.map
+    const width = scroller.clientWidth || 0
+    const bucket = measuredHeightsRef.current
+    const map = bucket.map
     let changed = false
+    let widthChanged = false
+    if (width > 0) {
+      if (bucket.width > 0 && Math.abs(bucket.width - width) > 1) {
+        map.clear()
+        widthChanged = true
+        changed = true
+      }
+      bucket.width = width
+    }
     for (let el = flow.firstElementChild; el; el = el.nextElementSibling) {
       const key = el.getAttribute('data-bt-vrow')
       if (!key) continue
@@ -2202,15 +2272,24 @@ export function SessionTranscript({
       const nextH = hPx > 0 ? hPx + VIRTUAL_ROW_GAP_PX : 0
       const prevH = map.get(key)
       if (prevH === undefined || Math.abs(prevH - nextH) > 2) {
+        if (map.has(key)) map.delete(key)
         map.set(key, nextH)
         changed = true
       }
+    }
+    while (map.size > MAX_ROW_HEIGHT_ENTRIES) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+    if (width > 0 && (changed || widthChanged || !sessionRowHeights.has(sessionId))) {
+      writeCachedRowHeights(sessionId, width, map)
     }
     if (changed) {
       heightsDirtyRef.current = true
       scheduleSyncRef.current?.()
     }
-  }, [virtualActive, scrollerRef])
+  }, [virtualActive, scrollerRef, sessionId])
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
     // A restored slice starts at the saved offset, not a scroll-away from the tail.
@@ -2491,7 +2570,7 @@ export function SessionTranscript({
   }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking])
   if (typeof onDeferState === 'function') {
     onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount,
-      visibleRowCount, showTopEarlierParts || hasPartStart, preparing ? prepareWindow : null)
+      visibleRowCount, showTopEarlierParts || hasPartStart, preparing)
   }
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(rowParts.committed, rowParts.committed.length, classic, showThinking),

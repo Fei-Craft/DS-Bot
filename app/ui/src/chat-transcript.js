@@ -746,6 +746,7 @@ export const Transcript = memo(function Transcript({
   const [following, setFollowing] = useState(true)
   const keep = useRef(null)
   const pendingRestoreRef = useRef(null)
+  const restoreInitSessionRef = useRef(null)
   const jumpProgress = useRef(null)
   const stopJumpCentering = useRef()
   const messageJumpRef = useRef(messageJump)
@@ -782,13 +783,13 @@ export const Transcript = memo(function Transcript({
   }
 
   const deferHeadRef = useRef(false)
-  const dmVisibleRef = useRef({ count: 0, hasEarlierBridge: false })
+  const dmVisibleRef = useRef({ count: 0, hasEarlierBridge: false, preparing: false })
   const maybeAutoFillRef = useRef(null)
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
     if (!node || (target && isInsideNestedScrollable(target, node))) return
     // A wheel gesture can precede the first snapshot, while the scroller is still empty.
-    if (!isRoom && !isClassic && pendingRestoreRef.current) pendingRestoreRef.current = null
+    if (pendingRestoreRef.current) pendingRestoreRef.current = null
     else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     smoothScrollRef.current = null
     userBrokeFollowRef.current = true
@@ -798,11 +799,12 @@ export const Transcript = memo(function Transcript({
     }
     if (follow.current) follow.current = false
     setFollowing(prev => (prev ? false : prev))
-  }, [scrollerRef, isRoom, isClassic])
+  }, [scrollerRef])
 
   useLayoutEffect(() => () => stopJumpCentering.current?.(), [viewedSessionId])
 
   useLayoutEffect(() => {
+    restoreInitSessionRef.current = activeSessionId
     keep.current = null
     smoothScrollRef.current = null
     localInteractUntilRef.current = 0
@@ -971,12 +973,7 @@ export const Transcript = memo(function Transcript({
     }
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
-    // The scroller ref and the cached position are both available here, after
-    // child layout effects but before the first paint of the conversation.
-    if (!isRoom && dmVisibleRef.current.prepareWindow) {
-      dmVisibleRef.current.prepareWindow(node, pendingRestoreRef.current?.scrollTop ?? node.scrollTop)
-      return
-    }
+    if (!isRoom && dmVisibleRef.current.preparing) return
     if (restorePosition(node)) return
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
@@ -1401,10 +1398,19 @@ export const Transcript = memo(function Transcript({
     lastScrollTopRef.current += delta
     lastScrollEndRef.current = scrollEnd(node)
   }, [scrollerRef])
-  const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, prepareWindow) => {
+  const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, preparing = false) => {
     deferHeadRef.current = deferring
-    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge, prepareWindow }
+    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge, preparing: Boolean(preparing) }
   }, [])
+  const cachedRestoreEntry = !messageJump && activeSessionId ? scrollPositionCache.get(activeSessionId) : null
+  const cachedInitialScrollTop = cachedRestoreEntry && cachedRestoreEntry.atBottom === false && Number.isFinite(cachedRestoreEntry.scrollTop)
+    ? cachedRestoreEntry.scrollTop
+    : undefined
+  const initialScrollTop = messageJump
+    ? undefined
+    : pendingRestoreRef.current?.sessionId === activeSessionId
+      ? pendingRestoreRef.current.scrollTop
+      : (restoreInitSessionRef.current !== activeSessionId ? cachedInitialScrollTop : undefined)
 
   const earlier = isRoom
     ? (roomChat.view.loading && roomMatches ? h(Shimmer, null, t('Loading earlier messages…'))
@@ -1632,6 +1638,7 @@ export const Transcript = memo(function Transcript({
               forceFullMount: Boolean(messageJump) || jumpPinned,
               scrollerRef,
               following,
+              initialScrollTop,
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
               onProgrammaticScroll,
