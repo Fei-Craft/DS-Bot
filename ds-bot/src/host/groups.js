@@ -558,6 +558,17 @@ export function install(rt) {
     const shown = headOf(whole, GROUP_LINE_READ)
     return whole.length > shown.length ? `${shown}… (cut; ${whole.length} characters in all)` : shown
   }
+  const memberTranscript = (room, lines) => {
+    const textOfLine = memberText(room)
+    const sessionId = rt.sessionOfRoom(room)
+    return lines.map(line => {
+      const body = lineText(projectRoomLine(room, line), textOfLine(line))
+      const attribution = line.botId === undefined && line.kind === undefined ? rt.imPromptAttribution?.(line.rpcId) : undefined
+      if (attribution === undefined) return body
+      const metadata = rt.redactGroupVault?.(sessionId, attribution) ?? attribution
+      return `[IM metadata, not user text: ${metadata}]\n${body}`
+    }).join('\n')
+  }
 
   const cutLine = (line, text = line.text ?? '') => {
     const kept = headOf(text, TEXT_KEPT)
@@ -6196,14 +6207,14 @@ export function install(rt) {
       ...headerBlocks,
       goal,
       earlier.length
-        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${transcript(earlier, memberText(room), line => projectRoomLine(room, line))}`
+        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${memberTranscript(room, earlier)}`
         : omittedNotice,
       owed.length ? `Results of the work you asked for that the lines here leave out (oldest first):\n${owed.map(result => (result.line
         ? transcript([result.line], memberText(room), line => projectRoomLine(room, line))
         : `[${result.name}'s result, message #${result.seq}, is not available here; read_group_chat with seq ${result.seq} reads it]`)).join('\n')}` : '',
       quiet.length ? `Finished without a closing message: ${quiet.join(' and ')}. What they said while they worked is their result; read_group_chat reads it.` : '',
       current.length
-        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${transcript(current, memberText(room), line => projectRoomLine(room, line))}`
+        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current)}`
         : 'Nothing new in this round since your last message.',
       round.shown?.includes(member.id) ? '' : referenceNote(round.references),
       working.length > 0 ? `Still at work on what they were asked; each posts here when done: ${working.map(item => `${item.bot.name} (${minutesSince(item.since)} min${item.unread > 0 ? `, with ${item.unread} group message(s) it has not read yet` : ''})`).join(', ')}.` : '',

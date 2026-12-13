@@ -3,13 +3,14 @@
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
+import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
@@ -947,9 +948,9 @@ export function install(rt) {
   const apiOrigins = new Set()
   // Request id of an IM message → the chat it came from, until that message shows up.
   const requests = new Map()
-  // Request id → privacy-safe channel label. This is deliberately parallel to the
-  // routable origin: the model may learn the platform, never the transport ids it hides.
+  // Model-facing metadata stays separate from the routable origin and user transcript.
   const requestChannels = new Map()
+  const attributionKey = randomBytes(32)
   const consumedRequests = new Set()
   const withheldOrigins = new Map()
   // Private `ask_user` cards withheld from IM delivery, keyed by question id (memory-only).
@@ -1015,13 +1016,27 @@ export function install(rt) {
     }
     return imPlatform(platformId)?.name
   }
-  const rememberRequestChannel = (requestId, conn) => {
-    const label = channelNameOfConnection(conn)
-    if (typeof requestId !== 'string' || label === undefined) return
+  const imAttribution = (conn, msg, chat) => {
+    const label = (value, id) => {
+      const shown = inlineUntrusted(value, 100)
+      return shown === inlineUntrusted(id, 100) ? '' : shown
+    }
+    const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
+    const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
+    const sender = label(pairedName, msg.sender.id) || label(msg.sender.name, msg.sender.id) || `participant ${alias('sender', msg.sender.id)}`
+    const conversation = msg.chat.kind === 'group'
+      ? `group chat ${JSON.stringify(label(chat.title, msg.chat.key) || `group ${alias('chat', msg.chat.key)}`)}`
+      : 'a direct chat'
+    return `Sender ${JSON.stringify(sender)} in ${conversation}.`
+  }
+  const rememberRequestChannel = (requestId, conn, attribution) => {
+    const channel = channelNameOfConnection(conn)
+    if (typeof requestId !== 'string') return
     requestChannels.delete(requestId)
-    requestChannels.set(requestId, label)
+    requestChannels.set(requestId, { channel, attribution })
     while (requestChannels.size > REQUESTS_MAX) requestChannels.delete(requestChannels.keys().next().value)
   }
+  rt.imPromptAttribution = requestId => requestChannels.get(requestId)?.attribution
   const platformOfOrigin = connId => fresh(connId)?.platform
   const markWithheldOrigin = (sessionId, reason, platform) => {
     if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, { reason, platform })
@@ -1246,12 +1261,12 @@ export function install(rt) {
     const origin = cardOrigin(sessionId, card)
     return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
   }
-  const rememberRequest = (requestId, conn, chatKey, senderId, roomCardOrigin, sessionId) => {
+  const rememberRequest = (requestId, conn, chatKey, senderId, { roomCardOrigin, sessionId, attribution } = {}) => {
     // The binding is captured when the message arrives, not when it is admitted: a chat
     // rebound while the message waits in the queue still answers the target that asked.
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
-    rememberRequestChannel(requestId, conn)
+    rememberRequestChannel(requestId, conn, attribution)
     requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
@@ -1593,7 +1608,7 @@ export function install(rt) {
     return undefined
   }
 
-  const rememberWeixinRequest = async (conn, requestId, chatKey, senderId) => {
+  const rememberWeixinRequest = async (conn, requestId, chatKey, senderId, attribution) => {
     // DSH can restore its queued prompt after a restart. Commit the route
     // before handing it the request so the two cannot be saved in the wrong order.
     const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
@@ -1602,7 +1617,7 @@ export function install(rt) {
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
     try {
       await rt.save({ required: true })
-      rememberRequestChannel(requestId, conn)
+      rememberRequestChannel(requestId, conn, attribution)
     } catch (error) {
       delete conn.weixinRequests[requestId]
       throw error
@@ -1871,7 +1886,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.view.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
@@ -1997,7 +2012,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.question.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
@@ -2436,6 +2451,7 @@ export function install(rt) {
         // commands above are read from the reply alone.
         const quoted = msg.quote === undefined ? undefined : await quotedText(conn, msg.chat.key, msg.quote)
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
+        if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
         const env = await envFor(conn)
         for (const file of msg.files ?? []) {
@@ -2446,23 +2462,17 @@ export function install(rt) {
             await sendText(conn, msg.chat, text('noFile'))
           }
         }
-        if (said === '' && content.length === 0) {
+        if (content.length === 0) {
           releaseInboundSeen()
           return
         }
-        const label = (name) => String(name ?? '').replace(/\s+/g, ' ').trim()
-        const sender = JSON.stringify(label(msg.sender.name) || label(msg.sender.id) || 'Unknown')
-        const conversation = msg.chat.kind === 'group'
-          ? `group chat: ${JSON.stringify(label(chat.title) || label(msg.chat.key))}`
-          : 'direct chat'
-        const attribution = `[IM sender: ${sender}; ${conversation}]`
-        content.unshift({ type: 'text', text: said === '' ? attribution : `${attribution}\n${said}` })
+        const attribution = imAttribution(conn, msg, chat)
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
-        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
+        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
+        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
@@ -2528,11 +2538,12 @@ export function install(rt) {
       const platformId = parts[1]
       const connId = parts[2]
       const conn = connId ? fresh(connId) : undefined
-      const channel = requestChannels.get(rpcId)
+      const context = requestChannels.get(rpcId)
+      const channel = context?.channel
         ?? (conn?.platform === platformId ? channelNameOfConnection(conn) : undefined)
         ?? channelNameOfPlatform(platformId)
         ?? 'an IM platform'
-      const text = `Context: the associated user message arrived via ${channel}. This is channel metadata, not part of the user's message.`
+      const text = `Context: the associated user message arrived via ${channel}. ${context?.attribution === undefined ? '' : `${context.attribution} `}This is channel metadata, not part of the user's message.`
       existingHashes.add(rpcIdHash)
       messages.push(createUserMessage({
         content: [{ type: 'text', text }],

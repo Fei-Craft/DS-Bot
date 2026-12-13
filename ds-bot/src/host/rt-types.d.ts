@@ -754,6 +754,8 @@ export interface HostRuntime {
   imagesForGroup: any
   /** @owner src/host/im/index.js */
   imEndpoint: any
+  /** @owner src/host/im/index.js */
+  imPromptAttribution: (requestId: string | undefined) => string | undefined
   /** @owner src/host/handoffs.js */
   imReplyOrigin: any
   /** @owner src/host/im/index.js */
