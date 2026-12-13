@@ -925,10 +925,10 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   const selfRecall = await readOwnChat.execute({ call_id: 'c-lookup-self' }, dmExec)
   assert.match(selfRecall, /read_own_chat \(c-lookup-self, ok\)/)
 
-  // Verify v6 -> v8 in-place upgrade preserved existing `messages` row and bumped user_version to 8.
+  // Verify v6 -> v9 in-place upgrade preserved existing `messages` row and bumped user_version to 9.
   const dbCheck = new DatabaseSync(join(home, 'chat-index.sqlite'))
   try {
-    assert.equal(dbCheck.prepare('PRAGMA user_version').get().user_version, 8)
+    assert.equal(dbCheck.prepare('PRAGMA user_version').get().user_version, 9)
     const msgRow = dbCheck.prepare('SELECT text FROM messages WHERE session = ? AND seq = 1').get('dm-p1')
     assert.equal(msgRow?.text, 'Preserved v6 message')
   } finally {

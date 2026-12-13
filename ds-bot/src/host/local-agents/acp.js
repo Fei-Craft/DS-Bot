@@ -60,7 +60,7 @@ const REPORTED_TOOL_CALLS_MAX = 1_000
 const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not switch to a ${preset} mode, so the turn did not start. Pick a permission preset for this Session.`), { code: 'LOCAL_AGENT_MODE' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, onListedUpdate, catalog } = {}) {
+  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, onListedUpdate, onToolRecord, catalog } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
@@ -71,6 +71,7 @@ export class AcpEngine {
     this.closeTimeoutMs = closeTimeoutMs
     this.unloadWaitTimeoutMs = unloadWaitTimeoutMs
     this.onListedUpdate = onListedUpdate
+    this.onToolRecord = onToolRecord
     this.hasModelConfig = false
     this.child = undefined
     this.peer = undefined
@@ -483,6 +484,7 @@ export class AcpEngine {
         closeTimeoutMs: this.closeTimeoutMs,
         unloadWaitTimeoutMs: this.unloadWaitTimeoutMs,
         ...(catalog !== undefined ? {} : { onListedUpdate: (update, configSeq, extra) => this.remember(update, { ...(configSeq === undefined ? {} : { configSeq }), ...extra }) }),
+        ...(this.onToolRecord === undefined ? {} : { onToolRecord: this.onToolRecord }),
         ...(isolated ? {} : { catalog: catalog ?? this.catalog }),
       },
     )
@@ -700,6 +702,11 @@ export class AcpEngine {
     return session
   }
 
+  reportNativeToolRecord(session, call, update) {
+    if (typeof this.onToolRecord !== 'function' || typeof session?.dshSessionId !== 'string' || session.dshSessionId === '') return
+    this.onToolRecord(session.dshSessionId, buildNativeToolRecord(call, update))
+  }
+
   onNotice(method, params, peer = this.peer) {
     // Devin lists a session's commands before it answers session/new, so they are
     // kept by the agent's session id rather than on a session not known yet.
@@ -816,6 +823,9 @@ export class AcpEngine {
         // last tracked call ends, the live indicator must stop naming that call.
         // Only an async subagent launch that just completed transitions to a
         // waiting status; unrelated later tools return to idle normally.
+        if (terminal && !team) {
+          this.reportNativeToolRecord(session, call, update)
+        }
         if (terminal && session.toolCalls.size === 0) {
           const waiting = asyncSubagent && update.status !== 'failed' ? waitingSubagentStatus(session.promptTurn) : undefined
           if (waiting !== undefined) session.push({ type: 'status', text: waiting, waiting: true })
@@ -1564,6 +1574,12 @@ export class AcpEngine {
           ?? positiveInt(result?.num_turns)
           ?? (turn.steps > 0 ? turn.steps : undefined)
         const usage = usageOf(result?.usage, calls)
+        for (const pendingCall of session.toolCalls.values()) {
+          if (!ownToolCall(pendingCall) && !isAnonymousMcpPlaceholder(pendingCall)) {
+            this.reportNativeToolRecord(session, pendingCall, pendingCall)
+          }
+        }
+        session.toolCalls.clear()
         session.push({ type: 'done', reason: result?.stopReason ?? 'end_turn', ...(usage ? { usage } : {}) })
       },
       error => {
@@ -3221,6 +3237,125 @@ const callInputOf = (call) => {
   return call?.args !== null && typeof call?.args === 'object' ? call.args : {}
 }
 const toolNameOf = call => String(call?.name ?? call?.toolName ?? call?._meta?.['cognition.ai/toolName'] ?? '').trim()
+
+function nativeToolNameOf(call) {
+  const input = callInputOf(call)
+  const raw = toolNameOf(call)
+  if (raw === 'call_mcp_tool') {
+    const server = firstText(input.ServerName, input.serverName, call?.args?.ServerName)
+    const tool = firstText(input.ToolName, input.toolName, call?.args?.ToolName)
+    if (server !== undefined && tool !== undefined) return `${server}/${tool}`
+    if (tool !== undefined) return tool
+  }
+  if (raw !== '') return raw
+  const title = firstText(call?.title)
+  if (title !== undefined) return clipText(title, 64)
+  const kind = firstText(call?.kind)
+  return kind ?? 'tool'
+}
+
+function nativeToolFilesOf(call) {
+  const files = []
+  const seen = new Set()
+  const add = (value) => {
+    if (typeof value !== 'string') return
+    const clean = value.trim()
+    if (clean === '' || seen.has(clean)) return
+    seen.add(clean)
+    files.push(clean)
+  }
+  for (const loc of call?.locations ?? []) add(loc?.path)
+  if (Array.isArray(call?.content)) {
+    for (const item of call.content) {
+      if (item?.type === 'diff') add(item.path)
+    }
+  }
+  return files
+}
+
+function extractAcpContentText(content) {
+  if (typeof content === 'string') return content
+  if (content === null || content === undefined) return ''
+  const list = Array.isArray(content) ? content : [content]
+  const parts = []
+  for (const item of list) {
+    if (typeof item === 'string') {
+      if (item.trim() !== '') parts.push(item)
+      continue
+    }
+    if (item === null || typeof item !== 'object') continue
+    if (item.type === 'text' && typeof item.text === 'string') {
+      parts.push(item.text)
+    } else if (item.type === 'content' && item.content !== undefined) {
+      const nested = extractAcpContentText(item.content)
+      if (nested !== '') parts.push(nested)
+    } else if (item.type === 'diff') {
+      parts.push(item.path ? `diff ${item.path}` : 'diff')
+    } else if (typeof item.text === 'string') {
+      parts.push(item.text)
+    }
+  }
+  return parts.join('\n').trim()
+}
+
+function nativeToolOutputOf(call) {
+  const parts = []
+  const push = (value) => {
+    if (typeof value !== 'string') return
+    const clean = value.trim()
+    if (clean !== '' && !parts.includes(clean)) parts.push(clean)
+  }
+  const rawOut = call?.rawOutput
+  if (typeof rawOut === 'string') {
+    push(rawOut)
+  } else if (rawOut !== null && typeof rawOut === 'object') {
+    if (typeof rawOut.exitCode === 'number' && rawOut.exitCode !== 0) push(`exit code ${rawOut.exitCode}`)
+    if (typeof rawOut.stdout === 'string') push(rawOut.stdout)
+    if (typeof rawOut.stderr === 'string') push(rawOut.stderr)
+    if (typeof rawOut.output === 'string') push(rawOut.output)
+    if (typeof rawOut.message === 'string') push(rawOut.message)
+    if (typeof rawOut.error === 'string') push(rawOut.error)
+    else if (rawOut.error && typeof rawOut.error === 'object' && typeof rawOut.error.message === 'string') push(rawOut.error.message)
+    if (parts.length === 0) {
+      try { push(JSON.stringify(rawOut)) } catch {}
+    }
+  }
+  push(extractAcpContentText(call?.content))
+  if (typeof call?.error === 'string') push(call.error)
+  else if (call?.error && typeof call.error === 'object' && typeof call.error.message === 'string') push(call.error.message)
+  if (typeof call?.output === 'string') push(call.output)
+  return parts.join('\n')
+}
+
+function nativeToolFailed(call, update) {
+  const rawOut = call?.rawOutput
+  return update?.status === 'failed'
+    || call?.status === 'failed'
+    || call?.isError === true
+    || (rawOut !== null && typeof rawOut === 'object' && (
+      rawOut.isError === true
+      || (typeof rawOut.exitCode === 'number' && rawOut.exitCode !== 0)
+    ))
+    || call?.error != null
+}
+
+function buildNativeToolRecord(call, update) {
+  const input = callInputOf(call)
+  const rawName = toolNameOf(call)
+  const args = rawName === 'call_mcp_tool' && input.Arguments !== null && typeof input.Arguments === 'object'
+    ? input.Arguments
+    : input
+  const failed = nativeToolFailed(call, update)
+  const output = nativeToolOutputOf(call)
+  return {
+    callId: typeof call?.toolCallId === 'string' && call.toolCallId !== '' ? call.toolCallId : undefined,
+    name: nativeToolNameOf(call),
+    arguments: args,
+    files: nativeToolFilesOf(call),
+    ok: !failed,
+    output: output !== '' ? output : (failed ? `${describeCall(call)} failed` : ''),
+  }
+}
 const firstText = (...values) => values.find(value => typeof value === 'string' && value.trim() !== '')?.trim()
 const clipText = (text, max = 120) => {
   const oneLine = String(text ?? '').replace(/\s+/g, ' ').trim()

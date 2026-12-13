@@ -31,11 +31,12 @@ function teamMcpConfig(mcp) {
 }
 
 export class CodexEngine {
-  constructor(route, engine, { findExecutable, onQuotaUpdate, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
+  constructor(route, engine, { findExecutable, onQuotaUpdate, onToolRecord, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.onToolRecord = onToolRecord
     this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.child = undefined
     this.peer = undefined
@@ -74,6 +75,7 @@ export class CodexEngine {
         lastTotal: undefined,
         awaitingFirstPrompt: false,
         activeTools: new Map(),
+        nativeToolItems: new Map(),
         anonymousTools: 0,
         cancelledTurns: new Set(),
         pendingInterrupt: undefined,
@@ -111,10 +113,14 @@ export class CodexEngine {
     if (!had) return false
     if (turnId === undefined || thread.turnId === undefined || thread.turnId === turnId) {
       thread.activeTools.clear()
+      thread.nativeToolItems?.clear()
       thread.anonymousTools = 0
     } else {
       for (const [id, itemTurnId] of thread.activeTools) {
-        if (itemTurnId === turnId) thread.activeTools.delete(id)
+        if (itemTurnId === turnId) {
+          thread.activeTools.delete(id)
+          thread.nativeToolItems?.delete(id)
+        }
       }
     }
     return !this.hasActiveTools(thread)
@@ -272,11 +278,28 @@ export class CodexEngine {
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
           this.noteToolStarted(thread, item, turnId)
           const team = item.type === 'mcpToolCall' && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
+          if (!team) {
+            const id = toolItemId(item)
+            if (id !== undefined) {
+              thread.nativeToolItems ??= new Map()
+              thread.nativeToolItems.set(id, { ...item })
+              if (thread.nativeToolItems.size > 200) thread.nativeToolItems.delete(thread.nativeToolItems.keys().next().value)
+            }
+          }
           // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
           // noise in the user's chat: a transient status, not an activity line.
           const meta = !team && isMetaToolCall({ name: item.type === 'mcpToolCall' ? item.tool : bareToolName(item.type) })
           thread.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
         } else if (method === 'item/completed' && !NON_ACTIVITY_ITEMS.has(item.type)) {
+          const id = toolItemId(item)
+          const started = id === undefined ? undefined : thread.nativeToolItems?.get(id)
+          if (id !== undefined) thread.nativeToolItems?.delete(id)
+          const merged = started ? { ...started, ...item } : item
+          const team = merged.type === 'mcpToolCall' && (merged.server === MCP_SERVER || merged.serverName === MCP_SERVER)
+          if (!team && merged.type !== undefined && typeof this.onToolRecord === 'function') {
+            const record = codexToolRecord(merged)
+            if (record !== undefined) this.onToolRecord(thread.dshSessionId, record)
+          }
           // Once the last open tool completes, restore the normal idle window and
           // clear any stale tool indicator (same contract as AcpEngine/ClaudeEngine).
           if (this.noteToolCompleted(thread, item)) thread.push({ type: 'idle', turnId })
@@ -942,6 +965,78 @@ const activityOf = item => {
       : item.type === 'mcpToolCall' ? (item.tool ?? 'tool')
         : (item.title ?? item.type)
   return String(kind).split('\n')[0].slice(0, 120)
+}
+
+function codexToolRecord(item) {
+  const callId = toolItemId(item)
+  const server = typeof item.server === 'string' && item.server !== '' ? item.server
+    : (typeof item.serverName === 'string' && item.serverName !== '' ? item.serverName : '')
+  const name = item.type === 'mcpToolCall'
+    ? (server !== '' && item.tool ? `${server}/${item.tool}` : String(item.tool ?? 'mcpToolCall'))
+    : String(item.type ?? 'tool')
+  const files = []
+  const seenFiles = new Set()
+  const addFile = (value) => {
+    if (typeof value !== 'string') return
+    const clean = value.trim()
+    if (clean === '' || seenFiles.has(clean)) return
+    seenFiles.add(clean)
+    files.push(clean)
+  }
+  if (Array.isArray(item.changes)) {
+    for (const change of item.changes) addFile(change?.path ?? change?.file_path ?? change?.file)
+  }
+  addFile(item.path ?? item.file_path)
+
+  let args = {}
+  if (item.type === 'commandExecution') {
+    args = {
+      ...(item.command !== undefined ? { command: unwrapShellCommand(item.command) } : {}),
+      ...(typeof item.cwd === 'string' && item.cwd !== '' ? { cwd: item.cwd } : {}),
+    }
+  } else if (item.type === 'fileChange') {
+    args = files.length === 1 ? { path: files[0] } : (files.length > 1 ? { files } : {})
+  } else if (item.type === 'mcpToolCall') {
+    args = item.arguments ?? item.input ?? {}
+  } else if (item.type === 'webSearch' || item.type === 'web_search') {
+    args = item.query ? { query: item.query } : (item.title ? { query: item.title } : {})
+  } else {
+    args = item.arguments ?? item.input ?? (item.title ? { title: item.title } : {})
+  }
+
+  const failed = item.status === 'failed'
+    || item.status === 'declined'
+    || item.isError === true
+    || item.error != null
+    || (typeof item.exitCode === 'number' && item.exitCode !== 0)
+
+  const parts = []
+  const push = (value) => {
+    if (typeof value !== 'string') return
+    const clean = value.trim()
+    if (clean !== '' && !parts.includes(clean)) parts.push(clean)
+  }
+  if (typeof item.exitCode === 'number' && item.exitCode !== 0) push(`exit code ${item.exitCode}`)
+  push(item.aggregatedOutput)
+  push(item.output)
+  push(item.stdout)
+  push(item.stderr)
+  if (typeof item.error === 'string') push(item.error)
+  else if (item.error && typeof item.error === 'object' && typeof item.error.message === 'string') push(item.error.message)
+  if (parts.length === 0 && item.result !== undefined && item.result !== null) {
+    if (typeof item.result === 'string') push(item.result)
+    else {
+      try { push(JSON.stringify(item.result)) } catch {}
+    }
+  }
+  return {
+    callId,
+    name,
+    arguments: args,
+    files,
+    ok: !failed,
+    output: parts.join('\n'),
+  }
 }
 const detailText = params => JSON.stringify(params ?? {})
 

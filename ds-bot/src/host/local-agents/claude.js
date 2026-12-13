@@ -34,6 +34,7 @@ export class ClaudeEngine {
   constructor(route, engine, {
     findExecutable,
     onQuotaUpdate,
+    onToolRecord,
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
@@ -44,6 +45,7 @@ export class ClaudeEngine {
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.onToolRecord = onToolRecord
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
@@ -146,6 +148,7 @@ class ClaudeSession {
     this.idWaiters = []
     this.turnCalls = new Set()
     this.pendingToolUses = new Set()
+    this.nativeToolUses = new Map()
     this.pendingPermissions = new Set()
     this.pendingHooks = new Set()
     this.awaitingToolResult = false
@@ -522,6 +525,14 @@ class ClaudeSession {
             // Shells, subagents and custom tools may change cwd without reporting it.
             if (!READ_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
+            if (!team && typeof block.id === 'string' && block.id !== '') {
+              this.nativeToolUses.set(block.id, {
+                callId: block.id,
+                name: String(block.name ?? 'tool'),
+                arguments: block.input ?? {},
+              })
+              if (this.nativeToolUses.size > 200) this.nativeToolUses.delete(this.nativeToolUses.keys().next().value)
+            }
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
             const meta = !team && isMetaToolCall({ name: block.name })
@@ -544,7 +555,20 @@ class ClaudeSession {
           if (block?.type === 'tool_result') {
             sawToolResult = true
             this.cancelResultTimer()
-            if (typeof block.tool_use_id === 'string') this.pendingToolUses.delete(block.tool_use_id)
+            if (typeof block.tool_use_id === 'string') {
+              this.pendingToolUses.delete(block.tool_use_id)
+              const started = this.nativeToolUses.get(block.tool_use_id)
+              if (started !== undefined) {
+                this.nativeToolUses.delete(block.tool_use_id)
+                this.engine.onToolRecord?.(this.dshSessionId, {
+                  callId: started.callId,
+                  name: started.name,
+                  arguments: started.arguments,
+                  ok: block.is_error !== true,
+                  output: claudeToolResultText(block.content),
+                })
+              }
+            }
             this.awaitingToolResult = false
             this.messageHasToolUse = false
             this.messageStopReason = null
@@ -790,6 +814,7 @@ class ClaudeSession {
     this.cancelResultTimer()
     this.turnCalls.clear()
     this.pendingToolUses.clear()
+    this.nativeToolUses.clear()
     this.pendingHooks.clear()
     this.awaitingToolResult = false
     this.retryingApi = false
@@ -1012,6 +1037,20 @@ class ClaudeSession {
     this.child = undefined
     terminateChild(child)
   }
+}
+
+function claudeToolResultText(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    const texts = []
+    for (const block of content) {
+      if (typeof block === 'string') texts.push(block)
+      else if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+    }
+    if (texts.length > 0) return texts.join('\n')
+  }
+  if (content === null || content === undefined) return ''
+  try { return JSON.stringify(content) } catch { return String(content) }
 }
 
 export function claudeActivity(block) {

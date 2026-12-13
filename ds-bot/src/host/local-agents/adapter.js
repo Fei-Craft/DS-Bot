@@ -2659,6 +2659,25 @@ export class LocalAgentAdapter extends LlmAdapter {
         case 'idle':
           report(event)
           break
+        case 'tool-record': {
+          const name = String(event.name ?? '').trim()
+          const rawId = typeof event.callId === 'string' ? event.callId.trim() : ''
+          const isTeam = event.team === true
+            || rawId.startsWith('dsbot-')
+            || (event.team !== false && name !== '' && localTeamCall(name))
+          if (!isTeam && name !== '') {
+            this.deps.rt?.recordLocalAgentTool?.(live.sessionId, {
+              callId: rawId || undefined,
+              name,
+              arguments: event.arguments,
+              files: event.files,
+              ok: event.ok !== false,
+              output: event.output,
+              time: event.time,
+            })
+          }
+          break
+        }
         case 'usage': yield addUsage(event.usage); break
         case 'call': {
           const batch = [{ name: event.name, args: event.args, dshCallId: event.dshCallId }]
@@ -2712,6 +2731,15 @@ export class LocalAgentAdapter extends LlmAdapter {
               const action = String(event.action || event.detail || 'action').trim()
               const note = `▸ Blocked in read-only mode: ${action}`
               report({ type: 'activity', text: note, failed: true })
+              this.deps.rt?.recordLocalAgentTool?.(live.sessionId, {
+                callId: typeof event.toolCallId === 'string' && event.toolCallId !== ''
+                  ? event.toolCallId
+                  : (typeof event.id === 'string' && event.id !== '' ? event.id : undefined),
+                name: typeof event.toolName === 'string' && event.toolName !== '' ? event.toolName : 'permission',
+                arguments: { action },
+                ok: false,
+                output: `Blocked in read-only mode: ${action}`,
+              })
               const line = `${thinkBuf === '' || thinkBuf.endsWith('\n') ? '' : '\n'}${note}\n`
               if (thinkIndex === -1) {
                 if (textIndex !== -1) {
