@@ -154,9 +154,9 @@ test('computerAppAnswer refreshes team state and approval island stays mutually 
 })
 
 // A card from an earlier part reopens only after the host proves it again for that part.
-function sideAppBench(call) {
-  const roster = createSource({ byId: { bot1: { id: 'bot1' } }, roomsById: {}, sideChats: {} })
-  const ui = createSource({ details: null, view: 'details', fileTabs: {}, fileTab: null, panelYield: false })
+function sideAppBench(call, initialUi = {}) {
+  const roster = createSource({ byId: { bot1: { id: 'bot1' }, bot2: { id: 'bot2' } }, roomsById: {}, sideChats: {} })
+  const ui = createSource({ details: null, view: 'details', fileTabs: {}, fileTab: null, panelYield: false, ...initialUi })
   const actions = teamActions({ call, after: promise => promise, partFor: id => id, roster, ui, panelFolded: () => false })
   return { actions, ui }
 }
@@ -187,6 +187,63 @@ test('a live open and a reader link do not wait on the extra check', async () =>
   await actions.openSideApp('bot1', { ...card, displayPath: 'docs/b.md' })
   assert.deepEqual(sent, [])
 })
+test('closing the last document restores the collapsed panel after switching between file apps', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  const canvas = await actions.openSideApp('bot1', { ...card, app: 'canvas', displayPath: 'docs/demo.html' })
+
+  actions.closeSideAppTab('bot1', canvas.key)
+  assert.equal(ui.getSnapshot().view, 'reader')
+  assert.equal(ui.getSnapshot().fileTab, reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, null)
+  assert.equal(ui.getSnapshot().fileTab, null)
+})
+
+test('closing a document opened on top of details restores the selected details tab', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'details', tab: 'permissions' })
+  const reader = await actions.openSideApp('bot1', card)
+
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, 'bot1')
+  assert.equal(ui.getSnapshot().view, 'details')
+  assert.equal(ui.getSnapshot().tab, 'permissions')
+})
+
+test('a saved document reopened from workspace restores the workspace panel when closed', async () => {
+  const rightPanel = { tabs: ['files'], tab: 'files' }
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'workspace', rightPanel })
+  const reader = await actions.openSideApp('bot1', card)
+
+  actions.setPanelView('workspace')
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'workspace')
+  assert.equal(ui.getSnapshot().rightPanel, rightPanel)
+})
+
+test('closing an identically keyed document in another conversation preserves the active file', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  const background = await actions.openSideApp('bot2', { ...card, sessionId: 'another-part' }, { auto: true })
+  assert.equal(background.key, reader.key)
+
+  actions.closeSideAppTab('bot2', background.key)
+  assert.equal(ui.getSnapshot().details, 'bot1')
+  assert.equal(ui.getSnapshot().view, 'reader')
+  assert.equal(ui.getSnapshot().fileTab, reader.key)
+})
+
+test('a document does not inherit another conversation’s details tab', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot2', view: 'details', tab: 'permissions' })
+  const reader = await actions.openSideApp('bot1', card)
+
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, 'bot1')
+  assert.equal(ui.getSnapshot().view, 'details')
+  assert.equal(ui.getSnapshot().tab, null)
+})
+
 test('draftInsert targets the current part through partFor', () => {
   const ui = createSource({ draft: null })
   const actions = teamActions({
