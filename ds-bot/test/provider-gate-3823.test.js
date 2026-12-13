@@ -5,6 +5,7 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { createUserMessage, LlmAdapter, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import * as llmRetry from '@deepseek-ai/dsh-llm-retry'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { SOURCE_KIND } from '../src/host/constants.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviderGate } from '../src/host/provider-gate.js'
 
@@ -26,6 +27,7 @@ function makeDirectGateHost({
   pastOwners = new Map(),
   agentSessions = new Map(),
   sessions = new Map(),
+  workspaces = undefined,
   ownRequest = () => false,
   config = {},
 } = {}) {
@@ -33,6 +35,7 @@ function makeDirectGateHost({
   let streamHandler
   let disposeEffect
   const warnings = []
+  const workspaceRegistry = workspaces === undefined ? undefined : { list: () => workspaces }
   const ctx = {
     llm: sharedLlm,
     on: (name, fn) => {
@@ -45,6 +48,7 @@ function makeDirectGateHost({
     get: (name) => {
       if (name === 'llm') return sharedLlm
       if (name === 'sessions') return sessions
+      if (name === 'workspaceRegistry') return workspaceRegistry
       return undefined
     },
   }
@@ -777,5 +781,497 @@ test('team historical sessions (pastOwners/roomOwners/isTeamSession) and DSH Age
   await Promise.all([pHold, pAuxQueued, pPastQueued])
   assert.deepEqual(order, [classic1, pastSeg, mnemonSub], 'pastOwners session must stay priority 1 ahead of priority 2 aux')
   assert.equal(host.rt.providerGateSnapshot()['relay-classic'].limit, 2, 'Classic + pastOwners clean completions must advance foreground cleanStreak (limit 1 -> 2)')
+})
+
+test('passive dsh-plugin native workspace sessions, unscoped direct streams, and foreground synchronous subagents stay foreground (#3823)', async (t) => {
+  const botDm = 'bot-dm-passive'
+  const classicParent = 'classic-parent-1'
+  const nativeWs1 = 'native-ws-session-1'
+  const nativeWs2 = 'native-ws-session-2'
+  const syncSub1 = 'sync-subagent-1'
+  const syncSub2 = 'sync-subagent-2'
+  const mnemonBg = 'mnemon-bg-no-parent'
+
+  const sessions = new Map([
+    [botDm, { id: botDm, seq: 0, eventAt: () => undefined, header: { id: botDm, cwd: '/proj' } }],
+    [classicParent, { id: classicParent, seq: 0, eventAt: () => undefined, header: { id: classicParent, cwd: '/proj' } }],
+    [nativeWs1, { id: nativeWs1, seq: 0, eventAt: () => undefined, header: { id: nativeWs1, cwd: '/user-proj' } }],
+    [nativeWs2, { id: nativeWs2, seq: 0, eventAt: () => undefined, header: { id: nativeWs2, cwd: '/user-proj' } }],
+    [syncSub1, { id: syncSub1, seq: 0, eventAt: () => undefined, header: { id: syncSub1, origin: 'subagent', parentSession: classicParent, delegationDepth: 1 } }],
+    [syncSub2, { id: syncSub2, seq: 0, eventAt: () => undefined, header: { id: syncSub2, origin: 'subagent', parentSession: classicParent, delegationDepth: 1 } }],
+    [mnemonBg, { id: mnemonBg, seq: 0, eventAt: () => undefined, header: { id: mnemonBg, origin: 'subagent' } }],
+  ])
+
+  const host = makeDirectGateHost({
+    chatOwners: new Map([[botDm, 'main']]),
+    agentSessions: new Map([[classicParent, { id: 'agent-1', name: 'DSH Agent' }]]),
+    sessions,
+    workspaces: [{ id: 'ws-1', path: '/user-proj', sessionIds: [nativeWs1, nativeWs2] }],
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => host.dispose())
+
+  // 1) Put relay into auxPaced via botDm + mnemonBg 503 overlap.
+  const overlap = Promise.withResolvers()
+  let hits = 0
+  await Promise.all([
+    collectAll(host.stream(
+      { provider: 'relay-passive', sessionId: botDm, messages: [userMsg('hi')], signal: new AbortController().signal },
+      async function* () {
+        hits += 1
+        if (hits === 2) overlap.resolve()
+        await overlap.promise
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    )),
+    collectAll(host.stream(
+      { provider: 'relay-passive', sessionId: mnemonBg, messages: [userMsg('review')], signal: new AbortController().signal },
+      async function* () {
+        hits += 1
+        if (hits === 2) overlap.resolve()
+        await overlap.promise
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: '503' } } }
+      },
+    )),
+  ])
+  assert.equal(host.rt.providerGateSnapshot()['relay-passive'].auxPaced, true)
+
+  // 2) While unrelated botDm is active, native workspace sessions, an unscoped direct stream,
+  // and two parallel synchronous subagents of idle classicParent must all run concurrently as foreground.
+  const allEntered = Promise.withResolvers()
+  const releaseAll = Promise.withResolvers()
+  t.after(() => releaseAll.resolve())
+  let active = 0
+  const run = (sessionId) => collectAll(host.stream(
+    { provider: 'relay-passive', ...(sessionId === undefined ? {} : { sessionId }), messages: [userMsg(sessionId ?? 'direct')], signal: new AbortController().signal },
+    async function* () {
+      active += 1
+      if (active === 6) allEntered.resolve()
+      try {
+        await releaseAll.promise
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } finally {
+        active -= 1
+      }
+    },
+  ))
+  const pAll = Promise.all([
+    run(botDm),
+    run(nativeWs1),
+    run(nativeWs2),
+    run(undefined),
+    run(syncSub1),
+    run(syncSub2),
+  ])
+  const allRan = await Promise.race([
+    allEntered.promise.then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 150)),
+  ])
+  assert.equal(allRan, true, 'native workspace sessions, unscoped direct stream, and synchronous subagents must stay foreground under auxPaced')
+  assert.equal(host.rt.providerGateSnapshot()['relay-passive'].foregroundInFlight, 6)
+  assert.equal(host.rt.providerGateSnapshot()['relay-passive'].auxInFlight, 0)
+  releaseAll.resolve()
+  await pAll
+
+  // 3) Passive host with zero Bots (empty team maps, functions still mounted) + two native sessions
+  // hitting TIMEOUT must trigger normal foreground AIMD (limit -> 1).
+  const emptyTeamHost = makeDirectGateHost({
+    sessions: new Map([
+      [nativeWs1, { id: nativeWs1, seq: 0, eventAt: () => undefined, header: { id: nativeWs1, cwd: '/user-proj' } }],
+      [nativeWs2, { id: nativeWs2, seq: 0, eventAt: () => undefined, header: { id: nativeWs2, cwd: '/user-proj' } }],
+    ]),
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => emptyTeamHost.dispose())
+  const nativeOverlap = Promise.withResolvers()
+  let nativeHits = 0
+  await Promise.all([nativeWs1, nativeWs2].map(sid => collectAll(emptyTeamHost.stream(
+    { provider: 'relay-native-aimd', sessionId: sid, messages: [userMsg('go')], signal: new AbortController().signal },
+    async function* () {
+      nativeHits += 1
+      if (nativeHits === 2) nativeOverlap.resolve()
+      await nativeOverlap.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'timeout' } } }
+    },
+  ))))
+  assert.equal(emptyTeamHost.rt.providerGateSnapshot()['relay-native-aimd'].limit, 1, 'native foreground sessions must still trigger foreground AIMD')
+})
+
+test('non-idle recovery never resets limit to Infinity on empty queue/snapshot and avoids isResume+isAux spin (#3823)', async (t) => {
+  const sids = ['g1', 'g2', 'g3', 'g4', 'g5']
+  const host = makeDirectGateHost({
+    groupOwners: new Map(sids.map((sid, i) => [sid, { roomId: 'r1', botId: `b${i + 1}` }])),
+    config: { providerGateRecoveryMs: 100 },
+  })
+  t.after(() => host.dispose())
+
+  // Clamp limit to 1 via 2 overlapping foreground TIMEOUTs.
+  const overlap = Promise.withResolvers()
+  let hits = 0
+  await Promise.all(['g1', 'g2'].map(sid => collectAll(host.stream(
+    { provider: 'relay-nonidle', sessionId: sid, messages: [userMsg('x')], signal: new AbortController().signal },
+    async function* () {
+      hits += 1
+      if (hits === 2) overlap.resolve()
+      await overlap.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'timeout' } } }
+    },
+  ))))
+  assert.equal(host.rt.providerGateSnapshot()['relay-nonidle'].limit, 1)
+
+  // 1) Long foreground stream holds slot 1 past recoveryWindowMs with empty queue:
+  // providerGateSnapshot() must NOT reset limit to Infinity, and a sudden burst of 4 requests
+  // must only step limit 1 -> 2 (admitting 1, queuing 3 — no thundering herd).
+  const g1Entered = Promise.withResolvers()
+  const g1Release = Promise.withResolvers()
+  t.after(() => g1Release.resolve())
+  const pG1 = collectAll(host.stream(
+    { provider: 'relay-nonidle', sessionId: 'g1', messages: [userMsg('long')], signal: new AbortController().signal },
+    async function* () {
+      g1Entered.resolve()
+      await g1Release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await g1Entered.promise
+  await new Promise(resolve => setTimeout(resolve, 130))
+
+  assert.equal(host.rt.providerGateSnapshot()['relay-nonidle'].limit, 1, 'snapshot while inFlight > 0 and queue empty must not reset limit to Infinity')
+
+  const burstRelease = Promise.withResolvers()
+  t.after(() => burstRelease.resolve())
+  let burstStarted = 0
+  const burstPromises = ['g2', 'g3', 'g4', 'g5'].map(sid => collectAll(host.stream(
+    { provider: 'relay-nonidle', sessionId: sid, messages: [userMsg(sid)], signal: new AbortController().signal },
+    async function* () {
+      burstStarted += 1
+      await burstRelease.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  )))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(host.rt.providerGateSnapshot()['relay-nonidle'].limit, 2, 'burst arriving after recovery window while inFlight > 0 must step limit 1 -> 2, not Infinity')
+  assert.equal(burstStarted, 1, 'only 1 request from the burst may admit on step-up (no thundering herd)')
+  assert.equal(host.rt.providerGateSnapshot()['relay-nonidle'].queued, 3)
+
+  g1Release.resolve()
+  burstRelease.resolve()
+  await Promise.all([pG1, ...burstPromises])
+
+  // 2) isResume + isAux coexistence: limit=1, resumeInFlight=1, queue=[resume2, aux1]
+  // After 1 recovery window, aux1 wakes (limit 1 -> 2), resume2 remains serialized, and limit does NOT spin up further.
+  const resumeMsg = createUserMessage({
+    content: [{ type: 'text', text: 'Continue after restart.' }],
+    source: { kind: SOURCE_KIND, role: 'resume', resumed: true },
+  })
+  const overlap2 = Promise.withResolvers()
+  let hits2 = 0
+  await Promise.all(['g1', 'g2'].map(sid => collectAll(host.stream(
+    { provider: 'relay-resume-aux', sessionId: sid, messages: [userMsg('x')], signal: new AbortController().signal },
+    async function* () {
+      hits2 += 1
+      if (hits2 === 2) overlap2.resolve()
+      await overlap2.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'timeout' } } }
+    },
+  ))))
+  assert.equal(host.rt.providerGateSnapshot()['relay-resume-aux'].limit, 1)
+
+  const r1Entered = Promise.withResolvers()
+  const r1Release = Promise.withResolvers()
+  t.after(() => r1Release.resolve())
+  const auxWoke = Promise.withResolvers()
+  let r2Started = false
+
+  const pR1 = collectAll(host.stream(
+    { provider: 'relay-resume-aux', sessionId: 'g1', messages: [resumeMsg], signal: new AbortController().signal },
+    async function* () {
+      r1Entered.resolve()
+      await r1Release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await r1Entered.promise
+  const pR2 = collectAll(host.stream(
+    { provider: 'relay-resume-aux', sessionId: 'g2', messages: [resumeMsg], signal: new AbortController().signal },
+    async function* () {
+      r2Started = true
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  const pAux = collectAll(host.stream(
+    { provider: 'relay-resume-aux', sessionId: 'g1', purpose: 'memory', messages: [userMsg('tidy')], signal: new AbortController().signal },
+    async function* () {
+      auxWoke.resolve()
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+
+  const woken = await Promise.race([
+    auxWoke.promise.then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 300)),
+  ])
+  assert.equal(woken, true, 'queued aux must wake once recovery window steps limit 1 -> 2 instead of starving behind isResume')
+  await pAux
+  assert.equal(r2Started, false, 'second restart-resume turn must remain serialized while first resume is in flight')
+  assert.equal(host.rt.providerGateSnapshot()['relay-resume-aux'].limit, 2)
+
+  // Wait another full recovery window while only r2 is queued behind resumeInFlight=1: limit must NOT spin up.
+  await new Promise(resolve => setTimeout(resolve, 140))
+  assert.equal(host.rt.providerGateSnapshot()['relay-resume-aux'].limit, 2, 'limit must not spin upward when only a resume waiter is blocked by resumeInFlight')
+  r1Release.resolve()
+  await Promise.all([pR1, pR2])
+  assert.equal(r2Started, true)
+})
+
+test('spare capacity admits aux, turn-blocking aux bypasses auxPaced/self-deadlock, and auxPaced expiry steps background backlog (#3823)', async (t) => {
+  const sids = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6']
+  const ownMsgs = new WeakSet()
+  const host = makeDirectGateHost({
+    groupOwners: new Map(sids.map((sid, i) => [sid, { roomId: 'r1', botId: `b${i + 1}` }])),
+    ownRequest: opts => ownMsgs.has(opts?.messages),
+    config: { providerGateRecoveryMs: 100 },
+  })
+  t.after(() => host.dispose())
+
+  // 1) 6-way RATE_LIMIT halves limit to 3 (auxPaced remains false).
+  const rateOverlap = Promise.withResolvers()
+  let rateHits = 0
+  await Promise.all(sids.map(sid => collectAll(host.stream(
+    { provider: 'relay-spare', sessionId: sid, messages: [userMsg('r')], signal: new AbortController().signal },
+    async function* () {
+      rateHits += 1
+      if (rateHits === 6) rateOverlap.resolve()
+      await rateOverlap.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } } }
+    },
+  ))))
+  assert.equal(host.rt.providerGateSnapshot()['relay-spare'].limit, 3)
+  assert.equal(host.rt.providerGateSnapshot()['relay-spare'].auxPaced, false)
+
+  // With limit=3 and 1 foreground in flight (2 spare slots!), a background aux stream MUST admit immediately.
+  const fgHold = Promise.withResolvers()
+  const fgEntered = Promise.withResolvers()
+  t.after(() => fgHold.resolve())
+  const pFg = collectAll(host.stream(
+    { provider: 'relay-spare', sessionId: 'g1', messages: [userMsg('fg')], signal: new AbortController().signal },
+    async function* () {
+      fgEntered.resolve()
+      await fgHold.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await fgEntered.promise
+  let auxRanWithSpare = false
+  await collectAll(host.stream(
+    { provider: 'relay-spare', sessionId: 'g1', purpose: 'session-title', messages: [userMsg('title')], signal: AbortSignal.timeout(250) },
+    async function* () {
+      auxRanWithSpare = true
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  assert.equal(auxRanWithSpare, true, 'aux stream must run when limit=3 has spare capacity and auxPaced=false')
+  fgHold.resolve()
+  await pFg
+
+  // 2) Turn-blocking / interactive aux (aside, compaction, handoff, steward, image OCR, approval, browser-task)
+  // must NOT be blocked by auxPaced while foreground is active, and re-entrant same-session blocking aux
+  // must not self-deadlock even at limit=1.
+  const warmOverlap = Promise.withResolvers()
+  let warmHits = 0
+  await Promise.all([
+    collectAll(host.stream(
+      { provider: 'relay-aux-tiers', sessionId: 'g1', messages: [userMsg('fg')], signal: new AbortController().signal },
+      async function* () {
+        warmHits += 1
+        if (warmHits === 2) warmOverlap.resolve()
+        await warmOverlap.promise
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    )),
+    collectAll(host.stream(
+      { provider: 'relay-aux-tiers', sessionId: 'g1', purpose: 'memory', messages: [userMsg('mem')], signal: new AbortController().signal },
+      async function* () {
+        warmHits += 1
+        if (warmHits === 2) warmOverlap.resolve()
+        await warmOverlap.promise
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: '503' } } }
+      },
+    )),
+  ])
+  assert.equal(host.rt.providerGateSnapshot()['relay-aux-tiers'].auxPaced, true)
+
+  const fgActive = Promise.withResolvers()
+  const fgRelease = Promise.withResolvers()
+  t.after(() => fgRelease.resolve())
+  const pFgActive = collectAll(host.stream(
+    { provider: 'relay-aux-tiers', sessionId: 'g1', messages: [userMsg('long')], signal: new AbortController().signal },
+    async function* () {
+      fgActive.resolve()
+      await fgRelease.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await fgActive.promise
+
+  const ocrMessages = [{ role: 'user', content: [{ type: 'image', attachment: {} }, { type: 'text', text: 'ocr' }] }]
+  const approvalMessages = [userMsg('review')]
+  const browserMessages = [userMsg('browser')]
+  ownMsgs.add(ocrMessages)
+  ownMsgs.add(approvalMessages)
+  ownMsgs.add(browserMessages)
+
+  for (const req of [
+    { provider: 'relay-aux-tiers', sessionId: 'g2', purpose: 'aside', messages: [userMsg('btw')] },
+    { provider: 'relay-aux-tiers', sessionId: 'g2', purpose: 'compaction', messages: [userMsg('compact')] },
+    { provider: 'relay-aux-tiers', sessionId: 'g2', purpose: 'handoff', messages: [userMsg('handoff')] },
+    { provider: 'relay-aux-tiers', sessionId: 'g2', purpose: 'steward', messages: [userMsg('steward')] },
+    { provider: 'relay-aux-tiers', sessionId: 'g2', messages: ocrMessages },
+    { provider: 'relay-aux-tiers', sessionId: 'h:approval:abc123', messages: approvalMessages },
+    { provider: 'relay-aux-tiers', sessionId: 'h:browser-task:def456', messages: browserMessages },
+  ]) {
+    let ran = false
+    await collectAll(host.stream({ ...req, signal: AbortSignal.timeout(250) }, async function* () {
+      ran = true
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }))
+    assert.equal(ran, true, `blocking/interactive aux must not stall under auxPaced: ${req.purpose ?? req.sessionId}`)
+  }
+
+  // 3) Queue 3 pure background aux calls while fgActive holds foreground under auxPaced=true.
+  // When recoveryWindowMs expires, ONLY 1 background aux call may wake at once (no background thundering herd).
+  const bgHold = Promise.withResolvers()
+  const bgFirstEntered = Promise.withResolvers()
+  t.after(() => bgHold.resolve())
+  let bgStarted = 0
+  const bgPromises = ['bg1', 'bg2', 'bg3'].map(label => collectAll(host.stream(
+    { provider: 'relay-aux-tiers', sessionId: 'g1', purpose: 'memory', messages: [userMsg(label)], signal: new AbortController().signal },
+    async function* () {
+      bgStarted += 1
+      if (bgStarted === 1) bgFirstEntered.resolve()
+      await bgHold.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  )))
+
+  const firstBgWoke = await Promise.race([
+    bgFirstEntered.promise.then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 300)),
+  ])
+  assert.equal(firstBgWoke, true, 'first queued background aux should wake after auxPaced recovery window')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(bgStarted, 1, 'auxPaced expiry while foreground is active must step background backlog 1-at-a-time instead of bursting all 3')
+  assert.equal(host.rt.providerGateSnapshot()['relay-aux-tiers'].queued, 2)
+
+  bgHold.resolve()
+  fgRelease.resolve()
+  await Promise.all([pFgActive, ...bgPromises])
+
+  // 4) Re-entrant blocking aux for the same active session under limit=1 must not self-deadlock.
+  const limit1Overlap = Promise.withResolvers()
+  let l1Hits = 0
+  await Promise.all(['g1', 'g2'].map(sid => collectAll(host.stream(
+    { provider: 'relay-reentrant', sessionId: sid, messages: [userMsg('x')], signal: new AbortController().signal },
+    async function* () {
+      l1Hits += 1
+      if (l1Hits === 2) limit1Overlap.resolve()
+      await limit1Overlap.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'timeout' } } }
+    },
+  ))))
+  assert.equal(host.rt.providerGateSnapshot()['relay-reentrant'].limit, 1)
+
+  let nestedRan = false
+  await collectAll(host.stream(
+    { provider: 'relay-reentrant', sessionId: 'g1', messages: [userMsg('outer')], signal: AbortSignal.timeout(500) },
+    async function* () {
+      await collectAll(host.stream(
+        { provider: 'relay-reentrant', sessionId: 'g1', purpose: 'compaction', messages: [userMsg('inner')], signal: AbortSignal.timeout(250) },
+        async function* () {
+          nestedRan = true
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      ))
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  assert.equal(nestedRan, true, 're-entrant same-session blocking aux must not self-deadlock at limit=1')
+})
+
+test('cross-version in-place hot reload calibrates foregroundInFlight from state.active when legacy stream finishes (#3823)', async () => {
+  const sharedLlm = {}
+  const storeKey = Symbol.for('ds-bot:provider-gate-stores')
+  const stores = (globalThis[storeKey] ??= new WeakMap())
+
+  // Simulate pre-PR legacy store state with 1 active stream (no isAux / foregroundInFlight fields).
+  const legacyEntry = { isResume: false, epoch: 1, peakConcurrency: 1 }
+  const legacyState = {
+    provider: 'relay-legacy-reload',
+    limit: 1,
+    inFlight: 1,
+    resumeInFlight: 0,
+    cleanStreak: 0,
+    lastCongestedAt: Date.now(),
+    congestedEpoch: 1,
+    active: new Set([legacyEntry]),
+    queue: [],
+  }
+  stores.set(sharedLlm, {
+    providers: new Map([['relay-legacy-reload', legacyState]]),
+    nextSeq: 1,
+    activeRt: undefined,
+    lastRecoveryWindowMs: 60_000,
+  })
+
+  let streamHandler
+  let disposeEffect
+  const ctx = {
+    llm: sharedLlm,
+    on: (name, fn) => {
+      if (name === 'llm/stream') streamHandler = fn
+      return () => {}
+    },
+    effect: (fn) => {
+      disposeEffect = fn()
+    },
+    get: name => (name === 'llm' ? sharedLlm : undefined),
+  }
+  const groupOwners = new Map([['g1', { roomId: 'r1', botId: 'b1' }]])
+  const rt = {
+    ctx,
+    state: { bots: {}, rooms: {} },
+    chatOwners: new Map(),
+    groupOwners,
+    taskOwners: new Map(),
+    isBotSession: id => groupOwners.has(id),
+    isLocalAgentRoute: () => false,
+    warn: () => {},
+  }
+  installProviderGate(rt)
+
+  try {
+    assert.equal(rt.providerGateSnapshot()['relay-legacy-reload'].foregroundInFlight, 1)
+
+    // Legacy finally closure finishes: deletes from active & decrements inFlight, does NOT decrement foregroundInFlight.
+    legacyState.active.delete(legacyEntry)
+    legacyState.inFlight = Math.max(0, legacyState.inFlight - 1)
+
+    const snap = rt.providerGateSnapshot()['relay-legacy-reload']
+    assert.equal(snap.inFlight, 0)
+    assert.equal(snap.foregroundInFlight, 0, 'foregroundInFlight must recalibrate to 0 from state.active after legacy stream finishes')
+
+    // Subsequent foreground stream under limit=1 must admit immediately (no permanent deadlock).
+    let admitted = false
+    await collectAll(streamHandler(
+      { provider: 'relay-legacy-reload', sessionId: 'g1', messages: [userMsg('after-legacy')], signal: new AbortController().signal },
+      async function* () {
+        admitted = true
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    ))
+    assert.equal(admitted, true, 'foreground request after legacy stream finishes must not deadlock at limit=1')
+  } finally {
+    disposeEffect?.()
+  }
 })
 
