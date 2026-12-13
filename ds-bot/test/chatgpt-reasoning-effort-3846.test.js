@@ -44,11 +44,12 @@ const UNSUPPORTED_NONE_ERROR = {
   },
 }
 
-async function createChatGPTStack(t, { catalogModels, onResponsesRequest }) {
+async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initialModels, liveSelections } = {}) {
   const userData = await fs.mkdtemp(join(tmpdir(), 'ds-bot-3846-'))
   let authorization
   const nowMs = Date.now()
   const upstreamRequests = []
+  let modelsRequestCount = 0
 
   const upstream = createServer(async (req, res) => {
     const chunks = []
@@ -93,6 +94,7 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest }) {
       })
     }
     if (req.url === '/v1/models') {
+      modelsRequestCount += 1
       return sendJson({ models: catalogModels })
     }
     if (req.url === '/v1/responses') {
@@ -151,7 +153,7 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest }) {
       api: 'openai-responses',
       baseURL,
       apiKeyEnv: 'OPENAI_CHATGPT_API_KEY',
-      models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+      models: initialModels ? structuredClone(initialModels) : [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
       compat: { supportsDeveloperRole: true },
     },
   }
@@ -182,11 +184,47 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest }) {
     },
   })
   ctx.provide('connection', { fetch: { register: () => () => {} } })
+  const selections = liveSelections ? new Map(liveSelections) : undefined
+  const agents = selections ? new Map() : undefined
+  if (selections && agents) {
+    for (const id of selections.keys()) {
+      agents.set(id, {
+        id,
+        session: { id, header: { id } },
+        model: {
+          current: () => selections.get(id),
+          select: (next) => { selections.set(id, { ...next }) },
+        },
+      })
+    }
+    ctx.provide('agents', { get: id => agents.get(id) })
+    ctx.provide('sessions', { get: id => agents.get(id)?.session, flush: async () => {} })
+    ctx.provide('sessionController', {
+      selectModel: async ({ sessionId, provider, model, reasoningEffort }) => {
+        const next = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+        selections.set(sessionId, next)
+        return { selected: next }
+      },
+    })
+  }
   await new Promise(resolve => setImmediate(resolve))
 
   const rt = {
     ctx,
-    state: { bots: { b1: { id: 'b1', name: 'Chief', sessionId: 'b1', model: 'openai-chatgpt/gpt-6.3-astra' } }, rooms: {}, prefs: {} },
+    state: {
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'Chief',
+          sessionId: 'b1',
+          model: 'openai-chatgpt/gpt-6.3-astra',
+          ...(selections ? { appliedModel: 'openai-chatgpt/gpt-6.3-astra' } : {}),
+        },
+      },
+      rooms: {},
+      prefs: {},
+    },
+    ...(agents ? { resolveAgent: async id => agents.get(id) } : {}),
     refresh: async () => {},
     load: async () => {},
     save: async () => {},
@@ -207,22 +245,24 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest }) {
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
 
-  const runTurn = async (model, reasoningEffort) => {
+  const runTurn = async (model, reasoningEffort, { freeze = false, extra = {} } = {}) => {
     const chunks = []
-    for await (const chunk of ctx.llm.stream({
+    const req = {
       provider: 'openai-chatgpt',
       model,
       system: 'Be brief.',
       sessionId: 'session-3846-main',
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'test' }], source: { kind: 'user' } })],
-    })) chunks.push(chunk)
+      ...extra,
+    }
+    for await (const chunk of ctx.llm.stream(freeze ? Object.freeze(req) : req)) chunks.push(chunk)
     const finish = chunks.find(chunk => chunk.type === 'finish')
     assert.ok(finish, `expected a terminal finish chunk for ${model}`)
     return { chunks, finish }
   }
 
-  return { ctx, rt, routes, signIn, relay, upstreamRequests, runTurn }
+  return { ctx, rt, routes, signIn, relay, ipc, selections, upstreamRequests, get modelsRequestCount() { return modelsRequestCount }, runTurn }
 }
 
 test('Issue #3846: ChatGPT gpt-6.3-astra succeeds on Default without 400 unsupported_value and does not expose off, while gpt-5.4 preserves off', async (t) => {
@@ -436,4 +476,204 @@ test('Issue #3846: non-local openai-chatgpt session clears stale incompatible re
   await rt.applyModel(b2)
   assert.deepEqual(selections.get('s2'), { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' })
   assert.equal(selections.get('s2')?.reasoningEffort, undefined)
+})
+
+test('PR #3861 R1: multi-step tool turn self-heals locally with zero /v1/models call, clears session off despite pre-populated syncedKey, and survives late-IPC frozen step 2', async (t) => {
+  let step1Completed = false
+  const stack = await createChatGPTStack(t, {
+    catalogModels: [
+      {
+        slug: 'gpt-6.3-astra',
+        display_name: 'GPT-6.3 Astra',
+        visibility: 'list',
+        context_window: 272000,
+        input_modalities: ['text', 'image'],
+        default_reasoning_level: 'none',
+        supported_reasoning_levels: [
+          { effort: 'none' },
+          { effort: 'low' },
+          { effort: 'medium' },
+          { effort: 'high' },
+          { effort: 'xhigh' },
+          { effort: 'max' },
+        ],
+      },
+    ],
+    liveSelections: [['b1', { provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'off' }]],
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (!step1Completed) {
+        step1Completed = true
+        const callItem = {
+          type: 'function_call',
+          id: 'fc_3861_step1',
+          call_id: 'call_3861_1',
+          name: 'get_weather',
+          namespace: 'ds_bot',
+          arguments: '{"city":"Tokyo"}',
+        }
+        const events = [
+          { type: 'response.output_item.added', output_index: 0, item: { ...callItem, arguments: '' } },
+          { type: 'response.function_call_arguments.done', item_id: 'fc_3861_step1', arguments: callItem.arguments },
+          { type: 'response.output_item.done', output_index: 0, item: callItem },
+          {
+            type: 'response.completed',
+            response: {
+              id: 'resp_3861_step1',
+              status: 'completed',
+              output: [callItem],
+              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+            },
+          },
+        ]
+        res.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+        return
+      }
+      const msgItem = {
+        type: 'message',
+        id: 'msg_3861_step2',
+        status: 'completed',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'sunny', annotations: [] }],
+      }
+      const events = [
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_3861_step2', status: 'in_progress', role: 'assistant', content: [] } },
+        { type: 'response.content_part.added', item_id: 'msg_3861_step2', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
+        { type: 'response.output_text.delta', item_id: 'msg_3861_step2', output_index: 0, content_index: 0, delta: 'sunny' },
+        { type: 'response.content_part.done', item_id: 'msg_3861_step2', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'sunny', annotations: [] } },
+        { type: 'response.output_item.done', output_index: 0, item: msgItem },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_3861_step2',
+            status: 'completed',
+            output: [msgItem],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          },
+        },
+      ]
+      res.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+    },
+  })
+
+  await stack.rt.chatgptModels()
+  // Pre-populate catalogCache and syncedKey with the same model ref list before step 1.
+  await stack.rt.catalog({ fresh: true })
+  await stack.rt.syncModels()
+  const modelsCallsBefore = stack.modelsRequestCount
+  assert.deepEqual(stack.selections.get('b1'), { provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'off' })
+
+  // Step 1: carries reasoningEffort='off', hits 400 once, self-heals locally and returns tool-calls.
+  const toolDef = {
+    name: 'get_weather',
+    description: 'Look up weather',
+    parameters: { type: 'object', properties: { city: { type: 'string' } } },
+  }
+  const step1 = await stack.runTurn('gpt-6.3-astra', 'off', { freeze: true, extra: { tools: [toolDef] } })
+  assert.equal(step1.finish.reason.kind, 'tool-calls')
+
+  // (a) Zero external GET /v1/models request during self-healing.
+  assert.equal(stack.modelsRequestCount, modelsCallsBefore, 'local self-healing must not re-fetch /v1/models')
+
+  // (b) Catalog and live session reasoningEffort='off' are BOTH already converged before step 1 returns.
+  assert.deepEqual(
+    (await stack.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['low', 'medium', 'high', 'xhigh', 'max'],
+  )
+  assert.deepEqual(
+    stack.selections.get('b1'),
+    { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' },
+    'live session reasoningEffort=off must be cleared before step 1 finishes even when syncedKey was pre-populated',
+  )
+
+  // (c) Immediate step 2 succeeds with the cleaned session effort.
+  const step2 = await stack.runTurn('gpt-6.3-astra', stack.selections.get('b1')?.reasoningEffort, { freeze: true })
+  assert.equal(step2.finish.reason.kind, 'stop')
+
+  // (d) Even if an in-flight multi-step turn still submits frozen reasoningEffort='off' (late IPC race),
+  //     chatgpt.js strips reasoningEffort='off' via official llm/stream re-entry instead of failing with UNSUPPORTED_REASONING_EFFORT.
+  const lateStep = await stack.runTurn('gpt-6.3-astra', 'off', { freeze: true })
+  assert.equal(lateStep.finish.reason.kind, 'stop')
+})
+
+test('PR #3861 R1: persisted off=none is stripped and never resurrected when /v1/models omits supported_reasoning_levels', async (t) => {
+  const stack = await createChatGPTStack(t, {
+    initialModels: [
+      {
+        id: 'gpt-6.3-astra',
+        name: 'GPT-6.3 Astra',
+        reasoningEfforts: { off: 'none', low: 'low', high: 'high' },
+      },
+    ],
+    catalogModels: [
+      {
+        slug: 'gpt-6.3-astra',
+        display_name: 'GPT-6.3 Astra',
+        visibility: 'list',
+      },
+    ],
+    liveSelections: [['b1', { provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'off' }]],
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const msgItem = {
+        type: 'message',
+        id: 'msg_3861_persisted',
+        status: 'completed',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'ok', annotations: [] }],
+      }
+      const events = [
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_3861_persisted', status: 'in_progress', role: 'assistant', content: [] } },
+        { type: 'response.content_part.added', item_id: 'msg_3861_persisted', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
+        { type: 'response.output_text.delta', item_id: 'msg_3861_persisted', output_index: 0, content_index: 0, delta: 'ok' },
+        { type: 'response.content_part.done', item_id: 'msg_3861_persisted', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'ok', annotations: [] } },
+        { type: 'response.output_item.done', output_index: 0, item: msgItem },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_3861_persisted',
+            status: 'completed',
+            output: [msgItem],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          },
+        },
+      ]
+      res.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+    },
+  })
+
+  await stack.rt.chatgptModels()
+  await stack.rt.catalog({ fresh: true })
+  await stack.rt.syncModels()
+  assert.deepEqual(
+    (await stack.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['off', 'low', 'high'],
+  )
+
+  const turn = await stack.runTurn('gpt-6.3-astra', undefined)
+  assert.equal(turn.finish.reason.kind, 'stop')
+
+  assert.deepEqual(
+    (await stack.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['low', 'high'],
+    'persisted off=none must be removed even when /v1/models omits supported_reasoning_levels',
+  )
+  assert.deepEqual(stack.selections.get('b1'), { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' })
+
+  // A subsequent explicit /v1/models refresh (still omitting supported_reasoning_levels) must not resurrect off.
+  await stack.rt.chatgptModels()
+  assert.deepEqual(
+    (await stack.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['low', 'high'],
+  )
 })

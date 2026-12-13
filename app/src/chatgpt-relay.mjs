@@ -259,11 +259,16 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         'content-type': 'application/json',
         ...affinityHeaders(req.headers, parsed),
       }
+      let requestEpoch
       const sendWithAuthRetry = async (payload) => {
-        const forward = async () => fetcher(responsesUrl, {
-          method: 'POST', headers: { ...headers, authorization: `Bearer ${await signIn.getAccessToken()}` },
-          body: payload, redirect: 'manual', signal: controller.signal,
-        })
+        const forward = async () => {
+          requestEpoch = signIn.authEpoch?.()
+          const token = await signIn.getAccessToken()
+          return fetcher(responsesUrl, {
+            method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` },
+            body: payload, redirect: 'manual', signal: controller.signal,
+          })
+        }
         let response = await forward()
         if (response.status === 401) {
           await response.body?.cancel()
@@ -320,7 +325,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         reader.releaseLock()
         const errorBuffer = Buffer.concat(errorChunks)
         if (isUnsupportedReasoningEffortError(upstream.status, errorBuffer.toString('utf8'))) {
-          signIn.recordUnsupportedEffort?.(parsed.model, 'none')
+          signIn.recordUnsupportedEffort?.(parsed.model, 'none', { epoch: requestEpoch })
           if (controller.signal.aborted) return
           const reasoningModel = signIn.isReasoningModel?.(parsed.model)
           const retryBody = JSON.stringify(previewRequest(parsed, {

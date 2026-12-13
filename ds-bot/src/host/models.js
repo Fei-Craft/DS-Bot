@@ -635,6 +635,7 @@ export function install(rt) {
     previewPending = undefined
     catalogPreview = undefined
     reasoningCache.clear()
+    syncedKey = undefined
   }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
   // key removed or a sign-out is not. A provider added or removed changes whether a

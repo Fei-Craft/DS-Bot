@@ -27,6 +27,7 @@ async function fixture(t, behavior = {}) {
     ...(behavior.isReasoningModel ? { isReasoningModel: behavior.isReasoningModel } : {}),
     ...(behavior.isEffortUnsupported ? { isEffortUnsupported: behavior.isEffortUnsupported } : {}),
     ...(behavior.recordUnsupportedEffort ? { recordUnsupportedEffort: behavior.recordUnsupportedEffort } : {}),
+    ...(behavior.authEpoch ? { authEpoch: behavior.authEpoch } : {}),
   }
   const relay = await createChatGPTRelay({ signIn, maxBytes: behavior.maxBytes,
     responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
@@ -688,6 +689,56 @@ test('relay passes non-matching and oversized 400 responses through unchanged wi
 
   assert.equal(f.requests.length, 2)
   assert.equal(recorded, 0)
+})
+
+test('relay passes request-start authEpoch to recordUnsupportedEffort so delayed 400 after signOut/re-login never pollutes new epoch', async t => {
+  let currentEpoch = 1
+  let signedOut = false
+  let releaseUpstream
+  const upstreamArrived = new Promise(resolve => { releaseUpstream = resolve })
+  let finishUpstream
+  const holdUpstream = new Promise(resolve => { finishUpstream = resolve })
+  const recordedCalls = []
+  const unsupportedPayload = JSON.stringify({
+    error: {
+      code: 'unsupported_value',
+      message: "Unsupported value: 'none' is not supported with the 'gpt-6.3-astra' model.",
+      param: 'reasoning.effort',
+      type: 'invalid_request_error',
+    },
+  })
+
+  const f = await fixture(t, {
+    authEpoch: () => currentEpoch,
+    recordUnsupportedEffort: (id, effort, opts) => {
+      recordedCalls.push({ id, effort, opts })
+      if (signedOut || opts?.epoch !== currentEpoch) return false
+      return true
+    },
+    handle: async (_req, res, attempt) => {
+      if (attempt === 1) {
+        releaseUpstream()
+        await holdUpstream
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(unsupportedPayload)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: retry-ok\n\n')
+    },
+  })
+
+  const pendingReq = f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  await upstreamArrived
+  // Simulate concurrent signOut + re-login advancing authEpoch while request 1 is still in flight.
+  signedOut = true
+  currentEpoch = 3
+  signedOut = false
+  finishUpstream()
+  const response = await pendingReq
+  assert.equal(response.status, 200)
+  assert.equal(recordedCalls.length, 1)
+  assert.equal(recordedCalls[0].opts?.epoch, 1, 'relay must pass the authEpoch captured when the request obtained its token')
 })
 
 

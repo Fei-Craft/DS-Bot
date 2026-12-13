@@ -474,7 +474,9 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
     const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
     return Boolean(slug && level && unsupportedEfforts.get(slug)?.has(level))
   }
-  const recordUnsupportedEffort = (id, effort) => {
+  const recordUnsupportedEffort = (id, effort, { epoch } = {}) => {
+    if (signingOutCount > 0 || state !== 'connected') return false
+    if (epoch !== undefined && epoch !== authEpoch) return false
     const slug = typeof id === 'string' ? id.trim().toLowerCase() : ''
     const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
     if (!slug || !level || !Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level)) return false
@@ -489,8 +491,8 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
       unsupportedEfforts.set(slug, levels)
     }
     levels.add(level)
-    try { onChange({ ...status(), modelsChanged: true }) } catch {}
+    try { onChange({ ...status(), unsupportedEffort: { model: slug, effort: level } }) } catch {}
     return true
   }
-  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, isEffortUnsupported, recordUnsupportedEffort, status }
+  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, isEffortUnsupported, recordUnsupportedEffort, authEpoch: () => authEpoch, status }
 }
