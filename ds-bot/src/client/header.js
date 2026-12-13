@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon, ThreadMapIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -370,7 +370,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const goalShown = room !== undefined && !away && goal !== undefined
   const subjectId = bot?.id ?? room?.id ?? sessionId
   const detailsOpen = useUi(state => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
-  const mapOpen = useUi(state => Boolean(state.details) && state.view === 'chat-map' && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
   const name = bot?.name ?? room?.name ?? ''
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []
@@ -547,17 +546,6 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
-    (bot !== undefined || room !== undefined) && !away && typeof actions?.toggleThreadMap === 'function'
-      ? h('button', {
-        type: 'button',
-        className: 'bt-icon-btn bt-head-search bt-head-map',
-        'aria-label': t('Thread map'),
-        'aria-pressed': mapOpen,
-        'data-thread-map-toggle': '',
-        title: t('Thread map'),
-        onClick: () => actions.toggleThreadMap(sessionId),
-      }, h(ThreadMapIcon))
-      : null,
     room !== undefined && !away
       ? h('button', {
         type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),

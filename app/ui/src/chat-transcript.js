@@ -436,6 +436,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   const gen = useRef(0)
   const hasLoaded = useRef(false)
   const knownUserIds = useRef(new Set())
+  const knownDurableUserIds = useRef(new Set())
   const onUserMatchRef = useRef(onUserMatch)
   onUserMatchRef.current = onUserMatch
 
@@ -498,14 +499,21 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         for (const item of pageItems) {
           if (item.kind !== 'user') continue
           const key = userItemKey(item)
-          if (knownUserIds.current.has(key)) continue
+          const alreadySeen = knownUserIds.current.has(key)
+          const newlyDurable = item.durable === true && !knownDurableUserIds.current.has(key)
+          if (alreadySeen && !newlyDurable) continue
           knownUserIds.current.add(key)
-          freshUsers.push(item)
+          if (item.durable === true) knownDurableUserIds.current.add(key)
+          freshUsers.push(alreadySeen ? { ...item, pendingAlreadyCleared: true } : item)
         }
         if (freshUsers.length > 0) onUserMatchRef.current?.(freshUsers, initial)
       } else {
         for (const item of pageItems) {
-          if (item.kind === 'user') knownUserIds.current.add(userItemKey(item))
+          if (item.kind === 'user') {
+            const key = userItemKey(item)
+            knownUserIds.current.add(key)
+            if (item.durable === true) knownDurableUserIds.current.add(key)
+          }
         }
         const earlierParams = {
           pageSessionId,
@@ -567,6 +575,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     ready.current = Boolean(cached)
     hasLoaded.current = false
     knownUserIds.current.clear()
+    knownDurableUserIds.current.clear()
     if (cached) {
       viewRef.current = cached.view
       cursorRef.current = cached.view.cursor ?? null
@@ -1375,6 +1384,12 @@ export const Transcript = memo(function Transcript({
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
   }, [scrollerRef, messageJump, pinTail])
+  const onProgrammaticScroll = useCallback((delta) => {
+    const node = scrollerRef.current
+    if (!node || !Number.isFinite(delta) || delta === 0) return
+    lastScrollTopRef.current += delta
+    lastScrollEndRef.current = scrollEnd(node)
+  }, [scrollerRef])
   const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false) => {
     deferHeadRef.current = deferring
     dmVisibleRef.current = { count: visibleCount, hasEarlierBridge }
@@ -1608,6 +1623,7 @@ export const Transcript = memo(function Transcript({
               following,
               onDeferState: onDmDeferState,
               onTailHydrated: syncScrollAfterHydration,
+              onProgrammaticScroll,
               registry,
             }),
           !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,

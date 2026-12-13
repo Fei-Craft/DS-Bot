@@ -9,6 +9,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { output } from '../../tools.js'
+import { preferredCallbackLang, sendOAuthCallbackPage } from '../../oauth-callback-page.js'
 import { refreshSearchDirs } from '../../local-agents/discover.js'
 import {
   X_ACCESS_SECRET,
@@ -85,19 +86,6 @@ function isObject(value) {
 
 function stringOrEmpty(value) {
   return typeof value === 'string' ? value.trim() : ''
-}
-
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-function callbackPage(title, message, ok = true) {
-  return `<!doctype html><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>body{font:14px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;max-width:460px;margin:14vh auto;padding:0 24px;color:#141414}h1{font-size:18px;margin:0 0 8px}p{margin:0;color:#555}.ok{color:#0a7d44}.err{color:#c92a2a}</style><h1 class="${ok ? 'ok' : 'err'}">${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>`
 }
 
 // Single wording for every socket-isolation failure, shared by connect(),
@@ -1479,39 +1467,35 @@ export function install(rt, host) {
 
     let boundPort = callbackPortConfig
     const server = createServer((req, res) => {
+      const lang = preferredCallbackLang(req.headers['accept-language'])
+      const zh = lang === 'zh'
       const reply = (statusCode, title, body, ok) => {
-        res.writeHead(statusCode, {
-          'content-type': 'text/html; charset=utf-8',
-          'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
-          'x-frame-options': 'DENY',
-          'cache-control': 'no-store',
-        })
-        res.end(callbackPage(title, body, ok))
+        sendOAuthCallbackPage(res, { status: statusCode, ok, title, body, lang, closeConnection: true })
       }
       if (req.method !== 'GET') {
-        reply(405, 'Method not allowed', 'Only GET callbacks are accepted.', false)
+        reply(405, zh ? '请求方式不支持' : 'Method not allowed', zh ? '仅接受 GET 回调请求。' : 'Only GET callbacks are accepted.', false)
         return
       }
       const hostHeader = String(req.headers?.host ?? '').toLowerCase()
       const expectedHosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`])
       if (!expectedHosts.has(hostHeader)) {
-        reply(403, 'Invalid host', 'Unexpected callback host.', false)
+        reply(403, zh ? '主机校验失败' : 'Invalid host', zh ? '回调主机不匹配。' : 'Unexpected callback host.', false)
         return
       }
       let parsed
       try {
         parsed = new URL(req.url ?? '/', `http://127.0.0.1:${boundPort}`)
       } catch {
-        reply(400, 'Invalid request', 'Could not parse callback URL.', false)
+        reply(400, zh ? '无效请求' : 'Invalid request', zh ? '无法解析回调链接。' : 'Could not parse callback URL.', false)
         return
       }
       if (parsed.pathname !== '/callback') {
-        reply(404, 'Not found', 'Return to DS Bot.', false)
+        reply(404, zh ? '页面不存在' : 'Not found', zh ? '请返回 DS Bot。' : 'Return to DS Bot.', false)
         return
       }
       const current = activeSetup
       if (!current || current.id !== setupId || current.kind !== 'oauth') {
-        reply(410, 'Sign-in expired', 'Start X sign-in again in DS Bot.', false)
+        reply(410, zh ? '登录已过期' : 'Sign-in expired', zh ? '请在 DS Bot 中重新发起 X 登录。' : 'Start X sign-in again in DS Bot.', false)
         return
       }
       const returnedError = parsed.searchParams.get('error')
@@ -1520,28 +1504,28 @@ export function install(rt, host) {
         abortSetup({ force: false })
         setupError = `X sign-in failed: ${desc}`
         rt.notifyLive?.()
-        reply(400, 'X sign-in canceled', desc, false)
+        reply(400, zh ? '已取消 X 登录' : 'X sign-in canceled', desc, false)
         return
       }
       const returnedState = parsed.searchParams.get('state') ?? ''
       if (!timingSafeTextEqual(returnedState, current.stateParam)) {
-        reply(400, 'State mismatch', 'This sign-in response does not match the active session. Try again in DS Bot.', false)
+        reply(400, zh ? '状态校验失败' : 'State mismatch', zh ? '此登录回调与当前会话不匹配，请返回 DS Bot 重试。' : 'This sign-in response does not match the active session. Try again in DS Bot.', false)
         return
       }
       const code = (parsed.searchParams.get('code') ?? '').trim()
       if (!code) {
-        reply(400, 'Missing authorization code', 'No authorization code was returned by X.', false)
+        reply(400, zh ? '缺少授权码' : 'Missing authorization code', zh ? 'X 未返回授权码。' : 'No authorization code was returned by X.', false)
         return
       }
       void completeOAuthExchange(current, code).then(
         () => {
-          reply(200, 'Connected to X', 'You can close this tab and return to DS Bot.', true)
+          reply(200, zh ? '已连接 X' : 'Connected to X', zh ? '你可以关闭此标签页并返回 DS Bot。' : 'You can close this tab and return to DS Bot.', true)
         },
         (error) => {
           // A duplicated or refreshed browser callback hits the already-in-flight
           // exchange as a benign race: the original completion must keep going.
           if (error?.code === 'x/duplicate-exchange') {
-            reply(409, 'Sign-in already completing', 'This sign-in is already finishing. Return to DS Bot.', true)
+            reply(409, zh ? '正在完成登录' : 'Sign-in already completing', zh ? '本次登录已在处理中，请返回 DS Bot。' : 'This sign-in is already finishing. Return to DS Bot.', true)
             return
           }
           if (activeSetup?.id === setupId) {
@@ -1549,7 +1533,7 @@ export function install(rt, host) {
             setupError = error?.message || 'Could not finish X OAuth sign-in.'
             rt.notifyLive?.()
           }
-          reply(500, 'X sign-in failed', error?.message || 'Could not complete sign-in. Return to DS Bot and try again.', false)
+          reply(500, zh ? 'X 登录失败' : 'X sign-in failed', error?.message || (zh ? '无法完成登录，请返回 DS Bot 重试。' : 'Could not complete sign-in. Return to DS Bot and try again.'), false)
         },
       )
     })

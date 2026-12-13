@@ -10,9 +10,12 @@ import { normalizeFileLinks } from '../src/client/text.js'
 
 test('coordination-db idle reconcileRuntimeInvariants skips write tx when clean and heals immediately when dirty', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-perf100x-coord-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const db = openCoordinationDb({ path: join(dir, 'coord.sqlite') })
-  t.after(() => db.close())
+  let db
+  t.after(() => {
+    db?.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  db = openCoordinationDb({ path: join(dir, 'coord.sqlite') })
 
   db.ensureForegroundWork({ botId: 'bot-a', sessionId: 'sess-a', logicalAddress: 'bot:bot-a:own' })
   // Clean idle reconcile returns zero changes via read-only fast path.
@@ -92,11 +95,14 @@ test('normalizeFileLinks fast-paths non-Windows text and still normalizes drive-
 
 test('handoffs keepResult preserves full body in unbackedWhole when mkdirSync fails', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-perf100x-handoff-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let db
+  t.after(() => {
+    db?.close()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   // Block handoff-results/ directory creation with a regular file.
   writeFileSync(join(home, 'handoff-results'), 'blocker')
-  const db = openCoordinationDb({ path: join(home, 'coord.sqlite') })
-  t.after(() => db.close())
+  db = openCoordinationDb({ path: join(home, 'coord.sqlite') })
 
   const warnings = []
   const rt = {

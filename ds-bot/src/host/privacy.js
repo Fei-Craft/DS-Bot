@@ -11,7 +11,6 @@ import { within } from './folders.js'
 import { unquote } from './text.js'
 import { openSessions, retiredTaskSessionIds } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
-import { chatMapFile } from './chat-map.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
 const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
@@ -4697,7 +4696,6 @@ export function install(rt) {
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
     join(rt.home, 'side', `${bot.id}.json`),
-    join(rt.home, 'chat-map', chatMapFile(bot.id)),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())

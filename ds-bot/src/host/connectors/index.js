@@ -17,6 +17,7 @@ import { install as installX, X_TOOL_NAMES } from './x/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
+import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
@@ -573,14 +574,49 @@ export function install(rt) {
 
   // close() waits for the connections still open on the listener, and a browser
   // keeps one alive: the callback port would stay bound after the attempt ends.
-  const closeListener = (listener) => new Promise(resolve => {
+  // When tearing down right after sending the callback HTML (`response`), wait
+  // for the response to flush cleanly with `Connection: close` before forcing
+  // any lingering sockets closed so the browser never receives a TCP RST.
+  const closeListener = (listener, { response } = {}) => new Promise(resolve => {
     if (listener?.listening !== true) { resolve(); return }
-    for (const socket of listener.loopbackSockets ?? []) socket.destroy()
-    listener.loopbackSockets?.clear()
-    try { listener.close(() => resolve()) } catch { resolve() }
+    const forceCloseSockets = () => {
+      for (const socket of listener.loopbackSockets ?? []) socket.destroy()
+      listener.loopbackSockets?.clear()
+    }
+    if (!response) {
+      forceCloseSockets()
+      try { listener.close(() => resolve()) } catch { resolve() }
+      return
+    }
+    let settled = false
+    let grace = null
+    const done = () => {
+      if (settled) return
+      settled = true
+      if (grace !== null) clearTimeout(grace)
+      resolve()
+    }
+    try { listener.close(done) } catch { done(); return }
+    listener.closeIdleConnections?.()
+    let scheduled = false
+    const scheduleForce = () => {
+      if (scheduled || settled) return
+      scheduled = true
+      grace = setTimeout(() => {
+        forceCloseSockets()
+        done()
+      }, 250)
+      grace.unref?.()
+    }
+    if (!response.writableFinished && !response.destroyed) {
+      response.once('finish', scheduleForce)
+      response.once('close', scheduleForce)
+    } else {
+      scheduleForce()
+    }
   })
 
-  async function endPending(id, status, expectedPending) {
+  async function endPending(id, status, expectedPending, { response } = {}) {
     // If an external cancel/re-sign-in arrives after `finishTokens` already crossed
     // its point of no return into secret writes, wait for the commit barrier to
     // settle before tearing down so it cannot interleave with the secrets queue.
@@ -597,7 +633,7 @@ export function install(rt) {
     // attempt started while sockets drain can never have its status clobbered.
     if (status !== undefined) statuses.set(id, status)
     else statuses.delete(id)
-    await closeListener(pending?.listener)
+    await closeListener(pending?.listener, { response })
     return true
   }
 
@@ -609,9 +645,21 @@ export function install(rt) {
       let url
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      res.end('<!doctype html><title>Signed in</title><p style="font-family:sans-serif;margin:3em;text-align:center">Signed in — you can close this tab and go back to DS Bot.</p>')
-      void ready({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss'), error: url.searchParams.get('error'), errorDescription: url.searchParams.get('error_description') }).catch(error => rt.warn('ds-bot: connector sign-in callback failed: %s', reason(error)))
+      const lang = preferredCallbackLang(req.headers['accept-language'])
+      const failed = Boolean(url.searchParams.get('error')) || !url.searchParams.get('code')
+      sendOAuthCallbackPage(res, {
+        status: 200,
+        ok: !failed,
+        title: failed
+          ? (lang === 'zh' ? '未完成登录' : 'Sign-in not completed')
+          : (lang === 'zh' ? '已登录 DS Bot' : 'Signed in'),
+        body: lang === 'zh'
+          ? '你可以关闭此标签页并返回 DS Bot。'
+          : 'You can close this tab and return to DS Bot.',
+        lang,
+        closeConnection: true,
+      })
+      void ready({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss'), error: url.searchParams.get('error'), errorDescription: url.searchParams.get('error_description'), response: res }).catch(error => rt.warn('ds-bot: connector sign-in callback failed: %s', reason(error)))
     })
     const sockets = new Set()
     listener.loopbackSockets = sockets
@@ -641,7 +689,7 @@ export function install(rt) {
 
   async function startBrowserFlow(id, entry, pending, expectedPending) {
     const bound = pending.listener === undefined
-      ? await loopback(({ code, state, iss, error, errorDescription }) => completeBrowser(id, { code, state, iss, error, errorDescription }))
+      ? await loopback(({ code, state, iss, error, errorDescription, response }) => completeBrowser(id, { code, state, iss, error, errorDescription, response }))
       : pending
     const { listener, fixed, redirectUri } = bound
     // A reused listener arrives with the replaced attempt's timeout, which would
@@ -761,10 +809,10 @@ export function install(rt) {
         onCommitStart: () => { pending.committing = true },
       })
       if (!committed) return
-      await endPending(id, undefined, pending)
+      await endPending(id, undefined, pending, { response: result.response })
       await sync(true)
     } catch (error) {
-      await endPending(id, { state: 'error', error: reason(error), owner: 'sign-in' }, pending)
+      await endPending(id, { state: 'error', error: reason(error), owner: 'sign-in' }, pending, { response: result.response })
     }
   }
 

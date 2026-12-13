@@ -33,6 +33,87 @@ const recoveryProcessStart = (platform, targetPid) => {
 export const SCHEMA_VERSION = 4
 
 const IS_WINDOWS = process.platform === 'win32'
+
+const TRANSIENT_FAILURE_CODES = new Set([
+  'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED',
+  'EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'MALFORMED_RESPONSE', 'LOCAL_AGENT_BUSY',
+])
+const TRANSIENT_HTTP_STATUSES = new Set([429, 500, 502, 503, 504, 529])
+const TRANSIENT_CAPACITY_MESSAGE = /(?:overloaded|at capacity)/i
+const BLOCKING_FAILURE_CODES = new Set([
+  'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA',
+  'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
+  'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR',
+])
+const PERMANENT_FAILURE_CODES = new Set([
+  'BAD_REQUEST', 'INVALID_REQUEST', 'INVALID_MODEL', 'UNKNOWN_MODEL', 'NO_ADAPTER',
+  'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT', 'UNSUPPORTED_OPTION', 'INVALID_CONFIG',
+  'CONTENT_POLICY', 'CONTENT_REFUSED', 'INPUT_CONTENT_BLOCKED', 'REQUEST_TOO_LARGE',
+  'TOOL_HISTORY_INVALID', 'HOSTED_ENGINE_ROUTE',
+])
+const PERMANENT_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422])
+const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing|invalid[_ -]?api[_ -]?key|invalid model)/i
+
+const httpStatusOfFailure = (failure) => {
+  if (Number.isInteger(failure?.status)) return failure.status
+  const matched = /^HTTP_(\d{3})$/.exec(failure?.code ?? '')
+  return matched === null ? undefined : Number(matched[1])
+}
+
+const failureTextOf = failure => [
+  failure?.code,
+  failure?.message,
+  failure?.type,
+  failure?.error?.code,
+  failure?.error?.message,
+  failure?.details?.type,
+  failure?.details?.error?.type,
+  failure?.details?.error?.message,
+].filter(value => typeof value === 'string' && value !== '').join('\n')
+
+export const isPermanentTurnFailure = (failure) => {
+  const code = failure?.code
+  if (typeof code === 'string' && PERMANENT_FAILURE_CODES.has(code)) return true
+  if (PERMANENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  return PERMANENT_FAILURE_MESSAGE.test(failureTextOf(failure))
+}
+
+export const isTransientTurnFailure = (failure) => {
+  const code = failure?.code
+  if (typeof code !== 'string' || code === '' || BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
+  if (isPermanentTurnFailure(failure)) return false
+  if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  return TRANSIENT_CAPACITY_MESSAGE.test(failure?.message ?? '')
+}
+
+function failedDeliveryVerificationPause(deliveryStatus, failure, fallbackDeliveryKey) {
+  if (deliveryStatus?.consumed !== true) return null
+  const rawToolCount = Number.isFinite(deliveryStatus.toolCalls)
+    ? deliveryStatus.toolCalls
+    : (Number.isFinite(deliveryStatus.toolCount) ? deliveryStatus.toolCount : undefined)
+  const toolCalls = rawToolCount !== undefined ? Math.max(0, Math.trunc(rawToolCount)) : undefined
+  const interruptedTools = Array.isArray(deliveryStatus.interruptedTools) ? deliveryStatus.interruptedTools : []
+  const transient = isTransientTurnFailure(failure)
+  if (!(transient && toolCalls !== 0) && interruptedTools.length === 0) return null
+  const toolNames = Array.isArray(deliveryStatus.toolNames) && deliveryStatus.toolNames.length > 0
+    ? deliveryStatus.toolNames.slice(0, 20)
+    : interruptedTools.slice(0, 20)
+  return {
+    reason: interruptedTools.length > 0 && !transient
+      ? 'failed_with_interrupted_tools'
+      : 'transient_failure_after_tool_execution',
+    detail: {
+      failure,
+      toolCalls: toolCalls ?? null,
+      toolNames,
+      ...(interruptedTools.length > 0 ? { interruptedTools } : {}),
+      evidence: toolCalls === undefined ? 'unavailable' : 'turn_tool_calls',
+      inputCommitted: true,
+      deliveryKey: deliveryStatus.idempotencyKey ?? fallbackDeliveryKey ?? null,
+      message: 'Turn failed after tool execution (or tool evidence is unavailable); verify before resuming so side effects are not duplicated',
+    },
+  }
+}
 const CRITICAL_CORRUPT_SUFFIXES = ['', '-wal', '-journal']
 const ALL_CORRUPT_SUFFIXES = ['', '-wal', '-shm', '-journal']
 // Only SQLite's own words mean damage. A `CoordinationError` we raised ourselves is a verdict, not
@@ -1344,7 +1425,7 @@ export function openCoordinationDb({
   // (dedup key per call) with the work ref, a summary of what ran, and the actionable path
   // (`cancel_work` + `delegate_work` afresh). Fail-closed semantics stay untouched: nothing
   // is auto-settled, auto-resumed, or re-run here.
-  const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted'])
+  const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted', 'failed_with_interrupted_tools'])
   function notifyInterruptionInternal(workRow, { ts, toolNames, toolCalls, failure } = {}) {
     if (!workRow || workRow.status !== 'needs_verification') return
     if (!INTERRUPTION_NOTICE_REASONS.has(workRow.pause_reason)) return
@@ -2778,6 +2859,7 @@ export function openCoordinationDb({
     deliveryStatus,
     autoSettle = false,
     resultMeta,
+    resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
   }) {
@@ -2988,6 +3070,7 @@ export function openCoordinationDb({
             force: false,
             releaseOnConflict: true,
             summary: deliveryStatus.assistantText,
+            ...(typeof resolveResultRef === 'function' ? { resolveResultRef } : {}),
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
           if (settled.conflict) {
@@ -3010,13 +3093,34 @@ export function openCoordinationDb({
           WHERE work_id = ?
         `).run(ackBound, ts, workId)
         if (autoSettle && work.kind !== 'foreground') {
+          const verifyPause = (deliveryStatus.pauseForVerification && typeof deliveryStatus.pauseForVerification === 'object')
+            ? deliveryStatus.pauseForVerification
+            : failedDeliveryVerificationPause(deliveryStatus, failure, work.active_delivery_key)
+          if (verifyPause) {
+            const paused = pauseWork(workId, {
+              status: 'needs_verification',
+              reason: verifyPause.reason ?? 'transient_failure_after_tool_execution',
+              detail: verifyPause.detail ?? {
+                failure,
+                deliveryKey: deliveryStatus.idempotencyKey ?? work.active_delivery_key,
+              },
+            })
+            return { action: 'needs_verification', work: paused.work }
+          }
           const settled = settleWork({
             workId,
             outcome: 'failed',
-            force: true,
+            expectedRevision: work.claimed_revision ?? undefined,
+            expectedInboxSeq: ackBound,
+            force: false,
+            respectConflictOnFailure: true,
+            releaseOnConflict: true,
             error: failure,
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
+          if (settled.conflict) {
+            return { action: 'requeue', ...settled }
+          }
           return { action: 'failed', ...settled }
         }
         // Release claim and return foreground (or non-autoSettled work) to a schedulable state so it never sticks in `running`.
@@ -3714,7 +3818,7 @@ export function openCoordinationDb({
         for (const targetId of pausedWorkIds) {
           notifyInterruptionInternal(stmt.getWork.get(targetId), {
             ts,
-            toolNames: detailInfo.toolNames,
+            toolNames: Array.isArray(detailInfo.toolNames) && detailInfo.toolNames.length > 0 ? detailInfo.toolNames : detailInfo.interruptedTools,
             toolCalls: detailInfo.toolCalls,
             failure: detailInfo.failure,
           })
@@ -4135,7 +4239,17 @@ export function openCoordinationDb({
             ${legacyMigratedIdleClause}
           )
           AND w.active_delivery_key IS NULL
-          AND (w.meta_json IS NULL OR json_extract(w.meta_json, '$.child') IS NULL)
+          AND (
+            w.meta_json IS NULL
+            OR (
+              json_extract(w.meta_json, '$.child') IS NULL
+              AND CASE
+                WHEN json_type(w.meta_json, '$.pendingDirectContinuations') = 'array'
+                THEN json_array_length(w.meta_json, '$.pendingDirectContinuations')
+                ELSE 0
+              END = 0
+            )
+          )
           AND EXISTS (SELECT 1 FROM calls c WHERE c.child_work_id = w.work_id AND c.status = 'open')
           AND NOT EXISTS (SELECT 1 FROM calls oc WHERE oc.parent_work_id = w.work_id AND oc.status = 'open')
           AND NOT EXISTS (SELECT 1 FROM works ch WHERE ch.parent_work_id = w.work_id AND ch.status NOT IN ('done', 'failed', 'stopped'))
@@ -4173,7 +4287,7 @@ export function openCoordinationDb({
           error: { code: 'coordination/abandoned_idle_child', message: 'Child work was stranded idle with no pending work' },
         })
         if (settled.settled) {
-          results.push({ workId: child.work_id, action: 'settled_stranded_child', reason })
+          results.push({ workId: child.work_id, action: 'settled_stranded_child', reason, outcome: 'stopped', ...settled })
         }
       }
 

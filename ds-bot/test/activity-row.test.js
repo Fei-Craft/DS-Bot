@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart } from './src/client/activity-row.js'",
+      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt } from './src/client/activity-row.js'",
       "export { clientErrors } from './src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -44,7 +44,7 @@ runInNewContext(outputFiles[0].text, {
   cancelAnimationFrame: id => clearTimeout(id),
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, clientErrors } = module.exports
+const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, clientErrors } = module.exports
 
 // The shell renders its running status inside the flow, before the pending steering
 // rows, so hosting the row there puts it above an interjection's echo until the echo
@@ -163,20 +163,26 @@ test('the row shows while a turn runs, also when text streamed before a tool', (
   for (const [input, expected] of cases) assert.equal(rowVisible(input), expected, JSON.stringify(input))
 })
 
-// A queued message waits for the next turn; a transcript or steering send counts
-// as fresh input, and a steer the host saw counts from when it landed.
-test('fresh input ignores queued sends and takes the newest of the rest', () => {
+// Only host-confirmed steeredAt (set once the Bot actually reads a mid-turn steer)
+// restarts the activity row; optimistic/unread pendingSubmissions never fake a new clock.
+test('freshInputAt ignores optimistic/unread submissions and uses only host-confirmed steeredAt', () => {
   const submissions = [
     { placement: 'queued', time: 300 },
     { placement: 'steering', time: 100 },
+    { placement: 'direct', time: 250 },
     { placement: 'transcript', time: 200 },
   ]
-  assert.equal(freshInputAt(submissions, undefined), 200)
+  assert.equal(freshInputAt(submissions, undefined), 0)
   assert.equal(freshInputAt(submissions, 400), 400)
-  assert.equal(freshInputAt(submissions, 50), 200)
+  assert.equal(freshInputAt(submissions, 50), 50)
   assert.equal(freshInputAt([{ placement: 'queued', time: 300 }], undefined), 0)
   assert.equal(freshInputAt(undefined, 400), 400)
   assert.equal(freshInputAt([], undefined), 0)
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1',
+    bot: { id: 'b1', sessionId: 'b1-part-2' },
+    work: { steered: { 'b1-part-2': 500 } },
+  }), 500)
 })
 
 test('pickActivity prefers a newer host activity over an older chat note and hides host-only work while streaming', () => {
@@ -566,5 +572,115 @@ test('ActivityIndicator keeps server-anchored elapsed timer when leaving and re-
     assert.match(elapsed.children.join(''), /^· (14|15)s$/, 're-entering group chat continues from server start timestamp instead of resetting to 1s')
   } finally {
     secondVisit.unmount()
+  }
+})
+
+test('ActivityIndicator keeps the real turn clock and tool label while a steer or queued send is unread, and clears steeredAt across turns', async () => {
+  const { outputFiles: compFiles } = await build({
+    stdin: { contents: "export { ActivityIndicator } from './src/client/activity-row.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const { React: baseReact, render: baseRender, unmount } = makeStatefulReact()
+  const deferredEffects = []
+  const React = {
+    ...baseReact,
+    useEffect: (fn, deps) => baseReact.useEffect(() => {
+      let cleanup
+      deferredEffects.push(() => { cleanup = fn() })
+      return () => { if (typeof cleanup === 'function') cleanup() }
+    }, deps),
+  }
+  const render = (el) => {
+    const tree = baseRender(el)
+    while (deferredEffects.length > 0) deferredEffects.shift()()
+    return tree
+  }
+  const compDom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"><div data-bt-running></div></div></body>')
+  const compMod = { exports: {} }
+  runInNewContext(compFiles[0].text, {
+    module: compMod, exports: compMod.exports,
+    document: compDom.window.document,
+    window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+    Element: compDom.window.Element,
+    MutationObserver: compDom.window.MutationObserver,
+    requestAnimationFrame: fn => setTimeout(fn, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    setTimeout: () => 1, clearTimeout: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const { ActivityIndicator } = compMod.exports
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null
+    if (pred(node)) return node
+    for (const child of node.children ?? []) {
+      const hit = findNode(child, pred)
+      if (hit) return hit
+    }
+    return null
+  }
+  const textOf = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (!node || typeof node !== 'object') return ''
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  const now = Date.now()
+  const turn1Start = now - 45_000
+  const unreadSendAt = now - 3_000
+  const committedSteerAt = now - 5_000
+  const turn2Start = now - 20_000
+
+  let state = {
+    running: true,
+    pendingSubmissions: [
+      { placement: 'steering', time: unreadSendAt },
+      { placement: 'direct', time: unreadSendAt },
+      { placement: 'queued', time: unreadSendAt },
+    ],
+    live: { b1: { tool1: { label: 'Running shell commands', state: 'working', at: turn1Start + 1000 } } },
+    work: { turns: { b1: turn1Start }, steered: {}, bots: { b1: { since: turn1Start } } },
+  }
+  const makeProps = () => ({
+    sessionId: 'b1',
+    away: false,
+    useRoster: sel => sel({ byId: { b1: { id: 'b1', name: 'Chief' } }, roomsById: {} }),
+    useSessionStatus: sel => sel(new Map([['b1', { running: state.running }]])),
+    useSession: sel => sel({ pendingSubmissions: state.pendingSubmissions }),
+    useLive: sel => sel(state.live),
+    useWork: sel => sel(state.work),
+    actions: { clearLive() {}, reportError() {} },
+  })
+
+  try {
+    // 1. Unread steer/direct/queued submissions while turn 1 is still running must keep turn 1's real 45s clock and tool label.
+    let tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const elapsed1 = findNode(tree, n => n.props?.className === 'bt-typing-time')
+    const label1 = findNode(tree, n => n.props?.className === 'bt-typing-label')
+    assert.match(textOf(elapsed1), /^· (45|46)s$/, 'unread steer must not reset turn 1 elapsed clock')
+    assert.match(textOf(label1), /Running shell commands/, 'unread steer must not hide active tool label')
+
+    // 2. Once host commits/reads the mid-turn steer (work.steered), clock advances to the host read time.
+    state = { ...state, work: { turns: { b1: turn1Start }, steered: { b1: committedSteerAt }, bots: { b1: { since: turn1Start } } } }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const elapsed2 = findNode(tree, n => n.props?.className === 'bt-typing-time')
+    assert.match(textOf(elapsed2), /^· (5|6)s$/, 'host-confirmed mid-turn steer updates elapsed clock')
+
+    // 3. After turn 1 ends and turn 2 runs with an older timestamp than turn 1's steer (no stale inputRef leak).
+    state = { ...state, running: false, work: { turns: {}, steered: {}, bots: {} } }
+    render(React.createElement(ActivityIndicator, makeProps()))
+    state = {
+      running: true,
+      pendingSubmissions: [],
+      live: {},
+      work: { turns: { b1: turn2Start }, steered: {}, bots: { b1: { since: turn2Start } } },
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const elapsed3 = findNode(tree, n => n.props?.className === 'bt-typing-time')
+    assert.match(textOf(elapsed3), /^· (20|21)s$/, 'next turn uses its own server start without leaking previous steeredAt')
+  } finally {
+    unmount()
   }
 })

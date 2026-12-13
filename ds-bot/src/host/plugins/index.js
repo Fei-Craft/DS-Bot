@@ -2305,10 +2305,12 @@ function oversizedConsentMessage(hashError) {
     const activeBrowserMount = activeMounts.get('slot:browser')
     const activeBrowserId = activeBrowserMount?.slotTargetId ?? 'builtin:readonly'
 
-    // 1. Hide `read_browser` (Agent-scoped tool) when an external browser plugin is active.
+    // 1. Hide `read_browser`/`open_browser` (Agent-scoped tools) when an external browser plugin is active.
     if (activeBrowserId !== 'builtin:readonly' && activeBrowserMount && activeBrowserMount.kind !== 'builtin') {
       exact.add('read_browser')
       scopedDenied.add('read_browser')
+      exact.add('open_browser')
+      scopedDenied.add('open_browser')
     }
 
     // 2. Mask tools of installed-but-inactive DSH bundles belonging to any slot

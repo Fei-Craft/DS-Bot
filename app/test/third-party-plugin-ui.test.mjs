@@ -62,6 +62,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'node',
+  nodePaths: [`${appDir}/node_modules`],
   write: false,
   logLevel: 'silent',
   loader: { '.css': 'empty' },
