@@ -12,7 +12,7 @@ import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
@@ -100,6 +100,8 @@ function estimateSessionLogBytes(log) {
 // Scoped per `feed` instance so different sessions/tests never share cached logs,
 // while switching Bots or visiting Settings and returning paints instantaneously.
 const feedSessionLogCaches = new WeakMap()
+// Only the exact cached log can reuse measured row heights. Evicting it also releases them.
+const cachedRowHeights = new WeakMap()
 
 function getSessionLogCache(feed, fallbackRef) {
   if (feed && typeof feed === 'object') {
@@ -1489,7 +1491,7 @@ function hasBotToolInTree(block) {
 // row itself renders, so a committed tool card renders once per roster or language change
 // and never per stream chunk. `lang` rides along because the cards carry translated copy.
 const SessionToolRow = memo(function SessionToolRow({
-  row, classic = false, cwd, sessionId, bot, roster, actions, registry, lang,
+  row, classic = false, cwd, sessionId, bot, roster, actions, registry,
   loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
 }) {
@@ -2027,6 +2029,22 @@ export function SessionTranscript({
     && typeof requestAnimationFrame === 'function'
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
 
+  // Only delay the initial mount. A transcript crossing the threshold later
+  // must keep its existing contents while the window is being measured.
+  const mountedSessionRef = useRef(null)
+  const preparing = canVirtualize && !activeMetrics.height
+    && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
+  const prepareWindow = (node, scrollTop) => {
+    const height = node.clientHeight
+    if (!height) return
+    const cached = cachedRowHeights.get(log)
+    if (cached && cached.width === node.clientWidth) {
+      measuredHeightsRef.current.map = new Map(cached.map)
+    }
+    const flowTop = node.querySelector('[data-bt-flow]')?.offsetTop ?? 0
+    setViewportMetrics({ sessionId, scrollTop, height, flowTop })
+  }
+
   const measureFlowRowsRef = useRef(null)
   const scheduleSyncRef = useRef(null)
   const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
@@ -2087,7 +2105,7 @@ export function SessionTranscript({
       if (!isLiveFollowingRef.current) measureFlowRowsRef.current?.()
       schedule()
     }
-    sync()
+    if (!preparing) sync()
     scroller.addEventListener('scroll', schedule, { passive: true })
     let ro = null
     if (typeof ResizeObserver === 'function') {
@@ -2101,9 +2119,14 @@ export function SessionTranscript({
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, scrollerRef, sessionId, following])
+  }, [canVirtualize, scrollerRef, sessionId, following, preparing])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
+  useLayoutEffect(() => {
+    const node = scrollerRef?.current
+    if (!virtualActive || !node || log.writing || log.events.length > MAX_CACHED_SESSION_EVENTS) return
+    cachedRowHeights.set(log, { width: node.clientWidth, map: measuredHeightsRef.current.map })
+  }, [virtualActive, log, scrollerRef])
   useLayoutEffect(() => {
     const scroller = scrollerRef?.current
     if (!scroller || !virtualActive) return undefined
@@ -2190,7 +2213,9 @@ export function SessionTranscript({
   }, [virtualActive, scrollerRef])
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
-    wasFollowingRef.current = following
+    // A restored slice starts at the saved offset, not a scroll-away from the tail.
+    wasFollowingRef.current = !preparing && following
+    if (!preparing && totalCommitted > 0) mountedSessionRef.current = sessionId
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
@@ -2213,8 +2238,8 @@ export function SessionTranscript({
       measureMountedSlice()
       anchorRef.current = !following && scroller && flow ? captureViewportAnchor(scroller, flow) : null
     }
-    if (typeof onTailHydrated === 'function') onTailHydrated()
-  }, [mountedCount, deferHead, onTailHydrated, virtualActive, following, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice])
+    if (!preparing && typeof onTailHydrated === 'function') onTailHydrated(virtualActive)
+  }, [mountedCount, deferHead, onTailHydrated, preparing, virtualActive, following, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -2465,7 +2490,8 @@ export function SessionTranscript({
     return count
   }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking])
   if (typeof onDeferState === 'function') {
-    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || hasPartStart)
+    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount,
+      visibleRowCount, showTopEarlierParts || hasPartStart, preparing ? prepareWindow : null)
   }
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(rowParts.committed, rowParts.committed.length, classic, showThinking),
@@ -2663,6 +2689,7 @@ export function SessionTranscript({
     onSubmit: handleSubmitFeedback,
   }) : null
 
+  if (preparing) return null
   return [
     ...(showTopEarlierParts ? [h(EarlierParts, { key: `earlier-parts:${bot?.id ?? sessionId}`, ...earlierPartsProps })] : []),
     ...projected,

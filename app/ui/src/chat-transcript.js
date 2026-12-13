@@ -786,8 +786,10 @@ export const Transcript = memo(function Transcript({
   const maybeAutoFillRef = useRef(null)
   const breakFollow = useCallback((target) => {
     const node = scrollerRef.current
-    if (!node || (node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
-    if (target && isInsideNestedScrollable(target, node)) return
+    if (!node || (target && isInsideNestedScrollable(target, node))) return
+    // A wheel gesture can precede the first snapshot, while the scroller is still empty.
+    if (!isRoom && !isClassic && pendingRestoreRef.current) pendingRestoreRef.current = null
+    else if ((node.scrollHeight ?? 0) <= (node.clientHeight ?? 0) + 1) return
     smoothScrollRef.current = null
     userBrokeFollowRef.current = true
     lastScrollTopRef.current = node.scrollTop ?? 0
@@ -796,7 +798,7 @@ export const Transcript = memo(function Transcript({
     }
     if (follow.current) follow.current = false
     setFollowing(prev => (prev ? false : prev))
-  }, [scrollerRef])
+  }, [scrollerRef, isRoom, isClassic])
 
   useLayoutEffect(() => () => stopJumpCentering.current?.(), [viewedSessionId])
 
@@ -935,6 +937,19 @@ export const Transcript = memo(function Transcript({
 
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
   const contentLoading = isRoom ? roomChat.view.loading : dmChat.loading
+  const restorePosition = useCallback(node => {
+    const target = pendingRestoreRef.current
+    if (!target || target.sessionId !== activeSessionId) return false
+    const end = scrollEnd(node)
+    if (!contentLoading || end >= target.scrollTop) {
+      node.scrollTop = Math.max(0, Math.min(target.scrollTop, end))
+      noteScrollTop(node)
+      lastScrollEndRef.current = end
+      lastScrollTopRef.current = node.scrollTop
+      pendingRestoreRef.current = null
+    }
+    return true
+  }, [activeSessionId, contentLoading])
   useLayoutEffect(() => {
     const prev = tailActivityRef.current
     const sessionOrSendChanged = prev !== null && (
@@ -956,18 +971,13 @@ export const Transcript = memo(function Transcript({
     }
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
-    if (pendingRestoreRef.current && pendingRestoreRef.current.sessionId === activeSessionId) {
-      const end = scrollEnd(node)
-      if (!contentLoading || end >= pendingRestoreRef.current.scrollTop) {
-        const targetTop = Math.max(0, Math.min(pendingRestoreRef.current.scrollTop, end))
-        node.scrollTop = targetTop
-        noteScrollTop(node)
-        lastScrollEndRef.current = end
-        lastScrollTopRef.current = node.scrollTop
-        pendingRestoreRef.current = null
-      }
+    // The scroller ref and the cached position are both available here, after
+    // child layout effects but before the first paint of the conversation.
+    if (!isRoom && dmVisibleRef.current.prepareWindow) {
+      dmVisibleRef.current.prepareWindow(node, pendingRestoreRef.current?.scrollTop ?? node.scrollTop)
       return
     }
+    if (restorePosition(node)) return
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
       noteScrollTop(node)
@@ -981,7 +991,7 @@ export const Transcript = memo(function Transcript({
       follow.current = true
       setFollowing(true)
     }
-  }, [activeSessionId, viewedSessionId, contentRevision, contentLoading, pending, running, question, scrollerRef, messageJump, pinTail])
+  }, [activeSessionId, viewedSessionId, contentRevision, contentLoading, pending, running, question, scrollerRef, messageJump, pinTail, restorePosition, isRoom])
 
   useLayoutEffect(() => {
     const node = scrollerRef.current
@@ -1359,9 +1369,10 @@ export const Transcript = memo(function Transcript({
     return () => observer.disconnect()
   }, [messageJump, busy, canAutoLoadEarlier, following, isRoom, earlierCursorKey, contentRevision, roomChat.view.failed, dmChat.pageFailed, scrollerRef])
 
-  const syncScrollAfterHydration = useCallback(() => {
+  const syncScrollAfterHydration = useCallback((virtualActive = false) => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
+    if (virtualActive && restorePosition(node)) return
     if (keep.current !== null) {
       node.scrollTop = node.scrollHeight - keep.current
       noteScrollTop(node)
@@ -1383,16 +1394,16 @@ export const Transcript = memo(function Transcript({
       }
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
-  }, [scrollerRef, messageJump, pinTail])
+  }, [scrollerRef, messageJump, pinTail, restorePosition])
   const onProgrammaticScroll = useCallback((delta) => {
     const node = scrollerRef.current
     if (!node || !Number.isFinite(delta) || delta === 0) return
     lastScrollTopRef.current += delta
     lastScrollEndRef.current = scrollEnd(node)
   }, [scrollerRef])
-  const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false) => {
+  const onDmDeferState = useCallback((deferring, _mounted, visibleCount = 0, hasEarlierBridge = false, prepareWindow) => {
     deferHeadRef.current = deferring
-    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge }
+    dmVisibleRef.current = { count: visibleCount, hasEarlierBridge, prepareWindow }
   }, [])
 
   const earlier = isRoom
