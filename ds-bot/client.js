@@ -40609,13 +40609,15 @@ var SETTINGS_PANEL_IDS = /* @__PURE__ */ new Set([
 function changedFileTarget(changes) {
   const files = Array.isArray(changes?.files) ? changes.files.filter((file) => file !== null && typeof file === "object") : [];
   const deleted = (file) => Number(file.added) === 0 && Number(file.deleted) > 0;
+  const targetOf = (file) => typeof file.rawPath === "string" && file.rawPath !== "" ? file.rawPath : file.path;
   if (typeof changes?.initialPath === "string" && changes.initialPath !== "") {
-    const asked = files.find((file) => file.path === changes.initialPath);
+    const asked = files.find((file) => file.rawPath === changes.initialPath || file.path === changes.initialPath);
     return asked !== void 0 && deleted(asked) ? void 0 : changes.initialPath;
   }
   const alive = files.filter((file) => !deleted(file));
   for (const file of alive) {
-    if (typeof file.path === "string" && file.path !== "") return file.path;
+    const target = targetOf(file);
+    if (typeof target === "string" && target !== "") return target;
   }
   return void 0;
 }

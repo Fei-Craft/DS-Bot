@@ -672,6 +672,19 @@ test('an unavailable change row opens a live file, or says why it cannot (#3640)
   assert.equal(changedFileTarget({ files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), undefined)
   assert.equal(changedFileTarget({ initialPath: 'gone.js', files: [{ path: 'gone.js', added: 0, deleted: 2 }] }), undefined)
   assert.equal(changedFileTarget({ initialPath: 'own.js', files: [] }), 'own.js')
+
+  // A row can show a friendlier path than the file has (`display` next to `rawPath`): the card
+  // header opens the workspace's own path, and a click naming it still recognises the row.
+  assert.equal(changedFileTarget({ files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 1 }] }), 'src/real.js')
+  assert.equal(changedFileTarget({ files: [{ path: 'shown.js', rawPath: '', added: 1 }] }), 'shown.js')
+  assert.equal(changedFileTarget({ initialPath: 'src/real.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 0, deleted: 2 }] }), undefined)
+  assert.equal(changedFileTarget({ initialPath: 'src/real.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 3, deleted: 1 }] }), 'src/real.js')
+  assert.equal(changedFileTarget({ initialPath: 'shown.js', files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 3, deleted: 1 }] }), 'shown.js')
+
+  // Through the action: a row whose workspace path differs from its shown path opens that path.
+  await makeActions({ host: { canOpenFiles: () => false }, extra: { openFile: async file => { opened.push(file) } } })
+    .openChanges({ sessionId: 'bot-a', seq: 13, files: [{ path: 'shown.js', rawPath: 'src/real.js', added: 1, deleted: 0 }] })
+  assert.equal(opened.at(-1).path, 'src/real.js')
 })
 
 test('team-core pull preserves question drafts for rescue when session recovery replaces a surviving Bot part', async () => {

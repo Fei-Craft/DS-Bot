@@ -1358,14 +1358,18 @@ export const SETTINGS_PANEL_IDS = new Set([
 export function changedFileTarget(changes) {
   const files = Array.isArray(changes?.files) ? changes.files.filter(file => file !== null && typeof file === 'object') : []
   const deleted = file => Number(file.added) === 0 && Number(file.deleted) > 0
+  // A row may show a friendlier path than the file has; the workspace opens `rawPath`.
+  const targetOf = file => (typeof file.rawPath === 'string' && file.rawPath !== '' ? file.rawPath : file.path)
   if (typeof changes?.initialPath === 'string' && changes.initialPath !== '') {
     // A clicked row keeps its own path unless that row is a deletion: the file is gone.
-    const asked = files.find(file => file.path === changes.initialPath)
+    // The click carries the row's workspace path, which can sit on either field.
+    const asked = files.find(file => file.rawPath === changes.initialPath || file.path === changes.initialPath)
     return asked !== undefined && deleted(asked) ? undefined : changes.initialPath
   }
   const alive = files.filter(file => !deleted(file))
   for (const file of alive) {
-    if (typeof file.path === 'string' && file.path !== '') return file.path
+    const target = targetOf(file)
+    if (typeof target === 'string' && target !== '') return target
   }
   return undefined
 }

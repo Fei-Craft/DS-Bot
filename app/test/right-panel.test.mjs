@@ -2522,6 +2522,48 @@ test('A preview whose file vanished runs the onUnavailable fallback and closes i
   }
 })
 
+test('A background refresh that finds the file gone leaves the open preview tab alone', async () => {
+  let gone = false
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint !== 'workspace-read') return {}
+    if (gone) throw Object.assign(new Error('File not found'), { code: 'bot/not-found' })
+    return { kind: 'code', name: 'live.js', path: 'live.js', text: '// still here' }
+  }
+  // Auto-refresh makes the workspace watch reload the open preview on its own.
+  sandbox.localStorage.setItem('dsb.preview.autoRefresh', '1')
+  const team = createTeam()
+  team.actions.openSession('b1')
+  let fallbackCalls = 0
+  team.actions.openFile({ path: 'live.js', sessionId: 'b1', onUnavailable: () => { fallbackCalls += 1 } })
+  const uiProbe = mount(() => ({ type: 'probe', props: team.hooks.useUi(s => s.rightPanel) }), {})
+  try {
+    const panel = uiProbe.render().props
+    const body = mount(WorkspacePaneBody, { sessionId: 'b1', panel, team, visible: true })
+    try {
+      body.render()
+      await tick()
+      await tick()
+      assert.match(textOf(body.render()), /still here/, 'the preview opened')
+
+      // The file is renamed away while the user reads it; the watch refreshes on its own.
+      gone = true
+      team.chat.emit('workspace-changed', {})
+      await tick()
+      await tick()
+
+      assert.equal(fallbackCalls, 0, 'a background refresh never runs the onUnavailable fallback')
+      const after = uiProbe.render().props
+      assert.equal(Object.values(after?.previews ?? {}).some(entry => entry.path === 'live.js'), true, 'the preview tab stays open')
+      assert.match(textOf(body.render()), /File not found/, 'the tab says what happened')
+    } finally {
+      body.unmount()
+    }
+  } finally {
+    uiProbe.unmount()
+    sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+  }
+})
+
 test('A preview error other than a missing file keeps its error label and does not run the fallback', async () => {
   sandbox.__testCall = async (endpoint) => {
     if (endpoint !== 'workspace-read') return {}
