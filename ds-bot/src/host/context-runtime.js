@@ -7,6 +7,7 @@
 // channel.js, tools.js, and local-agents/ share one source of truth.
 import { isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { DEFAULT_WINDOW, linesFor } from './steward.js'
+import { isRateLimitFailure } from './overload.js'
 import { splitRef } from './text.js'
 import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
@@ -19,10 +20,10 @@ const DSH_SYNTHETIC_PI_AI_WINDOW = 1_000_000
 const RATE_UNIT_AFTER = /^\s*(?:tokens?\s+)?(?:per\s+(?:minute|second|hour|day|month)|\/\s*(?:min|minute|sec|second|s|m|h|hr|hour|day)\b|\b(?:tpm|rpm|tpd|rpd)\b)/i
 const NON_TOKEN_UNIT_AFTER = /^\s*(?:\)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?|codepoints?|words?|lines?|messages?|images?|files?|requests?|ms|sec(?:ond)?s?|min(?:ute)?s?)\b|b\b)/i
 const NON_TOKEN_UNIT_IN_MATCH = /\b(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?)\b/i
-const RATE_LIMIT_TEXT = /\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota)\b/i
+const RATE_LIMIT_TEXT = /(?<![a-z0-9])rate[\s_-]*limit(?:ed|ing|er|s)?(?![a-z0-9])|\b(?:too\s+many\s+requests|tpm|rpm|tpd|rpd|quota)\b/i
 const OUTPUT_LIMIT_TEXT = /\b(?:output|completion|max[_\s-]?output|max[_\s-]?completion|max_tokens)\b/i
 const PROMPT_TOKEN_OVERFLOW = /\b(?:prompt|input)\s+(?:is\s+)?too\s+long\b|\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b|\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i
-const NON_CONTEXT_OVERFLOW = /\b(?:rate[\s_-]*limit|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
+const NON_CONTEXT_OVERFLOW = /(?<![a-z0-9])rate[\s_-]*limit(?:ed|ing|er|s)?(?![a-z0-9])|\b(?:too\s+many\s+requests|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
 const BYTE_PAYLOAD_OVERFLOW = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b|\b\d+(?:[.,]\d+)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb)\b/i
 
 const CONTEXT_WINDOW_LIMIT_PATTERNS = [
@@ -54,7 +55,7 @@ const clausePrefixBefore = (text, index) => {
 // limits, and rate/TPM limits.
 export function parseContextWindowLimit(message) {
   const text = String(message ?? '')
-  if (text === '') return undefined
+  if (text === '' || isRateLimitFailure(text)) return undefined
   for (const { regex, contextAnchored } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
     regex.lastIndex = 0
     for (const match of text.matchAll(regex)) {
@@ -78,6 +79,7 @@ export function parseContextWindowLimit(message) {
 // rate-limit or output-token errors.
 export function isTokenContextOverflow(errorOrFailure) {
   if (errorOrFailure === undefined || errorOrFailure === null) return false
+  if (isRateLimitFailure(errorOrFailure)) return false
   let sawContextCode = false
   let sawByteOr413 = false
   let sawNonContext = false
@@ -488,10 +490,11 @@ export function install(rt) {
     if (wantGeneration !== undefined && wantGeneration !== currentGeneration) return undefined
     const wantFingerprint = expectedFingerprint ?? routeEpoch?.fingerprint
     if (wantFingerprint !== undefined && wantFingerprint !== fingerprint) return undefined
-    const parsed = parseContextWindowLimitFromError(error, message)
     const failureSignal = error !== undefined && error !== null
       ? { code, status, message, cause: error }
       : { code, status, message }
+    if (isRateLimitFailure(failureSignal)) return undefined
+    const parsed = parseContextWindowLimitFromError(error, message)
     const genuineOverflow = parsed !== undefined || isTokenContextOverflow(failureSignal)
     if (!genuineOverflow) return undefined
     const localRoute = isLocalProvider(route.provider)

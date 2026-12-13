@@ -230,7 +230,9 @@ export const isToolHistoryInvalidMessage = (message) => {
   return text !== '' && TOOL_HISTORY_PATTERNS.some(pattern => pattern.test(text))
 }
 
-const NON_CONTEXT_LIMIT = /\b(?:rate[\s_-]*limit|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
+const RATE_LIMIT_TEXT = /(?<![a-z0-9])rate[\s_-]*limit(?:ed|ing|er|s)?(?![a-z0-9])|\b(?:too\s+many\s+requests|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd)\b/i
+const RATE_LIMIT_CODE_RE = /^(?:RATE_LIMIT|HTTP_429|rate_limit(?:_error|_exceeded|ed)?|too_many_requests|ratelimit(?:_exceeded)?)$/i
+const NON_CONTEXT_LIMIT = /(?<![a-z0-9])rate[\s_-]*limit(?:ed|ing|er|s)?(?![a-z0-9])|\b(?:too\s+many\s+requests|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
 // Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
 // "max_tokens and input length exceed context limit") IS genuine context overflow; only
 // standalone output-parameter configuration errors are excluded.
@@ -257,9 +259,44 @@ export function isOutputConfigLimitMessage(message) {
   return OUTPUT_CONFIG_LIMIT.test(text)
 }
 
+export function isRateLimitFailure(errorOrFailure) {
+  if (errorOrFailure === undefined || errorOrFailure === null) return false
+  if (typeof errorOrFailure === 'string') {
+    return httpStatusOfError(undefined, errorOrFailure) === 429 || RATE_LIMIT_TEXT.test(errorOrFailure)
+  }
+  const seen = new Set()
+  let current = errorOrFailure
+  for (let depth = 0; current !== undefined && current !== null && depth < 8; depth += 1) {
+    if (typeof current === 'object') {
+      if (seen.has(current)) break
+      seen.add(current)
+    }
+    if (typeof current === 'string') {
+      if (httpStatusOfError(undefined, current) === 429 || RATE_LIMIT_TEXT.test(current)) return true
+      break
+    }
+    const messages = [current.message, current.failure?.message, current.error?.message, current.data?.error?.message]
+      .filter(value => typeof value === 'string' && value.trim() !== '')
+    if (httpStatusOfError(current, messages[0] ?? '') === 429) return true
+    if (current.failure !== null && typeof current.failure === 'object'
+      && httpStatusOfError(current.failure, typeof current.failure.message === 'string' ? current.failure.message : '') === 429) {
+      return true
+    }
+    for (const item of [current, current.failure, current.error, current.data, current.data?.error]) {
+      if (item === null || typeof item !== 'object') continue
+      for (const field of [item.code, item.type, item.errorCode, item.providerCode]) {
+        if (typeof field === 'string' && (RATE_LIMIT_CODE_RE.test(field.trim()) || RATE_LIMIT_TEXT.test(field))) return true
+      }
+    }
+    if (messages.some(msg => httpStatusOfError(undefined, msg) === 429 || RATE_LIMIT_TEXT.test(msg))) return true
+    current = current.cause ?? current.failure?.cause ?? current.error?.cause
+  }
+  return false
+}
+
 export function isContextOverflowMessage(message) {
   const text = String(message ?? '')
-  if (text === '' || NON_CONTEXT_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
+  if (text === '' || httpStatusOfError(undefined, text) === 429 || NON_CONTEXT_LIMIT.test(text) || isOutputConfigLimitMessage(text)) return false
   if (BYTE_PAYLOAD_LIMIT.test(text) && !/\btokens?\b/i.test(text)) return false
   return CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(text))
 }
@@ -342,6 +379,9 @@ export function normalizeFailureCode(error) {
   if (rawCode === 'HTTP_402' || (rawCode === 'UNKNOWN' && status === 402)) return 'QUOTA'
   if ((rawCode === 'INVALID_REQUEST' || rawCode === 'BAD_REQUEST' || rawCode === 'HTTP_400') && inputContentBlocked(error, raw)) {
     return INPUT_CONTENT_BLOCKED
+  }
+  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' && isRateLimitFailure(error)) {
+    return NON_OVERLOAD_INDICATOR.test(raw) ? 'QUOTA' : 'RATE_LIMIT'
   }
   if ((rawCode === 'CONTEXT_WINDOW_EXCEEDED' || GENERIC_REQUEST_CODES.has(rawCode) || rawCode === 'HTTP_400')
     && isImageUrlRejection(error, raw)) return 'INVALID_REQUEST'
