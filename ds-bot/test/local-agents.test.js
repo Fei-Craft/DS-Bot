@@ -3183,8 +3183,14 @@ test('every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar
     const cli = route.replace(/^local-/, '')
     assert.ok(['acp', 'claude', 'codex'].includes(spec.kind), `${route} kind`)
     assert.ok(typeof spec.name === 'string' && spec.name.length > 0, `${route} name`)
-    assert.ok(typeof spec.command === 'string' && spec.command.length > 0, `${route} command`)
-    assert.ok(typeof spec.signIn === 'string' && spec.signIn.length > 0, `${route} signIn`)
+    if (spec.harness === true) {
+      // A harness route runs inside a Node child host, not a CLI on PATH: its
+      // discovery identity is the product id instead of a command.
+      assert.ok(typeof spec.productId === 'string' && spec.productId.length > 0, `${route} productId`)
+    } else {
+      assert.ok(typeof spec.command === 'string' && spec.command.length > 0, `${route} command`)
+      assert.ok(typeof spec.signIn === 'string' && spec.signIn.length > 0, `${route} signIn`)
+    }
     const badge = AGENT_BADGES[cli]
     assert.ok(Array.isArray(badge) && badge.length === 2, `${route} AGENT_BADGES`)
     assert.ok(INKS[badge[1]] !== undefined, `${route} ink ${badge[1]}`)

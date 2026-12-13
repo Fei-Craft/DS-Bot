@@ -184,6 +184,20 @@ const CLIS = {
   'mistral-vibe': { name: 'Mistral Vibe', kind: 'acp', command: 'vibe-acp', args: [], version: ['--version'], signIn: 'vibe' },
   'junie': { name: 'Junie', kind: 'acp', command: 'junie', args: ['--acp=true'], version: ['--version'], signIn: 'junie' },
   'iflow': { name: 'iFlow CLI', kind: 'acp', command: 'iflow', args: ['--experimental-acp'], version: ['--version'], signIn: 'iflow' },
+  // The WorkBuddy desktops serve their agent through the official
+  // @tencent-ai/agent-harness npm package (never the desktop's own embedded
+  // copy): a Node 22-24 child runs workbuddy-child-host.mjs, which assembles
+  // the library in-process and speaks the same wire as the official binary —
+  // Harness Protocol v1 carrying ACP v2. kind stays 'acp' because the adapter
+  // contract (turn semantics, permission bridge, team MCP) is identical; the
+  // `harness` marker tells the scan and the engine factory to use the harness
+  // discovery and driver instead of a CLI lookup.
+  'workbuddy-desktop': {
+    name: 'WorkBuddy', kind: 'acp', harness: true, productId: 'workbuddy-desktop',
+  },
+  'workbuddy-desktop-ai': {
+    name: 'WorkBuddy AI', kind: 'acp', harness: true, productId: 'workbuddy-desktop-ai',
+  },
 }
 
 // route -> engine, e.g. 'local-codex-cli'. `id` is the CLI's name without the prefix.

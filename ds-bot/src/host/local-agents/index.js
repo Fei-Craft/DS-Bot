@@ -15,6 +15,8 @@ import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
 import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf } from './accounts.js'
+import { WorkbuddyHarnessEngine } from './workbuddy-harness.js'
+import { probeHarnessRoute } from './workbuddy.js'
 import {
   ENGINES,
   customRoute,
@@ -147,6 +149,7 @@ export function install(rt, {
   probeVersion: checkVersion = probeVersion,
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
+  harnessProbe = probeHarnessRoute,
   now = Date.now,
 } = {}) {
   const { ctx, state } = rt
@@ -201,11 +204,24 @@ export function install(rt, {
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
+    const managedDir = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'local-agents') : undefined
     for (const route of Object.keys(ENGINES)) {
       const spec = ENGINES[route]
-      const path = findEngineExecutable(spec, locateExecutable)
+      // Harness routes have no CLI on PATH: they are present when the Node
+      // runtime, the external official package and the product overlay all
+      // resolve. The pseudo-path marks the entry as found without pretending
+      // to be a file a version or sign-in probe could spawn.
+      const harnessResult = spec.harness === true ? harnessProbe(spec.productId, { managedDir }) : undefined
+      const path = spec.harness === true
+        ? (harnessResult !== undefined ? `harness://${spec.productId}` : undefined)
+        : findEngineExecutable(spec, locateExecutable)
+      const version = harnessResult === undefined ? undefined
+        : `${spec.name} harness ${harnessResult.version}${harnessResult.pinned ? '' : ' (unpinned)'}`
       const prev = found.get(route)
-      if (prev?.path === path) continue
+      if (prev?.path === path) {
+        if (prev !== undefined && spec.harness === true) prev.version = version
+        continue
+      }
       quotaProbes.invalidate(route)
       prev?.versionAbort?.abort()
       prev?.signInAbort?.abort()
@@ -213,7 +229,7 @@ export function install(rt, {
         found.delete(route)
         clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path) })
+        found.set(route, { route, name: spec.name, path, version, signIn: signInFor(spec, path) })
       }
     }
     applyRoutes()
@@ -221,6 +237,9 @@ export function install(rt, {
   }
   async function probeEntryVersion(entry, { force = false } = {}) {
     if (entry === undefined) return
+    // Harness entries carry their package version from discovery; there is no
+    // CLI binary to probe.
+    if (ENGINES[entry.route]?.harness === true) return
     if (!force && entry.version !== undefined) return
     if (!force && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
     if (force || entry.versionProbe === undefined) {
@@ -427,7 +446,9 @@ export function install(rt, {
       unblockSameEngineBots(route)
     }
   }
-  const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
+  const spawnEngine = (kind, route, spec) => (spec.harness === true
+    ? new WorkbuddyHarnessEngine(route, spec, { home: rt.home })
+    : spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate }))
 
   const adapter = new LocalAgentAdapter({
     rt,
@@ -1602,7 +1623,7 @@ export function install(rt, {
     isLocalAgentAvailable: route => registeredRoutes.has(route),
     isLocalAgentInstalled(route) {
       const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
-      return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined
+      return spec !== undefined && (spec.harness === true ? found.has(route) : findEngineExecutable(spec, locateExecutable) !== undefined)
     },
     localAgentSupportsFork,
     ensureLocalAgentForkCapability,
