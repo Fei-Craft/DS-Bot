@@ -9,6 +9,8 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { expandSectionSlot, fillSectionSlots, parseSlotKey, sectionOrderFromSlots, slotKey } from '../shared/sidebar-slots.js'
+import { orderConversations } from '../shared/conversation-order.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -1152,6 +1154,14 @@ export function install(rt) {
     return room !== undefined && !deletingRooms.has(room.id) ? room : undefined
   }
 
+  // Which section a row belongs to; `null` takes it out. The Main Bot tile never
+  // joins one, since it is drawn above the column.
+  function applySectionId(entry, id, sectionId) {
+    if (sectionId === null || sectionId === '' || id === state.mainBotIds[0]) delete entry.sectionId
+    else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) entry.sectionId = sectionId
+    else throw new Error('Unknown section')
+  }
+
   const allSidebarEntries = () => [
     ...Object.values(state.bots),
     ...Object.values(state.rooms).filter(room => !deletingRooms.has(room.id)),
@@ -1173,24 +1183,17 @@ export function install(rt) {
     }
   }
 
+  // 分组归属只在一处校验（`applySectionId`），置顶顺序随后跟着行的新家走：
+  // 换组或刚被置顶的行要在目标桶里拿到一个位置，否则它在桶内会排到最后。
   const setFlags = (id, flags) => withSidebarLock(async () => {
     const { pinned, hidden, sectionId } = flags
     const entry = rt.botOf(id) ?? liveRoom(id) ?? rt.own(state.agents, id)
     if (entry === undefined) throw new Error('Unknown conversation')
-    let nextSec
-    if (sectionId !== undefined) {
-      if (sectionId === null || sectionId === '' || id === state.mainBotIds[0]) nextSec = null
-      else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) nextSec = sectionId
-      else throw new Error('Unknown section')
-    }
     const wasPinned = entry.pinned === true
     const prevSec = entry.sectionId ?? null
     if (typeof pinned === 'boolean') entry.pinned = pinned
     if (typeof hidden === 'boolean') entry.hidden = hidden
-    if (nextSec !== undefined) {
-      if (nextSec === null) delete entry.sectionId
-      else entry.sectionId = nextSec
-    }
+    if (sectionId !== undefined) applySectionId(entry, id, sectionId)
     const currentSec = entry.sectionId ?? null
     if (entry.pinned !== true) {
       delete entry.pinOrder
@@ -1280,11 +1283,23 @@ export function install(rt) {
       required: true,
       stage: () => {
         const prev = (state.sections ??= [])
+        const prevSlots = state.sidebarSlots
         state.sections = orderSectionList(prev, ids)
-        return () => { state.sections = prev }
+        // 分组在混排序列里也占位置，新的分组顺序要在同一次写入里落到 sidebarSlots。
+        if (Array.isArray(prevSlots) && prevSlots.length > 0) {
+          state.sidebarSlots = fillSectionSlots(prevSlots, state.sections.map(sec => sec.id))
+        }
+        return () => {
+          state.sections = prev
+          state.sidebarSlots = prevSlots
+        }
       },
       commit: () => {
         state.sections = orderSectionList(state.sections ?? [], ids)
+        const slots = state.sidebarSlots
+        if (Array.isArray(slots) && slots.length > 0) {
+          state.sidebarSlots = fillSectionSlots(slots, state.sections.map(sec => sec.id))
+        }
       },
     })
     return state.sections
@@ -1420,25 +1435,88 @@ export function install(rt) {
     return finalOrdered
   })
 
+  // The sidebar's single sequence of top-level slots: section headers and the
+  // ungrouped Bots, group chats and Agents between them. Only keys that still name
+  // something are kept, so a deleted Bot leaves no slot behind.
+  //
+  // `id` with a `sectionId` moves that row in or out of a section in the same write:
+  // a row dropped out of a group must keep the place it was let go, and two writes
+  // would show it back inside the group first.
+  const reorderSlots = (keys, { id, sectionId } = {}) => withSidebarLock(async () => {
+    if (!Array.isArray(keys)) throw new Error('Sidebar order must be an array of slot keys')
+    const next = []
+    const seen = new Set()
+    for (const key of keys) {
+      const slot = parseSlotKey(key)
+      if (slot === undefined || seen.has(key)) continue
+      if (slot.kind === 'section') {
+        if (!(state.sections ?? []).some(sec => sec.id === slot.id)) continue
+      } else if (rt.botOf(slot.id) === undefined && liveRoom(slot.id) === undefined && rt.own(state.agents, slot.id) === undefined) {
+        continue
+      }
+      seen.add(key)
+      next.push(key)
+    }
+    if (sectionId !== undefined) {
+      const entry = id === undefined ? undefined : rt.botOf(id) ?? liveRoom(id) ?? rt.own(state.agents, id)
+      if (entry === undefined) throw new Error('Unknown conversation')
+      const prevSec = entry.sectionId ?? null
+      applySectionId(entry, id, sectionId)
+      // 换了桶的置顶行要落到新桶的桶内序列里，否则旧桶的 pinOrder 会跟着它，
+      // 在窄栏、移动端列表或 Restore automatic order 之后压过没排过序的既有置顶行。
+      if (entry.pinned === true && (entry.sectionId ?? null) !== prevSec) {
+        placePinnedInSection(entry, entry.sectionId ?? null)
+      }
+    }
+    state.sidebarSlots = next
+    // The column and the section list are one order: whichever entry wrote it, the
+    // other reads the same sequence. Sections the table does not name keep theirs.
+    state.sections = sectionOrderFromSlots(state.sections ?? [], next)
+    await rt.save()
+    return state.sidebarSlots
+  })
+
+  // How recently a row was used, as far as this side can see it: a Bot's own chat
+  // tail and a group's last line, the same two numbers the window reads. An Agent's
+  // Sessions belong to the window, so here it keeps its creation time.
+  function lastUseOf(kind, entry) {
+    if (kind === 'bot') return rt.chatTail?.(rt.chatOf?.(entry.id))?.lastAt ?? 0
+    if (kind !== 'room') return 0
+    const raw = (entry.log ?? []).filter(line => line.kind === undefined).at(-1)
+    if (raw === undefined) return 0
+    return rt.projectRoomLine?.(entry, raw)?.time ?? 0
+  }
+
+  // 删掉一个分组：成员原地站到分组原来的位置（置顶在前，再按最近使用），
+  // 所以混排序列里把分组那个键换成成员的键；没被序列点名的置顶行仍按
+  // pinOrder 排，顺手把它们的顺序归一，免得落进分组内部那种顺序。
   const deleteSection = id => withSidebarLock(async () => {
     const list = (state.sections ??= [])
     if (!list.some(sec => sec.id === id)) throw new Error('Unknown section')
     state.sections = list.filter(sec => sec.id !== id)
+    // 采集顺序沿用上游：先收既有未分组置顶行（这时解散成员的 sectionId 还在，
+    // 不会被算进去），再清 sectionId 收 movedPinned，最后把两段一起归一。
+    // 反过来的话，解散出来的置顶行会排到既有未分组行前面，pinOrder 就反超了。
     const existingUngrouped = allSidebarEntries()
       .filter(entry => entry.id !== state.mainBotIds[0] && entry.pinned === true && !entry.sectionId)
       .sort((a, b) => comparePinOrder(a.pinOrder, b.pinOrder) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
+    const members = []
     const movedPinned = []
-    for (const entry of allSidebarEntries()) {
-      if (entry.sectionId === id) {
+    for (const [kind, entries] of [['bot', state.bots], ['room', state.rooms], ['agent', state.agents]]) {
+      for (const entry of Object.values(entries ?? {})) {
+        if (entry.sectionId !== id) continue
         delete entry.sectionId
+        members.push({ kind, item: entry })
         if (entry.pinned === true) movedPinned.push(entry)
       }
     }
     movedPinned.sort((a, b) => comparePinOrder(a.pinOrder, b.pinOrder) || (b.createdAt ?? 0) - (a.createdAt ?? 0))
-    const hasManualOrder = [...existingUngrouped, ...movedPinned]
-      .some(entry => typeof entry.pinOrder === 'number' && Number.isFinite(entry.pinOrder))
-    if (hasManualOrder) {
-      const merged = [...existingUngrouped, ...movedPinned]
+    const memberKeys = orderConversations(members, member => lastUseOf(member.kind, member.item))
+      .map(member => slotKey(member.kind, member.item.id))
+    const slots = state.sidebarSlots ?? []
+    if (slots.length > 0) state.sidebarSlots = expandSectionSlot(slots, slotKey('section', id), memberKeys)
+    const merged = [...existingUngrouped, ...movedPinned]
+    if (merged.some(entry => typeof entry.pinOrder === 'number' && Number.isFinite(entry.pinOrder))) {
       merged.forEach((entry, index) => { entry.pinOrder = index })
     }
     await rt.save()
@@ -2271,7 +2349,7 @@ export function install(rt) {
     },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
-    saveSection, reorderSections, reorderPinned, deleteSection,
+    saveSection, reorderSections, reorderSlots, reorderPinned, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,

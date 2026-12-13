@@ -530,7 +530,7 @@ test('TeamSidebar drags section headers to reorder sections and pinned rows to r
     ready: true,
     ...overrides,
   })
-  const calls = { sections: [], pins: [], flags: [] }
+  const calls = { sections: [], slots: [], pins: [], flags: [] }
   const render = (roster) => {
     const actions = {
       openSession() {},
@@ -543,6 +543,7 @@ test('TeamSidebar drags section headers to reorder sections and pinned rows to r
       saveSection() {},
       setFlags: (id, patch) => calls.flags.push([id, patch]),
       reorderSections: ids => calls.sections.push(ids),
+      reorderSlots: (keys, flags) => { calls.slots.push({ keys, flags }); return Promise.resolve({ ok: true }) },
       reorderPinned: payload => calls.pins.push(payload),
     }
     const tree = TeamSidebar({
@@ -594,39 +595,73 @@ test('TeamSidebar drags section headers to reorder sections and pinned rows to r
   )
   assert.equal(secHeads['sec-1'].props.draggable, true)
 
-  // 1) Drag sec-3 onto top half of sec-1 -> ['sec-3', 'sec-1', 'sec-2']
+  // The column takes the drop as a whole: 落点由 slotAtPoint 按指针在顶层节点上的位置算，
+  // 分组盒不再各自收发拖放事件（它只留 data-drop 用来画高亮），所以插入线只有一套。
+  const listNode = nodes.find(n => n.props?.className === 'bt-list')
+  assert.equal(typeof listNode.props.onDragOver, 'function')
+  assert.equal(typeof listNode.props.onDrop, 'function')
+  assert.equal(secNodes['sec-1'].props.onDragOver, undefined)
+  assert.equal(secNodes['sec-1'].props.onDrop, undefined)
+
+  // 没有保存过的列时，这一列仍是老顺序：未分组条目在上，分组按创建顺序在下。
+  // 给 listRef 造一份同形状的假 DOM（每行 40px），落点就按这份几何算。
+  const topKeys = ['bot:b1', 'bot:b2', 'bot:b3', 'section:sec-1', 'section:sec-2', 'section:sec-3']
+  const fieldOf = key => {
+    const [kind, id] = key.split(':')
+    return [{ bot: 'botId', room: 'roomId', agent: 'agentId', section: 'secId' }[kind], id]
+  }
+  listNode.props.ref.current = {
+    children: topKeys.map((key, index) => {
+      const [field, id] = fieldOf(key)
+      return {
+        dataset: { [field]: id },
+        children: [],
+        getAttribute: () => null,
+        getBoundingClientRect: () => ({ top: index * 40, bottom: index * 40 + 40, height: 40 }),
+      }
+    }),
+  }
+  const topIndex = key => topKeys.indexOf(key)
+
+  // 1) Drag sec-3 onto top half of sec-1 -> sec-3 lands above sec-1, the rest keep their order
   secHeads['sec-3'].props.onDragStart(dragEvent(10))
-  secNodes['sec-1'].props.onDragOver(dragEvent(5, 0, 40))
-  secNodes['sec-1'].props.onDrop(dragEvent(5, 0, 40))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.sections)), [['sec-3', 'sec-1', 'sec-2']])
+  const sec1Y = topIndex('section:sec-1') * 40 + 5
+  listNode.props.onDragOver({ ...dragEvent(sec1Y), target: { closest: () => null } })
+  listNode.props.onDrop({ ...dragEvent(sec1Y), target: { closest: () => null } })
+  assert.equal(calls.sections.length, 0, 'a top-level drop writes the column, not the section list alone')
+  assert.equal(calls.slots.length, 1)
+  const dropped = calls.slots[0].keys
+  assert.deepEqual(JSON.parse(JSON.stringify(dropped)), ['bot:b1', 'bot:b2', 'bot:b3', 'section:sec-3', 'section:sec-1', 'section:sec-2'])
   assert.equal(calls.flags.length, 0)
 
-  // 2) Drag pinned b1 onto bottom half of pinned b2 in ungrouped -> intent payload with baseOrder
+  // 2) 未分组的置顶行之间是顶层槽位的事：落在 b2 下半区 => b1 挪到 b2 后面，不写 pin-order
   const rowOf = id => nodes.find(n => n.props?.['data-bot-id'] === id || n.props?.['data-room-id'] === id)
   rowOf('b1').props.onDragStart(dragEvent(10))
-  rowOf('b2').props.onDragOver(dragEvent(35, 0, 40))
-  rowOf('b2').props.onDrop(dragEvent(35, 0, 40))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.pins[0])), { moveId: 'b1', targetId: 'b2', position: 'after', sectionId: null, baseOrder: ['b1', 'b2'] })
+  listNode.props.onDrop({ ...dragEvent(70), target: { closest: () => null } })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slots[1].keys)), ['bot:b2', 'bot:b1', 'bot:b3', 'section:sec-1', 'section:sec-2', 'section:sec-3'])
+  assert.equal(calls.pins.length, 0, 'ungrouped rows live in the column, so they move by slots')
 
-  // 3) Cross-section drag pinned b1 onto top half of pinned r2 inside sec-1 -> intent payload with target baseOrder
-  rowOf('b1').props.onDragStart(dragEvent(10))
-  rowOf('r2').props.onDragOver(dragEvent(5, 0, 40))
-  rowOf('r2').props.onDrop(dragEvent(5, 0, 40))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.pins[1])), { moveId: 'b1', targetId: 'r2', position: 'before', sectionId: 'sec-1', baseOrder: ['r1', 'r2'] })
+  // 3) 桶内两行之间仍走 pin-order：sec-1 里 r2 落在 r1 上半区 => 意图带目标桶与桶内当前顺序
+  // baseOrder 是这个桶拖前的顺序（含被拖行与落点行），服务端按 moveId/targetId/position 自己夹进去。
+  rowOf('r2').props.onDragStart(dragEvent(10))
+  rowOf('r1').props.onDrop(dragEvent(5, 0, 40))
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.pins.at(-1))), { moveId: 'r2', targetId: 'r1', position: 'before', sectionId: 'sec-1', baseOrder: ['r1', 'r2'] })
 
   // 3b) Keyboard Alt+ArrowDown on pinned row b1 and Alt+ArrowUp on section sec-2
   const keyEvent = key => ({ key, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {}, stopPropagation() {} })
+  // 未分组的行键盘调序改的是顶层槽位（它的顺序来源是 slots，不是 pinOrder）；分组里的行仍走 pin-order
   rowOf('b1').props.onKeyDown(keyEvent('ArrowDown'))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.pins[2])), { moveId: 'b1', targetId: 'b2', position: 'after', sectionId: null, baseOrder: ['b1', 'b2'] })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slots.at(-1).keys)), ['bot:b2', 'bot:b1', 'bot:b3', 'section:sec-1', 'section:sec-2', 'section:sec-3'])
   secHeads['sec-2'].props.onKeyDown(keyEvent('ArrowUp'))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.sections[1])), ['sec-2', 'sec-1', 'sec-3'])
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.sections[0])), ['sec-2', 'sec-1', 'sec-3'])
 
   // 4) Dropping an entry onto its own section is a no-op; dropping onto another section updates sectionId
+  const ontoSection = id => ({ ...dragEvent(20), target: { closest: () => ({ getAttribute: () => id }) } })
   rowOf('r1').props.onDragStart(dragEvent(10))
-  secNodes['sec-1'].props.onDrop(dragEvent(20))
+  listNode.props.onDrop(ontoSection('sec-1'))
   assert.equal(calls.flags.length, 0)
   rowOf('b3').props.onDragStart(dragEvent(10))
-  secNodes['sec-2'].props.onDrop(dragEvent(20))
+  listNode.props.onDrop(ontoSection('sec-2'))
   assert.deepEqual(JSON.parse(JSON.stringify(calls.flags)), [['b3', { sectionId: 'sec-2' }]])
 
   // 5) Read-only disables all dragging; with 0 sections only pinned rows (>=2) are draggable
@@ -635,9 +670,31 @@ test('TeamSidebar drags section headers to reorder sections and pinned rows to r
 
   const noSecNodes = render(makeRoster({ sections: [], rooms: [] }))
   const noSecRow = id => noSecNodes.find(n => n.props?.['data-bot-id'] === id)
+  // 没有分组时这一列的顺序由 slots 说了算，所以未置顶的行也要能拖——这正是本 PR 要的行为。
   assert.equal(noSecRow('b1').props.draggable, true)
   assert.equal(noSecRow('b2').props.draggable, true)
-  assert.equal(noSecRow('b3').props.draggable, undefined)
+  assert.equal(noSecRow('b3').props.draggable, true)
+
+  // 6) 一个分组 + 若干未分组行是首次建组的常态：分组头照样能拖。
+  // #2910 原来按 sections.length > 1 判断，那种状态下分组头一个都拖不动。
+  const oneSecNodes = render(makeRoster({ sections: [{ id: 'sec-1', name: 'One' }] }))
+  const headOfSection = (secId) => {
+    const node = oneSecNodes.find(n => n.props?.['data-sec-id'] === secId)
+    const found = []
+    const walk = (n) => {
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (!n || typeof n !== 'object') return
+      if (n.props?.className === 'bt-sec-head') found.push(n)
+      walk(n.props?.children)
+    }
+    walk(node)
+    return found[0]
+  }
+  assert.equal(headOfSection('sec-1').props.draggable, true)
+  // 键盘那条自己带 sections.length < 2 守卫，单个分组时不该处理 Alt+Arrow。
+  const keyboardCalls = calls.sections.length
+  headOfSection('sec-1').props.onKeyDown(keyEvent('ArrowDown'))
+  assert.equal(calls.sections.length, keyboardCalls)
 })
 
 test('concurrent pin-order/set-flags and section-order/section-delete never revert sibling moves or resurrect deleted sections, and first-time pin-order honors client activity baseOrder', async (t) => {
@@ -746,6 +803,38 @@ test('concurrent pin-order/set-flags and section-order/section-delete never reve
   assert.equal(disk.rooms.r1.sectionId, prevRoomSection)
   assert.equal(disk.rooms.r1.pinOrder, prevRoomPinOrder)
   assert.equal(disk.bots.writer.sectionId, sec3.id)
+})
+
+test('deleting a section keeps ungrouped pinned rows ahead of the rows it releases', async (t) => {
+  const { call, stop } = start(baseTeam())
+  t.after(stop)
+
+  const sec = (await call('section-save', { name: 'Left' })).value
+  // 未分组置顶行：writer 在未分组桶里排 1 号位。
+  await call('set-flags', { id: 'writer', pinned: true })
+  await call('set-flags', { id: 'editor', pinned: true })
+  await call('pin-order', { ids: ['editor', 'writer'], sectionId: null })
+  // 再把它挪进分组，并让分组内部给它一个更小的序号（0），这样采集顺序一旦反了就会反超。
+  await call('set-flags', { id: 'r1', pinned: true, sectionId: sec.id })
+  await call('set-flags', { id: 'editor', sectionId: sec.id })
+  await call('pin-order', { ids: ['editor', 'r1'], sectionId: sec.id })
+
+  let state = (await call('state', {})).value
+  assert.equal(state.bots.find(b => b.id === 'writer').pinOrder, 1)
+  assert.equal(state.bots.find(b => b.id === 'editor').pinOrder, 0)
+
+  const del = await call('section-delete', { id: sec.id })
+  assert.equal(del.ok, true)
+  state = (await call('state', {})).value
+  const writer = state.bots.find(b => b.id === 'writer')
+  const editor = state.bots.find(b => b.id === 'editor')
+  const r1 = state.rooms.find(r => r.id === 'r1')
+  // 采集顺序反了的话，editor（桶内 0 号）会排到 writer 前面，这里拿到的就是 editor 0。
+  assert.equal(writer.pinOrder, 0, '既有未分组置顶行必须仍排第一')
+  assert.equal(editor.pinOrder, 1)
+  assert.equal(r1.pinOrder, 2)
+  assert.equal(editor.sectionId, undefined)
+  assert.equal(r1.sectionId, undefined)
 })
 
 test('ContextMenu collapses section moves into a secondary Move to section submenu for Bots, Rooms, and DSH Agents', async () => {

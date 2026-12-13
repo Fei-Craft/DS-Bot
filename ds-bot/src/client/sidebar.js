@@ -6,8 +6,9 @@ import { inkFill } from './inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
-import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { LIST_END, mainSlotKey, nodeOfKey, orderedTeamEntries, slotAtPoint } from './sidebar-order.js'
+import { dropIndicatorBoundary, dropSlotKeys, mixSidebar, parseSlotKey, slotKey } from '../shared/sidebar-slots.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon, ResetIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -434,9 +435,7 @@ function pileFaces(bots, roster, parsedStatuses) {
   }).sort((a, b) => a.rank - b.rank).slice(0, 3)
 }
 
-const EMPTY_SECTION_ENTRIES = Object.freeze([])
-
-const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onDragOverSec, onDropSec, onKeyDownSec }) {
+const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, markedUnread, renaming, dropTarget, dragging, canDragSection, rowDrag, onDragStartSec, onKeyDownSec }) {
   const { roster, actions, useSessions, useBotCompletions, useSessionStatus, useWork, wide } = rowProps
   const input = useRef(null)
   const head = useRef(null)
@@ -560,8 +559,9 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     if (!keep || value.trim() === '' || value.trim() === section.name) return
     void Promise.resolve(actions.saveSection({ id: section.id, name: value.trim() })).catch(error => actions.reportError(error, 'section-rename'))
   }
-  const boxDrop = dropTarget?.kind === 'section-box' && dropTarget.id === section.id
-  const lineDrop = dropTarget?.kind === 'section-line' && dropTarget.id === section.id ? dropTarget.pos : undefined
+  // 分组盒只在指针落进盒子里时接一个「收进来」的高亮；分组自己的插入线画在顶层那条
+  // 线上（data-drop-before/after），所以这里没有第二条线。
+  const boxDrop = dropTarget === section.id
   const headDraggable = canDragSection && !renaming && Boolean(onDragStartSec)
   return h('div', {
     className: 'bt-sec',
@@ -569,9 +569,6 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     'data-collapsed': section.collapsed ? 'true' : 'false',
     'data-dragging': dragging ? 'true' : undefined,
     'data-drop': boxDrop ? 'true' : undefined,
-    'data-drop-pos': lineDrop,
-    onDragOver: onDragOverSec ? event => onDragOverSec(event, section.id) : undefined,
-    onDrop: onDropSec ? event => onDropSec(event, section.id) : undefined,
   },
   renaming
     ? h('div', { className: 'bt-sec-edit' },
@@ -839,131 +836,82 @@ export function TeamSidebar(props) {
     }) : sections
   }, [roster.sections, sectionFolds])
   const sectionSet = useMemo(() => new Set(sections.map(sec => sec.id)), [sections])
-  const ungrouped = useMemo(
-    () => order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)),
-    [order, sectionSet],
-  )
-  const entriesBySection = useMemo(() => {
-    const map = new Map()
-    for (const entry of order) {
-      const secId = entry.item.sectionId
-      if (!secId || !sectionSet.has(secId)) continue
-      let list = map.get(secId)
-      if (!list) { list = []; map.set(secId, list) }
-      list.push(entry)
-    }
-    return map
-  }, [order, sectionSet])
+  // 宽模式下这一列是一个槽位序列：有保存的表就按表排，没有就是今天「未分组在前、分组
+  // 垫底」的次序。分组里的行不占顶层槽位，桶内先后由 pinOrder 决定。
+  const slots = useMemo(() => roster.sidebarSlots ?? [], [roster.sidebarSlots])
+  const mixed = useMemo(() => mixSidebar(order, sections, slots), [order, sections, slots])
   const main = roster.byId[roster.mainBotId]
   // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
   // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
-  const glideKey = useMemo(
-    () => `${sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
-    [sections, order, wideContent],
-  )
+  // The column's own order (`mixed`) stays in the key: a drop that only moves rows in the
+  // saved table still changes it, while folding a section no longer does.
+  const glideKey = useMemo(() => [
+    ...sections.map(s => (wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`)),
+    '|',
+    ...mixed.map(node => `${node.type === 'section' ? 'sec' : node.kind}:${node.id}`),
+    '|',
+    ...order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`),
+  ].join(','), [sections, mixed, order, wideContent])
   useListGlide(listRef, wideContent, glideKey)
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
-  const dragItemRef = useRef(null)
-  const [dragItem, setDragItem] = useState(null)
-  const [dropTarget, setDropTarget] = useState(null)
-  const dragCtx = useRef(null)
-  dragCtx.current = { order, sections, sectionSet, actions, readOnly: Boolean(roster.readOnly) }
+  // ── 拖拽：一个控制器，按落点分派 ───────────────────────────────────────────
+  // 顶层顺序走 slots（mixSidebar 排出来的这一列），分组里的行不占顶层槽位，桶内先后
+  // 由 pinOrder 决定。同一次拖拽里两套落点互斥：顶层落点是 dropAt（我方口径），桶内
+  // 两行之间是 dropRow（dev 的 row-line 口径），谁接管事件谁把对方清空。
+  const [dragKey, setDragKey] = useState(null)
+  const [dropAt, setDropAt] = useState(null)
+  const [dropRow, setDropRow] = useState(null)
+  const dragLiveRef = useRef(null)
+  const live = useRef(null)
+  live.current = { order, sections, sectionSet, actions, readOnly: Boolean(roster.readOnly) }
+  const topKeys = useMemo(
+    () => mixed.map(node => slotKey(node.type === 'section' ? 'section' : node.kind, node.id)),
+    [mixed],
+  )
+  const topKeysRef = useRef(topKeys)
+  topKeysRef.current = topKeys
+  // 主 Bot 磁贴贴在列顶，它是「指针落在最上面」时插入线的锚点。
+  const mainKey = mainSlotKey(roster.mainBotId)
   const clearDrag = useCallback(() => {
-    dragItemRef.current = null
-    setDragItem(null)
-    setDropTarget(null)
+    dragLiveRef.current = null
+    setDragKey(null)
+    setDropAt(null)
+    setDropRow(null)
   }, [])
-  const updateDrop = useCallback((next) => {
-    setDropTarget(prev => {
-      if (prev === next) return prev
-      if (prev && next && prev.kind === next.kind && prev.id === next.id && prev.pos === next.pos) return prev
-      return next
-    })
-  }, [])
-  const ownerSectionOf = (entry, secSet) => (entry.item.sectionId && secSet.has(entry.item.sectionId) ? entry.item.sectionId : null)
-  const pinnedIdsIn = (list, secSet, secId, keepIds) => list
-    .filter(entry => entry.item.pinned === true && (!entry.item.hidden || keepIds?.has(entry.item.id)) && ownerSectionOf(entry, secSet) === secId)
-    .map(entry => entry.item.id)
-  const onDragStart = useCallback((event, id) => {
-    const ctx = dragCtx.current
+  const beginDrag = useCallback((event, key) => {
+    const ctx = live.current
     if (!ctx || ctx.readOnly) return
+    const slot = parseSlotKey(key)
+    if (slot === undefined) return
+    dragLiveRef.current = { key, kind: slot.kind, id: slot.id }
+    setDragKey(key)
+    setDropAt(null)
+    setDropRow(null)
+    event.dataTransfer?.setData?.('text/plain', key)
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  }, [])
+  // 行组件只认 id（dev 的行签名如此），slot key 由这里的种类查出；分组头直接给 key。
+  const onDragStartRow = useCallback((event, id) => {
+    const ctx = live.current
+    if (!ctx) return
     const entry = ctx.order.find(item => item.item.id === id)
     if (!entry) return
-    const payload = { kind: 'entry', id, pinned: entry.item.pinned === true, sectionId: ownerSectionOf(entry, ctx.sectionSet) }
-    dragItemRef.current = payload
-    setDragItem(payload)
-    event.dataTransfer?.setData?.('text/plain', id)
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-  }, [])
-  const onDragOverRow = useCallback((event, targetId) => {
-    const active = dragItemRef.current
-    const ctx = dragCtx.current
-    if (!active || active.kind !== 'entry' || !active.pinned || !ctx || ctx.readOnly) return
-    const target = ctx.order.find(item => item.item.id === targetId)
-    if (!target || target.item.pinned !== true) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-    if (active.id === targetId) { updateDrop(null); return }
-    const pos = dropHalf(event)
-    const targetSec = ownerSectionOf(target, ctx.sectionSet)
-    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, targetSec, new Set([active.id, targetId]))
-    const next = reorderIdList(ids, active.id, targetId, pos)
-    updateDrop(next ? { kind: 'row-line', id: targetId, pos } : null)
-  }, [updateDrop])
-  const onDropRow = useCallback((event, targetId) => {
-    const active = dragItemRef.current
-    const ctx = dragCtx.current
-    if (!active || active.kind !== 'entry' || !active.pinned || !ctx || ctx.readOnly) return
-    const target = ctx.order.find(item => item.item.id === targetId)
-    if (!target || target.item.pinned !== true) return
-    event.preventDefault()
-    event.stopPropagation()
-    const pos = dropHalf(event)
-    const targetSec = ownerSectionOf(target, ctx.sectionSet)
-    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, targetSec, new Set([active.id, targetId]))
-    const next = reorderIdList(ids, active.id, targetId, pos)
-    clearDrag()
-    if (!next) return
-    void Promise.resolve(ctx.actions.reorderPinned({ moveId: active.id, targetId, position: pos, sectionId: targetSec, baseOrder: ids }))
-      .catch(error => ctx.actions.reportError(error, 'pin-order'))
-  }, [clearDrag])
-  const onKeyDownRow = useCallback((event, id) => {
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-    const ctx = dragCtx.current
-    if (!ctx || ctx.readOnly) return
-    const entry = ctx.order.find(item => item.item.id === id)
-    if (!entry || entry.item.pinned !== true) return
-    const secId = ownerSectionOf(entry, ctx.sectionSet)
-    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([id]))
-    const index = ids.indexOf(id)
-    const targetIndex = event.key === 'ArrowUp' ? index - 1 : index + 1
-    if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return
-    event.preventDefault()
-    event.stopPropagation()
-    const targetId = ids[targetIndex]
-    const position = event.key === 'ArrowUp' ? 'before' : 'after'
-    void Promise.resolve(ctx.actions.reorderPinned({ moveId: id, targetId, position, sectionId: secId, baseOrder: ids }))
-      .catch(error => ctx.actions.reportError(error, 'pin-order'))
-  }, [])
+    beginDrag(event, slotKey(entry.kind, id))
+  }, [beginDrag])
   const onDragStartSec = useCallback((event, secId) => {
-    const ctx = dragCtx.current
-    if (!ctx || ctx.readOnly || ctx.sections.length < 2) return
     event.stopPropagation()
-    const payload = { kind: 'section', id: secId }
-    dragItemRef.current = payload
-    setDragItem(payload)
-    event.dataTransfer?.setData?.('text/plain', secId)
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-  }, [])
+    beginDrag(event, slotKey('section', secId))
+  }, [beginDrag])
+  const fail = where => error => actions.reportError(error, where)
+  // 分组头的键盘调序：Alt+↑/↓ 只改分组之间的顺序，写入点仍是 reorderSections，
+  // 再由它把新顺序落回 sidebarSlots 里属于分组的那几格。
   const onKeyDownSec = useCallback((event, secId) => {
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-    const ctx = dragCtx.current
+    const ctx = live.current
     if (!ctx || ctx.readOnly || ctx.sections.length < 2) return
-    const ids = ctx.sections.map(s => s.id)
+    const ids = ctx.sections.map(sec => sec.id)
     const index = ids.indexOf(secId)
     const targetIndex = event.key === 'ArrowUp' ? index - 1 : index + 1
     if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return
@@ -971,54 +919,195 @@ export function TeamSidebar(props) {
     event.stopPropagation()
     const next = reorderIdList(ids, secId, ids[targetIndex], event.key === 'ArrowUp' ? 'before' : 'after')
     if (!next) return
-    void Promise.resolve(ctx.actions.reorderSections(next)).catch(error => ctx.actions.reportError(error, 'section'))
+    void Promise.resolve(ctx.actions.reorderSections(next)).catch(fail('section'))
   }, [])
-  const onDragOverSec = useCallback((event, secId) => {
-    const active = dragItemRef.current
-    const ctx = dragCtx.current
-    if (!active || !ctx || ctx.readOnly) return
-    if (active.kind === 'section') {
-      if (secId === '__none__') { updateDrop(null); return }
+  const saveSlots = keys => { void Promise.resolve(actions.reorderSlots(keys)).catch(fail('sidebar')) }
+  // A saved column keeps dragged rows where they were let go, which is what was asked
+  // for; this hands the order back to pinning and activity.
+  const restoreOrder = () => {
+    if (live.current?.readOnly) return
+    void Promise.resolve(actions.reorderSlots([])).catch(fail('sidebar'))
+  }
+  const ownerSectionOf = (entry, secSet) => (
+    entry.item.sectionId && secSet.has(entry.item.sectionId) ? entry.item.sectionId : null
+  )
+  const pinnedIdsIn = (list, secSet, secId, keepIds) => list
+    .filter(entry => entry.item.pinned === true && (!entry.item.hidden || keepIds?.has(entry.item.id)) && ownerSectionOf(entry, secSet) === secId)
+    .map(entry => entry.item.id)
+  const entryOfId = (list, id) => list.find(item => item.item.id === id)
+  const joinSection = (id, secId) => {
+    const entry = entryOfId(order, id)
+    if (!entry || entry.item.sectionId === secId) return
+    void Promise.resolve(actions.setFlags(id, { sectionId: secId })).catch(fail('section'))
+    if (sections.find(sec => sec.id === secId)?.collapsed) {
+      void Promise.resolve(actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
+    }
+  }
+  // 桶内的键盘调序：分组里的置顶行走 pin-order，未分组的行走顶层槽位——两边的顺序
+  // 来源不同，键盘改的必须是各自真正生效的那一份。
+  const onKeyDownRow = useCallback((event, id) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    const ctx = live.current
+    if (!ctx || ctx.readOnly) return
+    const entry = entryOfId(ctx.order, id)
+    if (!entry) return
+    const secId = ownerSectionOf(entry, ctx.sectionSet)
+    const up = event.key === 'ArrowUp'
+    if (secId !== null) {
+      if (entry.item.pinned !== true) return
+      const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([id]))
+      const index = ids.indexOf(id)
+      const targetIndex = up ? index - 1 : index + 1
+      if (index < 0 || targetIndex < 0 || targetIndex >= ids.length) return
       event.preventDefault()
       event.stopPropagation()
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-      if (active.id === secId) { updateDrop(null); return }
-      const pos = dropHalf(event)
-      const next = reorderIdList(ctx.sections.map(s => s.id), active.id, secId, pos)
-      updateDrop(next ? { kind: 'section-line', id: secId, pos } : null)
+      void Promise.resolve(ctx.actions.reorderPinned({ moveId: id, targetId: ids[targetIndex], position: up ? 'before' : 'after', sectionId: secId, baseOrder: ids }))
+        .catch(fail('pin-order'))
       return
     }
-    const destSec = secId === '__none__' ? null : secId
-    if ((active.sectionId ?? null) === destSec) { updateDrop(null); return }
+    const key = slotKey(entry.kind, id)
+    const keys = topKeysRef.current
+    const index = keys.indexOf(key)
+    if (index < 0) return
+    const targetIndex = up ? index - 1 : index + 1
+    if (targetIndex < 0 || targetIndex >= keys.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    const next = [...keys]
+    next.splice(index, 1)
+    next.splice(targetIndex, 0, key)
+    void Promise.resolve(ctx.actions.reorderSlots(next)).catch(fail('sidebar'))
+  }, [])
+  // 桶内落点：拖的是置顶行、目标是同一个分组里的置顶行，才走 pin-order——这是
+  // 分组里画出来的次序唯一的写入点。其余落点一律返回，事件继续冒泡给顶层那条线。
+  const canPinDrop = (source, target, secSet) => {
+    if (!source || !target) return false
+    if (source.item.pinned !== true || target.item.pinned !== true) return false
+    if (source.item.id === target.item.id) return false
+    return ownerSectionOf(target, secSet) !== null
+  }
+  const onDragOverRow = useCallback((event, targetId) => {
+    const ctx = live.current
+    const active = dragLiveRef.current
+    if (!active || active.kind === 'section' || !ctx || ctx.readOnly) return
+    const source = entryOfId(ctx.order, active.id)
+    const target = entryOfId(ctx.order, targetId)
+    if (!canPinDrop(source, target, ctx.sectionSet)) return
     event.preventDefault()
     event.stopPropagation()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-    updateDrop({ kind: 'section-box', id: secId })
-  }, [updateDrop])
-  const onDropSec = useCallback((event, secId) => {
-    const active = dragItemRef.current
-    const ctx = dragCtx.current
-    if (!active || !ctx || ctx.readOnly) return
-    if (active.kind === 'section') {
-      if (!secId) { clearDrag(); return }
-      event.preventDefault()
-      const pos = dropHalf(event)
-      const next = reorderIdList(ctx.sections.map(s => s.id), active.id, secId, pos)
-      clearDrag()
-      if (!next) return
-      void Promise.resolve(ctx.actions.reorderSections(next)).catch(error => ctx.actions.reportError(error, 'section'))
+    // 拖拽期间每次 dragover 都会进来：这里不能随 dropAt 换引用，否则整栏的 memo 失效。
+    setDropAt(prev => (prev === null ? prev : null))
+    const pos = dropHalf(event)
+    const secId = ownerSectionOf(target, ctx.sectionSet)
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([active.id, targetId]))
+    const next = reorderIdList(ids, active.id, targetId, pos)
+    // 同一个落点重复上报时不换对象，行组件的 memo 才挡得住后续 dragover。
+    setDropRow(prev => {
+      const row = next ? { id: targetId, pos } : null
+      if (row === null) return prev === null ? prev : null
+      return prev !== null && prev.id === row.id && prev.pos === row.pos ? prev : row
+    })
+  }, [])
+  const onDropRow = useCallback((event, targetId) => {
+    const ctx = live.current
+    const active = dragLiveRef.current
+    if (!active || active.kind === 'section' || !ctx || ctx.readOnly) return
+    const source = entryOfId(ctx.order, active.id)
+    const target = entryOfId(ctx.order, targetId)
+    if (!canPinDrop(source, target, ctx.sectionSet)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const pos = dropHalf(event)
+    const secId = ownerSectionOf(target, ctx.sectionSet)
+    const ids = pinnedIdsIn(ctx.order, ctx.sectionSet, secId, new Set([active.id, targetId]))
+    const next = reorderIdList(ids, active.id, targetId, pos)
+    clearDrag()
+    if (!next) return
+    void Promise.resolve(ctx.actions.reorderPinned({ moveId: active.id, targetId, position: pos, sectionId: secId, baseOrder: ids }))
+      .catch(fail('pin-order'))
+  }, [clearDrag])
+  // 顶层落点：指针贴着这一列的顶层节点，落在哪个槽位上由 slotAtPoint 说了算。
+  const onDragOver = (event) => {
+    const active = dragLiveRef.current
+    if (!active) return
+    event.preventDefault()
+    if (dropRow !== null) setDropRow(null)
+    const at = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey)
+    // 自己所在的分组盒不算落点：同组 joinSection 是空操作，放行只会点亮自己那个框。
+    const ctx = live.current
+    const dragged = ctx ? entryOfId(ctx.order, parseSlotKey(active.key)?.id ?? '') : undefined
+    const home = ctx && dragged ? ownerSectionOf(dragged, ctx.sectionSet) : null
+    if (at !== null && at.side === 'inside' && home === at.key) {
+      if (dropAt) setDropAt(null)
       return
     }
-    event.preventDefault()
-    const id = active.id
-    const sameSec = (active.sectionId ?? null) === (secId ?? null)
-    clearDrag()
-    if (!id || sameSec) return
-    void Promise.resolve(ctx.actions.setFlags(id, { sectionId: secId })).catch(error => ctx.actions.reportError(error, 'section'))
-    if (secId && ctx.sections.find(s => s.id === secId)?.collapsed) {
-      void Promise.resolve(ctx.actions.saveSection({ id: secId, collapsed: false })).catch(() => {})
+    const next = !at || at.side === 'inside' || at.key === LIST_END
+      ? at
+      : dropIndicatorBoundary(topKeys, active.key, at.key, at.side, mainKey)
+    if (!next) {
+      if (dropAt) setDropAt(null)
+      return
     }
-  }, [clearDrag])
+    if (!dropAt || dropAt.key !== next.key || dropAt.side !== next.side) setDropAt(next)
+  }
+  const applyDrop = (event) => {
+    const active = dragLiveRef.current
+    if (!active) return
+    const slot = parseSlotKey(active.key)
+    const at = slotAtPoint(listRef.current, event.target, event.clientY, active.key, mainKey)
+    clearDrag()
+    if (slot === undefined || at === null) return
+    if (at.side === 'inside') {
+      if (slot.kind === 'section' || slot.id === at.key) return
+      joinSection(slot.id, at.key)
+      return
+    }
+    const keys = dropSlotKeys(topKeys, active.key, at.key === LIST_END ? null : at.key, at.side, mainKey)
+    // A row let go outside a group leaves it in the same write, so it keeps the place
+    // it was dropped at instead of being drawn inside the group first.
+    const leaves = slot.kind !== 'section' && entryOfId(order, slot.id)?.item.sectionId != null
+    if (keys.join('\n') === topKeys.join('\n') && !leaves) return
+    if (leaves) {
+      void Promise.resolve(actions.reorderSlots(keys, { id: slot.id, sectionId: null })).catch(fail('sidebar'))
+      return
+    }
+    saveSlots(keys)
+  }
+  const onDrop = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (dragLiveRef.current === null) return
+    applyDrop(event)
+  }
+  // The rows are memoized and do not take the drag state as a prop, so the line that
+  // shows where the drop lands is set on the node the slot names.
+  useEffect(() => {
+    const list = listRef.current
+    if (!list || !dropAt || dropAt.side === 'inside' || dropAt.key === LIST_END) return undefined
+    const row = nodeOfKey(list, dropAt.key)
+    if (row === null) return undefined
+    const property = dropAt.side === 'after' ? 'dropAfter' : 'dropBefore'
+    row.dataset[property] = 'true'
+    return () => { delete row.dataset[property] }
+  }, [dropAt, mixed])
+  const sectionBlock = section => h(SectionBlock, {
+    key: section.id,
+    section,
+    entries: order.filter(entry => entry.item.sectionId === section.id),
+    rowProps,
+    markedUnread,
+    renaming: renameSection === section.id,
+    // A group is the drop target only when the pointer is inside its box; a section
+    // dragged over another one is a place in the column, not a container.
+    dropTarget: dropAt !== null && dropAt.side === 'inside' ? dropAt.key : null,
+    dragging: dragKey !== null && dragLiveRef.current?.kind === 'section' && dragLiveRef.current.id === section.id,
+    canDragSection,
+    rowDrag,
+    onDragStartSec: wideContent ? onDragStartSec : undefined,
+    onKeyDownSec: wideContent ? onKeyDownSec : undefined,
+  })
 
   // Our column pushes the conversation over by what it takes beyond the shell's
   // collapsed track; a drawer floats over the rail's place, so it pushes as much
@@ -1520,73 +1609,72 @@ export function TeamSidebar(props) {
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
   // The foot stands in for the shell's hidden footer: the account avatar, and on
   // the rail the inbox and new-chat buttons above it.
+  // A saved column keeps rows where they were dropped, so pinning no longer floats
+  // them up. This is the way back: it shows only while a column order is saved.
   const foot = wideContent
-    ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, roster, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
+    ? h('div', { className: 'bt-leftcol-foot' },
+        slots.length > 0 && !roster.readOnly
+          ? h('button', {
+              type: 'button', className: 'bt-account bt-restore', 'aria-label': t('Restore automatic order'),
+              title: t('Restore automatic order'), onClick: restoreOrder,
+            },
+            h('span', { className: 'bt-you', 'aria-hidden': true }, h(ResetIcon)),
+            h('span', { className: 'bt-restore-label', 'aria-hidden': true }, t('Restore automatic order')))
+          : null,
+        h(AccountLauncher, { seat: false, roster, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
         h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
         h(AccountLauncher, { seat: false, roster, actions }),
         h(PluginsButton, { actions }),
         props.renderFooterActions?.(wideContent))
-  const hasSections = sections.length > 0
-  const ungroupedPinnedCount = useMemo(
-    () => ungrouped.filter(entry => entry.item.pinned === true && !entry.item.hidden).length,
-    [ungrouped],
-  )
-  const entryDragId = dragItem?.kind === 'entry' ? dragItem.id : null
-  const rowDropTarget = dropTarget?.kind === 'row-line' ? dropTarget : null
+  // 一个控制器喂两套落点：dragId 给行控件比「是不是我在拖」，dropRow 画桶内那条线，
+  // 其余交给顶层槽位那条线。宽模式且可写时每一行都能拖——顶层次序永远可以调。
+  const entryDragId = dragKey === null ? null : parseSlotKey(dragKey)?.id ?? null
   const rowDrag = useMemo(() => (wideContent && !roster.readOnly ? {
-    canDrag: entry => hasSections || (entry.item.pinned === true && ungroupedPinnedCount >= 2),
+    canDrag: () => true,
     dragId: entryDragId,
-    dropRow: rowDropTarget,
-    onDragStart,
+    dropRow,
+    onDragStart: onDragStartRow,
     onDragOverRow,
     onDropRow,
     onKeyDownRow,
-  } : null), [wideContent, roster.readOnly, hasSections, ungroupedPinnedCount, entryDragId, rowDropTarget, onDragStart, onDragOverRow, onDropRow, onKeyDownRow])
-  const canDragSection = wideContent && !roster.readOnly && sections.length > 1
+  } : null), [wideContent, roster.readOnly, entryDragId, dropRow, onDragStartRow, onDragOverRow, onDropRow, onKeyDownRow])
+  // 一个分组加若干未分组行是首次建组的常态，所以这里看整列有没有第二格可换，
+  // 不看分组数；键盘那条（onKeyDownSec）自己管 sections.length < 2。
+  const canDragSection = wideContent && !roster.readOnly && topKeys.length > 1
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
+      // The rail draws one tile per row and has no column order to change, so nothing
+      // there takes a drop: no line, no write, the pointer stays the pointer.
       onScroll: onListScroll,
-      onDragOver: () => { if (dragItemRef.current) updateDrop(null) },
-      onDragEnd: clearDrag,
-      onDragLeave: (event) => {
-        const nextTarget = event.relatedTarget
-        if (!(nextTarget && typeof event.currentTarget?.contains === 'function' && event.currentTarget.contains(nextTarget))) {
-          updateDrop(null)
-        }
-      },
+      onDragEnd: wideContent ? clearDrag : undefined,
+      onDragLeave: wideContent ? (event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) { setDropAt(null); setDropRow(null) }
+      } : undefined,
+      onDragOver: wideContent ? onDragOver : undefined,
+      onDrop: wideContent ? onDrop : undefined,
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
-      sections.length > 0 && wideContent
+      wideContent
+        ? mixed.map(node => (node.type === 'section'
+          ? sectionBlock(node.section)
+          : renderSidebarEntry(node.entry, rowProps, markedUnread, rowDrag)))
+        // 窄栏按旧结构画：未分组条目平铺在上，分组在下面各画自己的头与成员。
+        : [...order.filter(entry => !entry.item.sectionId || !sectionSet.has(entry.item.sectionId)).map(entry => renderSidebarEntry(entry, rowProps, markedUnread)), ...sections.map(sec => sectionBlock(sec))],
+      // While something is dragged, the end of the column is a place to drop it: out
+      // of every section, last in the list.
+      dragKey !== null && wideContent
         ? h('div', {
-            className: 'bt-sec-ungrouped',
-            'data-dragging': dragItem?.kind === 'entry' ? 'true' : undefined,
-            'data-drop': dropTarget?.kind === 'section-box' && dropTarget.id === '__none__' ? 'true' : undefined,
-            onDragOver: event => onDragOverSec(event, '__none__'),
-            onDrop: event => onDropSec(event, null),
-          }, ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag)))
-        : ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, rowDrag)),
-      sections.map(section => h(SectionBlock, {
-        key: section.id,
-        section,
-        entries: entriesBySection.get(section.id) ?? EMPTY_SECTION_ENTRIES,
-        rowProps,
-        markedUnread,
-        renaming: renameSection === section.id,
-        dropTarget: (dropTarget?.kind === 'section-box' || dropTarget?.kind === 'section-line') && dropTarget.id === section.id ? dropTarget : null,
-        dragging: dragItem?.kind === 'section' && dragItem.id === section.id,
-        canDragSection,
-        rowDrag,
-        onDragStartSec,
-        onDragOverSec,
-        onDropSec,
-        onKeyDownSec,
-      }))),
+            className: 'bt-sec-ungrouped bt-slot-end',
+            'data-dragging': 'true',
+            'data-drop': dropAt?.key === LIST_END ? 'true' : undefined,
+          })
+        : null),
     foot)
   const hideTitleToggle = props.hideTitleToggle === true
   return h(Fragment, null,
@@ -2170,6 +2258,9 @@ export const SIDEBAR_CSS = `
 .bt-row[data-drop-pos=after]::after{bottom:-2px}
 .bt-sec[data-drop-pos=before]::after{top:-4px}
 .bt-sec[data-drop-pos=after]::after{bottom:-2px}
+/* 我方言的顶层插入线：同一次拖拽里只设一套，与上面的 [data-drop-pos] 互斥。 */
+.bt-list [data-drop-before=true]{box-shadow:inset 0 2px 0 0 var(--bt-accent)}
+.bt-list [data-drop-after=true]{box-shadow:inset 0 -2px 0 0 var(--bt-accent)}
 .bt-sec{display:flex;flex-direction:column;margin-top:6px;border-radius:12px;transition:background-color .14s ease,box-shadow .14s ease,opacity .12s ease}
 .bt-sec[data-drop=true]{background:color-mix(in srgb,var(--bt-accent) 9%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--bt-accent) 65%,transparent)}
 .bt-sec-head-wrap{position:relative;display:flex;align-items:center}
