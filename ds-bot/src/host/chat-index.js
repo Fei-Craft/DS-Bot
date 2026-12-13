@@ -22,6 +22,8 @@ import { isMissingSessionError } from './threads.js'
 const INDEX_VERSION = 9
 const NATIVE_TOOLS_DIR = 'local-agent-tools'
 const NATIVE_TOOL_TEXT_MAX = 64_000
+const NATIVE_TOOL_REDACT_SLACK = 1_024
+const NATIVE_TOOL_PRE_REDACT_MAX = NATIVE_TOOL_TEXT_MAX + NATIVE_TOOL_REDACT_SLACK
 const SAFE_SIDECAR_ID = /^[a-z0-9_-]{1,120}$/
 const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const VIA_SCANS_MAX = 100
@@ -200,6 +202,128 @@ function nativeToolSidecarFile(sessionId) {
   const id = String(sessionId ?? '')
   if (SAFE_SIDECAR_ID.test(id) && !WIN_RESERVED.test(id)) return `${id}.jsonl`
   return `h.${createHash('sha256').update(id).digest('hex')}.jsonl`
+}
+
+function boundedTextOf(blocks, maxChars) {
+  let out = ''
+  for (const block of blocks) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    const piece = block.text
+    if (out === '') {
+      const trimmedStart = piece.trimStart()
+      if (trimmedStart === '') continue
+      out = trimmedStart.length <= maxChars ? trimmedStart : trimmedStart.slice(0, maxChars)
+    } else {
+      const rem = maxChars - out.length
+      if (rem <= 0) break
+      if (rem === 1) {
+        out += '\n'
+        break
+      }
+      out += `\n${piece.length <= rem - 1 ? piece : piece.slice(0, rem - 1)}`
+    }
+    if (out.length >= maxChars) break
+  }
+  return out.trimEnd()
+}
+
+function stringifyBounded(value, maxChars) {
+  if (typeof value === 'string') return value.length <= maxChars ? value : value.slice(0, maxChars)
+  if (value === null || value === undefined) return ''
+  const parts = []
+  let len = 0
+  const seen = new WeakSet()
+  const push = (str) => {
+    if (len >= maxChars || str === '') return
+    const rem = maxChars - len
+    if (str.length <= rem) {
+      parts.push(str)
+      len += str.length
+    } else {
+      parts.push(str.slice(0, rem))
+      len = maxChars
+    }
+  }
+  const write = (val, depth) => {
+    if (len >= maxChars) return
+    if (val === null) { push('null'); return }
+    const kind = typeof val
+    if (kind === 'string') {
+      const rem = maxChars - len
+      const clipped = val.length > rem ? val.slice(0, rem) : val
+      push(JSON.stringify(clipped))
+      return
+    }
+    if (kind === 'number') { push(Number.isFinite(val) ? String(val) : 'null'); return }
+    if (kind === 'boolean') { push(val ? 'true' : 'false'); return }
+    if (kind === 'bigint') { push(JSON.stringify(String(val))); return }
+    if (kind !== 'object') { push('null'); return }
+    if (depth >= 32) { push('"[MaxDepth]"'); return }
+    if (seen.has(val)) { push('"[Circular]"'); return }
+    let target = val
+    if (typeof target.toJSON === 'function') {
+      try {
+        const converted = target.toJSON()
+        if (converted !== target) {
+          seen.add(target)
+          try { write(converted, depth + 1) } finally { seen.delete(target) }
+          return
+        }
+      } catch {
+        push('"[Unserializable]"')
+        return
+      }
+    }
+    seen.add(target)
+    try {
+      if (Array.isArray(target)) {
+        push('[')
+        for (let i = 0; i < target.length && len < maxChars; i += 1) {
+          if (i > 0) push(',')
+          const elem = target[i]
+          if (elem === undefined || typeof elem === 'function' || typeof elem === 'symbol') push('null')
+          else write(elem, depth + 1)
+        }
+        push(']')
+        return
+      }
+      push('{')
+      let first = true
+      for (const key of Object.keys(target)) {
+        if (len >= maxChars) break
+        let prop
+        try { prop = target[key] } catch { continue }
+        if (prop === undefined || typeof prop === 'function' || typeof prop === 'symbol') continue
+        if (!first) push(',')
+        first = false
+        const rem = maxChars - len
+        const clippedKey = key.length > rem ? key.slice(0, rem) : key
+        push(JSON.stringify(clippedKey))
+        push(':')
+        write(prop, depth + 1)
+      }
+      push('}')
+    } finally {
+      seen.delete(target)
+    }
+  }
+  try {
+    write(value, 0)
+    return parts.join('')
+  } catch {
+    const fallback = String(value ?? '')
+    return fallback.length <= maxChars ? fallback : fallback.slice(0, maxChars)
+  }
+}
+
+function boundedToolOutputText(output, maxChars) {
+  if (typeof output === 'string') return output.length <= maxChars ? output : output.slice(0, maxChars)
+  if (output === null || output === undefined) return ''
+  if (Array.isArray(output)) {
+    const text = boundedTextOf(output, maxChars)
+    if (text !== '') return text
+  }
+  return stringifyBounded(output, maxChars)
 }
 
 function normalizeNativeCallId(rawCallId, fallback) {
@@ -713,10 +837,8 @@ export function install(rt) {
         .join('\n')
       files = mergeFileLists(files, explicit)
     }
-    const rawText = typeof record.output === 'string'
-      ? record.output
-      : (record.output == null ? '' : (Array.isArray(record.output) ? textOf(record.output) || stringifyPayload(record.output) : stringifyPayload(record.output)))
-    const redactedText = redact(rawText)
+    const preRedacted = boundedToolOutputText(record.output, NATIVE_TOOL_PRE_REDACT_MAX)
+    const redactedText = redact(preRedacted)
     const text = redactedText.length <= NATIVE_TOOL_TEXT_MAX ? redactedText : redactedText.slice(0, NATIVE_TOOL_TEXT_MAX)
     const ok = record.ok === false || record.isError === true ? 0 : 1
     const entry = { callId, seq, time, name, ok, args: meta.args, files, text }

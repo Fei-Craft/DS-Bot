@@ -602,6 +602,7 @@ export class AcpEngine {
       const runningWithoutPendingPrompt = []
       for (const session of this.sessions.values()) {
         session.dead = true
+        this.flushPendingNativeTools(session, { failed: true, reason: error?.message || `${this.engine.name} exited` })
         if (session.running && session.pendingPrompt === undefined) runningWithoutPendingPrompt.push(session)
       }
       peer.close(error)
@@ -705,6 +706,25 @@ export class AcpEngine {
   reportNativeToolRecord(session, call, update) {
     if (typeof this.onToolRecord !== 'function' || typeof session?.dshSessionId !== 'string' || session.dshSessionId === '') return
     this.onToolRecord(session.dshSessionId, buildNativeToolRecord(call, update))
+  }
+
+  flushPendingNativeTools(session, { failed = false, reason = '' } = {}) {
+    if (session?.toolCalls === undefined || session.toolCalls.size === 0) return
+    const pending = [...session.toolCalls.values()]
+    session.toolCalls.clear()
+    for (const pendingCall of pending) {
+      if (ownToolCall(pendingCall) || isAnonymousMcpPlaceholder(pendingCall)) continue
+      if (failed) {
+        const callWithReason = {
+          ...pendingCall,
+          status: 'failed',
+          ...(reason !== '' && pendingCall?.error == null ? { error: reason } : {}),
+        }
+        this.reportNativeToolRecord(session, callWithReason, { status: 'failed' })
+      } else {
+        this.reportNativeToolRecord(session, pendingCall, pendingCall)
+      }
+    }
   }
 
   onNotice(method, params, peer = this.peer) {
@@ -935,13 +955,20 @@ export class AcpEngine {
       if (session.running) session.promptTurn?.onProgress?.()
       const options = (params?.options ?? []).map(option => ({ optionId: option.optionId, name: option.name, kind: option.kind }))
       const call = callOf(session, params?.toolCall)
+      const team = ownToolCall(call)
       // Cursor, Devin and Antigravity ask before MCP tool calls. A call to DS Bot's
       // own server is approved once here: toolsFor() already narrowed what the Bot
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
-      const once = ownToolCall(call) ? options.find(option => option.kind === 'allow_once') : undefined
+      const once = team ? options.find(option => option.kind === 'allow_once') : undefined
       if (once !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } })
       const action = describeCall(call)
       const evidence = JSON.stringify(call)
+      const toolCallId = typeof call?.toolCallId === 'string' && call.toolCallId.trim() !== ''
+        ? call.toolCallId.trim()
+        : (typeof params?.toolCall?.toolCallId === 'string' && params.toolCall.toolCallId.trim() !== ''
+            ? params.toolCall.toolCallId.trim()
+            : undefined)
+      const toolName = nativeToolNameOf(call)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
         const reply = (optionId) => {
@@ -954,6 +981,9 @@ export class AcpEngine {
         }
         session.push({
           type: 'permission', id, reply, cwd: session.cwd,
+          ...(toolCallId !== undefined ? { toolCallId } : {}),
+          toolName,
+          team,
           action,
           detail: detailText(call, action),
           evidence,
@@ -1568,21 +1598,27 @@ export class AcpEngine {
     const reply = session.pendingPrompt = peer.request('session/prompt', { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) }, { signal: turn.controller.signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
     reply.then(
       (result) => {
-        if (turn.cancelled) return
+        const stopReason = result?.stopReason ?? 'end_turn'
+        const cancelled = turn.cancelled === true || stopReason === 'cancelled'
+        if (cancelled) {
+          this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
+          if (turn.cancelled) return
+        }
         const calls = positiveInt(result?.usage?.calls)
           ?? positiveInt(result?.numTurns)
           ?? positiveInt(result?.num_turns)
           ?? (turn.steps > 0 ? turn.steps : undefined)
         const usage = usageOf(result?.usage, calls)
-        for (const pendingCall of session.toolCalls.values()) {
-          if (!ownToolCall(pendingCall) && !isAnonymousMcpPlaceholder(pendingCall)) {
-            this.reportNativeToolRecord(session, pendingCall, pendingCall)
-          }
+        if (!cancelled) {
+          this.flushPendingNativeTools(session, { failed: false })
         }
-        session.toolCalls.clear()
-        session.push({ type: 'done', reason: result?.stopReason ?? 'end_turn', ...(usage ? { usage } : {}) })
+        session.push({ type: 'done', reason: stopReason, ...(usage ? { usage } : {}) })
       },
       error => {
+        const reason = turn.cancelled
+          ? 'Cancelled before completion'
+          : (String(error?.message ?? error ?? '').trim() || 'Interrupted before completion')
+        this.flushPendingNativeTools(session, { failed: true, reason })
         if (!turn.cancelled) {
           const rawMsg = String(error?.message ?? error ?? '')
           const detail = (this.peer !== peer || /^(?:internal error|request failed)$/i.test(rawMsg.trim()))
@@ -1673,7 +1709,10 @@ export class AcpEngine {
   abortSession(session) {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.abortSession(session); return }
-    if (session !== undefined) session._aborted = true
+    if (session !== undefined) {
+      session._aborted = true
+      this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
+    }
     const turn = session?.promptTurn
     if (turn !== undefined) {
       turn.cancelled = true
@@ -1685,6 +1724,7 @@ export class AcpEngine {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.cancel(session); return }
     if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)
     }
@@ -1718,7 +1758,10 @@ export class AcpEngine {
     }
     const session = this.sessions.get(dshSessionId)
     if (expectedSession !== undefined && session !== expectedSession) return
-    if (session !== undefined) session._aborted = true
+    if (session !== undefined) {
+      session._aborted = true
+      this.flushPendingNativeTools(session, { failed: true, reason: 'Interrupted before completion' })
+    }
     const turn = session?.promptTurn
     if (turn !== undefined) {
       turn.cancelled = true
@@ -2029,6 +2072,7 @@ export class AcpEngine {
     this.sessionWorkers.clear()
     await Promise.all([...toClose].map(worker => worker.close({ forceKillAfterMs }).catch(() => {})))
     for (const session of this.sessions.values()) {
+      this.flushPendingNativeTools(session, { failed: true, reason: `${this.engine.name} closed` })
       if (session?.acpSessionId !== undefined && (session._peer === undefined || session._peer === this.peer)) this.sessionEfforts.delete(session.acpSessionId)
     }
     this.sessions.clear()
@@ -3330,7 +3374,9 @@ function nativeToolOutputOf(call) {
 function nativeToolFailed(call, update) {
   const rawOut = call?.rawOutput
   return update?.status === 'failed'
+    || update?.status === 'cancelled'
     || call?.status === 'failed'
+    || call?.status === 'cancelled'
     || call?.isError === true
     || (rawOut !== null && typeof rawOut === 'object' && (
       rawOut.isError === true

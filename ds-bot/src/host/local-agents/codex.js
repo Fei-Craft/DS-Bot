@@ -107,23 +107,47 @@ export class CodexEngine {
     return (thread?.activeTools?.size ?? 0) > 0 || (thread?.anonymousTools ?? 0) > 0
   }
 
-  clearActiveTools(thread, turnId) {
+  flushNativeToolItem(thread, item, reason) {
+    if (item === undefined || item === null || isCodexTeamItem(item)) return
+    if (item.type === undefined || typeof this.onToolRecord !== 'function') return
+    const failedItem = {
+      ...item,
+      status: 'failed',
+      ...(item.error == null && typeof reason === 'string' && reason !== '' ? { error: reason } : {}),
+    }
+    const record = codexToolRecord(failedItem)
+    if (record !== undefined) this.onToolRecord(thread.dshSessionId, record)
+  }
+
+  clearActiveTools(thread, turnId, { reason = 'Interrupted before completion' } = {}) {
     if (thread === undefined) return false
-    const had = this.hasActiveTools(thread)
-    if (!had) return false
+    const hadActive = this.hasActiveTools(thread)
+    const hadNative = (thread.nativeToolItems?.size ?? 0) > 0
+    if (!hadActive && !hadNative) return false
     if (turnId === undefined || thread.turnId === undefined || thread.turnId === turnId) {
       thread.activeTools.clear()
-      thread.nativeToolItems?.clear()
+      if (thread.nativeToolItems !== undefined) {
+        const pending = [...thread.nativeToolItems.values()]
+        thread.nativeToolItems.clear()
+        for (const entry of pending) this.flushNativeToolItem(thread, entry?.item ?? entry, reason)
+      }
       thread.anonymousTools = 0
     } else {
       for (const [id, itemTurnId] of thread.activeTools) {
-        if (itemTurnId === turnId) {
-          thread.activeTools.delete(id)
-          thread.nativeToolItems?.delete(id)
+        if (itemTurnId === turnId) thread.activeTools.delete(id)
+      }
+      if (thread.nativeToolItems !== undefined) {
+        const toFlush = []
+        for (const [id, entry] of thread.nativeToolItems) {
+          if (entry?.turnId === turnId) {
+            thread.nativeToolItems.delete(id)
+            toFlush.push(entry.item ?? entry)
+          }
         }
+        for (const item of toFlush) this.flushNativeToolItem(thread, item, reason)
       }
     }
-    return !this.hasActiveTools(thread)
+    return hadActive && !this.hasActiveTools(thread)
   }
 
   noteToolStarted(thread, item, turnId) {
@@ -206,7 +230,7 @@ export class CodexEngine {
       this.peer = undefined
       for (const thread of this.threads.values()) {
         this.releaseCompaction(thread)
-        this.clearActiveTools(thread)
+        this.clearActiveTools(thread, undefined, { reason: error?.message || `${this.engine.name} exited` })
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
         thread.interruptFailed = false
@@ -277,14 +301,12 @@ export class CodexEngine {
           if (thought !== '') thread.push({ type: 'thought', text: thought, turnId })
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
           this.noteToolStarted(thread, item, turnId)
-          const team = item.type === 'mcpToolCall' && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
-          if (!team) {
-            const id = toolItemId(item)
-            if (id !== undefined) {
-              thread.nativeToolItems ??= new Map()
-              thread.nativeToolItems.set(id, { ...item })
-              if (thread.nativeToolItems.size > 200) thread.nativeToolItems.delete(thread.nativeToolItems.keys().next().value)
-            }
+          const team = isCodexTeamItem(item)
+          const id = toolItemId(item)
+          if (id !== undefined) {
+            thread.nativeToolItems ??= new Map()
+            thread.nativeToolItems.set(id, { item: { ...item }, turnId })
+            if (thread.nativeToolItems.size > 200) thread.nativeToolItems.delete(thread.nativeToolItems.keys().next().value)
           }
           // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
           // noise in the user's chat: a transient status, not an activity line.
@@ -292,10 +314,11 @@ export class CodexEngine {
           thread.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
         } else if (method === 'item/completed' && !NON_ACTIVITY_ITEMS.has(item.type)) {
           const id = toolItemId(item)
-          const started = id === undefined ? undefined : thread.nativeToolItems?.get(id)
+          const startedEntry = id === undefined ? undefined : thread.nativeToolItems?.get(id)
+          const started = startedEntry?.item ?? startedEntry
           if (id !== undefined) thread.nativeToolItems?.delete(id)
-          const merged = started ? { ...started, ...item } : item
-          const team = merged.type === 'mcpToolCall' && (merged.server === MCP_SERVER || merged.serverName === MCP_SERVER)
+          const merged = mergeCodexItem(started, item)
+          const team = isCodexTeamItem(merged)
           if (!team && merged.type !== undefined && typeof this.onToolRecord === 'function') {
             const record = codexToolRecord(merged)
             if (record !== undefined) this.onToolRecord(thread.dshSessionId, record)
@@ -314,7 +337,11 @@ export class CodexEngine {
         // one a steer already replaced — must not clear the turn running now: that would
         // make the next input start a turn instead of steering the live one (#1513).
         thread.completedTurnId = turnId
-        this.clearActiveTools(thread, turnId)
+        const wasCancelled = turnId !== undefined && thread.cancelledTurns?.has(turnId)
+        const flushReason = wasCancelled
+          ? 'Cancelled before completion'
+          : (turn.status === 'failed' ? (turn.error?.message ?? 'the turn failed') : 'Interrupted before completion')
+        this.clearActiveTools(thread, turnId, { reason: flushReason })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -334,7 +361,10 @@ export class CodexEngine {
       case 'turn/cancelled': {
         if (thread === undefined) break
         const turnId = params?.turn?.id ?? params?.turnId
-        const becameIdle = this.clearActiveTools(thread, turnId)
+        const flushReason = method === 'turn/cancelled'
+          ? 'Cancelled before completion'
+          : (params?.turn?.error?.message ?? params?.error?.message ?? 'the turn failed')
+        const becameIdle = this.clearActiveTools(thread, turnId, { reason: flushReason })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -347,13 +377,14 @@ export class CodexEngine {
         break
       }
       case 'thread/closed': {
-        if (thread !== undefined && this.clearActiveTools(thread)) thread.push({ type: 'idle' })
+        if (thread !== undefined && this.clearActiveTools(thread, undefined, { reason: 'Thread closed before completion' })) thread.push({ type: 'idle' })
         break
       }
       case 'error': {
         if (thread !== undefined && params?.willRetry === false) {
           const turnId = params?.turnId
-          if (this.clearActiveTools(thread, turnId)) thread.push({ type: 'idle', ...(turnId === undefined ? {} : { turnId }) })
+          const flushReason = params?.error?.message ?? params?.message ?? 'Interrupted before completion'
+          if (this.clearActiveTools(thread, turnId, { reason: flushReason })) thread.push({ type: 'idle', ...(turnId === undefined ? {} : { turnId }) })
         }
         break
       }
@@ -432,10 +463,29 @@ export class CodexEngine {
         return Promise.resolve({ decision: decisions.includes('cancel') ? 'cancel' : 'decline' })
       }
       const options = decisions.map(decision => ({ optionId: decision, kind: decision === 'accept' ? 'allow_once' : decision === 'acceptForSession' ? 'allow_always' : decision === 'decline' || decision === 'cancel' ? 'reject_once' : 'other', name: decision }))
+      const rawToolCallId = [params?.itemId, params?.callId, params?.toolCallId]
+        .find(value => (typeof value === 'string' && value.trim() !== '') || (typeof value === 'number' && Number.isFinite(value)))
+      const toolCallId = rawToolCallId !== undefined ? String(rawToolCallId).trim() : undefined
+      const startedEntry = toolCallId !== undefined ? thread.nativeToolItems?.get(toolCallId) : undefined
+      const startedItem = startedEntry?.item ?? startedEntry
+      const fallbackToolName = (method === 'item/fileChange/requestApproval' || method === 'patchApproval')
+        ? 'fileChange'
+        : 'commandExecution'
+      const toolName = startedItem?.type !== undefined
+        ? codexToolName(startedItem)
+        : (typeof params?.toolName === 'string' && params.toolName.trim() !== ''
+            ? params.toolName.trim()
+            : fallbackToolName)
+      const team = startedItem !== undefined
+        ? isCodexTeamItem(startedItem)
+        : (params?.server === MCP_SERVER || params?.serverName === MCP_SERVER)
       return new Promise((resolve) => {
         const reply = (decision) => resolve({ decision: decision ?? 'decline' })
         thread.push({
           type: 'permission', id: `perm-${Math.random().toString(36).slice(2)}`, reply,
+          ...(toolCallId !== undefined ? { toolCallId } : {}),
+          toolName,
+          team,
           action: params?.reason ?? params?.command ?? 'The agent asks to run an action',
           changes: true,
           detail: detailText(params),
@@ -674,6 +724,16 @@ export class CodexEngine {
       for (const [id, itemTurnId] of thread.activeTools) {
         if (itemTurnId !== turnId) thread.activeTools.delete(id)
       }
+      if (thread.nativeToolItems !== undefined) {
+        const stale = []
+        for (const [id, entry] of thread.nativeToolItems) {
+          if (entry?.turnId !== turnId) {
+            thread.nativeToolItems.delete(id)
+            stale.push(entry.item ?? entry)
+          }
+        }
+        for (const item of stale) this.flushNativeToolItem(thread, item, 'Interrupted before completion')
+      }
       thread.anonymousTools = 0
     }
     thread.awaitingFirstPrompt = false
@@ -728,6 +788,7 @@ export class CodexEngine {
   cancelTurnId(thread, turnId) {
     if (turnId === undefined) return thread.pendingInterrupt?.promise
     if (thread.cancelledTurns?.has(turnId)) return thread.pendingInterrupt?.promise
+    this.clearActiveTools(thread, turnId, { reason: 'Cancelled before completion' })
     thread.cancelledTurns ??= new Set()
     thread.cancelledTurns.add(turnId)
     if (thread.turnId === turnId) thread.turnId = undefined
@@ -762,7 +823,7 @@ export class CodexEngine {
   }
 
   cancel(thread) {
-    this.clearActiveTools(thread)
+    this.clearActiveTools(thread, undefined, { reason: 'Cancelled before completion' })
     if (thread.pendingCompaction) {
       thread.compactionCancel ??= Promise.withResolvers()
       return thread.compactionCancel.promise
@@ -850,7 +911,7 @@ export class CodexEngine {
     this.probeEngines.clear()
     for (const thread of this.threads.values()) {
       this.releaseCompaction(thread)
-      this.clearActiveTools(thread)
+      this.clearActiveTools(thread, undefined, { reason: `${this.engine.name} closed` })
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false
@@ -967,13 +1028,36 @@ const activityOf = item => {
   return String(kind).split('\n')[0].slice(0, 120)
 }
 
+function isCodexTeamItem(item) {
+  return item?.type === 'mcpToolCall' && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
+}
+
+function codexToolName(item) {
+  const server = typeof item?.server === 'string' && item.server !== '' ? item.server
+    : (typeof item?.serverName === 'string' && item.serverName !== '' ? item.serverName : '')
+  if (item?.type === 'mcpToolCall') {
+    return server !== '' && item.tool ? `${server}/${item.tool}` : String(item.tool ?? 'mcpToolCall')
+  }
+  return String(item?.type ?? 'tool')
+}
+
+function mergeCodexItem(started, completed) {
+  if (started === undefined || started === null || typeof started !== 'object') return completed ?? {}
+  if (completed === undefined || completed === null || typeof completed !== 'object') return { ...started }
+  const merged = { ...started }
+  for (const [key, value] of Object.entries(completed)) {
+    if (value === undefined || value === null) continue
+    if (key === 'changes' && Array.isArray(value) && value.length === 0 && Array.isArray(started.changes) && started.changes.length > 0) {
+      continue
+    }
+    merged[key] = value
+  }
+  return merged
+}
+
 function codexToolRecord(item) {
   const callId = toolItemId(item)
-  const server = typeof item.server === 'string' && item.server !== '' ? item.server
-    : (typeof item.serverName === 'string' && item.serverName !== '' ? item.serverName : '')
-  const name = item.type === 'mcpToolCall'
-    ? (server !== '' && item.tool ? `${server}/${item.tool}` : String(item.tool ?? 'mcpToolCall'))
-    : String(item.type ?? 'tool')
+  const name = codexToolName(item)
   const files = []
   const seenFiles = new Set()
   const addFile = (value) => {

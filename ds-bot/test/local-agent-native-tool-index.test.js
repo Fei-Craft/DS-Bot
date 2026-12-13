@@ -817,3 +817,579 @@ test('native CLI tool records redact secrets before touching disk or SQLite and 
     dbCheck.close()
   }
 })
+
+test('cancelled, errored, or abnormally terminated turns flush in-flight native tools as ok: false across ACP, Claude, and Codex (#3821)', async (t) => {
+  const acpSid = 'dm-cancel-acp'
+  const claudeSid = 'dm-cancel-claude'
+  const codexSid = 'dm-cancel-codex'
+  const baseEvents = (text) => [
+    { seq: 0, time: 4000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 4001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+    { seq: 2, time: 4002, type: 'step/start', data: { turn: 1, step: 1 } },
+  ]
+  const sessionEvents = new Map([
+    [acpSid, baseEvents('ACP cancel and crash')],
+    [claudeSid, baseEvents('Claude cancel and crash')],
+    [codexSid, baseEvents('Codex cancel and crash')],
+  ])
+  const liveSessions = new Map([
+    [acpSid, { session: { id: acpSid, get seq() { return sessionEvents.get(acpSid).length } } }],
+    [claudeSid, { session: { id: claudeSid, get seq() { return sessionEvents.get(claudeSid).length } } }],
+    [codexSid, { session: { id: codexSid, get seq() { return sessionEvents.get(codexSid).length } } }],
+  ])
+  const { home, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: {
+      bAcp: { id: 'bAcp', name: 'AcpCancelBot', sessionId: acpSid, createdAt: 1, segments: [], tasks: [] },
+      bClaude: { id: 'bClaude', name: 'ClaudeCancelBot', sessionId: claudeSid, createdAt: 1, segments: [], tasks: [] },
+      bCodex: { id: 'bCodex', name: 'CodexCancelBot', sessionId: codexSid, createdAt: 1, segments: [], tasks: [] },
+    },
+    sessionEvents,
+    liveSessions,
+  })
+  const onToolRecord = (sid, record) => rt.recordLocalAgentTool?.(sid, record)
+
+  // 1) ACP: stopReason === 'cancelled', user cancel(session), and prompt RPC rejection
+  const acpEngine = new AcpEngine('local-antigravity', { id: 'antigravity', name: 'Antigravity', kind: 'acp', cmd: 'agy', args: ['acp'] }, { onToolRecord })
+  const peerQueue = []
+  const fakePeer = {
+    closeError: undefined,
+    notify() {},
+    request(method) {
+      assert.equal(method, 'session/prompt')
+      const deferred = Promise.withResolvers()
+      peerQueue.push(deferred)
+      return deferred.promise
+    },
+  }
+  acpEngine.peer = fakePeer
+  acpEngine.ensure = async () => fakePeer
+  const acpSession = acpEngine.createSession(acpSid)
+  acpSession.acpSessionId = 'acp-cancel-sess'
+  acpSession._peer = fakePeer
+  acpEngine.sessions.set(acpSid, acpSession)
+
+  // 1a) Server-returned stopReason: 'cancelled' while tool is still in_progress
+  const p1 = acpEngine.prompt(acpSession, [{ type: 'text', text: 'run' }])
+  await new Promise(resolve => setImmediate(resolve))
+  acpEngine.onNotice('session/update', {
+    sessionId: 'acp-cancel-sess',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'acp-stop-cancelled',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+      rawInput: { CommandLine: 'sleep 99' },
+    },
+  })
+  peerQueue.shift().resolve({ stopReason: 'cancelled' })
+  await p1
+
+  // 1b) User cancel(session) while tool is still in_progress
+  const p2 = acpEngine.prompt(acpSession, [{ type: 'text', text: 'run2' }])
+  await new Promise(resolve => setImmediate(resolve))
+  acpEngine.onNotice('session/update', {
+    sessionId: 'acp-cancel-sess',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'acp-user-cancelled',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+      rawInput: { CommandLine: 'make long-build' },
+    },
+  })
+  acpEngine.cancel(acpSession)
+  peerQueue.shift().resolve({ stopReason: 'cancelled' })
+  await p2
+
+  // 1c) RPC rejection / child crash while tool is still in_progress
+  const p3 = acpEngine.prompt(acpSession, [{ type: 'text', text: 'run3' }])
+  await new Promise(resolve => setImmediate(resolve))
+  acpEngine.onNotice('session/update', {
+    sessionId: 'acp-cancel-sess',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'acp-rpc-crashed',
+      name: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+      rawInput: { CommandLine: 'node crash.js' },
+    },
+  })
+  peerQueue.shift().reject(new Error('ACP child process crashed'))
+  await p3
+
+  const acpErrors = await readOwnChat.execute({ only_errors: true }, { agent: { id: acpSid } })
+  assert.match(acpErrors, /cli-acp-stop-cancelled/, 'stopReason=cancelled tool must be indexed as error')
+  assert.match(acpErrors, /cli-acp-user-cancelled/, 'user-cancelled tool must be indexed as error')
+  assert.match(acpErrors, /cli-acp-rpc-crashed/, 'RPC-rejected in-flight tool must be indexed as error')
+  const acpAll = await readOwnChat.execute({ view: 'tools', limit: 20 }, { agent: { id: acpSid } })
+  assert.doesNotMatch(acpAll, /cli-acp-stop-cancelled.*-> ok|-> ok \[call_id: cli-acp-stop-cancelled\]/)
+
+  // 2) Claude: cancel() and abnormal kill/exit flush in-flight native tool_use as ok: false (excluding dsbot MCP)
+  const claudeEngine = new ClaudeEngine('local-claude-code', {
+    id: 'claude-code',
+    name: 'Claude Code',
+    kind: 'claude',
+    cmd: process.execPath,
+    args: ['-e', 'process.stdin.resume()'],
+  }, { findExecutable: () => process.execPath, onToolRecord })
+  t.after(() => claudeEngine.close().catch(() => {}))
+  const claudeSession = await claudeEngine.open(claudeSid, { cwd: home, system: 'test' })
+  claudeSession.running = true
+  claudeSession.pendingPrompts = 1
+  claudeSession.onLine(JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'tool_use', id: 'toolu_cl_cancel', name: 'Bash', input: { command: 'sleep 100' } },
+        { type: 'tool_use', id: 'toolu_cl_team', name: 'mcp__dsbot__list_bots', input: {} },
+      ],
+    },
+  }))
+  claudeSession.cancel()
+  claudeSession.onLine(JSON.stringify({ type: 'result', subtype: 'error', is_error: true }))
+
+  // Second turn: abnormal kill while a tool_use is still open
+  claudeSession.running = true
+  claudeSession.pendingPrompts = 1
+  claudeSession.onLine(JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [{ type: 'tool_use', id: 'toolu_cl_crash', name: 'Bash', input: { command: 'boom' } }],
+    },
+  }))
+  claudeSession.kill()
+
+  const claudeErrors = await readOwnChat.execute({ only_errors: true }, { agent: { id: claudeSid } })
+  assert.match(claudeErrors, /cli-toolu_cl_cancel/, 'Claude cancelled tool_use must be flushed as error')
+  assert.match(claudeErrors, /cli-toolu_cl_crash/, 'Claude abnormally killed tool_use must be flushed as error')
+  assert.doesNotMatch(claudeErrors, /toolu_cl_team/, 'Claude dsbot team tool must never be flushed into native sidecar')
+
+  // 3) Codex: turn/cancelled and clearActiveTools / abnormal failure flush in-flight native items as ok: false (excluding dsbot MCP)
+  const codexEngine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI', kind: 'codex', cmd: 'codex' }, { onToolRecord })
+  const codexThread = codexEngine.threadFor(codexSid)
+  codexThread.threadId = 'thr-cancel-1'
+  codexEngine.onNotice('turn/started', { threadId: 'thr-cancel-1', turn: { id: 't-1' } })
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-cancel-1',
+    turnId: 't-1',
+    item: { id: 'cx-cancelled-1', type: 'commandExecution', command: 'sleep 60' },
+  })
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-cancel-1',
+    turnId: 't-1',
+    item: { id: 'cx-team-inflight', type: 'mcpToolCall', server: 'dsbot', tool: 'list_bots', arguments: {} },
+  })
+  codexEngine.onNotice('turn/cancelled', { threadId: 'thr-cancel-1', turn: { id: 't-1' } })
+
+  codexEngine.onNotice('turn/started', { threadId: 'thr-cancel-1', turn: { id: 't-2' } })
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-cancel-1',
+    turnId: 't-2',
+    item: { id: 'cx-cleared-1', type: 'commandExecution', command: 'pytest failing.py' },
+  })
+  codexEngine.clearActiveTools(codexThread, 't-2')
+
+  const codexErrors = await readOwnChat.execute({ only_errors: true }, { agent: { id: codexSid } })
+  assert.match(codexErrors, /cli-cx-cancelled-1/, 'Codex turn/cancelled tool must be flushed as error')
+  assert.match(codexErrors, /cli-cx-cleared-1/, 'Codex clearActiveTools tool must be flushed as error')
+  assert.doesNotMatch(codexErrors, /cx-team-inflight/, 'Codex dsbot team tool must never be flushed into native sidecar')
+})
+
+test('read-only permission refusals coalesce with subsequent engine failure by real toolCallId and exclude dsbot team tools across ACP, Codex, and Claude (#3821)', async (t) => {
+  const acpSid = 'dm-ro-acp'
+  const codexSid = 'dm-ro-codex'
+  const claudeSid = 'dm-ro-claude'
+  const makeEvents = (text) => [
+    { seq: 0, time: 5000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 5001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+    { seq: 2, time: 5002, type: 'step/start', data: { turn: 1, step: 1 } },
+  ]
+  const sessionEvents = new Map([
+    [acpSid, makeEvents('ACP read-only')],
+    [codexSid, makeEvents('Codex read-only')],
+    [claudeSid, makeEvents('Claude read-only')],
+  ])
+  const liveSessions = new Map([
+    [acpSid, { session: { id: acpSid, get seq() { return sessionEvents.get(acpSid).length } } }],
+    [codexSid, { session: { id: codexSid, get seq() { return sessionEvents.get(codexSid).length } } }],
+    [claudeSid, { session: { id: claudeSid, get seq() { return sessionEvents.get(claudeSid).length } } }],
+  ])
+  const { home, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: {
+      bAcp: { id: 'bAcp', name: 'AcpRoBot', sessionId: acpSid, createdAt: 1, segments: [], tasks: [] },
+      bCodex: { id: 'bCodex', name: 'CodexRoBot', sessionId: codexSid, createdAt: 1, segments: [], tasks: [] },
+      bClaude: { id: 'bClaude', name: 'ClaudeRoBot', sessionId: claudeSid, createdAt: 1, segments: [], tasks: [] },
+    },
+    sessionEvents,
+    liveSessions,
+  })
+  const onToolRecord = (sid, record) => rt.recordLocalAgentTool?.(sid, record)
+
+  // 1) ACP read-only refusal + subsequent failed tool_call_update -> single coalesced error; dsbot team permission -> skipped
+  const acpEngine = new AcpEngine('local-antigravity', { id: 'antigravity', name: 'Antigravity', kind: 'acp', cmd: 'agy', args: ['acp'] }, { onToolRecord })
+  const acpBridge = {
+    route: 'local-antigravity',
+    async open(dshSid) {
+      const s = acpEngine.createSession(dshSid)
+      s.acpSessionId = 'acp-ro-sess'
+      acpEngine.sessions.set(dshSid, s)
+      return s
+    },
+    prompt(session) {
+      session.running = true
+      queueMicrotask(() => {
+        acpEngine.onNotice('session/update', {
+          sessionId: 'acp-ro-sess',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'acp-edit-ro',
+            name: 'edit_file',
+            kind: 'edit',
+            status: 'pending',
+            rawInput: { Path: '/repo/readonly.js' },
+          },
+        })
+        const pNative = acpEngine.onRequest('session/request_permission', {
+          sessionId: 'acp-ro-sess',
+          toolCall: { toolCallId: 'acp-edit-ro' },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'reject', kind: 'reject_once', name: 'Reject' }],
+        })
+        // Team tool permission without allow_once so it reaches adapter's permission handler
+        const pTeam = acpEngine.onRequest('session/request_permission', {
+          sessionId: 'acp-ro-sess',
+          toolCall: {
+            toolCallId: 'acp-team-ro',
+            name: 'call_mcp_tool',
+            kind: 'edit',
+            rawInput: { ServerName: 'dsbot', ToolName: 'update_bot', Arguments: {} },
+          },
+          options: [{ optionId: 'reject', kind: 'reject_once', name: 'Reject' }],
+        })
+        Promise.all([pNative, pTeam]).then(() => {
+          acpEngine.onNotice('session/update', {
+            sessionId: 'acp-ro-sess',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'acp-edit-ro',
+              status: 'failed',
+              rawOutput: { error: 'permission rejected by user' },
+            },
+          })
+          session.running = false
+          session.push({ type: 'text', text: 'ACP blocked.' })
+          session.push({ type: 'done', reason: 'end_turn' })
+        })
+      })
+    },
+    async closeSession() {},
+    forget() {},
+    async close() {},
+  }
+
+  // 2) Codex read-only refusal + subsequent declined item/completed -> single coalesced error
+  const codexEngine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI', kind: 'codex', cmd: 'codex' }, { onToolRecord })
+  const codexBridge = {
+    route: 'local-codex-cli',
+    async open(dshSid) {
+      const thread = codexEngine.threadFor(dshSid)
+      thread.threadId = 'thr-ro-1'
+      return thread
+    },
+    prompt(thread) {
+      queueMicrotask(() => {
+        codexEngine.onNotice('turn/started', { threadId: 'thr-ro-1', turn: { id: 'turn-ro' } })
+        codexEngine.onNotice('item/started', {
+          threadId: 'thr-ro-1',
+          turnId: 'turn-ro',
+          item: { id: 'cx-ro-cmd', type: 'commandExecution', command: 'rm -rf tmpdir', cwd: '/repo' },
+        })
+        const pNative = codexEngine.onRequest('item/commandExecution/requestApproval', {
+          threadId: 'thr-ro-1',
+          turnId: 'turn-ro',
+          itemId: 'cx-ro-cmd',
+          command: 'rm -rf tmpdir',
+          cwd: '/repo',
+          availableDecisions: ['accept', 'decline'],
+        })
+        codexEngine.onNotice('item/started', {
+          threadId: 'thr-ro-1',
+          turnId: 'turn-ro',
+          item: { id: 'cx-ro-team', type: 'mcpToolCall', server: 'dsbot', tool: 'delegate_work', arguments: {} },
+        })
+        const pTeam = codexEngine.onRequest('item/commandExecution/requestApproval', {
+          threadId: 'thr-ro-1',
+          turnId: 'turn-ro',
+          itemId: 'cx-ro-team',
+          reason: 'dsbot/delegate_work',
+          availableDecisions: ['accept', 'decline'],
+        })
+        Promise.all([pNative, pTeam]).then(() => {
+          codexEngine.onNotice('item/completed', {
+            threadId: 'thr-ro-1',
+            turnId: 'turn-ro',
+            item: { id: 'cx-ro-cmd', type: 'commandExecution', status: 'declined', error: 'user declined' },
+          })
+          codexEngine.onNotice('item/completed', {
+            threadId: 'thr-ro-1',
+            turnId: 'turn-ro',
+            item: { id: 'cx-ro-team', type: 'mcpToolCall', server: 'dsbot', tool: 'delegate_work', status: 'declined' },
+          })
+          thread.push({ type: 'text', text: 'Codex blocked.', turnId: 'turn-ro' })
+          codexEngine.onNotice('turn/completed', { threadId: 'thr-ro-1', turn: { id: 'turn-ro', status: 'completed' } })
+        })
+      })
+    },
+    async closeSession() {},
+    forget() {},
+    async close() {},
+  }
+
+  // 3) Claude read-only refusal + subsequent error tool_result -> single coalesced error; dsbot team permission -> skipped
+  const claudeEngine = new ClaudeEngine('local-claude-code', {
+    id: 'claude-code',
+    name: 'Claude Code',
+    kind: 'claude',
+    cmd: process.execPath,
+    args: ['-e', 'process.stdin.resume()'],
+  }, { findExecutable: () => process.execPath, onToolRecord })
+  t.after(() => claudeEngine.close().catch(() => {}))
+  const claudeBridge = {
+    route: 'local-claude-code',
+    async open(dshSid) {
+      return await claudeEngine.open(dshSid, { cwd: home, system: 'test' })
+    },
+    prompt(session) {
+      session.running = true
+      session.pendingPrompts = 1
+      let answers = 0
+      const origWrite = session.write.bind(session)
+      session.write = (msg) => {
+        origWrite(msg)
+        if (msg?.type === 'control_response') {
+          answers += 1
+          if (answers === 2) {
+            queueMicrotask(() => {
+              session.onLine(JSON.stringify({
+                type: 'user',
+                message: {
+                  content: [
+                    { type: 'tool_result', tool_use_id: 'toolu_ro_bash', content: 'The user denied this action.', is_error: true },
+                    { type: 'tool_result', tool_use_id: 'toolu_ro_team', content: 'The user denied this action.', is_error: true },
+                  ],
+                },
+              }))
+              session.onLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Claude blocked.' }] } }))
+              session.onLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }))
+            })
+          }
+        }
+      }
+      queueMicrotask(() => {
+        session.onLine(JSON.stringify({
+          type: 'assistant',
+          message: {
+            content: [
+              { type: 'tool_use', id: 'toolu_ro_bash', name: 'Bash', input: { command: 'rm -rf bad' } },
+              { type: 'tool_use', id: 'toolu_ro_team', name: 'mcp__dsbot__delegate_work', input: {} },
+            ],
+          },
+        }))
+        session.onLine(JSON.stringify({
+          type: 'control_request',
+          request_id: 'req-native-1',
+          request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'toolu_ro_bash', input: { command: 'rm -rf bad' } },
+        }))
+        session.onLine(JSON.stringify({
+          type: 'control_request',
+          request_id: 'req-team-1',
+          request: { subtype: 'can_use_tool', tool_name: 'mcp__dsbot__delegate_work', tool_use_id: 'toolu_ro_team', input: {} },
+        }))
+      })
+    },
+    async closeSession() {},
+    forget() {},
+    async close() {},
+  }
+
+  const adapter = makeAdapterForDriver({
+    rt,
+    home,
+    preset: 'read-only',
+    spawnEngine: (_kind, route) => (route === 'local-antigravity' ? acpBridge : route === 'local-codex-cli' ? codexBridge : claudeBridge),
+  })
+  t.after(() => adapter.dispose())
+
+  await drainStream(adapter, { provider: 'local-antigravity', model: 'default', sessionId: acpSid, messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'edit' }] }] })
+  await drainStream(adapter, { provider: 'local-codex-cli', model: 'default', sessionId: codexSid, messages: [{ id: 'm2', role: 'user', content: [{ type: 'text', text: 'rm' }] }] })
+  await drainStream(adapter, { provider: 'local-claude-code', model: 'default', sessionId: claudeSid, messages: [{ id: 'm3', role: 'user', content: [{ type: 'text', text: 'bash' }] }] })
+
+  for (const [sid, expectedId, expectedName, forbiddenPattern] of [
+    [acpSid, 'cli-acp-edit-ro', 'edit_file', /cli-perm-|acp-team-ro|update_bot/],
+    [codexSid, 'cli-cx-ro-cmd', 'commandExecution', /cli-perm-|cx-ro-team|delegate_work/],
+    [claudeSid, 'cli-toolu_ro_bash', 'Bash', /cli-req-native-1|cli-req-team-1|toolu_ro_team|delegate_work/],
+  ]) {
+    const exec = { agent: { id: sid } }
+    const errs = await readOwnChat.execute({ only_errors: true }, exec)
+    assert.match(errs, new RegExp(`${expectedName}.*-> error \\[call_id: ${expectedId}\\]`), `${sid}: must record real toolName and callId`)
+    assert.equal((errs.match(/\[call_id:/g) ?? []).length, 1, `${sid}: single read-only denial must coalesce to 1 error row, got:\n${errs}`)
+    assert.doesNotMatch(errs, forbiddenPattern, `${sid}: must not emit duplicate perm-* or dsbot team tool row`)
+    const overview = await readOwnChat.execute({ view: 'overview' }, exec)
+    assert.match(overview, /1 tool \(1 err\)/, `${sid}: overview error count must stay 1, not 2, got:\n${overview}`)
+  }
+})
+
+test('Codex item/completed null fields and empty changes array do not clobber item/started metadata or dsbot server exclusion (#3821)', async (t) => {
+  const sid = 'dm-codex-merge'
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 6000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 6001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Codex null merge' }] } },
+    { seq: 2, time: 6002, type: 'step/start', data: { turn: 1, step: 1 } },
+  ]]])
+  const liveSessions = new Map([[sid, { session: { id: sid, get seq() { return sessionEvents.get(sid).length } } }]])
+  const { rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'MergeBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents,
+    liveSessions,
+  })
+  const codexEngine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI', kind: 'codex', cmd: 'codex' }, {
+    onToolRecord: (s, record) => rt.recordLocalAgentTool?.(s, record),
+  })
+  const thread = codexEngine.threadFor(sid)
+  thread.threadId = 'thr-merge-1'
+  codexEngine.onNotice('turn/started', { threadId: 'thr-merge-1', turn: { id: 't-m' } })
+
+  // 1) commandExecution with null command & cwd on completion
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-null-cmd', type: 'commandExecution', command: 'npm run check-merge', cwd: '/repo/service-dir' },
+  })
+  codexEngine.onNotice('item/completed', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-null-cmd', type: 'commandExecution', command: null, cwd: null, status: 'completed', aggregatedOutput: 'merge ok' },
+  })
+
+  // 2) fileChange with empty changes: [] on completion
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-empty-changes', type: 'fileChange', changes: [{ path: 'src/preserved-file.js', kind: 'update' }] },
+  })
+  codexEngine.onNotice('item/completed', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-empty-changes', type: 'fileChange', status: 'completed', changes: [] },
+  })
+
+  // 3) External MCP with null server & arguments on completion
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-null-ext', type: 'mcpToolCall', server: 'github', tool: 'get_issue', arguments: { target: 'issue-3821' } },
+  })
+  codexEngine.onNotice('item/completed', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-null-ext', type: 'mcpToolCall', server: null, arguments: null, status: 'completed', result: { ok: true } },
+  })
+
+  // 4) dsbot team MCP with null server on completion -> MUST remain excluded!
+  codexEngine.onNotice('item/started', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-null-dsbot', type: 'mcpToolCall', server: 'dsbot', tool: 'list_bots', arguments: {} },
+  })
+  codexEngine.onNotice('item/completed', {
+    threadId: 'thr-merge-1',
+    turnId: 't-m',
+    item: { id: 'cx-null-dsbot', type: 'mcpToolCall', server: null, tool: 'list_bots', status: 'completed', result: '[]' },
+  })
+
+  const exec = { agent: { id: sid } }
+  const all = await readOwnChat.execute({ view: 'tools', limit: 20 }, exec)
+  assert.match(all, /npm run check-merge/)
+  assert.match(all, /github\/get_issue.*issue-3821/)
+  assert.doesNotMatch(all, /cx-null-dsbot|list_bots/, 'dsbot MCP with server:null on completion must stay excluded')
+  const byFile = await readOwnChat.execute({ file: 'src/preserved-file.js' }, exec)
+  assert.match(byFile, /cli-cx-empty-changes/, 'empty changes: [] on completion must preserve started file paths')
+  const byCwd = await readOwnChat.execute({ file: '/repo/service-dir' }, exec)
+  assert.match(byCwd, /cli-cx-null-cmd/, 'cwd: null on completion must preserve started cwd')
+})
+
+test('recordLocalAgentTool pre-truncates oversized string and structured outputs before redaction while redacting cross-boundary secrets (#3821)', async (t) => {
+  const sid = 'dm-huge-output'
+  const boundarySecret = 'tok-boundary-secret-999999999'
+  const sessionEvents = new Map([[sid, [
+    { seq: 0, time: 7000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 7001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Huge tool outputs' }] } },
+  ]]])
+  const observedRedactLens = []
+  const { home, rt } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'HugeBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents,
+    redactSecrets: (text) => {
+      const str = String(text ?? '')
+      observedRedactLens.push(str.length)
+      return str.replaceAll(boundarySecret, '[REDACTED]')
+    },
+  })
+
+  // 1) Oversized string output (~200K chars) with secret straddling the 64,000-char boundary
+  const hugeString = `${'A'.repeat(63_990)}${boundarySecret}${'B'.repeat(150_000)}`
+  rt.recordLocalAgentTool(sid, {
+    callId: 'huge-str-1',
+    seq: 1,
+    time: 7010,
+    name: 'run_command',
+    arguments: { CommandLine: 'cat huge.log' },
+    ok: true,
+    output: hugeString,
+  })
+
+  // 2) Oversized structured object output (>1 MB if serialized unconditionally) with cross-boundary secret
+  // '{"prefix":"' (11) + 63,965 + '","secret":"' (12) = 63,988 -> 29-char secret straddles 64,000.
+  const hugeObject = {
+    prefix: 'X'.repeat(63_965),
+    secret: boundarySecret,
+    tail: Array.from({ length: 10_000 }, (_, i) => `row-${i}-${'Z'.repeat(100)}`),
+  }
+  rt.recordLocalAgentTool(sid, {
+    callId: 'huge-obj-1',
+    seq: 1,
+    time: 7011,
+    name: 'github/get_blob',
+    arguments: { repo: 'Fei-Craft/DS-Bot' },
+    ok: true,
+    output: hugeObject,
+  })
+
+  // 3) Oversized content-block array output
+  rt.recordLocalAgentTool(sid, {
+    callId: 'huge-arr-1',
+    seq: 1,
+    time: 7012,
+    name: 'read_file',
+    arguments: { Path: '/repo/huge.txt' },
+    ok: true,
+    output: [{ type: 'text', text: `${'M'.repeat(63_988)}${boundarySecret}${'N'.repeat(120_000)}` }],
+  })
+
+  const maxObserved = Math.max(...observedRedactLens)
+  assert.ok(maxObserved <= 64_000 + 1_024, `redact must never receive unclipped huge output; max len was ${maxObserved}`)
+
+  const sidecarDir = join(home, 'local-agent-tools')
+  const files = readdirSync(sidecarDir)
+  assert.equal(files.length, 1)
+  const lines = readFileSync(join(sidecarDir, files[0]), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.equal(lines.length, 3)
+  for (const entry of lines) {
+    assert.ok(entry.text.length <= 64_000, `${entry.callId} persisted text must be <= 64000, got ${entry.text.length}`)
+    assert.equal(entry.text.includes(boundarySecret), false, `${entry.callId} must not leak full cross-boundary secret`)
+    assert.equal(entry.text.includes('tok-boundary-secret'), false, `${entry.callId} must not leak truncated prefix of cross-boundary secret`)
+    assert.match(entry.text, /\[REDACTED\]/, `${entry.callId} must redact secret across 64k boundary`)
+  }
+})
