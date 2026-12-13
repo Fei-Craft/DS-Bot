@@ -391,23 +391,26 @@ export function install(rt, {
     if (split !== null) return profileProbes.get(route)?.signedIn ?? null
     return found.get(route)?.signedIn ?? null
   }
+  const readOnlyNow = () => rt.readOnly?.() !== undefined
+    || rt.hasLoaded?.() === false
+    || (typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess() === undefined)
   const readAccountFingerprint = (route) => {
     if (typeof route !== 'string' || route === '') return null
     const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home })
     if (typeof customReadFingerprint === 'function') return customReadFingerprint(route, spec) ?? null
     return readRouteAccountFingerprint(spec, {
-      home: userHome ?? homedir(), env: hostEnv, stateDir: rt.home, readOnly: rt.readOnly?.() !== undefined,
+      home: userHome ?? homedir(), env: hostEnv, stateDir: rt.home, readOnly: readOnlyNow(),
     })
   }
   const writeQuotaCooldownsToStore = () => {
-    if (disposed || rt.readOnly?.() !== undefined) return
+    if (disposed || readOnlyNow()) return
     const exported = quotaFailover.exportState()
     const hasEntries = Object.keys(exported.byRoute).length > 0 || Object.keys(exported.byAccount).length > 0
     if (hasEntries) store().quotaCooldowns = exported
     else delete store().quotaCooldowns
   }
   const unblockRouteQuotaBots = (route, { previousFingerprint = null, currentFingerprint = null, expiredOnly = false, nowMs = now() } = {}) => {
-    if (disposed || rt.readOnly?.() !== undefined || typeof route !== 'string' || route === '') return []
+    if (disposed || readOnlyNow() || typeof route !== 'string' || route === '') return []
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA' || blocked.provider !== route) return false
@@ -441,7 +444,7 @@ export function install(rt, {
     if (running) return running
     const closing = adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
       .then(async () => {
-        if (disposed || rt.readOnly?.() !== undefined) return
+        if (disposed || readOnlyNow()) return
         clearRouteSessions(route)
         await rt.save()
       })
@@ -453,7 +456,7 @@ export function install(rt, {
     return closing
   }
   const reconcileRouteQuotaAccount = (route, { persist = true, deferRecycle = false } = {}) => {
-    if (disposed || rt.readOnly?.() !== undefined || typeof route !== 'string' || route === '') return null
+    if (disposed || readOnlyNow() || typeof route !== 'string' || route === '') return null
     const fp = readAccountFingerprint(route)
     const synced = quotaFailover.syncAccount(route, fp)
     let dirty = synced.changed
@@ -520,9 +523,7 @@ export function install(rt, {
   const hydrateQuotaCooldowns = () => {
     if (disposed) return
     const saved = store().quotaCooldowns
-    if (saved !== undefined && saved !== null && typeof saved === 'object') {
-      quotaFailover.importState(saved)
-    }
+    quotaFailover.importState(saved !== undefined && saved !== null && typeof saved === 'object' && !Array.isArray(saved) ? saved : {})
     reconcileLocalAgentQuota()
   }
   const localAgentQuotaBlockMeta = (route, attempt) => {
@@ -544,7 +545,7 @@ export function install(rt, {
     }
   }
   const unblockSameEngineBots = (route, { includeSignIn = false } = {}) => {
-    if (disposed || rt.readOnly?.() !== undefined) return
+    if (disposed || readOnlyNow()) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
@@ -631,7 +632,7 @@ export function install(rt, {
     onQuotaExhausted: (route, { error, accountFingerprint = readAccountFingerprint(route) } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       const entry = quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route), accountFingerprint })
-      if (rt.readOnly?.() === undefined) {
+      if (!readOnlyNow()) {
         writeQuotaCooldownsToStore()
         void rt.save?.().catch(() => {})
       }
@@ -643,7 +644,7 @@ export function install(rt, {
       if (disposed || typeof route !== 'string' || route === '') return
       if (generation !== undefined && generation !== quotaFailover.generationOf(route)) return
       const cleared = quotaFailover.markHealthy(route, { generation, accountFingerprint: fp })
-      if (rt.readOnly?.() === undefined) {
+      if (!readOnlyNow()) {
         const lifted = Object.values(state.bots ?? {}).filter((bot) => {
           const blocked = bot?.blocked
           if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA' || blocked.provider !== route) return false

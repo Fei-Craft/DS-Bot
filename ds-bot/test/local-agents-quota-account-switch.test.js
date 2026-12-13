@@ -9,6 +9,9 @@ import { readRouteAccountFingerprint } from '../src/host/local-agents/accounts.j
 import { parseCodexRateLimits, QuotaProbes } from '../src/host/local-agents/quota.js'
 import { install as installStore } from '../src/host/store.js'
 import { install as installTurns } from '../src/host/turns.js'
+import { createRuntime } from '../index.js'
+import { derivePrivacyLists, manifestEntry } from '../src/host/storage-manifest.js'
+import { fakeContext } from './fake-ctx.js'
 
 const makeJwt = (payload) => {
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')
@@ -62,11 +65,14 @@ function makeTestHost({
   codexHome,
   now,
   readOnly = () => undefined,
+  hasLoaded,
+  teamWriteAccess,
   quotaBehavior = () => 'ok',
   profiles = [],
   bots = {},
 } = {}) {
   const listeners = new Map()
+  const adoptedListeners = new Set()
   const effects = []
   let registeredAdapter = null
   const spawnCounts = { opens: 0, prompts: 0 }
@@ -113,6 +119,12 @@ function makeTestHost({
     teamTools: [],
     warn() {},
     readOnly,
+    ...(typeof hasLoaded === 'function' ? { hasLoaded } : {}),
+    ...(typeof teamWriteAccess === 'function' ? { teamWriteAccess } : {}),
+    onAdopted: (fn) => {
+      adoptedListeners.add(fn)
+      return () => adoptedListeners.delete(fn)
+    },
     botOf: id => rt.state.bots[id],
     roomOf: () => undefined,
     selfOf: id => Object.values(rt.state.bots).find(b => b.sessionId === id || b.id === id)?.id,
@@ -219,6 +231,9 @@ function makeTestHost({
     adapter: registeredAdapter,
     spawnCounts,
     get saveCount() { return saveCount },
+    triggerAdopted() {
+      for (const fn of adoptedListeners) fn()
+    },
     runTurn,
     emitTurnEndError,
     complete(sessionId, provider) {
@@ -598,7 +613,7 @@ const backup = 'local-codex-cli@work'
 const quotaError = { code: 'LOCAL_AGENT_QUOTA', message: 'Usage limit reached. Resets in 20m.' }
 const fixtureTime = Date.parse('2026-12-13T08:00:00Z')
 
-async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly } = {}) {
+async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly, hasLoaded, teamWriteAccess } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsb-quota-r2-'))
   const home = join(root, 'host')
   const userHome = join(root, 'user')
@@ -610,7 +625,7 @@ async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly 
   if (profile) change('sibling', backup)
   const bot = { id: 'b', name: 'Bot', sessionId: 's', model: primary + '/default', ...(blocked ? { blocked } : {}) }
   const host = makeTestHost({
-    home, userHome, codexHome, bots: { b: bot }, quotaBehavior, readOnly, now: () => fixtureTime,
+    home, userHome, codexHome, bots: { b: bot }, quotaBehavior, readOnly, hasLoaded, teamWriteAccess, now: () => fixtureTime,
     profiles: profile ? [{ id: 'work', baseRoute: primary, name: 'Work', configDir: work }] : [],
   })
   t.after(async () => {
@@ -882,3 +897,164 @@ for (const fallback of ['unsupported', 'error', 'aborted']) {
     assert.equal(quotaViewProvesHealthy(view), false)
   })
 }
+
+test('R3 quota-fingerprint.key is registered in STORAGE_MANIFEST and fenced by real privacy.js across read, write, bash, and run_code', async (t) => {
+  const entry = manifestEntry('quota-fingerprint.key')
+  assert.ok(entry, 'quota-fingerprint.key must be registered in STORAGE_MANIFEST')
+  assert.equal(entry.scope, 'bot-home')
+  assert.equal(entry.kind, 'file')
+  assert.equal(entry.owner, 'src/host/local-agents/accounts.js')
+  assert.equal(entry.writeLeaseRequired, true)
+  assert.equal(entry.hideFromBots, true)
+  assert.equal(entry.moveWithData, true)
+  assert.equal(entry.privacyClass, 'unambiguous')
+  assert.equal(entry.privacyTier, 'host')
+  assert.equal(entry.privacyShared, true)
+
+  const lists = derivePrivacyLists()
+  assert.ok(lists.hostProtectedBotHomeFiles.includes('quota-fingerprint.key'), 'hostProtectedBotHomeFiles missing quota-fingerprint.key')
+  assert.ok(lists.sharedBotHomeFiles.includes('quota-fingerprint.key'), 'sharedBotHomeFiles missing quota-fingerprint.key')
+  assert.ok(lists.hostUnambiguousFiles.includes('quota-fingerprint.key'), 'hostUnambiguousFiles missing quota-fingerprint.key')
+  assert.ok(lists.hostRunCodeHomeFileNames.includes('quota-fingerprint.key'), 'hostRunCodeHomeFileNames missing quota-fingerprint.key')
+
+  const root = mkdtempSync(join(tmpdir(), 'dsb-quota-priv-'))
+  const home = join(root, 'bot')
+  const team = join(home, 'workspace')
+  mkdirSync(team, { recursive: true })
+  writeFileSync(join(home, 'quota-fingerprint.key'), Buffer.alloc(32, 7), { mode: 0o600 })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['a'],
+    workspaceId: 'w1',
+    bots: {
+      a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
+      b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
+    },
+    rooms: {},
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+    revision: 0,
+  }))
+  const ctx = fakeContext()
+  const agentB = {
+    id: 'b',
+    session: { id: 'b', header: { cwd: team }, requestHeader: () => undefined, deriveMessages: () => [] },
+    status: 'idle',
+    followup() {},
+    steer() {},
+    inject() {},
+    cancel() {},
+    async whenIdle() {},
+    inbox: { nextStep: [], nextTurn: [], remove() {} },
+  }
+  Object.assign(ctx, {
+    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    workspaceRegistry: {
+      get: () => ({ id: 'w1', path: team, title: 'DS Bot' }),
+      list: () => [{ id: 'w1', path: team, title: 'DS Bot' }],
+      resolveByPath: async () => ({ id: 'w1', path: team, title: 'DS Bot' }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      resolveAgent: async () => ({ agent: agentB }),
+      selectModel: async () => {},
+      page: async () => ({ records: [], hasMore: false }),
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const run = async (name, args) => {
+    let ran = false
+    const exec = { name, arguments: args, agent: agentB, callId: 'c1', signal: AbortSignal.timeout(10_000) }
+    try {
+      await guard(exec, async () => { ran = true })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+
+  const keyPath = join(home, 'quota-fingerprint.key')
+  for (const [toolName, args] of [
+    ['read', { file_path: keyPath }],
+    ['write', { file_path: keyPath, content: 'x'.repeat(32) }],
+    ['bash', { command: `cat ${keyPath}` }],
+    ['run_code', { code: `const k = await tools.read({ file_path: "${keyPath.replaceAll('\\', '\\\\')}" }); return k` }],
+  ]) {
+    const res = await run(toolName, args)
+    assert.equal(res.ran, false, `${toolName} must be blocked from accessing quota-fingerprint.key`)
+  }
+})
+
+test('R3 readAccountFingerprint and reconcileRouteQuotaAccount respect hasLoaded=false and teamWriteAccess=undefined lease guards', async (t) => {
+  let loaded = false
+  let lease = undefined
+  const host = await quotaHost(t, {
+    hasLoaded: () => loaded,
+    teamWriteAccess: () => lease,
+  })
+  const keyPath = join(host.home, 'quota-fingerprint.key')
+
+  // 1) Before rt.load() finishes (hasLoaded === false), key must NOT be created and reconcile must be read-only.
+  assert.equal(host.rt.localAgentQuotaBlockMeta(primary), undefined)
+  host.rt.reconcileLocalAgentQuota(primary)
+  assert.throws(() => statSync(keyPath), { code: 'ENOENT' }, 'must not create quota-fingerprint.key before rt.load() completes')
+  assert.equal(host.saveCount, 0)
+
+  // 2) After load finishes, when write lease is absent (teamWriteAccess() === undefined), key must STILL NOT be created
+  //    and quota exhaustion must NOT mutate store or save.
+  loaded = true
+  assert.equal(host.rt.localAgentQuotaBlockMeta(primary), undefined)
+  host.rt.reconcileLocalAgentQuota(primary)
+  host.adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+  assert.throws(() => statSync(keyPath), { code: 'ENOENT' }, 'must not create quota-fingerprint.key while write lease is missing')
+  assert.equal(host.state.quotaCooldowns, undefined)
+  assert.equal(host.saveCount, 0)
+
+  // 3) Once write lease is granted, key is created 0600 and stable fingerprint is computed.
+  lease = 'locked'
+  const fp1 = host.rt.localAgentQuotaBlockMeta(primary)?.accountFingerprint
+  assert.ok(fp1, 'must compute fingerprint once write lease is acquired')
+  if (process.platform !== 'win32') assert.equal(statSync(keyPath).mode & 0o777, 0o600)
+  const fp2 = host.rt.localAgentQuotaBlockMeta(primary)?.accountFingerprint
+  assert.equal(fp2, fp1)
+})
+
+test('R3 hydrateQuotaCooldowns clears in-memory cooldowns, accountCooldowns, and history when external onAdopted drops quotaCooldowns', async (t) => {
+  const host = await quotaHost(t)
+  const { rt, adapter, state, change } = host
+
+  // 1) Exhaust account 'first', switch to 'second' and exhaust 'second' too so cooldowns, accountCooldowns, and history are all populated.
+  adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+  change('second')
+  rt.reconcileLocalAgentQuota(primary)
+  adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+  assert.ok(state.quotaCooldowns?.byRoute?.[primary], 'active route cooldown must be persisted')
+  assert.equal(Object.keys(state.quotaCooldowns?.byAccount ?? {}).length, 2, 'both accounts must be persisted in byAccount')
+  assert.ok(rt.localAgentQuotaBlockMeta(primary)?.cooldownUntil, 'in-memory active cooldown must be present')
+
+  // 2) Simulate another host clearing the last cooldown (`delete store().quotaCooldowns`) and adopting external state.json.
+  delete state.quotaCooldowns
+  host.triggerAdopted()
+
+  // 3) Active cooldowns must be cleared in memory immediately.
+  assert.equal(rt.localAgentQuotaBlockMeta(primary)?.cooldownUntil, undefined, 'active cooldown must be cleared after adopting empty quotaCooldowns')
+  assert.equal(state.quotaCooldowns, undefined, 'adopting empty quotaCooldowns must not re-persist stale cooldowns')
+
+  // 4) Switching back to account 'first' must NOT resurrect old accountCooldowns or history, nor write them back to state.
+  change('first')
+  rt.reconcileLocalAgentQuota(primary)
+  assert.equal(rt.localAgentQuotaBlockMeta(primary)?.cooldownUntil, undefined, 'archived accountCooldowns and history for account first must be cleared after adopting empty quotaCooldowns')
+  assert.equal(state.quotaCooldowns, undefined, 'reconcile after empty adoption must not write stale cooldowns back to store')
+})
