@@ -38395,6 +38395,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-tile:hover{background:var(--bt-hover)}
 .bt-tile[aria-current=page]{background:var(--bt-active)}
 .bt-tile-name{font-size:13px;line-height:18px;font-weight:500;max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-tile-name-cli{display:flex;align-items:center;gap:4px}
 .bt-chip{font-size:11px;line-height:16px;padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);border:.5px solid var(--bt-line);color:var(--bt-ink-2);white-space:nowrap;max-width:92px;overflow:hidden;text-overflow:ellipsis}
 .bt-row{display:flex;align-items:center;gap:8px;min-height:54px;padding:8px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink);text-align:left;cursor:pointer;width:100%;box-sizing:border-box;font-family:inherit;transition:background-color .12s ease}
 .bt-row:hover{background:var(--bt-hover)}
@@ -38406,6 +38407,9 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-row-name{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;line-height:20px;font-weight:400}
 .bt-row-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-tag{flex:none;max-width:96px;font-size:12px;line-height:16px;font-weight:400;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* A long role gives way first: it shrinks so much faster than the name that the name only
+   truncates once the role is down to a readable stub, and a long name keeps its own ellipsis. */
+.bt-row-name .bt-row-role{flex:0 1000 auto;min-width:40px}
 .bt-row-preview{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-row-line{display:flex;min-width:0}
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -60943,7 +60947,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const label = [bot.name, bot.engine ? bot.role ?? "" : "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react58.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react58.createElement)(
       "button",
@@ -60959,7 +60963,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       },
       (0, import_react58.createElement)(BotAvatar, { bot, size: 60, state, main: true }),
       alert && !active && state !== "alert" ? (0, import_react58.createElement)("span", { className: "bt-dot bt-dot-wait", "aria-hidden": true }) : null,
-      (0, import_react58.createElement)("span", { className: "bt-tile-name" }, bot.name),
+      bot.engine ? (0, import_react58.createElement)("span", { className: "bt-tile-name bt-tile-name-cli" }, (0, import_react58.createElement)("span", { className: "bt-row-title" }, bot.name), (0, import_react58.createElement)(AgentBadge, { engine: bot.engine, size: 13 })) : (0, import_react58.createElement)("span", { className: "bt-tile-name" }, bot.name),
       bot.role ? (0, import_react58.createElement)("span", { className: "bt-chip" }, bot.role) : null
     ));
   }
@@ -60984,7 +60988,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react58.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react58.createElement)("span", { className: "bt-row-name" }, (0, import_react58.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react58.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react58.createElement)(PinMark) : null),
+      (0, import_react58.createElement)("span", { className: "bt-row-name" }, (0, import_react58.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react58.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.engine && bot.role ? (0, import_react58.createElement)("span", { className: "bt-tag bt-row-role", title: bot.role }, bot.role) : null, pinned ? (0, import_react58.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react58.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react58.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react58.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react58.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react58.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react58.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
