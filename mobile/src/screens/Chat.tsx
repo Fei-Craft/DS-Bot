@@ -32,6 +32,8 @@ import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { newPartCommand } from './chat/new-part.ts'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
@@ -732,6 +734,29 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setLoadError(null)
     void deliver(chatKey, entry)
   }, [call, chatKey, deliver])
+  const startingPart = useRef(false)
+  const command = (text: string, attachments: number): 'none' | 'kept' | 'taken' => {
+    const direct = bot !== undefined && room === undefined && agent === undefined
+    const parsed = newPartCommand(text, { direct, attachments, allowed: canCallEndpoint('new-part', Platform.OS) })
+    if (parsed.kind === 'none' || bot === undefined) return 'none'
+    if (parsed.kind === 'refuse') { setLoadError(t(parsed.message)); return 'kept' }
+    if (startingPart.current) return 'kept'
+    startingPart.current = true
+    setLoadError(null)
+    const key = chatKey
+    void call('new-part', { botId: bot.id, ...(sessionId ? { sessionId } : {}), manual: true, clean: true })
+      .then(() => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
+        refreshTeam?.()
+        if (key === latestKey.current) void latest.current(generation.current)
+      })
+      .catch(failure => {
+        if ((failure as { code?: string })?.code === 'unlock/canceled') return
+        if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
+      })
+      .finally(() => { startingPart.current = false })
+    return 'taken'
+  }
   const stop = () => {
     if (room !== undefined) void call('stop-room-work', { roomId: room.id }).catch(() => {})
     else if (bot !== undefined) void call('stop-chat', { botId: bot.id }).catch(() => {})
@@ -1069,6 +1094,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         maxFileBytes={team?.imageLimits?.maxFileBytes}
         sends={sends}
         onSend={send}
+        onCommand={command}
         onStop={stop}
         p={p}
       />

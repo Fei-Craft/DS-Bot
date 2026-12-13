@@ -254,6 +254,15 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         const page = pages[part] ?? { sessionId: pages[0].sessionId, items: [], cursor: null }
         return { sessionId: pages[0].sessionId, items: page.items, cursor: page.cursor }
       }
+      case 'new-part': {
+        const bot = bots.find(entry => entry.id === String(body.botId ?? ''))
+        if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+        const sessionId = `s-${bot.id}-${Math.random().toString(36).slice(2, 8)}`
+        bot.sessionId = sessionId
+        chatsRef.current[bot.id] = [{ sessionId, items: [], cursor: null }]
+        touch()
+        return { sessionId }
+      }
       case 'send': {
         const id = String(body.sessionId ?? '')
         const pages = chatOf(id) ?? chatsRef.current[id]

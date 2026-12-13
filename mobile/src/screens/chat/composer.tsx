@@ -52,6 +52,7 @@ export function Composer({
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   sends,
   onSend,
+  onCommand,
   onStop,
   p,
 }: {
@@ -66,6 +67,8 @@ export function Composer({
   maxFileBytes?: number
   sends: boolean
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<void>
+  // A command the chat runs itself: 'taken' clears the draft, 'kept' leaves it as typed.
+  onCommand?: (text: string, attachments: number) => 'none' | 'kept' | 'taken'
   onStop: () => void
   p: Palette
 }) {
@@ -310,6 +313,13 @@ export function Composer({
   // The message shows in the chat at once; the composer is free for the next one.
   const send = () => {
     if (!ready) return
+    const command = onCommand?.(draft, attachmentsRef.current.length) ?? 'none'
+    if (command === 'kept') return
+    if (command === 'taken') {
+      setMenuOpen(false)
+      changeText('')
+      return
+    }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
     const sending = attachmentsRef.current
     for (const entry of sending) transferredIdsRef.current.add(entry.item.id)
