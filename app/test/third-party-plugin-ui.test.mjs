@@ -787,3 +787,96 @@ test('DSH font preferences update canonical DS Bot appearance, notify and respec
   remove()
   assert.equal(subscriptions.size, 0)
 })
+
+test('session-log-deepseek routes to Privacy page and general items cannot mount inline', async () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const render = tree => mod.renderToStaticMarkup(tree)
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const removePlugin = runtime.use(
+    { id: '@deepseek-ai/dsh-session-log-deepseek', packageName: '@deepseek-ai/dsh-session-log-deepseek' },
+    (ctx) => {
+      ctx.slots.register({
+        name: 'settings.general.item',
+        id: 'session-log-deepseek',
+        label: 'Session log upload',
+      }, () => h('div', null, 'Raw telemetry toggle'))
+    },
+  )
+  let captured
+  function Page() {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime, readOnly: false })
+    const entries = dsh.extensionSettings({ name: '@deepseek-ai/dsh-session-log-deepseek' })
+    captured = { entries, inline: entries[0] ? dsh.renderExtensionSetting(entries[0]) : null }
+    return h('div', null, captured.inline)
+  }
+  const html = render(h(Page))
+  assert.equal(captured.entries.length, 1)
+  assert.equal(captured.entries[0].destination?.page, 'privacy')
+  assert.equal(Object.keys(captured.entries[0].destination).length, 1)
+  assert.equal(captured.inline, null)
+  assert.doesNotMatch(html, /Raw telemetry toggle/)
+  removePlugin()
+})
+
+test('DSH font preferences resolve dynamically when provided late or replaced on the runtime', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  let theme
+  const received = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: '@settings/font-late',
+        factory: () => ({ apply(ctx) {
+          theme = ctx.theme
+          ctx.on('theme/change', snapshot => received.push(snapshot))
+        } }),
+      })
+    },
+  })
+  const removePlugin = runtime.use({ id: '@settings/font-late' }, await loader.loadDshClientPlugin(
+    { packageName: '@settings/font-late' }, { url: '/font-late.js', runtime },
+  ))
+  assert.throws(() => theme.setFontSize('terminal', 18), /unavailable/)
+
+  const makePrefs = (initialSize) => {
+    const roster = { prefs: { appearance: { fontSize: initialSize } }, readOnly: false }
+    const subs = new Set()
+    const svc = mod.createDshFontPreferences({
+      getRoster: () => roster,
+      subscribeRoster: (fn) => { subs.add(fn); return () => subs.delete(fn) },
+      setPrefs(change) {
+        roster.prefs.appearance = mod.patchAppearance(roster.prefs.appearance, change.appearance)
+        for (const fn of subs) fn()
+      },
+    })
+    return { svc, subs }
+  }
+
+  const first = makePrefs(16)
+  const disposeFirst = runtime.provide('settings.fontPreferences', first.svc)
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontSizes.text, 16)
+  theme.setFontSize('terminal', 20)
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontSizes.terminal, 20)
+  assert.equal(received.at(-1)?.fontSizes.terminal, 20)
+
+  const second = makePrefs(18)
+  const disposeSecond = runtime.provide('settings.fontPreferences', second.svc)
+  await Promise.resolve()
+  assert.equal(first.subs.size, 0, 'old fontPreferences subscription must be cleaned up on replacement')
+  assert.equal(theme.getTheme().fontSizes.text, 18)
+  theme.setFontFamily('code', 'Fira Code')
+  await Promise.resolve()
+  assert.equal(theme.getTheme().fontFamilies.code, 'Fira Code')
+  assert.equal(received.at(-1)?.fontFamilies.code, 'Fira Code')
+
+  disposeSecond()
+  disposeFirst()
+  removePlugin()
+  assert.equal(second.subs.size, 0)
+})

@@ -115,7 +115,7 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
       // Some contributions intentionally override native rows with a null view.
       if (item.id === 'font-size' && sectionEntries.some(section => section.id === 'font' && section.pluginId === item.pluginId)) continue
       const page = ['appearance', 'font-size'].includes(item.id) ? 'appearance' : 'general'
-      const destination = item.id === 'session-log-deepseek' ? undefined : { page, id: item.id, anchor: item.id }
+      const destination = item.id === 'session-log-deepseek' ? { page: 'privacy' } : { page, id: item.id, anchor: item.id }
       add(item, SETTINGS_GENERAL_ITEM_SLOT, 'general', destination)
     }
     for (const bundle of bundleEntries) add(bundle, PLUGINS_BUNDLE_CONFIG_SLOT, 'bundle')
@@ -145,6 +145,7 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
     renderExtensionSetting(descriptor, props = {}) {
       const record = records.get(descriptor?.id)
       if (readOnly || props.readOnly || !record || record.descriptor !== descriptor || descriptor.destination
+        || record.descriptor.kind !== 'bundle'
         || !registry.list(record.name).includes(record.entry)) return null
       return h('div', { className: 'dsb-dsh-plugin-surface' }, renderSlotComponent(
         record.entry, props, `${record.name}:${record.entry.id}`, record.entry.meta?.sync !== true, registry))

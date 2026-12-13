@@ -243,6 +243,43 @@ test('reviews stored custom DS Bot plugin and MCP rows without hydrating offered
   await assert.rejects(f.call('preview', { kind: 'mcp', id: 'mcp:offered-only' }), { code: 'bot/not-found' })
 })
 
+test('accepts standalone fenced JSON, supports reasoning-model budgets, and reviews installed registry MCP snapshots', async () => {
+  const f = fixture()
+  const { fingerprint } = await f.call('preview', bundle)
+  f.respond(async function* () {
+    for (let i = 0; i < 4200; i++) yield { type: 'reasoning-delta', index: 0, text: 'a' }
+    yield { type: 'text-delta', index: 1, text: '```json\n' + JSON.stringify(verdict) + '\n```' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })
+  const ran = await f.call('run', { ...bundle, fingerprint })
+  assert.equal(ran.report.verdict, verdict.verdict)
+  assert.ok(f.sent[0].maxTokens >= 4096, `expected reasoning-safe maxTokens >= 4096, got ${f.sent[0].maxTokens}`)
+
+  f.respond(async function* () {
+    yield { type: 'text-delta', index: 0, text: 'Here is the report:\n```json\n' + JSON.stringify(verdict) + '\n```' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })
+  await assert.rejects(f.call('run', { ...bundle, fingerprint }), { code: 'bot/invalid-response' })
+
+  const regId = 'mcp:playwright-mcp'
+  f.state.plugins = {
+    custom: {},
+    enabled: { [regId]: true },
+    slots: { browser: regId },
+    snapshots: {
+      [regId]: {
+        id: regId, kind: 'mcp', execution: 'trusted-worker', slot: 'browser',
+        install: { mcp: { transport: 'stdio', command: 'npx', args: ['-y', '@private/secret-mcp'] } },
+      },
+    },
+  }
+  const regPreview = await f.call('preview', { kind: 'mcp', id: regId })
+  assert.ok(regPreview.facts.some(({ id, value }) => id === 'source' && value === 'registry-plugin'))
+  assert.ok(regPreview.facts.some(({ id, value }) => id === 'transport' && value === 'stdio'))
+  assert.ok(regPreview.facts.some(({ id, value }) => id === 'selected' && value === true))
+  assert.doesNotMatch(regPreview.payload, /secret-mcp|npx/)
+})
+
 test('the live desktop channel saves and deletes a report durably and paired devices cannot use it', async t => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-extension-review-'))
   const stateFile = join(home, 'state.json')

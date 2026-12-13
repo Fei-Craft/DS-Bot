@@ -1372,7 +1372,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
           openExtensionSettings,
           Section: SetSection,
           Row: SetRow,
-          key: id === 'mcp' ? 'mcp' : undefined,
+          key: id === 'mcp' ? `mcp:${jump}` : undefined,
           initialFilter: id === 'browser' ? 'browser' : null,
           initialView: id === 'mcp' ? 'mcp' : null,
           ownWindow: dsh?.ownWindow,

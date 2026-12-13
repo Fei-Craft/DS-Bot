@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { entryOf } from './connectors/catalog.js'
-import { REVIEW_TIMEOUT_MS } from './approval-review.js'
+import { REVIEW_TIMEOUT_MS, stripStandaloneFence } from './approval-review.js'
 import { splitRef } from './text.js'
 
 const HISTORY_PER_ITEM = 5
 const HISTORY_TOTAL = 200
 const MAX_OUTPUT = 4096
+const MAX_CHUNKS = MAX_OUTPUT * 8
 const KINDS = new Set(['bundle', 'plugin', 'mcp'])
 const DIMENSIONS = ['safety', 'usability', 'compatibility', 'maintenance']
 const LEVELS = new Set(['caution', 'observed', 'unknown'])
@@ -47,11 +48,24 @@ const count = rows => Array.isArray(rows) ? Math.min(rows.length, 100) : 'unknow
 const bool = value => typeof value === 'boolean' ? value : 'unknown'
 const TIERS = ['data', 'declarative', 'sandboxed-ui', 'trusted-worker']
 
-function savedPlugin(rt, kind, id) {
+function savedPlugin(rt, kind, id, { includeSnapshots = false } = {}) {
   const store = rt.state.plugins
-  const row = own(store?.custom, id)
-  if (row?.kind !== kind || row.id !== id) return undefined
-  return { row, selected: row.slot ? own(store.slots, row.slot) === id : own(store.enabled, id) === true }
+  const custom = own(store?.custom, id)
+  if (custom?.kind === kind && custom.id === id) {
+    return {
+      row: custom,
+      source: 'custom-plugin',
+      selected: custom.slot ? own(store.slots, custom.slot) === id : own(store.enabled, id) === true,
+    }
+  }
+  if (!includeSnapshots) return undefined
+  const snapshot = own(store?.snapshots, id)
+  if (snapshot?.kind !== kind || snapshot.id !== id) return undefined
+  return {
+    row: snapshot,
+    source: 'registry-plugin',
+    selected: snapshot.slot ? own(store.slots, snapshot.slot) === id : own(store.enabled, id) === true,
+  }
 }
 
 function subject(body) {
@@ -102,13 +116,13 @@ async function pluginFacts(rt, kind, id) {
 
 function mcpFacts(rt, id) {
   // DS Bot plugin slots can use separately configured MCP servers. Read only
-  // saved local custom rows, never the plugin catalog/hydrator or its runtime.
-  const plugin = id.startsWith('mcp:') && savedPlugin(rt, 'mcp', id)
+  // saved local custom or installed snapshot rows, never the plugin catalog/hydrator or its runtime.
+  const plugin = savedPlugin(rt, 'mcp', id, { includeSnapshots: true })
   if (plugin) {
     const transport = allow(plugin.row.install?.mcp?.transport, ['stdio', 'streamable-http'])
     if (transport === 'unknown') throw notFound()
     return { facts: [
-      field('kind', 'mcp-server'), field('source', 'custom-plugin'),
+      field('kind', 'mcp-server'), field('source', plugin.source),
       field('transport', transport), field('selected', plugin.selected),
       field('declared-execution-tier', allow(plugin.row.execution, TIERS)),
     ] }
@@ -138,7 +152,7 @@ function mcpFacts(rt, id) {
 
 function parseReport(output, facts) {
   let value
-  try { value = JSON.parse(output) } catch { throw invalidResponse() }
+  try { value = JSON.parse(stripStandaloneFence(output)) } catch { throw invalidResponse() }
   if (!record(value) || Object.keys(value).length !== 2 || !VERDICTS.has(value.verdict)
       || !Array.isArray(value.findings) || value.findings.length !== DIMENSIONS.length) throw invalidResponse()
   const refs = new Set(facts.map(({ id }) => id))
@@ -228,6 +242,11 @@ export function extensionReviewRoutes(rt) {
         if (view.fingerprint !== fingerprint) throw stale()
         if (view.model === null || typeof rt.ctx.llm?.stream !== 'function') throw fail('unavailable', 'Choose an API approval model in Settings first.')
         const route = splitRef(view.model)
+        let modelInfo = null
+        try {
+          modelInfo = await rt.ctx.llm.resolveModelInfo?.(route.provider, route.model)
+        } catch {}
+        const maxTokens = Math.min(modelInfo?.defaultMaxTokens ?? 8000, 8000)
         const signal = AbortSignal.any([AbortSignal.timeout(REVIEW_TIMEOUT_MS), ...(request.signal ? [request.signal] : [])])
         const check = () => {
           writable(request)
@@ -247,10 +266,10 @@ export function extensionReviewRoutes(rt) {
         try {
           for await (const chunk of rt.ctx.llm.stream({
             ...route, system: view.system, messages,
-            tools: [], sessionId: `extension-review-${randomUUID()}`, maxTokens: 1200, signal,
+            tools: [], sessionId: `extension-review-${randomUUID()}`, maxTokens, signal,
           })) {
             if (signal.aborted) throw fail('cancelled', 'The extension review was cancelled or timed out.')
-            if (++chunks > MAX_OUTPUT || chunk.type === 'tool-call-delta'
+            if (++chunks > MAX_CHUNKS || chunk.type === 'tool-call-delta'
                 || (chunk.type === 'block-start' && !['text', 'reasoning'].includes(chunk.blockType))) throw invalidResponse()
             if (chunk.type === 'text-delta') outputSize += chunk.text.length
             if (chunk.type === 'reasoning-delta') reasoningSize += chunk.text.length

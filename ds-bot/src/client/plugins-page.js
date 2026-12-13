@@ -475,7 +475,7 @@ function PluginDetailView({ plugin, connector, bots, managerAvailable, busyId, r
       fallback: connector && typeof openExtensionSettings === 'function'
         ? h(Section, { title: t('MCP server configuration') },
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => openExtensionSettings({ page: 'connectors', id: connector.id }) }, t('Open Connectors')))
-        : plugin.kind === 'mcp' && plugin.custom
+        : plugin.kind === 'mcp' && (plugin.custom || plugin.installed)
           ? h(Section, { title: t('MCP server configuration') },
             h(Row, { label: t('Transport'), hint: t('This plugin’s connection is set when it is added.') }, plugin.mcp?.transport || t('Unknown')))
           : null,
@@ -494,8 +494,8 @@ function PluginDetailView({ plugin, connector, bots, managerAvailable, busyId, r
             }))
         }))
       : null)
-  const review = connector ? { kind: 'mcp', id: connector.id }
-    : plugin.kind === 'mcp' ? (plugin.custom ? { kind: 'mcp', id: plugin.id } : null)
+  const review = connector ? (connector.custom || connector.state !== 'off' ? { kind: 'mcp', id: connector.id } : null)
+    : plugin.kind === 'mcp' ? ((plugin.custom || plugin.installed) ? { kind: 'mcp', id: plugin.id } : null)
       : (plugin.custom && plugin.kind === 'dsh') ? { kind: 'plugin', id: plugin.id }
         : (plugin.installed && plugin.kind === 'dsh' && plugin.packageName) ? { kind: 'bundle', id: plugin.packageName }
           : null

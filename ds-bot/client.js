@@ -94922,7 +94922,7 @@ function PluginDetailView({ plugin, connector, bots, managerAvailable, busyId, r
         Section2,
         { title: t("MCP server configuration") },
         (0, import_react92.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => openExtensionSettings({ page: "connectors", id: connector.id }) }, t("Open Connectors"))
-      ) : plugin.kind === "mcp" && plugin.custom ? (0, import_react92.createElement)(
+      ) : plugin.kind === "mcp" && (plugin.custom || plugin.installed) ? (0, import_react92.createElement)(
         Section2,
         { title: t("MCP server configuration") },
         (0, import_react92.createElement)(Row4, { label: t("Transport"), hint: t("This plugin’s connection is set when it is added.") }, plugin.mcp?.transport || t("Unknown"))
@@ -94947,7 +94947,7 @@ function PluginDetailView({ plugin, connector, bots, managerAvailable, busyId, r
       })
     ) : null
   );
-  const review = connector ? { kind: "mcp", id: connector.id } : plugin.kind === "mcp" ? plugin.custom ? { kind: "mcp", id: plugin.id } : null : plugin.custom && plugin.kind === "dsh" ? { kind: "plugin", id: plugin.id } : plugin.installed && plugin.kind === "dsh" && plugin.packageName ? { kind: "bundle", id: plugin.packageName } : null;
+  const review = connector ? connector.custom || connector.state !== "off" ? { kind: "mcp", id: connector.id } : null : plugin.kind === "mcp" ? plugin.custom || plugin.installed ? { kind: "mcp", id: plugin.id } : null : plugin.custom && plugin.kind === "dsh" ? { kind: "plugin", id: plugin.id } : plugin.installed && plugin.kind === "dsh" && plugin.packageName ? { kind: "bundle", id: plugin.packageName } : null;
   return (0, import_react92.createElement)(Subview3, { title: name, onBack }, (0, import_react92.createElement)(ExtensionDetail, { overview, settings, review, readOnly }));
 }
 function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
@@ -105500,7 +105500,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
           openExtensionSettings,
           Section: SettingSection,
           Row: SettingRow,
-          key: id === "mcp" ? "mcp" : void 0,
+          key: id === "mcp" ? `mcp:${jump}` : void 0,
           initialFilter: id === "browser" ? "browser" : null,
           initialView: id === "mcp" ? "mcp" : null,
           ownWindow: dsh?.ownWindow,

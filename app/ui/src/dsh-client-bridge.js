@@ -648,12 +648,20 @@ export function createDshClientLoader({
     }
     const remote = createDshRemote(rpc)
     const themeBridge = createThemeBridge()
-    const fontPreferences = runtime?.get?.('settings.fontPreferences')
+    const resolveFontPreferences = () => ctx.get?.('settings.fontPreferences') ?? runtime?.get?.('settings.fontPreferences')
     const theme = Object.freeze({
       ...themeBridge.service,
-      getTheme: fontPreferences?.getTheme ?? (() => DEFAULT_FONT_PREFERENCES),
-      setFontSize: fontPreferences?.setFontSize ?? (() => { throw new Error('Desktop font preferences are unavailable') }),
-      setFontFamily: fontPreferences?.setFontFamily ?? (() => { throw new Error('Desktop font preferences are unavailable') }),
+      getTheme: () => resolveFontPreferences()?.getTheme?.() ?? DEFAULT_FONT_PREFERENCES,
+      setFontSize: (role, px) => {
+        const prefs = resolveFontPreferences()
+        if (typeof prefs?.setFontSize !== 'function') throw new Error('Desktop font preferences are unavailable')
+        return prefs.setFontSize(role, px)
+      },
+      setFontFamily: (role, value) => {
+        const prefs = resolveFontPreferences()
+        if (typeof prefs?.setFontFamily !== 'function') throw new Error('Desktop font preferences are unavailable')
+        return prefs.setFontFamily(role, value)
+      },
     })
     ctx.effect(() => () => themeBridge.dispose())
 
@@ -784,7 +792,27 @@ export function createDshClientLoader({
       },
     }
 
-    if (fontPreferences) ctx.effect(() => fontPreferences.subscribe(next => dshCtx.emit('theme/change', next)))
+    ctx.effect(() => {
+      let current = null
+      let unsubscribe = null
+      const sync = () => {
+        const next = resolveFontPreferences() ?? null
+        if (next === current) return
+        unsubscribe?.()
+        unsubscribe = null
+        current = next
+        if (typeof current?.subscribe === 'function') {
+          unsubscribe = current.subscribe(snapshot => dshCtx.emit('theme/change', snapshot))
+          if (typeof current.getTheme === 'function') dshCtx.emit('theme/change', current.getTheme())
+        }
+      }
+      sync()
+      const offRuntime = typeof runtime?.subscribe === 'function' ? runtime.subscribe(sync) : null
+      return () => {
+        offRuntime?.()
+        unsubscribe?.()
+      }
+    })
     return dshCtx
   }
 
