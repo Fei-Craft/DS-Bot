@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { generateSigningJwk, sha256Base64Url, verifyAccessToken } from '../src/crypto.js'
 import { handleRequest, resetRateLimits } from '../src/index.js'
+import { htmlResponse, renderConsentPage, renderMobileHandoffPage, renderProviderChooserPage } from '../src/oauth-pages.js'
 
 const SCHEMA = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')
 const ISSUER = 'https://auth.dsbot.app'
@@ -592,6 +593,177 @@ test('/v1/providers advertises sanitized TRUSTED_RELAY_ORIGINS when configured',
     assert.equal(res.status, 200)
     const body = await res.json()
     assert.deepEqual(body.trustedRelays, ['https://relay.corp.example', 'http://127.0.0.1:8787'])
+  } finally {
+    resetRateLimits()
+    env.DB.close()
+  }
+})
+
+test('mobile browser OAuth callback renders nonce-locked HTML handoff page with clickable button and copyable callback link', async () => {
+  resetRateLimits()
+  const env = await makeEnv()
+  const now = Date.parse('2026-12-09T07:00:00Z')
+  const { verifier, challenge } = await pkcePair('harmony-mobile-verifier-'.padEnd(50, 'h'))
+  const redirectUri = 'dsbot://auth/callback'
+
+  try {
+    // 1. Start mobile OAuth
+    const startRes = await handleRequest(new Request(
+      `${ISSUER}/v1/oauth/github/start?client_type=mobile&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256&client_state=mob-st-1`,
+    ), env, { nowMs: now })
+    assert.equal(startRes.status, 302)
+    const state = new URL(startRes.headers.get('location')).searchParams.get('state')
+
+    // 2. Callback from a real mobile browser (Accept: text/html, Accept-Language: zh-CN)
+    const ghFetch = makeMockFetch({
+      'https://github.com/login/oauth/access_token': () => new Response(JSON.stringify({ access_token: 'gh-tok' }), { status: 200 }),
+      'https://api.github.com/user': () => new Response(JSON.stringify({ id: 9001, login: 'harmonydev', name: 'Harmony Dev' }), { status: 200 }),
+      'https://api.github.com/user/emails': () => new Response(JSON.stringify([{ email: 'harmony@example.com', primary: true, verified: true }]), { status: 200 }),
+    })
+    const cbRes = await handleRequest(new Request(
+      `${ISSUER}/oauth/github/callback?code=ghc&state=${encodeURIComponent(state)}`,
+      { headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8', 'accept-language': 'zh-CN,zh;q=0.9' } },
+    ), env, { nowMs: now + 2_000, fetchFn: ghFetch })
+
+    assert.equal(cbRes.status, 200)
+    assert.match(cbRes.headers.get('content-type') ?? '', /^text\/html/i)
+    assert.equal(cbRes.headers.get('cache-control'), 'no-store')
+    assert.equal(cbRes.headers.get('referrer-policy'), 'no-referrer')
+    assert.equal(cbRes.headers.get('x-frame-options'), 'DENY')
+    const csp = cbRes.headers.get('content-security-policy') ?? ''
+    assert.match(csp, /default-src 'none'/)
+    const nonceMatch = csp.match(/script-src 'nonce-([A-Za-z0-9_-]{16,64})'/)
+    assert.ok(nonceMatch, 'mobile handoff CSP must lock interactive script to a per-request nonce')
+    assert.doesNotMatch(csp, /unsafe-inline.*script-src|script-src[^;]*unsafe-inline/i)
+    const html = await cbRes.text()
+    assert.doesNotMatch(html, /http-equiv="refresh"/i, 'mobile handoff must not auto-navigate to custom scheme and clobber HarmonyOS page')
+    assert.ok(html.includes(`<script nonce="${nonceMatch[1]}">`), 'script tag must carry matching CSP nonce')
+    assert.equal((html.match(/<script\b/gi) ?? []).length, 1, 'only the single nonce-locked static script may be emitted')
+    assert.match(html, /打开 DS Bot/)
+    assert.match(html, /鸿蒙 \/ 卓易通/)
+    assert.match(html, /target="_blank" rel="noopener noreferrer"/, 'button must keep handoff tab intact on HarmonyOS NEXT')
+
+    const hrefMatch = html.match(/href="(dsbot:\/\/auth\/callback\?[^"]+)"/)
+    assert.ok(hrefMatch, 'must include user-gesture dsbot:// button href')
+    const rawCallbackUrl = hrefMatch[1].replace(/&amp;/g, '&')
+    const parsedCb = new URL(rawCallbackUrl)
+    assert.equal(parsedCb.searchParams.get('state'), 'mob-st-1')
+    const oneTimeCode = parsedCb.searchParams.get('code')
+    assert.ok(oneTimeCode)
+    assert.ok(html.includes(`>${hrefMatch[1]}</textarea>`), 'must expose exact copyable callback link')
+
+    // 3. Refreshing the consumed callback URL in a browser renders zero-JS HTML error page instead of raw JSON
+    const refreshCb = await handleRequest(new Request(
+      `${ISSUER}/oauth/github/callback?code=ghc&state=${encodeURIComponent(state)}`,
+      { headers: { accept: 'text/html', 'accept-language': 'zh-CN' } },
+    ), env, { nowMs: now + 3_000, fetchFn: ghFetch })
+    assert.equal(refreshCb.status, 400)
+    assert.match(refreshCb.headers.get('content-type') ?? '', /^text\/html/i)
+    assert.doesNotMatch(refreshCb.headers.get('content-security-policy') ?? '', /script-src/i, 'error page must emit no script-src')
+    const refreshHtml = await refreshCb.text()
+    assert.match(refreshHtml, /invalid_state/)
+    assert.doesNotMatch(refreshHtml, /<script\b/i, 'error page must remain strictly zero-JS')
+    assert.doesNotMatch(refreshHtml, /role="button"/, 'non-interactive error page whale must not advertise button role')
+
+    // 4. Extracted one-time code exchanges at /v1/token
+    const tokRes = await handleRequest(new Request(`${ISSUER}/v1/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        code: oneTimeCode,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+      }),
+    }), env, { nowMs: now + 4_000 })
+    assert.equal(tokRes.status, 200)
+    assert.equal((await tokRes.json()).user.displayName, 'Harmony Dev')
+
+    // 5. Mobile browser upstream error (access_denied) renders HTML handoff error page instead of raw 302
+    const errStart = await handleRequest(new Request(
+      `${ISSUER}/v1/oauth/github/start?client_type=mobile&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256&client_state=mob-err-1`,
+    ), env, { nowMs: now + 5_000 })
+    const errState = new URL(errStart.headers.get('location')).searchParams.get('state')
+    const errCb = await handleRequest(new Request(
+      `${ISSUER}/oauth/github/callback?error=access_denied&state=${encodeURIComponent(errState)}`,
+      { headers: { accept: 'text/html', 'accept-language': 'en-US' } },
+    ), env, { nowMs: now + 6_000 })
+    assert.equal(errCb.status, 200)
+    const errNonceMatch = (errCb.headers.get('content-security-policy') ?? '').match(/script-src 'nonce-([A-Za-z0-9_-]{16,64})'/)
+    assert.ok(errNonceMatch, 'mobile error handoff page carries its own CSP nonce')
+    assert.notEqual(errNonceMatch[1], nonceMatch[1], 'every handoff response must generate a fresh cryptographic nonce')
+    const errHtml = await errCb.text()
+    assert.match(errHtml, /Sign-in cancelled/)
+    assert.match(errHtml, /access_denied/)
+    assert.match(errHtml, /href="dsbot:\/\/auth\/callback\?error=access_denied&amp;state=mob-err-1"/)
+
+    // 6. Desktop browser callback with Accept: text/html still uses 302 to loopback
+    const deskStart = await handleRequest(new Request(
+      `${ISSUER}/v1/oauth/github/start?client_type=desktop&redirect_uri=${encodeURIComponent('http://127.0.0.1:45200/callback')}&code_challenge=${challenge}&code_challenge_method=S256&client_state=desk-1`,
+    ), env, { nowMs: now + 7_000 })
+    const deskState = new URL(deskStart.headers.get('location')).searchParams.get('state')
+    const deskCb = await handleRequest(new Request(
+      `${ISSUER}/oauth/github/callback?error=access_denied&state=${encodeURIComponent(deskState)}`,
+      { headers: { accept: 'text/html' } },
+    ), env, { nowMs: now + 8_000 })
+    assert.equal(deskCb.status, 302)
+    assert.equal(deskCb.headers.get('location'), 'http://127.0.0.1:45200/callback?error=access_denied&state=desk-1')
+
+    // 7. Accept-Language q-value priority picks English when en has higher q than zh
+    const qStart = await handleRequest(new Request(
+      `${ISSUER}/v1/oauth/github/start?client_type=mobile&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${challenge}&code_challenge_method=S256&client_state=mob-q-1`,
+    ), env, { nowMs: now + 8_500 })
+    const qState = new URL(qStart.headers.get('location')).searchParams.get('state')
+    const qCb = await handleRequest(new Request(
+      `${ISSUER}/oauth/github/callback?error=access_denied&state=${encodeURIComponent(qState)}`,
+      { headers: { accept: 'text/html', 'accept-language': 'en-US,en;q=0.9,zh-CN;q=0.8' } },
+    ), env, { nowMs: now + 8_600 })
+    assert.match(await qCb.text(), /Sign-in cancelled/)
+
+    // 8. Defensive allowlist check in renderMobileHandoffPage rejects javascript:/http: and allows dsbot:
+    const unsafeHtml = renderMobileHandoffPage({ ok: true, targetUrl: 'javascript:alert(1)', providerLabel: 'GitHub' })
+    assert.doesNotMatch(unsafeHtml, /javascript:/i)
+    assert.match(unsafeHtml, /Sign-in failed/)
+    const httpUnsafe = renderMobileHandoffPage({ ok: true, targetUrl: 'http://evil.example/cb', providerLabel: 'GitHub' })
+    assert.doesNotMatch(httpUnsafe, /evil\.example/i)
+    assert.match(httpUnsafe, /Sign-in failed/)
+    const zhZhihu = renderMobileHandoffPage({ ok: true, targetUrl: 'dsbot://auth/callback?code=c&state=s', providerLabel: 'Zhihu', lang: 'zh' })
+    assert.match(zhZhihu, /知乎/)
+    assert.doesNotMatch(zhZhihu, /<script\b/i, 'omitting scriptNonce must emit zero-JS fallback HTML')
+
+    // 9. Fail-closed nonce validation & zero-JS guarantee on consent / provider chooser pages
+    const maliciousNonce = "'unsafe-inline'; script-src *"
+    const badRes = htmlResponse(
+      renderMobileHandoffPage({ ok: true, targetUrl: 'dsbot://auth/callback?code=c&state=s', scriptNonce: maliciousNonce }),
+      { scriptNonce: maliciousNonce },
+    )
+    assert.doesNotMatch(badRes.headers.get('content-security-policy') ?? '', /script-src/i)
+    assert.doesNotMatch(await badRes.text(), /<script\b/i)
+    const shortRes = htmlResponse(
+      renderMobileHandoffPage({ ok: true, targetUrl: 'dsbot://auth/callback?code=c&state=s', scriptNonce: 'too_short' }),
+      { scriptNonce: 'too_short' },
+    )
+    assert.doesNotMatch(shortRes.headers.get('content-security-policy') ?? '', /script-src/i)
+    assert.doesNotMatch(await shortRes.text(), /<script\b/i)
+
+    const chooserHtml = renderProviderChooserPage({
+      client: { name: 'Demo' },
+      redirectHost: 'example.com',
+      scopes: ['openid'],
+      providers: [{ id: 'github', label: 'GitHub' }],
+      txId: 'tx1',
+      csrfToken: 'csrf1',
+    })
+    assert.doesNotMatch(chooserHtml, /<script\b/i)
+    const consentHtml = renderConsentPage({
+      client: { name: 'Demo' },
+      redirectHost: 'example.com',
+      scopes: ['openid'],
+      user: { id: 'u1', displayName: 'Alice', email: 'a@example.com' },
+      txId: 'tx1',
+      csrfToken: 'csrf1',
+    })
+    assert.doesNotMatch(consentHtml, /<script\b/i)
   } finally {
     resetRateLimits()
     env.DB.close()

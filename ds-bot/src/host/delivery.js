@@ -9,6 +9,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
 import { sameConversation } from './threads.js'
+import { visibleCharCount } from '../shared/text-count.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -315,6 +316,7 @@ export function install(rt) {
     images = [],
     files = [],
     length,
+    displayLength,
     work,
     workRef,
     askWork,
@@ -326,6 +328,8 @@ export function install(rt) {
     coordExactSeq,
     coordClaimToken,
     coordDeliveryKey,
+    ledgerDispatchSeqs,
+    roomMessageIdentities,
     shouldEnqueue,
   }) {
     const from = rt.botOf(fromId)
@@ -337,6 +341,12 @@ export function install(rt) {
     const resolvedWorkRef = workRef ?? rt.workRefOf?.(role === 'reply' ? replyTo : askWork ?? work ?? exchangeId)
     const idemKey = idempotencyKey ?? exchangeId
     const resolvedTransferId = transferId ?? (wake === false ? undefined : randomUUID())
+    const validLedgerDispatchSeqs = Array.isArray(ledgerDispatchSeqs)
+      ? ledgerDispatchSeqs.filter(Number.isInteger)
+      : []
+    const validRoomMessageIdentities = Array.isArray(roomMessageIdentities)
+      ? [...new Set(roomMessageIdentities.filter(key => typeof key === 'string' && key.trim() !== '').map(key => key.trim()))]
+      : []
     const source = {
       kind: SOURCE_KIND,
       form: 'relay',
@@ -372,6 +382,8 @@ export function install(rt) {
       ...(Number.isInteger(coordExactSeq) ? { coordExactSeq } : {}),
       ...(typeof coordClaimToken === 'string' && coordClaimToken !== '' ? { coordClaimToken } : {}),
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
+      ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
+      ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
     }
     const targetSessionId = sessionId ?? (logicalAddress ? rt.resolveLogicalSession?.(logicalAddress) : undefined) ?? rt.chatOf(toId)
     const bookPeer = fromId !== undefined && from !== undefined
@@ -409,7 +421,7 @@ export function install(rt) {
           time: Date.now(),
           ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
           ...(follows ? { follows } : {}),
-          ...(length !== undefined ? { length, files } : {}),
+          ...(length !== undefined ? { length, files, ...(Number.isFinite(displayLength) ? { displayLength } : {}) } : {}),
           ...(replyTo ? { replyTo } : {}),
           ...(audience === 'user' ? { audience } : {}),
           ...(roomId ? { roomId } : {}),
@@ -434,6 +446,7 @@ export function install(rt) {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             await rt.ensureCapabilities?.(targetSessionId)
             const agent = await resolveAgent(targetSessionId)
+            if (shouldEnqueue?.(agent) === false) return exchangeId
             if (typeof agent.appendNote === 'function') {
               agent.appendNote(message, { idempotencyKey: idemKey })
               enqueued = true
@@ -445,7 +458,7 @@ export function install(rt) {
         await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
           await rt.ensureCapabilities?.(targetSessionId)
           const agent = await resolveAgent(targetSessionId)
-          if (shouldEnqueue?.() === false) return exchangeId
+          if (shouldEnqueue?.(agent) === false) return exchangeId
           if (steer) agent.steer(message, { idempotencyKey: idemKey })
           else agent.followup(message, { idempotencyKey: idemKey })
           enqueued = true
@@ -491,7 +504,7 @@ export function install(rt) {
       if (file === undefined) return undefined
       const wide = text.split('\n').some(line => line.length > READ_LINE_MAX)
       const note = `[A long message: ${text.length} characters. Its start is below; all of it is in the attached file. Read the file before you act on it.${wide ? ` Some lines are longer than the ${READ_LINE_MAX} characters the read tool shows of a line; read those with a shell command.` : ''}]`
-      return { text: `${note}\n${headOf(text, LONG_HEAD)}…`, files: [file], length: text.length }
+      return { text: `${note}\n${headOf(text, LONG_HEAD)}…`, files: [file], length: text.length, displayLength: visibleCharCount(text, { markdown: true }) }
     } catch (error) {
       rt.warn('ds-bot: long message not stored as a file: %s', error)
       return undefined
@@ -547,7 +560,13 @@ export function install(rt) {
   const exchangesOf = (a, b) => pairMessages(a, b).map((record) => {
     const kept = headOf(record.text ?? '', TEXT_KEPT)
     const { delivered: _delivered, ...rest } = record
-    return { ...rest, text: kept, ...(record.length === undefined && kept.length < (record.text ?? '').length ? { length: record.text.length } : {}) }
+    return {
+      ...rest,
+      text: kept,
+      ...(record.length === undefined && kept.length < (record.text ?? '').length
+        ? { length: record.text.length, displayLength: visibleCharCount(record.text, { markdown: true }) }
+        : {}),
+    }
   })
   const formatExchangeRecord = (record) => {
     if (record === undefined) return undefined

@@ -637,6 +637,33 @@ const TEAM_WITH_ROOM_PARTS = {
   questions: {},
 }
 
+test('moving a group member to a new part clears its persisted block and rejects Retry from the old part', async (t) => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.blocked = { code: 'LOCAL_AGENT_ERROR', roomId: 'r1', sessionId: 'gw2', at: 42 }
+  state.bots.w1.failures = { gw2: { code: 'LOCAL_AGENT_ERROR', consecutive: 2, at: 42 } }
+  const { call, stop, ctx, home, sent } = start(state)
+  t.after(stop)
+  await rt.load()
+  const resolveAgent = ctx.sessionController.resolveAgent
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  ctx.sessionController.resolveAgent = async id => {
+    const result = await resolveAgent(id)
+    const agent = result.agent
+    Object.assign(agent, { id, status: 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
+    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
+    return result
+  }
+  const moved = await call('new-part', { botId: 'w1', sessionId: 'gw2' })
+  assert.equal(moved.ok, true, JSON.stringify(moved.error))
+  assert.notEqual(moved.value.sessionId, 'gw2')
+  assert.equal(rt.botOf('w1').blocked, undefined)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.w1.blocked, undefined)
+  assert.ok(!rt.inboxView().items.some(item => item.id === 'blocked:w1'))
+  const earlier = sent.length
+  await call('resume', { botId: 'w1', roomId: 'r1', sessionId: 'gw2' })
+  assert.equal(sent.length, earlier)
+})
+
 test('deleting a group by its current Session id removes the room record, its inbox, and its ledger under the canonical id', async (t) => {
   const { call, stop, home } = start(TEAM_WITH_ROOM_PARTS)
   t.after(stop)
@@ -1565,7 +1592,8 @@ test('a greeting that fails on a key is held again and goes out once the key is 
   await settle()
   const main = await botIn(call, chief)
   assert.equal(main.waiting, true)
-  assert.deepEqual(Object.keys(main.blocked).sort(), ['at', 'code', 'provider'])
+  assert.deepEqual(Object.keys(main.blocked).sort(), ['at', 'code', 'provider', 'sessionId'])
+  assert.equal(main.blocked.sessionId, chief)
   assert.equal(main.blocked.provider, 'deepseek')
   // Setting the same model again (or only a thinking level) fixes nothing, so the
   // greeting stays held.
@@ -1592,7 +1620,7 @@ test('a Bot is blocked by the facts of a failure only the user can fix, until it
   runTurn(ctx, chief, 1, typed('hi'), failed('QUOTA', { status: 402, requestId: 'req-1' }))
   await settle()
   const { blocked } = await botIn(call, chief)
-  assert.deepEqual({ ...blocked, at: typeof blocked.at }, { code: 'QUOTA', status: 402, requestId: 'req-1', provider: 'deepseek', at: 'number' })
+  assert.deepEqual({ ...blocked, at: typeof blocked.at }, { code: 'QUOTA', status: 402, requestId: 'req-1', provider: 'deepseek', sessionId: chief, at: 'number' })
   // A failure a retry can fix leaves it as it is.
   runTurn(ctx, chief, 2, typed('again'), failed('SERVER', { status: 503 }))
   await settle()
@@ -2968,4 +2996,38 @@ test('missing-Session recovery commits replacement ownership before rebinding si
   const migratedNotes = restartA.rt.coordDb.listInbox('fg:chief', { unreadOnly: true }).filter(m => m.kind === 'note')
   assert.equal(migratedNotes.length, 1)
   assert.match(migratedNotes[0].bodyPreview, /Survive any crash boundary\./)
+})
+
+// Regression for #1095 (orphan half): buildBot/createRoom archive their Session when
+// the build fails AFTER the id is known, but a failure INSIDE createSession — after
+// sessionController.create has put the Session on disk, before it returns — leaves
+// the id unknown, the catch cannot archive, and the half-made Session becomes an
+// orphan: on disk, invisible in the sidebar, never cleaned up. This is exactly the
+// state the issue reports (session.v4.jsonl.zstd with only a header, zero messages).
+test('a Session whose creation fails mid-way is archived, never orphaned', async (t) => {
+  const { stop, ctx, archived } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  await rt.load()
+  await rt.bootstrap()
+  assert.equal(archived.length, 0)
+
+  // The rename step of createSession now fails (shutdown race, dead controller):
+  // sessionController.create has already put the new Session on disk when it throws.
+  ctx.sessionTitle.rename = async () => { throw new Error('workspace controller is shutting down') }
+  await assert.rejects(rt.createBot({ name: 'Doomed', createdBy: null }), /shutting down/)
+
+  // The half-made Session must not be left as an orphan: it is archived away.
+  assert.equal(archived.length, 1, 'the half-made session of a failed create must be archived')
+  assert.deepEqual((await rt.load(), Object.keys(rt.state.bots)).filter(id => rt.state.bots[id].name === 'Doomed'), [])
+
+  // The room path creates its relay Session through the same createSession: a
+  // mid-create failure there must be archived too, not orphaned either.
+  ctx.sessionTitle.rename = async () => {}
+  const chief = Object.keys(rt.state.bots)[0]
+  await rt.createBot({ name: 'Worker', model: 'deepseek/deepseek-v4-flash', createdBy: null })
+  const worker = Object.values(rt.state.bots).find(bot => bot.name === 'Worker')
+  ctx.sessionTitle.rename = async () => { throw new Error('workspace controller is shutting down') }
+  await assert.rejects(rt.createRoom({ members: [chief, worker.id], createdBy: chief }), /shutting down/)
+  assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
+  assert.equal(Object.keys(rt.state.rooms).length, 0)
 })

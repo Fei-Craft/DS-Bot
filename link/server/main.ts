@@ -9,6 +9,7 @@ const number = (name: string): number | undefined => {
 }
 const ttlDays = number('DSBOT_LINK_DEVICE_TTL_DAYS')
 const mbPerHour = number('DSBOT_LINK_MAX_MB_PER_HOUR')
+const maxBufferedMb = number('DSBOT_LINK_MAX_BUFFERED_MB')
 const authMode = parseAuthMode(env.DSBOT_LINK_AUTH_MODE)
 const rawSocketMode = env.DSBOT_LINK_SOCKET_MODE
 const parsedSocketMode = rawSocketMode && /^[0-7]{3,4}$/.test(rawSocketMode) ? parseInt(rawSocketMode, 8) : undefined
@@ -26,9 +27,14 @@ const server = await startRelayServer({
   trustProxy: env.DSBOT_LINK_TRUST_PROXY === '1',
   maxSockets: number('DSBOT_LINK_MAX_SOCKETS'),
   maxLinks: number('DSBOT_LINK_MAX_LINKS'),
+  maxPendingLinksPerHost: number('DSBOT_LINK_MAX_PENDING_LINKS_PER_HOST'),
+  maxConnectRequestsPerHostPerSecond: number('DSBOT_LINK_MAX_CONNECT_REQUESTS_PER_HOST_PER_SECOND'),
+  connectRequestBurstPerHost: number('DSBOT_LINK_CONNECT_REQUEST_BURST_PER_HOST'),
+  clientIdleTimeoutMs: number('DSBOT_LINK_CLIENT_IDLE_TIMEOUT_MS'),
   maxSocketsPerAddress: number('DSBOT_LINK_MAX_SOCKETS_PER_ADDRESS'),
   maxNewDevicesPerHour: number('DSBOT_LINK_MAX_NEW_DEVICES_PER_HOUR'),
   maxBytesPerHour: mbPerHour === undefined ? undefined : mbPerHour * 1024 * 1024,
+  maxTotalBufferedBytes: maxBufferedMb === undefined ? undefined : maxBufferedMb * 1024 * 1024,
   deviceTtlMs: ttlDays === undefined ? undefined : ttlDays * 86_400_000,
   ...(authMode !== 'off' || env.DSBOT_LINK_AUTH_ISSUER ? {
     accountAuth: {

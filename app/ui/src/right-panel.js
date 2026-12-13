@@ -3,7 +3,7 @@
 // Terminal, and `sidebar.right.pane.tab` plugin slot support.
 import { createElement as h, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { call } from '../../../ds-bot/src/client/api.js'
+import { call, callKeepalive } from '../../../ds-bot/src/client/api.js'
 import { fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
@@ -11,6 +11,7 @@ import { CanvasIcon, ReaderIcon } from '../../../ds-bot/src/client/side-app-icon
 import { fileAppForPath } from '../../../ds-bot/src/client/side-apps.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
+import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { ChangesReview } from './changes-review.js'
 import { FilePreview, OpenInAppMenu } from './file-preview.js'
 import { defaultSlots, RIGHT_PANE_TAB_SLOT, SlotErrorBoundary, useSlotEntries } from './slots.js'
@@ -137,6 +138,7 @@ function resolvePluginTabs(pluginEntries) {
       label: typeof entry.meta?.label === 'function' ? entry.meta.label() : (entry.meta?.label ?? entry.id),
       icon: entry.meta?.icon ?? FileIcon,
       component: entry.component,
+      teamOnly: entry.meta?.teamOnly === true,
       closable: true,
     }))
 }
@@ -703,7 +705,7 @@ function WorkspaceRootMenu({ open, anchorRef, roots, activeRoot, onSelect, onClo
   return target ? createPortal(node, target) : node
 }
 
-const AUTO_REFRESH_STORAGE_KEY = 'dsb.preview.autoRefresh'
+const AUTO_REFRESH_STORAGE_KEY = STORAGE.previewAutoRefresh
 
 function readSavedAutoRefresh() {
   try { return globalThis.localStorage?.getItem(AUTO_REFRESH_STORAGE_KEY) === '1' } catch { return false }
@@ -1195,16 +1197,8 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
 
     const onUnload = () => {
       const toClose = activeWatchId ?? watchIdRef.current
-      if (!toClose || typeof fetch !== 'function') return
-      try {
-        void fetch('api/bot', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ endpoint: 'workspace-unwatch', payload: { watchId: toClose } }),
-          keepalive: true,
-        })
-      } catch { /* unload best-effort */ }
+      if (!toClose) return
+      callKeepalive('workspace-unwatch', { watchId: toClose })
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pagehide', onUnload)
@@ -1768,7 +1762,7 @@ function FileTree({ sessionId, feed, actions, selectedPath, revealDir = null, re
         className: 'dsb-ft-gitignore-btn',
         'aria-pressed': respectGitignore,
         'aria-label': t('Use .gitignore'),
-        title: respectGitignore ? t('Respecting .gitignore (click to include ignored files)') : t('Including .gitignore files (click to hide)'),
+        title: respectGitignore ? t('Hiding ignored files — click to show') : t('Showing ignored files — click to hide'),
         onClick: () => setRespectGitignore(v => !v),
       }, '.gitignore'),
       isSearchingMode && searchState.searching
@@ -1850,7 +1844,7 @@ function isBotOwnChat(roster, id) {
  * mounted while their tabs stay open so expanded folders, preview state, live PTY sessions,
  * and plugin state survive switching across Details, Side chat, Browser, and workspace tabs.
  */
-export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null }) {
+export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, hasSubjectDetails = true, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null }) {
   const { actions, chat: feed } = team
   const useRosterHook = typeof team?.useRoster === 'function'
     ? team.useRoster
@@ -1928,13 +1922,26 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     return () => { alive = false }
   }, [sessionId, hasFiles, hasTerminal, folderScopeKey])
 
-  const pluginTabs = useMemo(() => resolvePluginTabs(pluginEntries), [pluginEntries])
+  const pluginTabs = useMemo(
+    () => resolvePluginTabs(pluginEntries).filter(plugin => !plugin.teamOnly || hasSubjectDetails),
+    [pluginEntries, hasSubjectDetails],
+  )
   const pluginById = useMemo(() => new Map(pluginTabs.map(tab => [tab.id, tab])), [pluginTabs])
   const rawTab = panel?.tab ?? openIds[0] ?? null
   const activePreview = previewEntries.find(entry => entry.id === rawTab) ?? null
-  const activeTab = isPreviewTabId(rawTab) && !activePreview
-    ? (hasFiles ? 'files' : openIds.find(id => !isPreviewTabId(id) || previewEntries.some(e => e.id === id)) ?? null)
-    : rawTab
+  const isEligibleTab = (id) => {
+    if (id === 'files') return hasFiles
+    if (id === 'changes') return hasChanges
+    if (id === 'terminal') return hasTerminal
+    if (isPreviewTabId(id)) return previewEntries.some(e => e.id === id)
+    if (typeof id === 'string' && id.startsWith('plugin:')) return pluginById.has(id)
+    return false
+  }
+  const activeTab = isEligibleTab(rawTab)
+    ? rawTab
+    : (isPreviewTabId(rawTab) && hasFiles
+      ? 'files'
+      : openIds.find(isEligibleTab) ?? null)
   const activePlugin = pluginById.get(activeTab) ?? null
   const selectedFilePath = activePreview?.path ?? panel?.file ?? null
 
@@ -2527,25 +2534,28 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
             closeActiveRef: closeActiveTerminalRef,
           }))))
       : null,
-    mountedPlugins.map(plugin => h('div', {
-      key: plugin.id,
-      className: 'dsb-ws-pane',
-      'data-plugin-tab': plugin.id,
-      hidden: !visible || activeTab !== plugin.id,
-    },
-    h(SlotErrorBoundary, {
-      slotName: `${RIGHT_PANE_TAB_SLOT}:${plugin.slotId}`,
-      resetKey: `${plugin.id}:${sessionId ?? ''}`,
-      pluginId: plugin.pluginId,
-      runtime: plugin.runtime,
-      onRetry: (typeof plugin.component?.reset === 'function' || typeof plugin.onRetry === 'function')
-        ? () => {
-          plugin.component?.reset?.()
-          plugin.onRetry?.()
-        }
-        : undefined,
-    },
-    h(plugin.component, { sessionId, team, actions })))))
+    mountedPlugins.map((plugin) => {
+      const isVisible = visible && activeTab === plugin.id
+      return h('div', {
+        key: plugin.id,
+        className: 'dsb-ws-pane',
+        'data-plugin-tab': plugin.id,
+        hidden: !isVisible,
+      },
+      h(SlotErrorBoundary, {
+        slotName: `${RIGHT_PANE_TAB_SLOT}:${plugin.slotId}`,
+        resetKey: `${plugin.id}:${sessionId ?? ''}`,
+        pluginId: plugin.pluginId,
+        runtime: plugin.runtime,
+        onRetry: (typeof plugin.component?.reset === 'function' || typeof plugin.onRetry === 'function')
+          ? () => {
+            plugin.component?.reset?.()
+            plugin.onRetry?.()
+          }
+          : undefined,
+      },
+      h(plugin.component, { sessionId, team, actions, visible: isVisible, active: isVisible })))
+    }))
 }
 
 export function RightPanel(props) {

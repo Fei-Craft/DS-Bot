@@ -58,27 +58,17 @@ export function newer(a, b) {
 
 /**
  * Whether `candidate` is an eligible monotonic update from `current` on `channel`.
- * Prevents same-core rollback when switching back from Alpha (`0.4.7-alpha.3` waits for `0.4.8+`).
+ * Follows standard SemVer ordering (`0.4.10-alpha.5 < 0.4.10`): the stable channel
+ * never installs prereleases, and both channels reject downgrades/same-version
+ * reinstalls while allowing the same-core stable promotion from an Alpha build.
  */
 export function isEligiblePluginUpdate(candidate, current, channel) {
   const cleanCand = cleanVersion(candidate)
   const cleanCur = cleanVersion(current)
   if (cleanCand === null || cleanCur === null) return false
-  const [candCore, candPre = null] = cleanCand.split(/-(.*)/s)
-  const [curCore, curPre = null] = cleanCur.split(/-(.*)/s)
-  const candNums = candCore.split('.').map(Number)
-  const curNums = curCore.split('.').map(Number)
-  let coreCmp = 0
-  for (let i = 0; i < 3; i += 1) {
-    if (candNums[i] !== curNums[i]) { coreCmp = candNums[i] > curNums[i] ? 1 : -1; break }
-  }
+  const candPre = cleanCand.split(/-(.*)/s)[1] ?? null
   const resolved = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
-  if (resolved === 'stable') {
-    if (candPre !== null) return false
-    if (curPre !== null) return coreCmp > 0
-    return newer(cleanCand, cleanCur)
-  }
-  if (curPre !== null && candPre === null) return coreCmp > 0
+  if (resolved === 'stable' && candPre !== null) return false
   return newer(cleanCand, cleanCur)
 }
 
