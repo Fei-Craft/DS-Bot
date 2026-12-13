@@ -10,7 +10,7 @@ export function renderSetupTemplate({ answerCliPath }) {
   const quoted = quotePath(pathText)
   return `# Grok Bot routine — DS Bot delegation bridge (setup draft for review)
 
-This text is a DRAFT for the routine prompt. Review it before saving anything.
+This text is a starter template for the routine prompt. Review it before saving anything.
 It intentionally contains no webhook URL, no webhook key and no reply token.
 
 ## What this routine does

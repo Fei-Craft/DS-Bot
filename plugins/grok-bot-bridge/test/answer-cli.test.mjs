@@ -110,7 +110,7 @@ test("replay with same token but different content cannot overwrite the first an
 
 test("forged token: exit 3, job unchanged, forensic archive written", async () => {
   const { jobId } = await freshJob();
-  const r = await runAnswerCli({ jobId, token: "forged-token-not-the-real-one", body: "evil", stateDir });
+  const r = await runAnswerCli({ jobId, token: "wrong", body: "evil", stateDir });
   assert.equal(r.code, 3, r.stderr);
   const job = readJobFile(stateDir, jobId);
   assert.equal(job.status, "waiting", "a forged attempt must not settle the job");

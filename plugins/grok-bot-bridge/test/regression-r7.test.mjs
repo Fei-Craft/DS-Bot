@@ -138,7 +138,7 @@ test("orphan archiving is globally bounded across many distinct random job ids",
   async function blast(n) {
     for (let i = 0; i < n; i++) {
       const ghost = `job_${crypto.randomBytes(16).toString("hex")}`;
-      await runAnswerCli({ jobId: ghost, token: "irrelevant-token", body: `orphan body ${i}`, stateDir });
+      await runAnswerCli({ jobId: ghost, token: "none", body: `orphan body ${i}`, stateDir });
     }
   }
 
