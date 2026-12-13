@@ -155,6 +155,11 @@ void initialSystemLanguage.then(async () => {
   noteClientError('boot-setup', err)
   return null
 }).then((initialTeam) => {
+  initialTeam ??= { team: createTeam() }
+  const { uiSession, sessions, workspaces } = initialTeam.team.dshSessionServices
+  pluginRuntime.provide('uiSession', uiSession)
+  pluginRuntime.provide('sessions', sessions)
+  pluginRuntime.provide('workspaces', workspaces)
   document.documentElement.lang = appLocale.getLocale().active
   root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(App, { initialTeam })))
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.

@@ -44,6 +44,7 @@ import { consumeInitialStatePrefetch } from './boot-prefetch.js'
 import { createClassicAdapter } from './classic-adapter.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
+import { createDshSessionServices } from './dsh-session-services.js'
 import { pruneFailedSends } from './failed-send-bar.js'
 import { slots } from './slots.js'
 
@@ -133,6 +134,7 @@ export function createTeam({ onPluginsChange } = {}) {
     followWork,
     pruneSessions,
   } = sessionStore
+  const dshSessionServices = createDshSessionServices({ shown, sessions, status, roster })
 
   // Bot browsers need a webview bridge: DSH Desktop's, or the desktop app's of the
   // same shape. Classic mode shares the same browser view plumbing under a dedicated owner key.
@@ -1186,6 +1188,7 @@ export function createTeam({ onPluginsChange } = {}) {
     const read = () => {
       void pull().then(() => {
         if (stopped) return
+        void dshSessionServices.refreshWorkspaces()
         bootMisses = 0
         ui.set(state => (state.bootFailed ? { ...state, bootFailed: false } : state))
       }, (error) => {
@@ -1397,5 +1400,5 @@ export function createTeam({ onPluginsChange } = {}) {
     browserTabs: () => browserTabs.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, classic, start }
+  return { actions, hooks, snapshots, sessionHook, chat, classic, start, dshSessionServices }
 }

@@ -32,6 +32,7 @@ const entryCode = `
     SIDEBAR_FOOTER_ACTION_SLOT,
     SIDEBAR_PANEL_LIST_SLOT,
     SIDEBAR_SETTINGS_SLOT,
+    ShellOverlayHost,
     SlotEntryView,
     SlotErrorBoundary,
     FenceLayerBoundary,
@@ -47,6 +48,8 @@ const entryCode = `
     createDshConnectionRpc,
     createDshRemote,
   } from './ui/src/dsh-client-bridge.js'
+  export { createDshSessionServices } from './ui/src/dsh-session-services.js'
+  export { createSource } from '../ds-bot/src/client/sources.js'
   export {
     resetExternalUiPluginsForTest,
     syncExternalUiPlugins,
@@ -588,6 +591,85 @@ test('third-party dsh-ui markdown fence renders inside MarkdownText and falls ba
   assert.match(inputHtml, /data-input-right="sess-99"/)
 
   mod.resetExternalUiPluginsForTest()
+})
+
+test('a DSH client plugin can use session services from inject and shell.overlay', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const shown = mod.createSource(null)
+  const sessions = mod.createSource({ ids: ['part-1', 'part-2'], byId: {
+    'part-1': { id: 'part-1' }, 'part-2': { id: 'part-2' },
+  } })
+  const host = mod.createDshSessionServices({
+    shown,
+    sessions,
+    status: mod.createSource(new Map()),
+    roster: mod.createSource({ ready: true, byId: {}, roomsById: {} }),
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        items: [{ workspaceId: 'workspace-1', path: '/work', sessionIds: ['part-2'] }],
+        archivedSessionIds: [],
+        pinnedSessionIds: [],
+      }),
+    }),
+  })
+  for (const name of ['uiSession', 'sessions', 'workspaces']) runtime.provide(name, host[name])
+  let injected = false
+  const selections = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'dsh-session-test',
+      factory: () => ({
+        apply(ctx) {
+          ctx.inject(['uiSession', 'sessions', 'workspaces'], (scope) => {
+            for (const name of ['uiSession', 'sessions', 'workspaces']) {
+              assert.equal(scope.has(name), true)
+              assert.equal(scope[name], scope.get(name))
+              assert.equal(scope[name], host[name])
+            }
+            const current = scope.uiSession.adapter.current
+            const unsubscribe = current.subscribe(() => selections.push(current.getSnapshot().key))
+            const stopWorkspaces = scope.workspaces.list.subscribe(() => {})
+            injected = true
+            return () => { unsubscribe(); stopWorkspaces() }
+          })
+          ctx.slots.register({
+            name: 'shell.overlay',
+            id: 'dsh-session-test',
+            component: () => {
+              const id = ctx.uiSession.adapter.current.getSnapshot().key
+              const cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd
+              const workspace = ctx.workspaces.list.getSnapshot().items.find(row => row.path === cwd)
+              return h('span', null, `${id ?? 'none'}:${workspace?.workspaceId ?? 'none'}`)
+            },
+          })
+        },
+      }),
+    }),
+  })
+  const apply = await dshLoader.loadDshClientPlugin({ packageName: 'dsh-session-test', url: '/test.js' }, { runtime })
+  const dispose = runtime.use({ id: 'dsh-session-test', apply })
+  try {
+    assert.equal(injected, true)
+    await host.refreshWorkspaces()
+    const render = () => mod.renderToStaticMarkup(h(mod.ShellOverlayHost, { registry: slots }))
+    assert.match(render(), /none:none/)
+    shown.set('part-1')
+    assert.match(render(), /part-1:none/)
+    shown.set('part-2')
+    assert.match(render(), /part-2:workspace-1/)
+    shown.set(null)
+    assert.match(render(), /none:none/)
+    assert.deepEqual(selections, ['part-1', 'part-2', undefined])
+  } finally {
+    dispose()
+  }
+  shown.set('part-1')
+  assert.equal(selections.length, 3)
 })
 
 test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-response wire format', async () => {
