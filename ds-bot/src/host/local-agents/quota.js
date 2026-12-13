@@ -223,6 +223,7 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
     return { status: 'ok', groups: [], ...(textOrNull(snapshot.planType) ? { planType: textOrNull(snapshot.planType) } : {}), source }
   }
   const planType = textOrNull(snapshot.planType)
+  const ordinaryUsageDisallowed = snapshot.ordinaryUsageAllowed === false || payload.ordinaryUsageAllowed === false
   const isMonthlyPlan = planType === 'free' || planType === 'go'
   const windows = []
   const seen = new Set()
@@ -233,24 +234,26 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
     const key = `${window}:${label ?? ''}`
     if (seen.has(key)) return
     seen.add(key)
+    const disabled = ordinaryUsageDisallowed || raw.disabled === true
     windows.push({
       window,
       ...(label !== null ? { label } : {}),
-      remainingFraction: clamp01(1 - raw.usedPercent / 100),
+      remainingFraction: disabled ? null : clamp01(1 - raw.usedPercent / 100),
       resetAt: resetTimeEpoch(raw.resetsAt),
-      disabled: false,
+      disabled,
     })
   }
   addWindow(snapshot.primary, isMonthlyPlan ? MONTHLY_MINS : 300)
   addWindow(snapshot.secondary, WEEKLY_MINS)
   if (snapshot.individualLimit && typeof snapshot.individualLimit.remainingPercent === 'number' && Number.isFinite(snapshot.individualLimit.remainingPercent)) {
-    const remaining = clamp01(snapshot.individualLimit.remainingPercent / 100)
+    const disabled = ordinaryUsageDisallowed || snapshot.individualLimit.disabled === true
+    const remaining = disabled ? null : clamp01(snapshot.individualLimit.remainingPercent / 100)
     if (windows.length === 0) {
       windows.push({
         window: 'monthly',
         remainingFraction: remaining,
         resetAt: resetTimeEpoch(snapshot.individualLimit.resetsAt),
-        disabled: false,
+        disabled,
       })
     }
   }
@@ -259,6 +262,7 @@ export function parseCodexRateLimits(payload, { source = 'rpc', ignoreNonMain = 
     status: 'ok',
     groups,
     ...(planType !== null ? { planType } : {}),
+    ...(ordinaryUsageDisallowed ? { ordinaryUsageAllowed: false } : {}),
     source,
   }
 }
@@ -820,6 +824,7 @@ const quotaView = (result, fetchedAt = null, extras = {}) => ({
   unsupportedReason: result.unsupportedReason ?? null,
   error: result.error ?? null,
   ...(result.planType ? { planType: result.planType } : {}),
+  ...(result.ordinaryUsageAllowed === false ? { ordinaryUsageAllowed: false } : {}),
   ...(extras.stale ? { stale: true, staleError: extras.staleError ?? null } : {}),
   ...(extras.source ?? result.source ? { source: extras.source ?? result.source } : {}),
 })
@@ -842,7 +847,7 @@ export class QuotaProbes {
 
   // Merges live-streamed rate-limit windows from an active Codex/Claude session
   // directly into the cache at zero probe cost.
-  ingestLive(route, windows, { planType = null } = {}) {
+  ingestLive(route, windows, { planType = null, ordinaryUsageAllowed } = {}) {
     if (!route || !Array.isArray(windows) || windows.length === 0) return null
     const checkedAt = this.now()
     const prev = this.lastGood.get(route)
@@ -854,10 +859,11 @@ export class QuotaProbes {
     }
     const groups = [{ label: null, description: null, windows: mergedWindows }]
     const resolvedPlan = planType ?? prev?.planType ?? null
-    const good = { fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live' }
+    const disallowed = ordinaryUsageAllowed === false
+    const good = { fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live', ...(disallowed ? { ordinaryUsageAllowed: false } : {}) }
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
-    const view = quotaView({ status: 'ok', groups, planType: resolvedPlan, source: 'live' }, checkedAt)
+    const view = quotaView({ status: 'ok', groups, planType: resolvedPlan, source: 'live', ...(disallowed ? { ordinaryUsageAllowed: false } : {}) }, checkedAt)
     this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
     return view
   }

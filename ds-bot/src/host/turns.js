@@ -2086,11 +2086,16 @@ export function install(rt) {
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
     }
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
+    const quotaMeta = failure.code === 'LOCAL_AGENT_QUOTA' && provider
+      ? rt.localAgentQuotaBlockMeta?.(provider)
+      : undefined
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(provider ? { provider } : {}),
+      ...(quotaMeta?.accountFingerprint ? { accountFingerprint: quotaMeta.accountFingerprint } : {}),
+      ...(Number.isFinite(quotaMeta?.cooldownUntil) ? { cooldownUntil: quotaMeta.cooldownUntil } : {}),
       sessionId: id,
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
@@ -2391,6 +2396,9 @@ export function install(rt) {
   async function resumeBot(bot, { sessionId, roomId } = {}) {
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
+    if (blocked?.code === 'LOCAL_AGENT_QUOTA' && typeof blocked.provider === 'string') {
+      rt.reconcileLocalAgentQuota?.(blocked.provider)
+    }
     const targetId = sessionId ?? (roomId === undefined || roomId === blocked?.roomId ? blocked?.sessionId : undefined)
     const targetRoom = roomId ?? rt.groupOwners.get(targetId)?.roomId
       ?? (sessionId === undefined ? blocked?.roomId : undefined)

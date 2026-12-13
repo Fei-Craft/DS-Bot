@@ -947,6 +947,8 @@ export interface HostRuntime {
   /** @owner src/host/local-agents/index.js */
   localAgentOf: any
   /** @owner src/host/local-agents/index.js */
+  localAgentQuotaBlockMeta: any
+  /** @owner src/host/local-agents/index.js */
   localAgentRoutes: any
   /** @owner src/host/local-agents/index.js */
   localAgentsEndpoint: any
@@ -1280,6 +1282,8 @@ export interface HostRuntime {
   reconcileCapabilities: any
   /** @owner src/host/bot-tasks.js */
   reconcileEndedTask: any
+  /** @owner src/host/local-agents/index.js */
+  reconcileLocalAgentQuota: any
   /** @owner src/host/handoffs.js */
   reconcileLostWorks: any
   /** @owner src/host/plugins/index.js */

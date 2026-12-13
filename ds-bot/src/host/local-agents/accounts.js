@@ -3,6 +3,7 @@
 // every account's writes under a per-account mutex. It never sees a token: the
 // official CLI owns the credential store, and only sanitized challenge metadata
 // (URL, user code, expiry) crosses back into DS Bot.
+import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -255,6 +256,90 @@ function envString(env, key, platform = process.platform) {
   const upper = key.toUpperCase()
   const foundKey = Object.keys(env).find(candidate => candidate.toUpperCase() === upper)
   return foundKey !== undefined && typeof env[foundKey] === 'string' ? env[foundKey].trim() : ''
+}
+
+const nonEmptyString = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null)
+const hashFingerprint = (prefix, material) => `${prefix}:${createHash('sha256').update(material).digest('hex').slice(0, 24)}`
+
+// Derives a deterministic, privacy-safe SHA-256 fingerprint for the CLI account
+// currently active on `spec` (Codex or Antigravity). Uses stable subject claims
+// (account_id / sub / iss / email, or refresh_token fallback when subject claims
+// are absent) so same-account access_token refreshes keep the same fingerprint
+// while external account swaps produce a distinct one. Returns `null` (fail-closed)
+// when no stable credential identity can be read. Never returns plaintext secrets.
+export function readRouteAccountFingerprint(spec, { home = homedir(), platform = process.platform, env = process.env } = {}) {
+  if (spec === undefined || spec === null) return null
+  if (spec.id === 'codex-cli') {
+    const dir = spec.profile === true
+      ? spec.profileDir
+      : (envString(spec.env, 'CODEX_HOME', platform) || envString(env, 'CODEX_HOME', platform) || join(home, '.codex'))
+    if (typeof dir !== 'string' || dir.trim() === '') return null
+    const data = readJsonSilent(join(dir, 'auth.json'))
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
+    const idPayload = decodeJwtPayload(data?.tokens?.id_token)
+    const accessPayload = decodeJwtPayload(data?.tokens?.access_token)
+    const idAuthClaim = idPayload?.['https://api.openai.com/auth']
+    const accessAuthClaim = accessPayload?.['https://api.openai.com/auth']
+    const accountId = nonEmptyString(
+      data?.tokens?.account_id
+      ?? data?.account_id
+      ?? idAuthClaim?.chatgpt_account_id
+      ?? idAuthClaim?.account_id
+      ?? accessAuthClaim?.chatgpt_account_id
+      ?? accessAuthClaim?.account_id
+      ?? idPayload?.account_id
+      ?? accessPayload?.account_id,
+    )
+    const userId = nonEmptyString(
+      idAuthClaim?.chatgpt_user_id
+      ?? idAuthClaim?.user_id
+      ?? accessAuthClaim?.chatgpt_user_id
+      ?? accessAuthClaim?.user_id
+      ?? idPayload?.sub
+      ?? accessPayload?.sub,
+    )
+    const iss = nonEmptyString(idPayload?.iss ?? accessPayload?.iss)
+    const email = nonEmptyString(
+      idPayload?.email
+      ?? idPayload?.preferred_username
+      ?? accessPayload?.email
+      ?? accessPayload?.preferred_username,
+    )?.toLowerCase() ?? null
+    if (accountId !== null || userId !== null || email !== null) {
+      return hashFingerprint('codex', `oauth|iss=${iss ?? ''}|sub=${userId ?? ''}|acct=${accountId ?? ''}|email=${email ?? ''}`)
+    }
+    const apiKey = nonEmptyString(data?.OPENAI_API_KEY)
+    if (apiKey !== null) return hashFingerprint('codex', `apikey|${apiKey}`)
+    const refreshToken = nonEmptyString(data?.tokens?.refresh_token ?? data?.refresh_token)
+    if (refreshToken !== null) return hashFingerprint('codex', `refresh|${refreshToken}`)
+    return null
+  }
+  if (spec.id === 'antigravity') {
+    const candidates = spec.profile === true
+      ? (typeof spec.profileDir === 'string' && spec.profileDir.trim() !== ''
+          ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name))
+          : [])
+      : [
+          join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+          join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
+        ]
+    for (const file of candidates) {
+      const data = readJsonSilent(file)
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) continue
+      const jwtPayload = decodeJwtPayload(data.id_token ?? data.token?.id_token)
+        ?? decodeJwtPayload(data.access_token ?? data.token?.access_token)
+      const email = nonEmptyString(data.id_token_email ?? data.email ?? data.token?.email ?? jwtPayload?.email)?.toLowerCase() ?? null
+      const sub = nonEmptyString(data.sub ?? data.account_id ?? jwtPayload?.sub)
+      const iss = nonEmptyString(jwtPayload?.iss)
+      if (sub !== null || email !== null) {
+        return hashFingerprint('agy', `oauth|iss=${iss ?? ''}|sub=${sub ?? ''}|email=${email ?? ''}`)
+      }
+      const refreshToken = nonEmptyString(data.refresh_token ?? data.token?.refresh_token)
+      if (refreshToken !== null) return hashFingerprint('agy', `refresh|${refreshToken}`)
+    }
+    return null
+  }
+  return null
 }
 
 // Extracts strictly non-secret account identity (email/username + plan) from a

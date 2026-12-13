@@ -1772,6 +1772,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
     }
+    if (resolution?.recycleRoute === true) {
+      await this.closeRoute(effectiveRoute, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+    }
     const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
     // The cooldown generation of the route this attempt runs on, noted before any CLI
     // traffic starts. When the turn ends successfully much later, the healthy report
@@ -3487,6 +3490,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
+    }
+    if (resolution?.recycleRoute === true && route !== undefined) {
+      await this.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
     }
     const spec = route === undefined ? undefined : this.specOf(route)
     if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
