@@ -1,4 +1,4 @@
-import { parseNewPartLine } from '../../../../ds-bot/src/client/new-part-syntax.js'
+import { parseNewPartLine } from '../../../../ds-bot/src/shared/new-part-syntax.js'
 
 // `/new-part` typed in a Bot's own chat starts a fresh part on the host instead of
 // going to the Bot as a message, as on the desktop. Group and DSH Agent chats keep
